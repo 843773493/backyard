@@ -129,14 +129,14 @@ try {
   result.phase = 'native-scm-count-badge';
   const badge = page.locator('.activitybar .action-item').filter({ has: page.locator('.codicon-source-control-view-icon') })
     .locator('.badge-content:visible');
-  await expect(badge).toHaveText(/^[1-9]\d*$/);
-  const count = await badge.textContent();
+  let count;
+  await expect.poll(async () => count = await badge.textContent()).toMatch(/^[1-9]\d*$/);
   const setGitSetting = async (key, change) => {
     await command('workbench.action.openSettings2', { query: `@id:git.${key}` });
     const setting = page.locator(`.settings-editor [data-key="git.${key}"]`);
     await change(setting);
     await Promise.all([command('workbench.action.closeModalEditor'),
-      page.getByRole('dialog').getByRole('button', { name: /^(保存|Save)$/ }).click()]);
+      page.getByRole('dialog').getByRole('button', { name: /^(保存|Save)(\(S\))?$/ }).click()]);
     await expect(page.locator('.monaco-modal-editor-block')).not.toBeVisible();
   };
   const expectGitSetting = async (key, check) => {
@@ -443,9 +443,10 @@ try {
   await viewChanges.click();
   const groupDiff = page.locator('.multiDiffEditor:visible');
   // 原生多文件 Diff 虚拟化；从首屏第二项核对两侧，不要求后续文件预先渲染。
+  await groupDiff.locator('.multiDiffEntry').first().waitFor({ state: 'visible', timeout: 30000 });
   const trackedDiff = groupDiff.locator('.multiDiffEntry').filter({ hasText: 'identity-owner.txt' });
   await expect(trackedDiff.locator('.editor.original .view-lines')).toContainText('identityowner A Git 基线');
-  await expect(trackedDiff.locator('.editor.modified .view-lines')).toContainText('identityowner A 正文');
+  await expect(trackedDiff.locator('.editor.modified .view-lines[role="presentation"]')).toContainText('identityowner A 正文');
   await trackedDiff.locator(':scope > .header').hover();
   await trackedDiff.locator('.codicon-add').click();
   const stagedGroup = scm.getByRole('treeitem', { name: /^(暂存的更改|Staged Changes)(?:[, (]|$)/ }).first();
@@ -466,7 +467,7 @@ try {
   const chunk = scm.getByRole('treeitem').filter({ hasText: 'scm-chunks.txt' });
   await chunk.click();
   const diff = page.locator('.monaco-diff-editor');
-  await expect(diff.locator('.editor.modified .view-lines')).toContainText('hunk first new');
+  await expect(diff.locator('.editor.modified .view-lines[role="presentation"]')).toContainText('hunk first new');
   await diff.locator('.editor.modified .monaco-editor').getByRole('textbox').focus();
   await page.keyboard.press('Control+Home');
   const gutter = diff.locator('.gutterItem.showAlways');
@@ -485,7 +486,7 @@ try {
   expect(indexLines[0]).toBe('hunk first new');
   expect(indexLines.at(-1)).toBe('hunk last old');
   await expect(diff.locator('.editor.original .view-lines')).toContainText(indexLines[0]);
-  await expect(diff.locator('.editor.modified .view-lines')).toContainText('hunk last new');
+  await expect(diff.locator('.editor.modified .view-lines[role="presentation"]')).toContainText('hunk last new');
   result.selection = { index: indexLines[0], worktree: 'hunk last new', remaining: indexLines.at(-1) };
   await command('workbench.action.closeActiveEditor');
   const stagedChunk = chunk.filter({ has: page.locator('.codicon-remove') });
@@ -872,7 +873,7 @@ try {
   result.pullTagConflict = { cancelRetainsTag: true, replaceMatchesRemote: true };
   result.phase = 'native-scm-history';
   const graph = page.locator('.scm-history-view');
-  const graphHeader = page.locator('.pane-header .title').filter({ hasText: /^(图表|Graph)$/ });
+  const graphHeader = page.locator('.pane').filter({ has: graph }).locator('.pane-header .title');
   if (!await graph.isVisible()) await graphHeader.click();
   const initial = graph.getByRole('treeitem', { name: /^fixture,/ });
   await expect(graph.getByRole('treeitem').filter({ hasText: 'Workbench 本地提交' })).toBeVisible();
@@ -884,7 +885,7 @@ try {
   const history = (await (await commitChanges).json()).data;
   expect(history.base_commit).toMatch(/^[0-9a-f]+$/);
   const historyEditor = page.locator('.multiDiffEditor');
-  await expect(historyEditor.locator('.view-lines:visible').filter({ hasText: 'identityowner A Git 基线' })).toBeVisible();
+  await expect(historyEditor.locator('.view-lines[role="presentation"]:visible').filter({ hasText: 'identityowner A Git 基线' })).toBeVisible();
   await expect(historyEditor).not.toContainText('identityowner A 正文');
   await expect(historyEditor).not.toContainText('/history/modified');
   await command('workbench.action.closeActiveEditor');
@@ -897,7 +898,7 @@ try {
   const compared = (await comparison.json()).data;
   expect(compared.commit).toBe(history.commit);
   expect(compared.changes.some(change => change.path.endsWith('/scm-write.txt') && change.kind === 'D')).toBe(true);
-  await expect(historyEditor.locator('.view-lines:visible').filter({ hasText: '只提交显式暂存的文件' })).toBeVisible();
+  await expect(historyEditor.locator('.view-lines[role="presentation"]:visible').filter({ hasText: '只提交显式暂存的文件' })).toBeVisible();
   await command('workbench.action.closeActiveEditor');
   await initial.click({ button: 'right' });
   const compareWithMergeBase = page.getByRole('menuitem', { name: /与合并基础比较|Compare with Merge Base/i });
@@ -906,7 +907,7 @@ try {
     && new URL(reply.url()).searchParams.get('base_commit') === history.base_commit),
   compareWithMergeBase.click({ delay: 160 })]);
   expect((await baseComparison.json()).data.commit).toBe(history.commit);
-  await expect(historyEditor.locator('.view-lines:visible').filter({ hasText: 'identityowner A Git 基线' })).toBeVisible();
+  await expect(historyEditor.locator('.view-lines[role="presentation"]:visible').filter({ hasText: 'identityowner A Git 基线' })).toBeVisible();
   await command('workbench.action.closeActiveEditor');
   result.phase = 'native-scm-graph-reference-actions';
   await initial.click({ button: 'right' });
@@ -1009,17 +1010,17 @@ try {
     result.phase = 'native-scm-rename-diff';
     await scm.getByRole('treeitem').filter({ hasText: 'sibling-renamed.txt' }).click();
     await expect(page.locator('.monaco-diff-editor .editor.original .view-lines')).toContainText('Git 父仓库基线 B');
-    await expect(page.locator('.monaco-diff-editor .editor.modified .view-lines')).toContainText('Git 父仓库暂存变更');
+    await expect(page.locator('.monaco-diff-editor .editor.modified .view-lines[role="presentation"]')).toContainText('Git 父仓库暂存变更');
     await command('workbench.action.closeActiveEditor');
     await scm.getByRole('treeitem').filter({ hasText: 'identity-owner.txt' }).click();
     await expect(page.locator('.monaco-diff-editor .editor.original .view-lines')).toContainText('identityowner B Git 基线');
-    await expect(page.locator('.monaco-diff-editor .editor.modified .view-lines')).toContainText('identityowner B 正文');
+    await expect(page.locator('.monaco-diff-editor .editor.modified .view-lines[role="presentation"]')).toContainText('identityowner B 正文');
     result.phase = 'native-scm-worktree-save';
     const editable = page.locator('.monaco-diff-editor .editor.modified .monaco-editor').getByRole('textbox');
     await editable.focus();
     await page.keyboard.press('End');
     await page.keyboard.insertText(' · 差异编辑保存');
-    await expect(page.locator('.monaco-diff-editor .editor.modified .view-lines')).toContainText('差异编辑保存');
+    await expect(page.locator('.monaco-diff-editor .editor.modified .view-lines[role="presentation"]')).toContainText('差异编辑保存');
     await command('workbench.action.files.save');
     await command('workbench.action.closeActiveEditor');
     result.phase = 'native-scm-stage-all-conflicts-confirmation';
@@ -1036,7 +1037,7 @@ try {
     await toggleMerge.click();
     await expect(toggleMerge).toHaveAttribute('aria-checked', 'true');
     await Promise.all([command('workbench.action.closeModalEditor'),
-      page.getByRole('dialog').getByRole('button', { name: /^(保存|Save)$/ }).click()]);
+      page.getByRole('dialog').getByRole('button', { name: /^(保存|Save)(\(S\))?$/ }).click()]);
     await expect(page.locator('.monaco-modal-editor-block')).not.toBeVisible();
     await scm.getByRole('treeitem').filter({ hasText: 'scm-conflict.txt' }).click();
     const mergeEditor = page.locator('.merge-editor:visible');
@@ -1095,7 +1096,7 @@ try {
     await expect(nested).toBeVisible();
     await writeFile(join(nestedRoot, 'nested-owner-B.txt'), 'nested index only B\n');
     await nested.click();
-    await expect(page.locator('.monaco-diff-editor .editor.modified .view-lines')).toContainText('nested index only B');
+    await expect(page.locator('.monaco-diff-editor .editor.modified .view-lines[role="presentation"]')).toContainText('nested index only B');
     await nested.hover();
     await nested.locator('.codicon-add').click();
     await expect(nested.locator('.codicon-remove')).toHaveCount(1);
@@ -1191,6 +1192,18 @@ try {
     expect(request.workspaceId).toBe(owner.workspaceId);
   }
   result.phase = 'native-scm-clone-selected-target';
+  result.cloneStatus = [];
+  page.on('response', async reply => {
+    const url = new URL(reply.url());
+    if (url.pathname !== '/api/v1/workspace/git/status' || !url.searchParams.has('scan_path')) return;
+    const entry = { paths: url.searchParams.getAll('scan_path'), status: reply.status(), id: reply.headers()['x-request-id'] };
+    result.cloneStatus.push(entry);
+    try {
+      const status = (await reply.json()).data;
+      entry.repositories = status.repositories.map(repo => repo.name);
+      entry.partial = status.partial;
+    } catch (error) { entry.error = String(error); }
+  });
   await command('workbench.view.scm');
   const cloneSettings = JSON.parse((await readSavedSettings(page))['/User/settings.json'] ?? '{}');
   await writeUserSettings({ page, command }, {
@@ -1213,7 +1226,7 @@ try {
   await writeUserSettings({ page, command }, cloneSettings);
   await command('workbench.scm.action.collapseAllRepositories');
   const cloneRepository = scm.getByRole('treeitem', { name: 'remote Git', exact: true });
-  await expect(cloneRepository).toBeVisible();
+  await expect(cloneRepository).toBeVisible({ timeout: 20000 });
   await cloneRepository.click();
 
   result.phase = 'native-scm-create-linked-worktree';
@@ -1241,6 +1254,7 @@ try {
   expect(await readFile(join(peerWorkspace, 'clones/remote.worktrees/linked-acceptance/local-worktree.txt'), 'utf8'))
     .toBe('目标端忽略文件\n');
   await writeUserSettings({ page, command }, cloneSettings);
+  await command('workbench.scm.action.collapseAllRepositories');
   const linkedRepository = scm.getByRole('treeitem', { name: 'linked-acceptance Git', exact: true });
   await expect(linkedRepository).toBeVisible();
   result.worktree = { gatewayId: targets[1].gateway_id };
@@ -1253,6 +1267,7 @@ try {
   await Promise.all([command('git.reopenClosedRepositories'), (async () => {
     await page.locator('.quick-input-widget:visible').getByRole('option', { name: /linked-acceptance/ }).click();
   })()]);
+  await command('workbench.scm.action.collapseAllRepositories');
   await expect(linkedRepository).toBeVisible();
   result.phase = 'native-scm-open-worktree-window';
   const worktreeFile = 'linked-window-only.txt';
@@ -1367,10 +1382,13 @@ try {
   await setGitSetting('verboseCommit', setting => setting.getByRole('checkbox').click());
   const cloneCommitInput = scm.locator('.scm-editor').filter({ hasText: 'template summary' });
   await expect(cloneCommitInput).toBeVisible();
-  await cloneCommitInput.getByRole('textbox').focus();
-  await page.keyboard.press('Control+a');
-  await page.keyboard.press('Backspace');
-  await expect(cloneCommitInput).toHaveCount(0);
+  const clearCommitTemplate = async () => {
+    await cloneCommitInput.getByRole('textbox').focus();
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Backspace');
+    await expect(cloneCommitInput).toHaveCount(0);
+  };
+  await clearCommitTemplate();
   const messageEditor = page.locator('.editor-instance').filter({ has: page.locator('.monaco-editor:visible') }).last();
   const cancelledCommit = command('git.commit');
   await expect(messageEditor).toContainText('template summary');
@@ -1378,6 +1396,10 @@ try {
   await command('git.commitMessageDiscard');
   await cancelledCommit;
   expect((await runGit('rev-parse', 'HEAD')).stdout.trim()).toBe((await runGit('rev-parse', 'origin/main')).stdout.trim());
+  // 取消提交会重新显示上一个编辑器，SCM 自动定位可能已把克隆仓库滚出虚拟列表。
+  await command('workbench.scm.action.collapseAllRepositories');
+  await expect(cloneRepository).toHaveAttribute('aria-expanded', 'false');
+  await cloneRepository.locator('.monaco-tl-twistie').click();
   await commitFile.click({ button: 'right' });
   await page.getByRole('menuitem', { name: /^(打开文件|Open File)$/ }).click({ delay: 160 });
   await expect(messageEditor).toContainText('目标端的提交说明编辑器');
@@ -1390,6 +1412,8 @@ try {
   await savePrompt.getByRole('button', { name: /^(取消|Cancel)$/ }).click();
   await cancelledSave;
   expect((await runGit('show', ':editor-commit-only.txt')).stdout.trim()).toBe('目标端的提交说明编辑器');
+  // 重建仓库输入框时原生 SCM 重新填入模板，只有空草稿才走提交编辑器。
+  if (await cloneCommitInput.isVisible()) await clearCommitTemplate();
   const editorCommit = command('git.commit');
   await savePrompt.getByRole('button', { name: /^(保存所有和提交更改|Save All & Commit Changes)$/ }).click();
   await expect(messageEditor).toContainText('template summary');

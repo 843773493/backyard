@@ -17,6 +17,7 @@ from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
 from tests.support.paths import chromium_temporary_environment
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import close_gateway_process, start_gateway_process
 from tests.support.workbench.file_identity import assert_canonical_result
 from tests.support.workbench.file_identity import (
@@ -48,6 +49,7 @@ async def test_file_identity_and_dirty_backup_recovery_through_real_gateway(
                 env={**os.environ, **temporary, **browser_environment,
                      "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
                      "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                     "BACKYARD_BROWSER_CDP_PORT": str(integration_ports_for_file(context.test_file).port("drop-cdp")),
                      "BACKYARD_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "file-canonical-failure.png"),
                      "BACKYARD_CANONICAL_WORKSPACE": str(workspaces[0]), "BACKYARD_CANONICAL_OTHER": str(workspaces[1])},
                 capture_output=True, timeout=195, check=False)

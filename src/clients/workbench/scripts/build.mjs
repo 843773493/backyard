@@ -1,3 +1,4 @@
+import { verifyCheckout, verifyDependencies } from './dependencies.mjs';
 import { workbenchAssetsDigest, workbenchSourceDigests } from './build-receipt.mjs';
 import { buildSourcePlugin, pinnedUpstreamCommit, sourceTransform, transformedSourcePaths } from './sourceTransform.mjs';
 import { actionTitleKeys, parseUniqueJson, writeActionTitleProjection, writeBootstrapMessageProjection } from './actionTitles.mjs';
@@ -36,10 +37,13 @@ if (desktopRenderer && (!rendererPath(desktopRenderer) || entry !== workbenchEnt
   throw new Error('共享 Workbench 构建必须使用 Web 入口与独立的桌面 app/renderer');
 }
 const gitUpstream = args => execFileSync('git', args, { cwd: upstream, encoding: 'utf8', windowsHide: true }).trim();
-const commit = gitUpstream(['rev-parse', 'HEAD']);
-if (commit !== pinnedUpstreamCommit) throw new Error(`上游版本不匹配：${commit}，要求 ${pinnedUpstreamCommit}`);
+const commit = verifyCheckout(root, pinnedUpstreamCommit);
+const dependencies = await verifyDependencies(root);
+// 两份上游锁的 YAML 语法树不参与打包，启动 esbuild 前归还这批临时对象。
+Bun.gc(true);
 const product = JSON.parse(await readFile(join(upstream, 'product.json'), 'utf8'));
 const upstreamPackage = JSON.parse(await readFile(join(upstream, 'package.json'), 'utf8'));
+if (upstreamPackage.version !== '1.151.1') throw new Error(`Code OSS 版本不匹配：${upstreamPackage.version}`);
 const repository = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, encoding: 'utf8' }).trim();
 const edition = productEdition(process.env.BACKYARD_PACKAGE_EDITION);
 const brandingRoot = brandingDirectory(repository, edition);
@@ -47,7 +51,7 @@ const mode = desktopRenderer ? 'joint' : entry === workbenchEntry ? 'web' : entr
 const withDesktop = mode === 'joint' || mode === 'desktop';
 const sourceDigests = mode && !values['assets-only'] ? workbenchSourceDigests(repository, withDesktop) : null;
 const upstreamStatusArgs = ['status', '--porcelain=v2', '--branch', '--untracked-files=normal', '--ignored=matching', '--',
-  'src', 'extensions', 'build/lib', 'remote/web', 'package.json', 'product.json', 'LICENSE.txt', 'ThirdPartyNotices.txt'];
+  'pnpm-lock.yaml', 'remote/pnpm-lock.yaml', 'src', 'extensions', 'build/lib', 'remote/web', 'package.json', 'product.json', 'LICENSE.txt', 'ThirdPartyNotices.txt'];
 function upstreamUnchanged() {
   const lines = gitUpstream(upstreamStatusArgs).split(/\r?\n/);
   return lines.includes(`# branch.oid ${commit}`) && lines.every(line => line.startsWith('# '));
@@ -69,7 +73,8 @@ const localizationDirectory = join(root, 'resources/localization/extensions');
 const availableLocalizationAssets = {};
 const availableExtensionLocalizationHashes = {};
 const localizationSources = new Map();
-const localizationFiles = await readdir(localizationDirectory);
+const extensionDigest = createHash('sha256');
+const localizationFiles = (await readdir(localizationDirectory)).sort();
 for (const name of localizationFiles) {
   if (!name.endsWith('.i18n.json')) continue;
   const id = name.slice(0, -'.i18n.json'.length);
@@ -77,22 +82,31 @@ for (const name of localizationFiles) {
   parseUniqueJson(join(localizationDirectory, name), source.toString('utf8'));
   const digest = createHash('sha256').update(source).digest('hex');
   const asset = `localization/extensions/${id}-${digest.slice(0, 16)}.i18n.json`;
+  extensionDigest.update(name).update('\0').update(digest);
   availableLocalizationAssets[id] = asset;
   availableExtensionLocalizationHashes[id] = digest;
   localizationSources.set(id, source);
 }
+if (extensionDigest.digest('hex') !== '924d845da08133387cb346ef4479156430bc8a351f1da890aa09ad5055342534') {
+  throw new Error('内置扩展翻译与固定输入不一致');
+}
+const translationPath = join(root, 'resources/localization/zh-cn-upstream-main.json');
+const translationSource = await readFile(translationPath);
+const mainSha256 = createHash('sha256').update(translationSource).digest('hex');
+if (mainSha256 !== 'fcede4d4c33463d231bca71bd2d069dcade71230474f15dcb2162e7f4ebdeaa0') {
+  throw new Error(`Workbench 主翻译与固定输入不一致：${mainSha256}`);
+}
 const discoverSource = sourceTransform(root, { ...product, version: upstreamPackage.version, commit, quality: 'stable' }, [], nlsCollector, availableLocalizationAssets);
 const extensions = await buildExtensions(root, dist, discoverSource, {
   directory: resolve(values['extension-cache'] ?? join(repository, 'out/packaging/.workbench-extensions')),
-  repository, commit, upstreamClean,
+  repository, commit, upstreamClean, dependencies,
 });
 async function buildAssets() {
   const assetsStarted = performance.now();
   const immutableAssets = new Set();
-  const translationPath = join(root, 'resources/localization/zh-cn-upstream-main.json');
   const projectTranslationPath = join(root, 'resources/localization/zh-cn-project.json');
-  const [englishCatalog, chineseCatalog, translationSource, projectTranslationSource] =
-    await Promise.all([englishPath, chinesePath, translationPath, projectTranslationPath].map(path => readFile(path)));
+  const [englishCatalog, chineseCatalog, projectTranslationSource] =
+    await Promise.all([englishPath, chinesePath, projectTranslationPath].map(path => readFile(path)));
   const projectTranslations = parseUniqueJson(projectTranslationPath, projectTranslationSource.toString('utf8')).contents;
   const englishMessages = parseUniqueJson(englishPath, englishCatalog.toString('utf8'));
   const chineseMessages = parseUniqueJson(chinesePath, chineseCatalog.toString('utf8'));
@@ -216,6 +230,8 @@ async function buildAssets() {
   await stop();
   await recordAssets();
   console.log(`[package:workbench-bundles] ms=${Math.round(performance.now() - assetsStarted)}`);
+  // 源码转换结束后先回收打包缓冲，再解析整份翻译表。
+  Bun.gc(true);
   const staticStarted = performance.now();
   await cp(join(root, 'src/theme/sceneRenderer.html'), join(dist, 'out/backyard/sceneRenderer.html'));
   const translationFile = parseUniqueJson(translationPath, translationSource.toString('utf8'));
@@ -331,8 +347,9 @@ async function buildAssets() {
     extensions: extensions.length,
     localization: {
       source: 'microsoft/vscode-loc',
-      sourceCommit: '62d5443b567022539ba6e8565b0f43f5f6b3682b',
-      mainSha256: createHash('sha256').update(translationSource).digest('hex'),
+      sourceCommit: 'f2ec9f33e8558c4d98766c64f312382fc985d9e2',
+      projectExtensions: ['vscode.pdf-preview'],
+      mainSha256,
       productCatalogSha256,
       nlsManifest: nlsManifestPath,
       extensions: extensionLocalizationHashes,
@@ -341,6 +358,8 @@ async function buildAssets() {
   }));
   console.log(`[package:workbench-static] ms=${Math.round(performance.now() - staticStarted)}`);
   // 内容地址资源在构建时压缩；请求只选择已有表示，不重复压缩大型模块。
+  // 释放打包与本地化阶段的临时对象，避免与大块压缩缓冲同时占用内存。
+  Bun.gc(true);
   const gzipStarted = performance.now();
   for (const asset of [...immutableAssets]) {
     if (!/\.(js|css|json|svg)$/.test(asset)) continue;

@@ -47,7 +47,7 @@ async function exerciseInBrowser({ moduleUrl, kind }) {
   const m = await import(moduleUrl);
   if (!m.isWeb) throw new Error('缓存边界测试必须在真实Web运行时执行');
   const manifest = version => ({ publisher: 'cache-probe', name: 'browser-probe', version,
-    engines: { vscode: '^1.145.0' }, browser: './extension.js' });
+    engines: { vscode: '^1.151.1' }, browser: './extension.js' });
   // 原内建扫描器读取正常DOM配置；v1与缓存v2区分是否仍读到了坏项之后的合法记录。
   const bundled = document.createElement('div');
   bundled.id = 'vscode-workbench-builtin-extensions';
@@ -70,7 +70,7 @@ async function exerciseInBrowser({ moduleUrl, kind }) {
   const identity = new m.UriIdentityService(files);
   const environment = { userRoamingDataHome: m.URI.parse('vscode-userdata:/User'), cacheHome: m.URI.parse('vscode-userdata:/Cache'),
     options: {}, isBuilt: false, disableWorkspaceTrust: true };
-  const product = { version: '1.145.0' }, settings = m.URI.parse('vscode-userdata:/User/settings.json');
+  const product = { version: '1.151.1' }, settings = m.URI.parse('vscode-userdata:/User/settings.json');
   await files.createFolder(environment.userRoamingDataHome);
   await files.writeFile(settings, m.VSBuffer.fromString('{}'));
   const configuration = new m.ConfigurationService(settings, files, new m.NullPolicyService(), log);

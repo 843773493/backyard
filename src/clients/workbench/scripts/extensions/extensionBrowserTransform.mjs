@@ -88,7 +88,7 @@ export function transformExtensionBrowser(root, path, source, replaceOnce) {
   if (extensionBrowserSourcePaths.slice(3, 5).some(relative => path === join(root, 'upstream', relative))) {
     // 退役原 Copilot／GitHub 的自动连接贡献；通用服务仍按需登记。
     const registrations = /^registerWorkbenchContribution2\([^\n]+\);\n/gm;
-    const expected = path === join(root, 'upstream', extensionBrowserSourcePaths[3]) ? 3 : 13;
+    const expected = path === join(root, 'upstream', extensionBrowserSourcePaths[3]) ? 4 : 14;
     if ([...source.matchAll(registrations)].length !== expected) throw new Error('原 Agent 自动贡献数量与固定上游不匹配');
     let contents = source.replace(registrations, '');
     const parsed = ts.createSourceFile(path, contents, ts.ScriptTarget.Latest, true);
@@ -144,7 +144,10 @@ export function transformExtensionBrowser(root, path, source, replaceOnce) {
     '\t\t@IRemoteAuthorityResolverService private readonly _remoteAuthorityResolverService: IRemoteAuthorityResolverService,\n',
   ]) contents = replaceOnce(contents, line, '');
   contents = contents.replace('private readonly _browserEnvironmentService:', '_browserEnvironmentService:')
-    .replace('IRemoteAuthorityResolverService, RemoteAuthorityResolverError, ResolverResult', 'IRemoteAuthorityResolverService, ResolverResult')
-    .replace('LocalExtensions, RemoteExtensions, ResolvedExtensions, ResolverExtensions, checkEnabledAndProposedAPI, isResolverExtension', 'LocalExtensions, ResolvedExtensions, checkEnabledAndProposedAPI');
-  return contents;
+    .replace('IRemoteAuthorityResolverService, RemoteAuthorityResolverError, ResolverResult', 'IRemoteAuthorityResolverService, ResolverResult');
+  contents = replaceOnce(contents, '\t\t\t() => this._scanRemoteExtensionsForInitialStart(),\n', '');
+  contents = replaceOnce(contents, '\t\tprivate readonly _scanRemoteExtensionsForInitialStart: () => Promise<IExtensionDescription[]>,\n', '');
+  replaceRegion('const [webExtensions, remoteExtensions] = await Promise.all(', 'const localExtensions = checkEnabledAndProposedAPI', 'const webExtensions = await this._scanWebExtensions();\n\t\t\t\t\t');
+  replaceRegion('// Extensions that will run remotely must not be activated here', 'const myExtensions = filterExtensionDescriptions', 'const runningLocation = runningLocations.computeRunningLocation(localExtensions, [], false);\n\t\t\t\t\t');
+  return pruneUnusedImportsAndConstants(path, contents);
 }

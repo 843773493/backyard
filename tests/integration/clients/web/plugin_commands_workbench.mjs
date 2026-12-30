@@ -4,6 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
+import { pasteEditorText } from '../../../support/workbench/file-preview.mjs';
 import { observeRealtime } from '../../../support/workbench/realtime.mjs';
 import { newOperationId } from '../../../support/operation_ids.mjs';
 
@@ -230,22 +231,25 @@ try {
   receipt.phase = 'user-keybinding-override';
   await command('workbench.action.openGlobalKeybindingsFile');
   const keybindingsEditor = page.locator('.editor-group-container.active .monaco-editor').filter({ visible: true }).last();
-  const keybindingsText = keybindingsEditor.locator('.view-lines').last();
-  await expect(keybindingsText).toBeVisible();
   const userKeybindings = [
     { key: 'ctrl+alt+shift+e', command: 'workbench.action.quickOpen' },
     { key: 'ctrl+alt+shift+u', command: id },
   ];
-  await page.evaluate(value => navigator.clipboard.writeText(value), JSON.stringify(userKeybindings, null, 2));
-  await keybindingsText.click();
-  await page.keyboard.press('Control+A');
-  await page.keyboard.press('Control+V');
+  await pasteEditorText(page, keybindingsEditor, JSON.stringify(userKeybindings, null, 2));
   await command('workbench.action.files.save');
   receipt.userKeybindings = userKeybindings;
   await command('workbench.action.quickOpen', roots.workspace_uri + '/command-ui.txt');
   const reopenedFile = page.locator('.quick-input-widget').filter({ visible: true });
   await reopenedFile.getByText('打开链接', { exact: true }).click();
-  await expect(page.locator('.editor-instance .monaco-editor').filter({ visible: true })).toBeVisible();
+  await expect(updatedEditor).toBeVisible();
+  // 保存完成后原生键位服务还需异步重读。用命令面板确认映射生效，等待期间不触发插件。
+  await expect.poll(async () => {
+    await openPalette('命令验收：新版执行');
+    return palette.getByRole('option').filter({ hasText: '命令验收：新版执行' })
+      .locator('.monaco-keybinding-key').allTextContents();
+  }).toContain('U');
+  await page.keyboard.press('Escape');
+  await updatedEditor.click();
   await page.keyboard.press('Control+Alt+Shift+E');
   const quickInput = page.locator('.quick-input-widget').filter({ visible: true });
   await expect(quickInput).toBeVisible();

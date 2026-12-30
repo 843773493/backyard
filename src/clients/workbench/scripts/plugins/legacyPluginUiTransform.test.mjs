@@ -6,6 +6,11 @@ import { transformLegacyCustomizationPlugins } from './legacyCustomizationPlugin
 const root = resolve('src/clients/workbench');
 const upstream = join(root, 'upstream');
 
+const replaceOnce = (input, marker, replacement) => {
+    if (input.split(marker).length !== 2) throw new Error(`锚点不唯一：${marker.slice(0, 80)}`);
+    return input.replace(marker, replacement);
+  };
+
 async function source(relativePath) {
   return readFile(join(upstream, relativePath), 'utf8');
 }
@@ -38,10 +43,7 @@ test('停用独立插件浏览视图并从管理区隐藏插件 section', async 
   expect(transformedEditor).toContain('CustomizationMigrationType.McpServers');
 
   const contributionPath = 'src/vs/workbench/contrib/chat/browser/aiCustomization/aiCustomizationManagement.contribution.ts';
-  const contribution = transformLegacyCustomizationPlugins(root, join(upstream, contributionPath), await source(contributionPath), (input, marker, replacement) => {
-    if (input.split(marker).length !== 2) throw new Error(`锚点不唯一：${marker.slice(0, 80)}`);
-    return input.replace(marker, replacement);
-  });
+  const contribution = transformLegacyCustomizationPlugins(root, join(upstream, contributionPath), await source(contributionPath), replaceOnce);
   expect(contribution).not.toContain('SHOW_PLUGIN_AI_CUSTOMIZATION_ID');
   expect(contribution).not.toContain('UNINSTALL_PLUGIN_AI_CUSTOMIZATION_ID');
   expect(contribution).not.toContain('WHEN_ITEM_IS_PLUGIN');
@@ -50,24 +52,18 @@ test('停用独立插件浏览视图并从管理区隐藏插件 section', async 
   expect(contribution).toContain('AICustomizationManagementCommands.GenerateDebugReport');
 
   const mcpPath = 'src/vs/workbench/contrib/chat/browser/aiCustomization/mcpListWidget.ts';
-  const mcp = transformLegacyCustomizationPlugins(root, join(upstream, mcpPath), await source(mcpPath), (input, marker, replacement) => {
-    if (input.split(marker).length !== 2) throw new Error(`锚点不唯一：${marker.slice(0, 80)}`);
-    return input.replace(marker, replacement);
-  });
+  const mcp = transformLegacyCustomizationPlugins(root, join(upstream, mcpPath), await source(mcpPath), replaceOnce);
   expect(mcp).not.toContain("'mcpServer.uninstallPlugin'");
   expect(mcp).not.toContain("'mcpServer.showPlugin'");
   expect(mcp).not.toContain('createInstalledPluginItem');
   expect(mcp).not.toContain('openPlugin');
   expect(mcp).toContain('getMcpEntrySource');
-  expect(mcp).toContain('label: plugin.name');
+  expect(mcp).toContain("label: getCustomizationContributionSourceLabel('plugin', plugin.name)");
   expect(mcp).toContain("localize('fromPlugin'");
   expect(mcp).toContain("localize('workbench.mcp.serverProvidedBy', \"MCP server provided by {0}\"");
 
   const toolsPath = 'src/vs/workbench/contrib/chat/browser/aiCustomization/toolsListWidget.ts';
-  const tools = transformLegacyCustomizationPlugins(root, join(upstream, toolsPath), await source(toolsPath), (input, marker, replacement) => {
-    if (input.split(marker).length !== 2) throw new Error(`锚点不唯一：${marker.slice(0, 80)}`);
-    return input.replace(marker, replacement);
-  });
+  const tools = transformLegacyCustomizationPlugins(root, join(upstream, toolsPath), await source(toolsPath), replaceOnce);
   expect(tools).not.toContain('onDidRequestShowPlugin');
   expect(tools).not.toContain('createInstalledPluginItem');
   expect(tools).toContain('selection: file.range');
@@ -94,10 +90,7 @@ test('停用独立插件浏览视图并从管理区隐藏插件 section', async 
   expect(nonUpstream).toBe(await source(toolsPath));
 
   const marketplacePath = 'src/vs/workbench/contrib/chat/browser/aiCustomization/customizationMarketplaceWorkbenchService.ts';
-  const marketplace = transformLegacyCustomizationPlugins(root, join(upstream, marketplacePath), await source(marketplacePath), (input, marker, replacement) => {
-    if (input.split(marker).length !== 2) throw new Error(`锚点不唯一：${marker.slice(0, 80)}`);
-    return input.replace(marker, replacement);
-  });
+  const marketplace = transformLegacyCustomizationPlugins(root, join(upstream, marketplacePath), await source(marketplacePath), replaceOnce);
   expect(marketplace).not.toContain('createPluginCustomizationMarketplaceProviders');
   expect(marketplace).not.toContain('getPluginCustomizationMarketplaceSourceInfos');
   expect(marketplace).not.toContain('CustomizationMarketplaceSources.PluginMarketplaces');
@@ -105,13 +98,10 @@ test('停用独立插件浏览视图并从管理区隐藏插件 section', async 
   expect(marketplace).toContain('CustomizationMarketplaceSources.CopilotConnectors');
   expect(marketplace).toContain('CustomizationMarketplaceSources.AgentFinderPublicFeed');
 
-  const pluginListPath = 'src/vs/workbench/contrib/chat/browser/aiCustomization/pluginListWidget.ts';
-  const pluginList = transformLegacyCustomizationPlugins(root, join(upstream, pluginListPath), await source(pluginListPath));
-  expect(pluginList).not.toContain('MANAGE_PLUGIN_MARKETPLACES_COMMAND_ID');
-  expect(pluginList).not.toContain('showMarketplaceActions');
-  expect(pluginList).not.toContain('marketplaceActionsButton');
-  expect(pluginList).not.toContain('skipReveal');
-  expect(pluginList).toContain("executeCommand<boolean>('workbench.action.chat.installPluginFromSource')");
+  const harnessPath = 'src/vs/workbench/contrib/chat/browser/aiCustomization/customizationHarnessService.ts';
+  const harness = transformLegacyCustomizationPlugins(root, join(upstream, harnessPath), await source(harnessPath), replaceOnce);
+  expect(harness).not.toContain('LocalCustomizationHarness');
+  expect(harness).toContain('[createVSCodeHarnessDescriptor()]');
 
   const discoveryPath = 'src/vs/workbench/contrib/chat/browser/aiCustomization/aiCustomizationDiscoveryPage.ts';
   const discovery = transformLegacyCustomizationPlugins(root, join(upstream, discoveryPath), await source(discoveryPath));
@@ -130,10 +120,7 @@ test('停用独立插件浏览视图并从管理区隐藏插件 section', async 
   expect(transformLegacyCustomizationPlugins(root, join(upstream, pluginMarketplacePath), await source(pluginMarketplacePath))).toBe('export {}\n');
 
   const migrationServicePath = 'src/vs/workbench/contrib/chat/browser/aiCustomization/customizationMigrationServiceImpl.ts';
-  const migrationService = transformLegacyCustomizationPlugins(root, join(upstream, migrationServicePath), await source(migrationServicePath), (input, marker, replacement) => {
-    if (input.split(marker).length !== 2) throw new Error(`锚点不唯一：${marker.slice(0, 80)}`);
-    return input.replace(marker, replacement);
-  });
+  const migrationService = transformLegacyCustomizationPlugins(root, join(upstream, migrationServicePath), await source(migrationServicePath), replaceOnce);
   expect(migrationService).not.toContain('PluginMarketplaces');
   expect(migrationService).not.toContain('parseMarketplaceReferences');
   expect(migrationService).toContain('CustomizationMigrationType.McpServers');

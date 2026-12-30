@@ -63,7 +63,7 @@ for (const mode of ['workspace', 'gateway']) test(`${mode}已打开配置从正�
   expect(result.requests[1].body).toEqual({ uri: result.uri, local_gateway_id: `gateway_${'a'.repeat(32)}`, resource_gateway_id: result.target.gateway_id });
 });
 for (const [mode, message] of [['logical', '没有可复制的规范 URI'], ['wrong-owner', '归属不匹配'],
-  ['wrong-scope', '归属不匹配'], ['wrong-kind', '归属不匹配'], ['identity-list', '凭据已改变'], ['identity-parse', '凭据已改变']]) {
+  ['wrong-scope', '归属不匹配'], ['wrong-kind', '归属不匹配'], ['identity-list', 'Gateway 身份已变化'], ['identity-parse', 'Gateway 身份已变化']]) {
   test(`${mode}配置复制明确拒绝，不回退正文或其它来源`, async () => {
     const result = await exercise(mode, 'configurationReferenceContract');
     expect(result.reference).toBeUndefined(); expect(result.error).toContain(message);
@@ -137,6 +137,6 @@ for (const mode of ['missing', 'ambiguous', 'denied', 'wrong-owner', 'identity',
   expect(result.commands).toEqual([]); expect(result.references).toEqual([]); expect(result.addedGroups).toBe(0);
   expect(result.errors).toHaveLength(1);
   expect(result.errors[0]).toContain({ missing: '没有公布', ambiguous: '多个正式来源', denied: '权限已撤销',
-    'wrong-owner': '归属不匹配', identity: '凭据已改变', 'parse-identity': '凭据已改变' }[mode]);
+    'wrong-owner': '归属不匹配', identity: 'Gateway 身份已变化', 'parse-identity': 'Gateway 身份已变化' }[mode]);
   if (mode === 'parse-identity') expect(result.requests.map(request => request.path)).toEqual(['/api/gateway/resource-addresses/parse']);
 });

@@ -215,6 +215,9 @@ import { t } from ${i18n};
     contents = replaceOnce(contents, 'return Promise.reject(null);', 'return Promise.resolve(undefined);');
   }
   if (path === paths[1]) {
+    // 恢复出的设置编辑器可立即切 JSON，命令注册不能等其它来源恢复完成。
+    contents = replaceOnce(contents, 'SettingsEditorTitleContribution, WorkbenchPhase.AfterRestored);',
+      'SettingsEditorTitleContribution, WorkbenchPhase.BlockRestore);');
     contents = `import { parseSettingsLocation, settingsHistoryLocation } from ${editor};\n` + contents;
     contents = replaceOnce(contents, 'const commandId = `_workbench.openFolderSettings.${folder.uri.toString()}`;',
       `const settingsResource = this.preferencesService.getFolderSettingsResource(folder.uri);
@@ -230,6 +233,9 @@ import { t } from ${i18n};
 `, replaceOnce);
   }
   if (path === paths[2]) {
+    // 业务目录按自身范围保留不可用分类，原生布局的首个非空分类并不属于装饰后的树。
+    contents = replaceOnce(contents, '\t\t\tthis.refreshTOCTree();\n\t\t\tthis.selectCategoryWithSettings();\n', '\t\t\tthis.refreshTOCTree();\n');
+    contents = section(contents, '\t/**\n\t * Selects the first category of the table of contents', '\tprivate updateModifiedLabelForKey(', '', replaceOnce);
     // 原生 Pane 与内部 SplitView 共用最小宽度，窄窗口不能继续撑出 500px 正文。
     contents = replaceOnce(contents, '\tprivate static EDITOR_MIN_WIDTH: number = 500;', '\tprivate static EDITOR_MIN_WIDTH: number = 320;');
     contents = `import { t } from ${JSON.stringify(resolve(root, '../shared/core/i18n/index.js'))};
@@ -247,7 +253,7 @@ import { CancellationError } from '../../../../base/common/errors.js';
 ` + contents;
     contents = replaceOnce(contents, 'export class SettingsEditor2 extends EditorPane {', `interface PendingSettingsUpdate {
   key: string; value: unknown; languageFilter: string | undefined; manualReset: boolean;
-  scope: ConfigurationScope | undefined; target: SettingsTarget | null; inFlight: boolean;
+  scope: ConfigurationScope | undefined; destination: ISettingUpdateDestination; inFlight: boolean;
 }
 export class SettingsEditor2 extends EditorPane {`);
     contents = replaceOnce(contents, '\tprivate pendingSettingUpdate: { key: string; value: unknown; languageFilter: string | undefined } | null = null;', `  private readonly pendingSettingUpdates = new Map<string, PendingSettingsUpdate>();
@@ -733,8 +739,10 @@ export class SettingsEditor2 extends EditorPane {`);
       return;
     }
     const target = this.settingsTargetsWidget.settingsTarget;
-    const identity = JSON.stringify([key, languageFilter, URI.isUri(target) ? target.toString() : target]);
-    this.pendingSettingUpdates.set(identity, { key, value, languageFilter, manualReset, scope, target, inFlight: false });
+    const destination = { settingsTarget: target, layoutResource: this.configurationService.layoutSettings?.resource };
+    const identity = JSON.stringify([key, languageFilter, URI.isUri(target) ? target.toString() : target,
+      target === ConfigurationTarget.LAYOUT ? destination.layoutResource?.toString() : undefined]);
+    this.pendingSettingUpdates.set(identity, { key, value, languageFilter, manualReset, scope, destination, inFlight: false });
     this.notifySettingsDirty();
     const delayer = SettingsEditor2.shouldSettingUpdateFast(type) ? this.settingFastUpdateDelayer : this.settingSlowUpdateDelayer;
     delayer.trigger(() => this.flushSettingsUpdates(), manualReset ? 0 : undefined).catch(error => {
@@ -765,7 +773,7 @@ export class SettingsEditor2 extends EditorPane {`);
     const run = async () => {
       try {
         for (const [identity, update] of pending) {
-          await this.updateChangedSetting(update.key, update.value, update.manualReset, update.languageFilter, update.scope, update.target);
+          await this.updateChangedSetting(update.key, update.value, update.manualReset, update.languageFilter, update.scope, update.destination);
           if (this.pendingSettingUpdates.get(identity) === update) this.pendingSettingUpdates.delete(identity);
         }
       } finally {
@@ -783,11 +791,9 @@ export class SettingsEditor2 extends EditorPane {`);
   }
 
 `, replaceOnce);
-    contents = replaceOnce(contents, 'private updateChangedSetting(key: string, value: unknown, manualReset: boolean, languageFilter: string | undefined, scope: ConfigurationScope | undefined): Promise<void>',
-      'private updateChangedSetting(key: string, value: unknown, manualReset: boolean, languageFilter: string | undefined, scope: ConfigurationScope | undefined, settingsTarget: SettingsTarget | null): Promise<void>');
-    contents = replaceOnce(contents, '\t\tconst settingsTarget = this.settingsTargetsWidget.settingsTarget;\n\t\tconst resource = URI.isUri(settingsTarget)', `\t\tconst resource = URI.isUri(settingsTarget)`);
+    contents = replaceOnce(contents, '\t\t\tthis.pendingSettingUpdate = null;\n\t\t\treturn Promise.resolve();',
+      '\t\t\treturn Promise.reject(new Error(localize("settings.layoutChanged", "The settings layout has changed. Reopen the original layout to save your changes.")));');
     contents = replaceOnce(contents, '\t\t\t\tthis.pendingSettingUpdate = null;\n', '');
-    contents = contents.replaceAll('settingsTarget: this.settingsTargetsWidget.settingsTarget as SettingsTarget', 'settingsTarget: settingsTarget as SettingsTarget');
   }
   return contents;
 }

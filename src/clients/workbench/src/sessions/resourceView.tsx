@@ -1,3 +1,4 @@
+import { registerFileDropTarget } from '../resources/fileDrop.js';
 import type { useSessionTeams } from '../../../web/src/hooks/session/useSessionTeams.js';
 import { HtmlPreview } from '../resources/htmlPreview.js';
 import { fileTreeWidth } from '../../../web/src/layout/workbenchLayout.js';
@@ -11,7 +12,6 @@ import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { useThreadDeletion } from '../../../web/src/hooks/session/useThreadDeletion.js';
 import WarmActionDialog from '../../../web/src/components/overlays/WarmActionDialog.js';
 import type { ThreadDeleteTargetDTO } from '@backyard/protocol/json/workspace/v2/public';
-import { registerInputDropTarget } from '../../upstream/src/vs/workbench/browser/dnd.js';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactElement } from 'react';
 import SessionResourceTabs, { orderedResourceTabs } from '../../../web/src/components/workspace/SessionResourceTabs.js';
 import SessionResourcePanel, { type SessionResourceTab } from '../../../web/src/components/workspace/SessionResourcePanel.js';
@@ -56,11 +56,6 @@ export function useResourceStatus(notifications: INotificationService) {
   return useCallback((message: string) => {
     notifications.status(message, { hideAfter: 2400 });
   }, [notifications]);
-}
-
-function registerFileDropTarget(element: HTMLElement): () => void {
-  const registration = registerInputDropTarget(element);
-  return () => registration.dispose();
 }
 
 function ThreadDeleteTree({ targets }: { targets: readonly ThreadDeleteTargetDTO[] }) {

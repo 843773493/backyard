@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import os
@@ -22,6 +23,7 @@ from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
+from tests.support.api_waiters import wait_for_active_local_workspace
 from tests.support.gateway_config import prepare_test_home
 from tests.support.paths import chromium_temporary_environment
 from tests.support.plugin_package import native_plugin_target
@@ -31,7 +33,6 @@ from tests.support.processes.gateway import (
     close_gateway_process,
     start_gateway_process,
 )
-from tests.support.processes.workspace import wait_for_http_ok
 from tests.support.workspaces import (
     clear_test_provider_api_keys,
     install_test_workspace_config,
@@ -128,7 +129,7 @@ def test_workbench_plugin_commands_lifecycle(request: pytest.FixtureRequest, plu
                    "BACKYARD_DEFAULT_BACKEND_PORT": str(integration_ports_for_file(Path(request.node.path)).port(10))})
     try:
         # 冷启动有独立边界。Workbench 操作与暖读从真实工作区就绪后开始量测。
-        wait_for_http_ok(f"{base_url}/api/v1/health", gateway.process, headers=LOCAL_TOKEN_HEADERS)
+        asyncio.run(wait_for_active_local_workspace(base_url, LOCAL_TOKEN_HEADERS))
         node = shutil.which("node")
         assert node, "Workbench Playwright 驱动需要发行 Node"
         command_line = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "150", "--",

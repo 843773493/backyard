@@ -99,21 +99,23 @@ test('最后一个正文编辑器关闭终止在途请求，另一组仍打开�
   });
 });
 
-test('目标离开后切回仍拒绝迟到的路由结果，不再读取旧正文', async () => {
+test('目标离开后切回仍拒绝原请求的迟到正文，不重新解析路由', async () => {
   const snapshot = m.workspaceContext.getSnapshot();
   try {
     m.workspaceContext.publish({ ...snapshot, gatewayId: owner.gatewayId });
     await fixture(async ({ files, route, request }) => {
       let started, resolved;
       const ready = new Promise(resolve => { started = resolve; });
-      route.mockImplementation(() => new Promise(resolve => { resolved = resolve; started(); }));
+      request.mockImplementation(() => new Promise(resolve => { resolved = resolve; started(); }));
       const outcome = files.readFile(uri).then(() => null, error => error);
       await ready;
       m.workspaceContext.publish({ ...snapshot, gatewayId: 'gateway_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' });
       m.workspaceContext.publish({ ...snapshot, gatewayId: owner.gatewayId });
-      resolved({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, status: 'ready' });
+      expect(request.mock.calls[0][1].signal.aborted).toBe(true);
+      resolved({ location: null, content_ref: reference, contents: [{ content: body, encoding: 'utf-8' }] });
       expect(await outcome).toBeInstanceOf(Error);
-      expect(request).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(route).not.toHaveBeenCalled();
     });
   } finally { m.workspaceContext.publish(snapshot); }
 });
@@ -129,7 +131,7 @@ test('原文件服务完整读取与字节范围使用同一冻结引用，stat 
     for (const call of request.mock.calls) {
       expect(call[0]).toBe(`/api/v1/sessions/${owner.sessionId}/threads/${owner.threadId}/items/inspect`);
       expect(JSON.parse(call[1].body)).toEqual({ operation: 'content', content_ref: reference });
-      expect(call[2]).toBe(JSON.stringify([owner.gatewayId, owner.workspaceId]));
+      expect(call[2]).toEqual({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId });
     }
   });
 });

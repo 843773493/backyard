@@ -250,6 +250,7 @@ try {
     .map(entry => new URL(entry.name).pathname).findLast(path => /^\/out\/nls-assets-[a-f0-9]+\.json$/.test(path)));
   expect(previousManifestUrl).toMatch(/^\/out\/nls-assets-[a-f0-9]+\.json$/);
   const previousNlsResponseCount = nlsResponses.length;
+  const buildStarted = performance.now();
   await writeFile(translations, translationAfter);
   let updatedNls;
   await expect.poll(async () => {
@@ -258,13 +259,15 @@ try {
     if (failedResponse) throw new Error(`读取实际 NLS 响应失败 ${failedResponse.path}: ${failedResponse.error}`);
     const manifestEntry = responses.find(({ path }) => /^\/out\/nls-assets-[a-f0-9]+\.json$/.test(path)
       && path !== previousManifestUrl);
+    result.localizationResponses = responses.map(({ path }) => path);
     if (!manifestEntry) return null;
     const manifest = manifestEntry.body;
     const localized = responses.find(({ path }) => path === manifest.assets?.['zh-cn'])?.body;
     if (!localized) return null;
     updatedNls = { manifest, localized };
     return updatedNls;
-  }, { timeout: 120000, intervals: [250, 500, 1000] }).toMatchObject({
+  // 翻译变更触发完整的编译及 Vite 预热，按开发入口冷启动保护；单次交互预算不变。
+  }, { timeout: 240000, intervals: [250, 500, 1000] }).toMatchObject({
     manifest: { buildId: expect.any(String) },
     localized: { buildId: expect.any(String), contents: { 'vs/workbench/contrib/localization/common/localizationsActions': { chooseLocale: updatedPlaceholder } } },
   });
@@ -275,7 +278,7 @@ try {
   await expect(quick.locator('input').first()).toHaveAttribute('placeholder', updatedPlaceholder);
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-Hans');
   expect(await page.evaluate(() => localStorage.getItem('vscode.nls.locale'))).toBeNull();
-  result.translationUpdate = { originalPlaceholder, updatedPlaceholder };
+  result.translationUpdate = { originalPlaceholder, updatedPlaceholder, buildAndReloadMs: performance.now() - buildStarted };
   await page.keyboard.press('Escape');
   expect(result.pageErrors).toEqual([]);
   result.phase = 'complete';

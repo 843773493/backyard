@@ -50,7 +50,9 @@ async def test_thread_outline_pages_preview_cancel_and_accept(
         artifacts_dir=context.artifacts_dir / "gateway", backyard_home=chat_backend_backyard_home,
         extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)})
     model = "browser-chat-tool-loop-stub"
-    endpoint = integration_ports_for_file(Path(request.node.path)).port(10)
+    ports = integration_ports_for_file(Path(request.node.path))
+    endpoint = ports.port(10)
+    contrast_port = ports.port("outline-contrast")
     interactions = [cast(list[object], build_cassette(asset_id="thread-outline", model=model,
         url=f"http://127.0.0.1:{endpoint}/v1/chat/completions", frames=chat_completion_frames(
             response_id=f"thread-outline-{index}", model=model,
@@ -71,6 +73,7 @@ async def test_thread_outline_pages_preview_cancel_and_accept(
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(subprocess.run, supervised_command, cwd=context.project_root,
                 env={**os.environ, **temporary, **replay.environment,
+                     "BACKYARD_BROWSER_CONTRAST_PORT": str(contrast_port),
                      "BACKYARD_OUTLINE_INTERACTIONS": json.dumps(interactions),
                      "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
                      "BACKYARD_BROWSER_RESULT_PATH": str(result_path),

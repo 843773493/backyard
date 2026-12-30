@@ -19,8 +19,7 @@ import type { IUntypedFileEditorInput } from '../../../upstream/src/vs/workbench
 import { IEditorService, ACTIVE_GROUP, SIDE_GROUP } from '../../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IEditorGroupsService } from '../../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
 import type { ISettingsEditorOptions } from '../../../upstream/src/vs/workbench/services/preferences/common/preferences.js';
-import type { ITextEditorOptions } from '../../../upstream/src/vs/platform/editor/common/editor.js';
-import type { TargetSettingsLocation } from '../scope.js';
+import { openConfigurationSourceCommand, type ConfigurationSourceOpenRequest, type TargetSettingsLocation } from '../scope.js';
 import { ConfigurationSourceOwner, sourceEditorChoice, sourceStatus, workspaceSourceInfo } from './sourceOwner.js';
 import { configSourceFiles, configSourceScheme } from './sourceEditor.js';
 import { t } from '../../../../shared/core/i18n/index.js';
@@ -60,15 +59,6 @@ const sourceLayerLabels: Record<ConfigSourceLayer, string> = {
 };
 
 export const defaultAgentSourceCommand = 'backyard.settings.defaultAgentSource';
-export const openConfigurationSourceCommand = 'backyard.settings.openSource';
-export interface ConfigurationSourceOpenRequest {
-  location: TargetSettingsLocation;
-  groupId?: number;
-  openToSide?: boolean;
-  editorOptions?: ITextEditorOptions;
-  definitionPath?: string;
-}
-
 registerAction2(class extends Action2 {
   constructor() {
     super({ id: 'backyard.settings.pluginParameters', title: commandTitle('workbench.settings.openPluginParameters'),

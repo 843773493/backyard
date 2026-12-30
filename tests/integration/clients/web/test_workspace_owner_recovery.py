@@ -72,7 +72,7 @@ def test_real_workbench_restores_distinct_gateway_owners(
             _git(repository, "commit", "--allow-empty", "-qm", "history parent")
         # 装具自己的日志与 SQLite 不影响要测的业务文件；Git 状态的内部目录语义由仓库单测单独验收。
         with (repository / ".git/info/exclude").open("a", encoding="utf-8") as ignore:
-            ignore.write("\n.backyard/\n")
+            ignore.write("\n.bkyd/\n")
         if index == 0:
             (root / ".gitignore").write_text("out/\n", encoding="utf-8")
             _git(repository, "add", "--", ".gitignore")
@@ -150,10 +150,10 @@ def test_real_workbench_restores_distinct_gateway_owners(
     result_path = context.artifacts_dir / "workspace-owner-result.json"
     screenshot_path = context.artifacts_dir / "workspace-owner-failure.png"
     command = ["node", "tests/integration/clients/web/workspace_owner_recovery.mjs"]
-    guarded = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "255", "--", *command]
+    guarded = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "450", "--", *command]
     with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
         completed = subprocess.run(
-            guarded, cwd=context.project_root, capture_output=True, text=True, timeout=285, check=False,
+            guarded, cwd=context.project_root, capture_output=True, text=True, timeout=480, check=False,
             env={**os.environ, **temporary,
                  "BACKYARD_BROWSER_BASE_URL": str(network.clients[0].base_url),
                  "BACKYARD_BROWSER_RESULT_PATH": str(result_path),

@@ -16,9 +16,14 @@ from tests.harness.python.run_context import TestRunContext
 from tests.integration.clients.web.quick_access.source_snapshot import (
     snapshot_workbench_sources,
 )
+from tests.support.api_waiters import wait_for_active_local_workspace
 from tests.support.model_stream.config import model_stream_replay
 from tests.support.paths import chromium_temporary_environment
-from tests.support.processes.gateway import close_gateway_process, start_gateway_process
+from tests.support.processes.gateway import (
+    LOCAL_TOKEN_HEADERS,
+    close_gateway_process,
+    start_gateway_process,
+)
 from tests.support.workspaces import prepare_test_workspace
 
 
@@ -134,6 +139,7 @@ async def test_cached_workbench_executes_upgraded_bundle_and_worker(
                   "--timeout-seconds", "120", "--", *command]
     result_path = context.artifacts_dir / "static-upgrade.json"
     try:
+        await wait_for_active_local_workspace(f"http://127.0.0.1:{gateway.port}", LOCAL_TOKEN_HEADERS)
         with chromium_temporary_environment(runtime / "chromium-tmp") as temporary:
             process = await asyncio.to_thread(subprocess.run, supervised, cwd=context.project_root,
                 env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
@@ -175,6 +181,7 @@ async def test_cached_localization_pairs_real_builds_after_upgrade(
                            "LITELLM_LOCAL_MODEL_COST_MAP": "true"})
             result_path = context.artifacts_dir / f"localization-upgrade-{index}.json"
             try:
+                await wait_for_active_local_workspace(f"http://127.0.0.1:{gateway.port}", LOCAL_TOKEN_HEADERS)
                 with chromium_temporary_environment(runtime / "chromium-tmp") as temporary:
                     process = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
                         env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",

@@ -293,6 +293,9 @@ async def test_gateway_directory_selector_registers_uri_after_native_input_and_r
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
         fresh_identity=True,
     )
+    # 同窗切换导航、面板和设置时，文件树与 SCM 都应留在这个仓库。
+    await asyncio.to_thread(subprocess.run, ["git", "init", "-q"], cwd=target, timeout=10, check=True)
+    (target / "selected-owner.txt").write_text("only-alpha", encoding="utf-8")
     (directory / ".隐藏目录").mkdir(exist_ok=True)
     (directory / "普通文件.txt").write_text("目录选择中不能提交普通文件", encoding="utf-8")
     missing = directory / "新建项目" / "子 工程%"

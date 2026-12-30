@@ -30,8 +30,8 @@ export function transformSettingsTreeScope(root, path, contents, replaceOnce) {
 			}
 			if (version !== this.targetChangeVersion || this._store.isDisposed) return;
 			this.settingsTarget = settingsTarget;`);
-    contents = replaceOnce(contents, '\t\treturn Promise.resolve(undefined);\n\t}\n\n\tprivate async update()',
-      '\t}\n\n\tprivate async update()');
+    contents = replaceOnce(contents, '\t\treturn Promise.resolve(undefined);\n\t}\n\n\tprivate hasWorkspaceSettings()',
+      '\t}\n\n\tprivate hasWorkspaceSettings()');
     contents = replaceOnce(contents, '\t\t\tthis.updateTarget(isWorkspaceFolder(folder) ? folder.uri : ConfigurationTarget.USER_LOCAL);',
       '\t\t\tawait this.updateTarget(isWorkspaceFolder(folder) ? folder.uri : ConfigurationTarget.USER_LOCAL);');
   }

@@ -92,7 +92,7 @@ test('窗口重载恢复自己的目标和工作区，不恢复第二套尺寸�
 test('显式定位远端资源选择原 owner，不激活导航工作区', async () => {
   const fixture = await setup(); fixture.createOwner();
   workspaceContext.publish({ ...workspaceContext.getSnapshot(), activeId: null });
-  fixture.selectPanelWorkspace({ gatewayId: 'remote', workspaceId: 'remote-workspace' });
+  fixture.selectPanelWorkspace({ gatewayId: 'remote', workspaceId: 'remote-workspace', gatewayConnectionId: 'connection-1' });
   expect(fixture.selected().workspace_id).toBe('remote-workspace');
   expect(fixture.managementGateway('panel').gateway_connection_id).toBe('connection-1');
   expect(workspaceContext.getSnapshot().activeId).toBeNull();
@@ -166,6 +166,7 @@ test.each([
     panelPartView: {},
     hasFocus: () => hasFocus,
     isVisible: () => visible,
+    isEditorHiddenByChat: () => false,
     isPanelMaximized: () => panelMaximized,
     toggleMaximizedPanel: () => { hasFocus = false; },
     isAuxiliaryBarMaximized: () => auxiliaryMaximized,

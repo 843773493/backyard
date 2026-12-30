@@ -1,4 +1,5 @@
 import '../../../../harness/js/workbench-locale.ts';
+import { ActionListWidget } from '../../../../../src/clients/workbench/upstream/src/vs/platform/actionWidget/browser/actionList.js';
 import { WorkspaceQuickAccess } from '../../../../../src/clients/workbench/src/search/quickAccess/quickAccess.js';
 import { ThreadInput } from '../../../../../src/clients/workbench/src/sessions/threadInput.js';
 import { ThreadPane } from '../../../../../src/clients/workbench/src/sessions/threadPane.js';
@@ -30,6 +31,24 @@ import { invalidateGatewayToken } from '../../../../../src/clients/web/src/api/h
 import { workspaceContext } from '../../../../../src/clients/workbench/src/workspace/workspaceContext.js';
 import { runSearchAction } from '../../../../../src/clients/workbench/src/search/quickAccess/quickAccessInvocation.js';
 export { contentBranchContract, nameBranchContract, fileBranchContract, cursorRejectionContract, branchStateContract, pagingRecoveryContract } from './federated_branches.fixture.mjs';
+// 真实 DOM 和原版布局方法，列表数据源只提供布局所需的空选择。
+export function actionFilterFocusContract() {
+  const parent = document.body.appendChild(document.createElement('div'));
+  const filter = document.createElement('div'), list = document.createElement('div');
+  const input = filter.appendChild(document.createElement('input'));
+  const space = document.createTextNode(' ');
+  parent.append(filter, space, list);
+  const subject = { domNode: list, _filterContainer: filter, _list: { layout() {}, getFocus: () => [] } };
+  input.focus();
+  ActionListWidget.prototype.layout.call(subject, 50);
+  const stable = document.activeElement === input && filter.nextSibling === space;
+  parent.prepend(list);
+  ActionListWidget.prototype.layout.call(subject, 50);
+  const reordered = filter.nextElementSibling === list;
+  parent.remove();
+  return { stable, reordered };
+}
+
 export { contentSelectionContract } from './content_selection.fixture.mjs';
 export { quickAccessControllerContract } from './quick_access_controller.fixture.mjs';
 export { typingSearchContract } from './typing_performance.fixture.mjs';
@@ -146,7 +165,7 @@ export async function threadViewStateContract() {
   class Pane extends ThreadPane { mount(parent) { this.createEditor(parent); } }
   const makeInput = () => new Input({ gatewayId: 'gateway-a', workspaceId: 'workspace-a',
     workspaceKey: '', sessionId: 'state-session', threadId: 'state-thread', title: '原生视图态' });
-  const makePane = selectedGroup => new Pane(selectedGroup, {}, theme, storage, configuration, {}, {}, contextKeys, groups, instantiation, {}, {}, {}, {});
+  const makePane = selectedGroup => new Pane(selectedGroup, {}, theme, storage, configuration, {}, {}, contextKeys, groups, instantiation, {}, {}, {}, {}, { onWillShutdown: Event.None });
   const container = document.body.appendChild(document.createElement('div'));
   const pane = makePane(group), other = makePane(otherGroup), inputs = [makeInput(), makeInput(), makeInput()];
   pane.mount(container); other.mount(container.appendChild(document.createElement('div')));

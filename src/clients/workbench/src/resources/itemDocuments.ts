@@ -1,10 +1,11 @@
 import { workspaceFileRequestKey } from '../workspace/workspaceFiles.js';
 import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
-import { workspaceRequestTargetFromKey } from '../../../web/src/api/workspaceIdentity.js';
+import { inspectThreadItem } from '../../../web/src/api/session/sessionTurnHistory.js';
+import { workspaceRequestKey, workspaceRequestTargetFromKey } from '../../../web/src/api/workspaceIdentity.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { t } from '../../../shared/core/i18n/index.js';
-import type { ContextContentReferenceDTO, ThreadItemContentDTO, ThreadItemInspectionDTO } from '@backyard/protocol/json/workspace/v2/public';
+import type { ContextContentReferenceDTO, ThreadItemContentDTO, ThreadItemInspectionDTO, ThreadItemInspectionRequest } from '@backyard/protocol/json/workspace/v2/public';
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import { VSBuffer } from '../../upstream/src/vs/base/common/buffer.js';
 import type { CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
@@ -15,6 +16,10 @@ import { IFileService, FileSystemProviderCapabilities, FileType, FilePermission,
   createFileSystemProviderError, FileSystemProviderErrorCode, type IFileSystemProviderWithFileReadStreamCapability, type IFileReadStreamOptions } from '../../upstream/src/vs/platform/files/common/files.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
+
+export function inspectItem(owner: ThreadOwner, request: ThreadItemInspectionRequest, signal?: AbortSignal): Promise<ThreadItemInspectionDTO> {
+  return inspectThreadItem(0, workspaceRequestKey(owner), owner.sessionId, owner.threadId, request, signal);
+}
 
 const scheme = 'backyard-item-content';
 const mediaSuffixes: Record<string, string> = {

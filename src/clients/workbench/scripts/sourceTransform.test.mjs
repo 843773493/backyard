@@ -178,7 +178,7 @@ test('原本地化命令贡献在恢复 UI 前通过原 Registry 注册', async 
   expect(transformedSourcePaths).toContain(relativePath);
   const output = await sourceTransform(root, { commit: pinnedUpstreamCommit }, [])(path, await readFile(path, 'utf8'));
   expect(output).toContain('BaseLocalizationWorkbenchContribution');
-  expect(output).toContain("registerWorkbenchContribution2('backyard.localization.web', WebLocalizationWorkbenchContribution, WorkbenchPhase.BlockRestore);");
+  expect(output).toContain("registerWorkbenchContribution2(WebLocalizationWorkbenchContribution.ID, WebLocalizationWorkbenchContribution, WorkbenchPhase.BlockRestore);");
   expect(output).not.toContain('registerWorkbenchContribution(');
   expect(output).not.toContain('LifecyclePhase.Eventually');
 });
@@ -346,12 +346,12 @@ test('浏览器退出同步释放原内置宿主，非 Web 继续保留原异步
   for (const isWeb of [true, false]) {
     const calls = [];
     const handler = new Function('isWeb', 'nls', `return ${callback.getText(parsed)};`).call({
-      _extensionHostManagers: { dispose: () => calls.push('dispose') },
+      _extensionHostManagers: { dispose: () => calls.push('dispose'), drainExtensionLocks: async () => { calls.push('drain'); } },
       _remoteAgentService: { getConnection: () => null },
       _doStopExtensionHosts: () => { calls.push('stop'); return Promise.resolve(); },
     }, isWeb, { localize: (_key, text) => text });
     handler({ join: () => calls.push('join') });
-    expect(calls).toEqual(isWeb ? ['dispose'] : ['stop', 'join']);
+    expect(calls).toEqual(isWeb ? ['dispose'] : ['drain', 'join', 'stop', 'join']);
   }
 });
 

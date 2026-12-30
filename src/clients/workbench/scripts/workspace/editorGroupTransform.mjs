@@ -3,7 +3,6 @@ import { join } from 'node:path';
 export const editorGroupSourcePaths = [
   'src/vs/platform/editor/common/editor.ts',
   'src/vs/workbench/services/editor/common/editorGroupFinder.ts',
-  'src/vs/workbench/browser/parts/editor/editorDropTarget.ts',
   'src/vs/workbench/browser/parts/editor/modalEditorPart.ts',
 ];
 
@@ -20,32 +19,16 @@ export function transformEditorGroups(root, path, source, replaceOnce) {
     let contents = "import { localize } from '../../../../nls.js';\n" + source;
     contents = replaceOnce(contents, 'IEditorGroup, GroupsOrder,', 'IEditorGroup, GroupDirection, GroupsOrder,');
     contents = replaceOnce(contents, 'const options = input.options;', `const options = input.options;
-  const sourceGroup = options?.sourceGroup === undefined ? editorGroupService.activeGroup : editorGroupService.getGroup(options.sourceGroup);
-  if (!sourceGroup) throw new Error(localize('editorSourceGroupClosed', "The editor group that initiated this action has been closed."));`);
+  const origin = options?.sourceGroup === undefined ? groupsContainer.activeGroup : editorGroupService.getGroup(options.sourceGroup);
+  if (!origin) throw new Error(localize('editorSourceGroupClosed', "The editor group that initiated this action has been closed."));
+  if (options?.sourceGroup !== undefined) groupsContainer = editorGroupService.getPart(origin);`);
+    contents = replaceOnce(contents, 'const activeGroup = groupsContainer.activeGroup;', 'const activeGroup = origin;');
     contents = replaceOnce(contents, 'const direction = preferredSideBySideGroupDirection(configurationService);',
       "const direction = options?.sideBySideDirection === undefined ? preferredSideBySideGroupDirection(configurationService) : options.sideBySideDirection === 'down' ? GroupDirection.DOWN : GroupDirection.RIGHT;");
-    contents = replaceOnce(contents, 'editorGroupService.findGroup({ direction })', 'editorGroupService.findGroup({ direction }, sourceGroup)');
-    contents = replaceOnce(contents, 'editorGroupService.addGroup(editorGroupService.activeGroup, direction)', 'editorGroupService.addGroup(sourceGroup, direction)');
-    return replaceOnce(contents, 'let candidateGroup = editorGroupService.activeGroup;', 'let candidateGroup = sourceGroup;');
+    return replaceOnce(contents, 'handOffFromSelfTitledEditor(groupsContainer.activeGroup, editorGroupService)',
+      'handOffFromSelfTitledEditor(origin, editorGroupService)');
   }
   if (path === join(root, 'upstream', editorGroupSourcePaths[2])) {
-    let contents = replaceOnce(source, 'extractTreeDropData, ResourcesDropHandler', 'extractTreeDropData, isInputDropTarget, ResourcesDropHandler');
-    contents = replaceOnce(contents, 'this.counter++;\n', `this.counter++;
-
-    if (containsDragType(event, DataTransfers.FILES) && isInputDropTarget(event.target as HTMLElement, event)) {
-      this.disposeOverlay();
-      this.updateContainer(false);
-      return;
-    }
-`);
-    return replaceOnce(contents, 'onDragOver: e => {', `onDragOver: e => {
-        // 从编辑器拖到文件树时，移开已经覆盖文件树的原生放置层。
-        if (containsDragType(e, DataTransfers.FILES) && isInputDropTarget(this.groupView.element, e)) {
-          this.dispose();
-          return;
-        }`);
-  }
-  if (path === join(root, 'upstream', editorGroupSourcePaths[3])) {
     const capture = `// Capture close keybindings before focused controls can stop propagation.
 		disposables.add(addDisposableListener(modalElement, EventType.KEY_DOWN, e => {
 			const event = new StandardKeyboardEvent(e);`;

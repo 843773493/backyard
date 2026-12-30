@@ -6,6 +6,9 @@ import { expectLastSearchStatus } from './default_interactions.mjs';
 /** 范围勾选和确认走原 Quick Input；关键状态经真实 Gateway 管理入口生成。 */
 export async function verifyDefaultScope({ page, command, api, result, fileUri, ownerA, ownerB, stoppedWorkspace }) {
   result.phase = 'quick-access-choose-scopes';
+  // 先释放页面订阅，再卸载 C。搜索范围用例只从已停止的工作区开始。
+  const workbenchUrl = page.url();
+  await page.goto(new URL('/api/gateway/health', workbenchUrl).href, { waitUntil: 'domcontentloaded' });
   await api('/api/gateway/managed-workspaces', { method: 'POST',
     body: JSON.stringify({ root_path: stoppedWorkspace, name: '范围隔离 C' }) });
   const registered = (await api('/api/gateway/workspaces?check_health=false')).data.items.find(item => item.name === '范围隔离 C');
@@ -13,9 +16,9 @@ export async function verifyDefaultScope({ page, command, api, result, fileUri, 
   // 只卸载 C。发送 generation 和成员清单会请求停止整个共享 Backend。
   const stopped = (await api(`/api/gateway/workspaces/${registered.workspace_id}/runtime/stop`, { method: 'POST' })).data;
   expect(stopped.affected_workspace_ids).toEqual([registered.workspace_id]);
-  expect(stopped.status).toBe('stopped');
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(page.getByTestId(`workspace-node-${JSON.stringify([registered.gateway_id, registered.workspace_id])}`)).toContainText('范围隔离 C');
+  expect(stopped.status, JSON.stringify(stopped.blockers)).toBe('stopped');
+  await page.goto(workbenchUrl, { waitUntil: 'domcontentloaded' });
+  await expect(page.getByTestId(`workspace-node-${JSON.stringify([registered.gateway_id, registered.workspace_id])}`)).toContainText('范围隔离 C', { timeout: 30000 });
   const requests = [], responses = [], lifecycle = [], responseReads = [], responseErrors = [], cancelled = [];
   result.defaultScope = { requests, responses, lifecycle, responseErrors, cancelled };
   const observe = request => {

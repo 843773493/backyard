@@ -12,7 +12,14 @@ export async function verifySearchEditors({ page, command, result, fileUri, owne
     await queryInput(editor).press('Enter');
     await expect.poll(() => result.searches.slice(before).some(request => request.query === value)).toBe(true);
     await expect(lines(editor)).toContainText(expected);
-    if (result.searches.slice(before).some(request => request.workspaceId !== owner.workspaceId || request.gatewayId !== owner.gatewayId)) throw new Error('Search Editor 查询改投其它工作区');
+    // 另一分屏的输入防抖可能在本次回车后才提交，按两边各自的查询和来源核对。
+    for (const request of result.searches.slice(before)) {
+      const target = request.query === value ? owner : request.query === 'dirtyword' ? ownerA
+        : request.query === 'foreign-buffer' ? ownerB : undefined;
+      if (!target || request.workspaceId !== target.workspaceId || request.gatewayId !== target.gatewayId) {
+        throw new Error('Search Editor 查询改投其它工作区：' + JSON.stringify(request));
+      }
+    }
   };
 
   result.phase = 'search-editor-from-transferred-view';
@@ -92,7 +99,7 @@ export async function verifySearchEditors({ page, command, result, fileUri, owne
   await query(a, 'quickscope', 'dirtyword quickscope', ownerA);
   await command('backyard.flushViewState');
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(editors).toHaveCount(2);
+  await expect(editors).toHaveCount(2, { timeout: 30_000 });
   await expect(a.locator('.backyard-search-scope')).toContainText('home');
   await expect(b.locator('.backyard-search-scope')).toContainText('搜索隔离 B');
   await query(a, 'dirtyword', 'dirtyword quickscope', ownerA);
@@ -100,15 +107,21 @@ export async function verifySearchEditors({ page, command, result, fileUri, owne
   result.editorReloadScopes = true;
 
   result.phase = 'saved-result-definition-opens-exact-file';
-  await a.locator('.view-line').filter({ hasText: 'dirtyword quickscope' }).dblclick();
-  const opened = page.locator('.editor-group-container').first().locator('.editor-instance .monaco-editor').filter({ visible: true });
+  // Monaco 的整行宽度包含完整资源 URI，居中双击会横滚到命中正文以外。
+  const match = a.locator('.view-line span').filter({ hasText: 'dirtyword' }).last();
+  await expect(match).toBeVisible();
+  await match.dblclick();
+  // 搜索结果自身也含命中文本，先核对实际打开的文件标签和所属编辑器组。
+  const openedGroup = groups.filter({ has: page.locator('.tab.active').filter({ hasText: 'quick-scope.txt' }) });
+  await expect(openedGroup).toHaveCount(1);
+  const opened = openedGroup.locator('.editor-instance .monaco-editor').filter({ visible: true });
   await expect(opened.locator('.view-lines')).toContainText('dirtyword quickscope');
   await expect(opened.locator('.view-lines')).not.toContainText('foreign-buffer');
   result.editorDefinitionOwner = true;
 
   result.phase = 'legacy-results-require-explicit-scope';
   await command('_workbench.open', await fileUri(ownerB, 'legacy.code-search'), [undefined, { pinned: true }]);
-  const legacy = page.locator('.editor-group-container').first().locator('.search-editor');
+  const legacy = page.locator('.editor-group-container.active .search-editor');
   await expect(lines(legacy)).toContainText('legacy-display-only');
   await expect(legacy.locator('.backyard-search-scope')).toContainText('没有明确范围');
   await lines(legacy).click();
@@ -137,9 +150,9 @@ export async function verifySearchEditors({ page, command, result, fileUri, owne
   result.phase = 'invalid-scope-rejected-visibly';
   const beforeInvalid = result.searches.length;
   await command('_workbench.open', await fileUri(ownerB, 'unknown.code-search'), [undefined, { pinned: true }]);
-  await expect(page.locator('.editor-group-container').first().locator('.editor-instance')).toContainText('搜索编辑器范围损坏或版本不受支持');
+  await expect(page.locator('.editor-group-container.active .editor-instance')).toContainText('搜索编辑器范围损坏或版本不受支持');
   await command('_workbench.open', await fileUri(ownerB, 'broken.code-search'), [undefined, { pinned: true }]);
-  await expect(page.locator('.editor-group-container').first().locator('.editor-instance')).toContainText('JSON');
+  await expect(page.locator('.editor-group-container.active .editor-instance')).toContainText('JSON');
   expect(result.searches.slice(beforeInvalid)).toEqual([]);
   result.editorInvalidScope = true;
 }

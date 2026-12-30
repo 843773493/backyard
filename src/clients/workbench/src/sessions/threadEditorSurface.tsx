@@ -31,6 +31,7 @@ import { isCancellationError } from '../../upstream/src/vs/base/common/errors.js
 import { copyTextToClipboard } from '../../../web/src/utils/clipboard.js';
 import { errorDiagnostic, errorSummary, isErrorReported } from '../../../web/src/utils/errorMessage.js';
 import { Severity, type INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
+import { registerComposerDropTarget } from '../resources/fileDrop.js';
 import { ReactSurface } from '../react/surface.js';
 import { WorkspaceCodePreviewContext, type WorkspaceCodePreviewRenderer } from '../../../web/src/components/workspace/preview/WorkspaceCodePreview.js';
 import { createCodePreviewRenderer } from './codePreview.js';
@@ -109,6 +110,7 @@ export class ThreadEditorSurface {
     const visibilityChanged = () => this.render();
     document.addEventListener('visibilitychange', visibilityChanged);
     this.bindings.add(toDisposable(() => document.removeEventListener('visibilitychange', visibilityChanged)));
+    this.bindings.add(registerComposerDropTarget(container, this.surface.content));
     this.bindings.add(bindComposerTextMenu(instantiation, this.surface.content, () => this.draft?.recallRecent));
     this.active = visible; this.render();
   }

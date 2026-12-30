@@ -469,7 +469,7 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
   async stat(resource: URI): Promise<IStat> {
     const source = workspaceFileSource(resource);
     const result = await this.request<ResourceNavigationResultDTO>(resource, `/api/v1/workspaces/${source.workspaceId}/resources/navigation`, {
-      method: 'POST', operation: 'read', body: JSON.stringify({ uri: source.path, operation: 'describe' }),
+      method: 'POST', body: JSON.stringify({ uri: source.path, operation: 'describe' }),
     });
     const { node } = result;
     // 固定工作区入口已核验完整 owner；远端响应会补齐 authority，不能按字符串拒绝等价 URI。

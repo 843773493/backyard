@@ -59,8 +59,8 @@ try {
       result.receipts.push({ ...receipt, startedMs, elapsedMs, bytes: (await response.body()).length });
     }).catch(error => responseErrors.push(String(error))));
   });
-  await page.goto(base, { waitUntil: 'domcontentloaded' });
-  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
+  // 创建离线目标时不挂载工作台，否则自动激活的 C 会持有真实订阅，阻止停机。
+  await page.goto(new URL('/api/gateway/health', base).href);
   const api = async (path, owner, data, method = data === undefined ? 'GET' : 'POST') => {
     const receipt = await page.evaluate(async ({ path, owner, data, method }) => {
       const started = performance.now();
@@ -120,7 +120,7 @@ try {
     expect(receipt.body.request_id).toBe(receipt.header);
     expect(JSON.stringify(receipt.body)).toContain('总执行期限');
   }
-  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.goto(base, { waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId(`workspace-node-${JSON.stringify([a.gateway_id, a.workspace_id])}`))
     .toBeVisible({ timeout: 30_000 });
   const reloaded = await api('/api/gateway/workspaces?check_health=false');
@@ -420,7 +420,8 @@ try {
     await (await showStatus(a, '文件')).hover();
     const continuationStarted = performance.now();
     await status(a, '文件').getByRole('button', { name: '继续查询此类别', exact: true }).click();
-    await expectStatus(a, '文件', '本次查询完成'); await inactive();
+    // 实际点击到续页可用计入操作和渲染，避免断言库默认 100、250、500 ms 退避主导测量。
+    await expectStatus(a, '文件', '本次查询完成', { intervals: [16] }); await inactive();
     const continuationMs = performance.now() - continuationStarted;
     await expect.poll(() => result.receipts.filter(item => item.query === 'latencyprobe').length).toBe(receiptCount + 3);
     await Promise.all(responseReads);
@@ -627,12 +628,13 @@ try {
 
   // 身份撤销沿真实 Gateway 401 和原 requestJson 广播；只修改具名请求的错误 token。
   const revoke = async label => {
-    let injected = false;
+    let denied;
     const pattern = '**/api/gateway/workspaces?check_health=false';
     const expireToken = async route => {
-      if (injected) return route.continue();
-      injected = true;
-      await route.continue({ headers: { ...route.request().headers(), 'x-local-token': `revoked-${crypto.randomUUID()}` } });
+      if (denied) return route.continue();
+      // 原请求可能在收到 401 后立即被撤销。交付前保留真实 Gateway 的响应体。
+      denied = route.fetch({ headers: { ...route.request().headers(), 'x-local-token': `revoked-${crypto.randomUUID()}` } });
+      await route.fulfill({ response: await denied });
     };
     const writes = result.controlWrites.length;
     await page.route(pattern, expireToken);
@@ -640,8 +642,8 @@ try {
       const responsePromise = page.waitForResponse(response => response.url().endsWith('/api/gateway/workspaces?check_health=false') && response.status() === 401);
       const outcome = await command('backyard.workspace.activate', { gatewayId: a.gateway_id, workspaceId: a.workspace_id })
         .then(() => ({ resolved: true }), error => ({ error: String(error) }));
-      const response = await responsePromise, body = await response.json();
-      expect(injected).toBe(true); expect(outcome.error).toContain('Gateway 或访问凭据已改变');
+      const response = await responsePromise, receipt = await denied, body = await receipt.json();
+      expect(receipt.status()).toBe(401); expect(outcome.error).toContain('Gateway 或访问凭据已改变');
       expect(body.request_id).toBe(response.headers()['x-request-id']); expect(body.request_id).toBeTruthy();
       expect(result.controlWrites).toHaveLength(writes);
       (result.revocations ??= []).push({ label, status: response.status(), requestId: body.request_id, outcome });

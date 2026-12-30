@@ -154,7 +154,7 @@ try {
   await expect.poll(async () => (await renderedTokenClasses(1)).length).toBeGreaterThan(1);
   result.renderedTokens = { json: await renderedTokenClasses(1) };
   result.phase = 'language-mode-invalidation';
-  await changeLanguage('plaintext', 'Plain Text');
+  await changeLanguage('plaintext', '纯文本');
   await expect.poll(() => symbols(resources[0])).toEqual([]);
   await expect.poll(() => symbols(resources[1])).toEqual(['betaOwner']);
   await expect.poll(async () => (await renderedTokenClasses(1)).length).toBe(1);

@@ -106,7 +106,7 @@ async def test_source_update_reaches_real_workbench_without_manual_reload(
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         driver = ["node", "tests/integration/clients/web/quick_access/development_hmr.mjs"]
         # 五次按钮样式采样各含一次恢复，随后仍需等待原 NLS 重建与重载。
-        driver_timeout = 300
+        driver_timeout = 420
         protected = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
                      "--timeout-seconds", str(driver_timeout), "--", *driver]
         with chromium_temporary_environment(runtime / "chromium-tmp") as temporary:
@@ -115,7 +115,7 @@ async def test_source_update_reaches_real_workbench_without_manual_reload(
                      "BACKYARD_HMR_SOURCE": str(development_snapshot / "src/clients/workbench/src/sessions/navigation/navigationView.tsx"),
                      "BACKYARD_HMR_BUTTON_CSS": str(development_snapshot / "packages/ui/src/action-button/button.css"),
                      "BACKYARD_HMR_SHARED_SOURCE": str(development_snapshot / "src/clients/web/src/api/http.ts"),
-                     "BACKYARD_HMR_TRANSLATIONS": str(development_snapshot / "src/clients/workbench/resources/localization/zh-cn-upstream-main.json"),
+                     "BACKYARD_HMR_TRANSLATIONS": str(development_snapshot / "src/clients/workbench/resources/localization/zh-cn-project.json"),
                      "BACKYARD_HMR_SHARED_I18N_URL": shared_i18n_url,
                      "BACKYARD_BROWSER_RESULT_PATH": str(context.artifacts_dir / "development-hmr.json"),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},

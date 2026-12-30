@@ -113,7 +113,10 @@ class ThreadOutline extends Disposable implements IOutline<ThreadOutlineEntry> {
       }));
     }
     const compare = (a: ThreadOutlineEntry, b: ThreadOutlineEntry) => a.ordinal - b.ordinal;
-    const renderer: ITreeRenderer<ThreadOutlineEntry, FuzzyScore, { row: HTMLElement; hover?: IDisposable }> = {
+    // 固定高度列表的 refresh 不重绘行。阅读位置变化只更新已挂载模板，保留焦点和悬停。
+    const renderer: ITreeRenderer<ThreadOutlineEntry, FuzzyScore, {
+      row: HTMLElement; hover?: IDisposable; reading?: IDisposable;
+    }> = {
       templateId: 'backyard-thread-outline',
       renderTemplate: container => {
         const row = container.ownerDocument.createElement('div');
@@ -126,8 +129,11 @@ class ThreadOutline extends Disposable implements IOutline<ThreadOutlineEntry> {
         template.hover = undefined;
         const { row } = template;
         row.replaceChildren();
-        row.classList.toggle('reading', !!entry.turnId && (this.reading === 'latest'
+        template.reading?.dispose();
+        const markReading = () => row.classList.toggle('reading', !!entry.turnId && (this.reading === 'latest'
           ? entry === this.entries.at(-1) : entry.turnId === this.reading));
+        markReading();
+        template.reading = this.onDidChange(markReading);
         if (entry.turn) {
           const number = row.ownerDocument.createElement('span');
           number.textContent = formatNumber(entry.ordinal);
@@ -151,7 +157,10 @@ class ThreadOutline extends Disposable implements IOutline<ThreadOutlineEntry> {
         text.textContent = entry.title ?? this.moreLabel;
         row.append(text);
       },
-      disposeTemplate: template => template.hover?.dispose(),
+      disposeTemplate: template => {
+        template.hover?.dispose();
+        template.reading?.dispose();
+      },
     };
     this.config = {
       delegate: { getHeight: () => 22, getTemplateId: () => renderer.templateId }, renderers: [renderer],

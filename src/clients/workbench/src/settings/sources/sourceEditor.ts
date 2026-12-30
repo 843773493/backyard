@@ -105,6 +105,13 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
     return edit.owner.previewDefinitionSync(edit.owner.intent(edit.sourceKey, jsonc, edit.baseline), definitions, signal);
   }
+  private checkDraft(resource: URI, edit: SourceEdit, owner: ConfigurationSourceOwner, baseline: SourceBaseline | undefined,
+    model: ITextModel | null, version: number | undefined): void {
+    if (edit.owner !== owner || this.edits.get(resource.toString()) !== edit) throw new Error(t('settings.editor.sourceTargetChanged'));
+    if (edit.baseline !== baseline || model !== this.models.getModel(resource) || version !== model?.getVersionId()) {
+      throw new Error(t('settings.editor.draftChanged'));
+    }
+  }
   async preflight(resource: URI, jsonc: string, signal?: AbortSignal, modelRef?: { provider_id: string; model_id?: string }) {
     const edit = this.edit(resource);
     if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
@@ -117,8 +124,7 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
       active.throwIfAborted();
       const result = await owner.preflight(owner.intent(edit.sourceKey, jsonc, baseline), active, modelRef);
       active.throwIfAborted();
-      if (edit.owner !== owner || baseline !== edit.baseline || model !== this.models.getModel(resource)
-        || version !== model?.getVersionId()) throw new Error(t('settings.editor.sourceTargetChanged'));
+      this.checkDraft(resource, edit, owner, baseline, model, version);
       this.clearValidation(resource);
       return result;
     } catch (error) {
@@ -381,10 +387,7 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
       const intent = owner.intent(edit.sourceKey, jsonc, baseline);
       const checkDraft = () => {
         route.signal.throwIfAborted();
-        if (edit.owner !== owner || this.edits.get(resource.toString()) !== edit || baseline !== edit.baseline
-          || model !== this.models.getModel(resource) || version !== model?.getVersionId()) {
-          throw new Error(t('settings.editor.sourceTargetChanged'));
-        }
+        this.checkDraft(resource, edit, owner, baseline, model, version);
       };
       let writing = false;
       let unchanged = false;
@@ -442,10 +445,9 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     const accepted = await this.dialogs.confirm({ type: 'warning', message: t('settings.editor.confirmRebase'), primaryButton: t('settings.editor.useLatestBaseline'),
       detail: t('settings.editor.rebaseDetail', sourceStatus(latest)) });
     if (!accepted.confirmed) return;
-    if (edit.owner !== owner || this.edits.get(resource.toString()) !== edit || edit.submission || edit.saving
-      || edit.baseline !== baseline || model !== this.models.getModel(resource) || version !== model?.getVersionId()) {
-      throw new Error(t('settings.editor.sourceTargetChanged'));
-    }
+    this.checkDraft(resource, edit, owner, baseline, model, version);
+    if (edit.submission) throw new Error(t('settings.editor.unresolvedNoPreflight'));
+    if (edit.saving) throw new Error(t('configuration.entities.saveInProgress'));
     edit.baseline = sourceBaseline(latest); this.update(resource, edit, latest);
     this.notifications.info(t('settings.editor.rebaseCompleted'));
   }

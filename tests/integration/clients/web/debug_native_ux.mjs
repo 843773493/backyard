@@ -189,6 +189,7 @@ export async function inspectNativeDebugUX({ page, browser, baseUrl, api, owner,
   // 新浏览页面相当于关闭后重新打开；后端仍保留此前的实际运行。
   await page.reload({ waitUntil: 'domcontentloaded' });
   await openDebug();
+  await expect(pane.row(name)).toBeVisible({ timeout: 30_000 });
   await expect(pane.row(name)).toContainText('已暂停 · 可附加');
   const attachStarted = performance.now();
   await pane.row(name).getByRole('button', { name: '附加已有运行', exact: true }).click();

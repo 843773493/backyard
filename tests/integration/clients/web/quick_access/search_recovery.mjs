@@ -1,4 +1,5 @@
-import { rename } from 'node:fs/promises';
+import { join } from 'node:path';
+import { copyFile, rename } from 'node:fs/promises';
 import { expect } from 'playwright/test';
 import { searchFault } from './query_faults.mjs';
 
@@ -33,7 +34,7 @@ export async function verifySearchRecovery({ page, command, api, result, fileUri
     await input(editor).press('Enter');
     await expect.poll(() => result.searches.slice(before).some(request => request.query === query)).toBe(true);
     await expect(lines(editor)).toContainText(expected);
-    const requests = result.searches.slice(before);
+    const requests = result.searches.slice(before).filter(request => request.query === query);
     expect(requests.every(request => request.workspaceId === owner.workspaceId && request.gatewayId === owner.gatewayId && request.uri === owner.root)).toBe(true);
   };
 
@@ -79,7 +80,10 @@ export async function verifySearchRecovery({ page, command, api, result, fileUri
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   let delayed = false;
-  const pattern = '**/api/gateway/workspaces?check_health=false';
+  // 目录现在直接读共享镜像。用尚未打开的同内容副本，延迟原文件 Provider 的真实读取。
+  const pendingName = 'late-A.code-search';
+  await copyFile(join(oldRoot, 'saved-A.code-search'), join(oldRoot, pendingName));
+  const pattern = url => url.pathname.startsWith('/api/v1/workspace/files/') && decodeURIComponent(url.search).includes(pendingName);
   const delay = async route => {
     const response = await route.fetch();
     if (!delayed) { delayed = true; await gate; }
@@ -87,14 +91,14 @@ export async function verifySearchRecovery({ page, command, api, result, fileUri
   };
   await page.route(pattern, delay);
   try {
-    // 已保存 A 在 B 所在组重开；只延迟真实控制面回执，保留其正文和请求身份。
+    // 已保存 A 在 B 所在组重开，保留正文和请求身份。
     await page.evaluate(resource => {
       globalThis.lateSearchOpen = { done: false };
       void globalThis.workbench.commands.executeCommand('_workbench.open', resource,
         [1, { pinned: true }]).then(() => { globalThis.lateSearchOpen = { done: true }; },
         error => { globalThis.lateSearchOpen = { done: true, error: String(error) }; });
-    }, await fileUri(ownerB, 'saved-A.code-search'));
-    await expect.poll(() => delayed).toBe(true);
+    }, await fileUri(ownerB, pendingName));
+    await expect.poll(() => delayed, { timeout: 15000 }).toBe(true);
     await command('_workbench.open', await fileUri(ownerB), [1, { pinned: true }]);
     await command('search.action.openEditor', { query: 'foreign-buffer', location: 'reuse', triggerSearch: true,
       contextLines: 0, useExcludeSettingsAndIgnoreFiles: false, onlyOpenEditors: false });

@@ -12,7 +12,7 @@ import { copyWorkbenchAssets } from './bundleCache.mjs';
 const manifestName = 'builtin-extensions.json';
 // 内置 Git 只发布投影清单和图标，Git 源码转换仍由类型检查使用。
 const extensionTransforms = transformedSourcePaths.filter(path => path.startsWith('extensions/') && !path.startsWith('extensions/git/'));
-const upstreamInputs = ['extensions', 'build/lib/buildEvents.ts', 'src/tsconfig.json', 'src/tsconfig.base.json', 'remote/web/package.json'];
+const upstreamInputs = ['pnpm-lock.yaml', 'remote/pnpm-lock.yaml', 'extensions', 'build/lib/buildEvents.ts', 'src/tsconfig.json', 'src/tsconfig.base.json', 'remote/web/package.json'];
 
 async function extensionCacheKey(root, repository, commit, transformSource, upstreamClean = false) {
   if (process.env.ESBUILD_BINARY_PATH) return null;
@@ -27,6 +27,7 @@ async function extensionCacheKey(root, repository, commit, transformSource, upst
   const hash = createHash('sha256').update(JSON.stringify([commit, process.platform, process.arch, process.versions.bun]));
   const inputs = await Promise.all([
     readFile(join(repository, 'bun.lock')),
+    readFile(join(root, 'bun.lock')),
     readFile(join(root, 'package.json')),
     ...['extensions.mjs', 'dependencies.mjs', 'browserEncoding.mjs', 'workspace/gitTransform.mjs']
       .map(name => readFile(new URL(name, import.meta.url))),
@@ -48,7 +49,7 @@ export async function buildExtensions(root, dist, transformSource, cache) {
     const key = await extensionCacheKey(root, cache.repository, cache.commit, transformSource, cache.upstreamClean);
     if (!key) {
       console.log('[package:workbench-extensions] cache=bypass');
-      return await compileExtensions(root, dist, transformSource);
+      return await compileExtensions(root, dist, transformSource, cache.dependencies);
     }
     const started = performance.now();
     const cached = join(directory, key);
@@ -61,7 +62,7 @@ export async function buildExtensions(root, dist, transformSource, cache) {
       await copyWorkbenchAssets(cached, dist);
       extensions = JSON.parse(await readFile(join(dist, manifestName), 'utf8'));
     } else {
-      extensions = await compileExtensions(root, dist, transformSource);
+      extensions = await compileExtensions(root, dist, transformSource, cache.dependencies);
       if (await extensionCacheKey(root, cache.repository, cache.commit, transformSource) !== key) {
         throw new Error('内置扩展输入在编译期间发生变化');
       }
@@ -92,7 +93,7 @@ async function removeExtensionBuildDependencies(directory) {
 }
 
 // 在构建目录运行官方扩展脚本，绝不向固定上游子模块写入生成文件。
-async function compileExtensions(root, dist, transformSource) {
+async function compileExtensions(root, dist, transformSource, dependencies) {
   const stage = join(dist, '.build/upstream');
   const extensionOutput = join(dist, 'extensions');
   await mkdir(extensionOutput, { recursive: true });
@@ -115,7 +116,7 @@ async function compileExtensions(root, dist, transformSource) {
   for (const name of ['tsconfig.json', 'tsconfig.base.json']) await cp(join(source, 'src', name), join(stage, 'src', name));
   await symlink(join(root, 'node_modules'), join(stage, 'node_modules'), 'dir');
   await symlink(join(root, 'node_modules'), join(stage, 'extensions/node_modules'), 'dir');
-  const dependencies = await extensionDependencies(root);
+  dependencies ??= await extensionDependencies(root);
   const webDependencies = Object.keys(JSON.parse(await readFile(join(root, 'upstream/remote/web/package.json'), 'utf8')).dependencies);
   async function buildExtension(name) {
     const folder = join(stage, 'extensions', name);

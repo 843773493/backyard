@@ -77,7 +77,7 @@ test('实际插件管理注册只提供自有入口，搜索和安装回执仍�
   const parsed = source('extensions.contribution.ts');
   const actions = parsed.statements.filter(node => !ts.isImportDeclaration(node) && !ts.isVariableStatement(node)
     && !(ts.isExpressionStatement(node) && (node.expression.getText().startsWith('registerSingleton(')
-      || node.expression.getText().startsWith('Registry.'))));
+      || node.expression.getText().startsWith('registerWorkbenchContribution2(') || node.expression.getText().startsWith('Registry.'))));
   const commands = new Map<string, (accessor: object, query?: string) => unknown>();
   const workbench = Symbol('workbench'), views = Symbol('views');
   const calls: unknown[] = [];

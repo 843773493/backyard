@@ -3,10 +3,14 @@
 本目录内的 `zh-cn-upstream-main.json` 摘取自
 [`microsoft/vscode-loc`](https://github.com/microsoft/vscode-loc) 的
 `i18n/vscode-language-pack-zh-hans/translations/main.i18n.json`，固定提交：
-`62d5443b567022539ba6e8565b0f43f5f6b3682b`（2026-10-19）。该文件按模块 ID 和
-NLS key 匹配；上游版本与本项目固定的 Code OSS 1.145.0 不同，未匹配条目会作为缺译报告，
+`f2ec9f33e8558c4d98766c64f312382fc985d9e2`（2026-12-26）。该文件按模块 ID 和
+NLS key 匹配；上游版本与本项目固定的 Code OSS 1.151.1 不同，未匹配条目会作为缺译报告，
 不会据版本号假定已完整覆盖。原件 SHA-256 为
-`fddc7f462766e4dc2ca13e06ff8c7200a9ee1d224f0584750a9d877a89b0c303`。
+`fcede4d4c33463d231bca71bd2d069dcade71230474f15dcb2162e7f4ebdeaa0`。
+内置扩展翻译来自同一提交的 `translations/extensions`。该提交缺少 PDF 预览翻译，
+`extensions/vscode.pdf-preview.i18n.json` 按 Code OSS 1.151.1 的声明和运行期文案由本项目补译。
+扩展输入按文件名排序，依次拼接文件名、NUL 及原件 SHA-256 十六进制串，
+合并 SHA-256 为 `924d845da08133387cb346ef4479156430bc8a351f1da890aa09ad5055342534`。
 许可见本目录 `LICENSE.txt`。
 
 `zh-cn-project.json` 是本项目对固定 Code OSS 核心交付界面的补译，按模块 ID 和 NLS key

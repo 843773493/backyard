@@ -26,7 +26,7 @@ const instantiation = undefined as unknown as IInstantiationService;
 test.each(['正常', '再次拒绝', '伪造来源', '缺少请求标识', '错误工作区', '取消'])('大纲经受管工作区启动屏障只补发原历史一次：%s', async mode => {
   const previous = workspaceContext.getSnapshot();
   const publish = (sequence: number, starting = false) => workspaceContext.publish({ ...previous,
-    gatewayId: owner.gatewayId, loading: false, directoryCursor: 'epoch:' + sequence, workspaces: [{ ...workspace, starting }] });
+    gatewayId: owner.gatewayId, loading: false, error: null, directoryCursor: 'epoch:' + sequence, workspaces: [{ ...workspace, starting }] });
   const rejected = Promise.withResolvers<void>();
   const release = installWorkspaceStartupWait(waitForWorkspaceStartup);
   const abort = new AbortController();
@@ -118,7 +118,7 @@ describe('Thread 编辑器稳定身份', () => {
     const publish = (registrationId: string, generation: number, gatewayId = 'entry') => {
       const route = { gateway_connection_id: 'A', gateway_id: owner.gatewayId, name: '选定连接', host: 'remote',
         port: 22, username: 'user', remote_gateway_port: 8014, status: 'connected', generation, attempt: 0, actions: [], registration_id: registrationId };
-      workspaceContext.publish({ ...previous, gatewayId, loading: false, workspaces: [{ ...workspace, remote_gateways: [
+      workspaceContext.publish({ ...previous, gatewayId, loading: false, error: null, workspaces: [{ ...workspace, remote_gateways: [
         { ...route, gateway_connection_id: 'B', registration_id: 'other' }, route] }] });
     };
     publish('original', 1);

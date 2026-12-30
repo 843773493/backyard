@@ -20,7 +20,7 @@ import { IPreferencesService } from '../../upstream/src/vs/workbench/services/pr
 import { IUserDataProfileService } from '../../upstream/src/vs/workbench/services/userDataProfile/common/userDataProfile.js';
 import { bindSearchInvocation, type SearchInvocationOptions } from '../search/target.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
-import { openConfigurationSourceCommand } from './sources/commands.js';
+import { openConfigurationSourceCommand } from './scope.js';
 import { ConfigurationSourceOwner, sourceEditorChoice } from './sources/sourceOwner.js';
 
 const prefix = 'settings ', commandId = 'backyard.quickAccess.settings';

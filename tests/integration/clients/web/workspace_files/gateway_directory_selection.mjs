@@ -233,7 +233,9 @@ try {
     await expect.poll(() => scrollList.evaluate(list => list.scrollHeight > list.clientHeight)).toBe(true);
   };
   const screenshot = name => page.screenshot({ path: join(dirname(output), name + ".png"), animations: "disabled" });
-  const command = id => page.evaluate(async id => { await globalThis.workbench.commands.executeCommand(id); }, id);
+  const command = (id, ...args) => page.evaluate(async ({ id, args }) => {
+    await globalThis.workbench.commands.executeCommand(id, ...args);
+  }, { id, args });
   await page.setViewportSize({ width: 1500, height: 950 });
   await workspaceButton.click();
   await expect(searchWorkspaces).toBeFocused();
@@ -333,10 +335,81 @@ try {
   await chooseWorkspace(fixture.target_name).click();
   await expect(scope).toHaveText(fixture.target_name);
 
+  // 同一窗口保持四个不同选择。在分屏切焦后从原区域再次读取，核对真实目标。
+  await page.setViewportSize({ width: 1920, height: 1100 });
+  await page.locator('.monaco-modal-editor-block [aria-label="在主窗口中打开模式编辑器"]').click();
+  await expect(page.locator(".monaco-modal-editor-block")).toBeHidden();
+  const api = (path, target, data) => page.evaluate(async ({ path, target, data }) => {
+    const credential = await (await fetch("/api/gateway/auth/local-credential")).json();
+    const reply = await fetch(path, { method: data ? "POST" : "GET", body: JSON.stringify(data),
+      headers: { "X-Local-Token": credential.data.token, "Content-Type": "application/json",
+        ...target && { "X-Backyard-Target-Gateway-Id": target.gateway_id, "X-Backyard-Workspace-Id": target.workspace_id } } });
+    const body = await reply.json();
+    if (!reply.ok || body.request_id !== reply.headers.get("X-Request-ID")) throw new Error(JSON.stringify(body));
+    return body.data;
+  }, { path, target, data });
+  const listing = await api("/api/gateway/workspaces");
+  const owner = name => listing.items.find(item => item.name === name);
+  const navigation = owner("home"), panel = owner("运行观察"), repository = owner(fixture.target_name), preferences = owner("草稿实验");
+  const regions = [navigation, panel, repository, preferences].map(item => item.workspace_id);
+  assert.equal(new Set(regions).size, 4);
+  const workspaceKey = JSON.stringify([navigation.gateway_id, navigation.workspace_id]);
+  const selected = tree.getByTestId("workspace-node-" + workspaceKey);
+  await command("backyard.workspace.activate", { gatewayId: navigation.gateway_id, workspaceId: navigation.workspace_id });
+  await expect(selected).toHaveAttribute("aria-current", "location");
+  await workspaceButton.click();
+  await chooseWorkspace(repository.name).click();
+  await expect(files.getByText("selected-owner.txt", { exact: true })).toBeVisible();
+  await command("backyard.gateway.runtime");
+  await panelWorkspace.click();
+  await chooseWorkspace(panel.name).click();
+  await expect(panelWorkspace).toHaveText(panel.name);
+  await scope.click();
+  await chooseWorkspace(preferences.name).click();
+  await expect(scope).toHaveText(preferences.name);
+  const threads = [];
+  for (const target of [navigation, repository]) {
+    const session = await api("/api/v1/sessions", target, { title: "联合验证 " + target.name, agent_id: "default" });
+    const main = await api("/api/v1/sessions/" + session.session_id + "/main-thread", target);
+    const thread = { session: session.session_id, thread: main.thread_id };
+    if (threads.length) await command("workbench.action.newGroupRight");
+    const uri = "backyard-thread://" + target.gateway_id + "/" + target.workspace_id + "/" + thread.session + "/" + thread.thread;
+    const read = page.waitForResponse(reply => reply.url().includes("/sessions/" + thread.session + "/") && reply.ok());
+    await command("_workbench.open", uri, [undefined, { pinned: true }]);
+    const reply = await read;
+    assert.equal(reply.request().headers()["x-backyard-workspace-id"], target.workspace_id);
+    const input = page.locator('section.backyard-thread[data-thread-id="' + thread.thread + '"]:visible').getByTestId("composer-input");
+    await input.fill(target.name);
+    threads.push({ input, target, requestId: reply.headers()["x-request-id"] });
+  }
+  for (const { input, target } of threads) {
+    await input.focus();
+    await expect(input).toHaveValue(target.name);
+  }
+  await page.keyboard.press("F1");
+  const prompt = page.locator(".quick-input-widget:visible input").first();
+  await expect(prompt).toBeFocused();
+  await command("workbench.action.closePanel");
+  await expect(prompt).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(panelWorkspace).toBeHidden();
+  await expect(workspaceButton).toHaveText(repository.name);
+  await expect(selected).toHaveAttribute("aria-current", "location");
+  await command("workbench.view.scm");
+  await expect(page.locator(".scm-view").getByRole("treeitem").filter({ hasText: "selected-owner.txt" })).toBeVisible();
+  await command("workbench.view.explorer");
+  await command("backyard.gateway.runtime");
+  await expect(panelWorkspace).toHaveText(panel.name);
+  await command("workbench.action.focusFirstEditorGroup");
+  await command("workbench.action.previousEditorInGroup");
+  await expect(scope).toHaveText(preferences.name);
+  await screenshot("independent-regions");
+
   await Promise.all(pending);
   assert.deepEqual(errors, []);
   await writeFile(output, JSON.stringify({ root_uri: rootUri, target_uri: targetUri, request,
     result: body, creation_request: creationRequest, created_workspace_id: createdBody.data.created_workspace_id,
+    regions, threadRequests: threads.map(item => item.requestId),
     workspace_write_count: workspaceWrites.length, exchanges, page_errors: errors }, null, 2) + "\n");
 } catch (error) {
   if (page) {

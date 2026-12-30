@@ -83,7 +83,7 @@ import { ITextModelService } from '../../../../editor/common/services/resolverSe
 import { CellUri } from '../../notebook/common/notebookCommon.js';
 import { INotebookEditorModelResolverService } from '../../notebook/common/notebookEditorModelResolverService.js';\n` + source;
     contents = replaceOnce(contents, 'import { CancellationToken }', 'import { CancellationToken, CancellationTokenSource }');
-    contents = replaceOnce(contents, 'import { IDisposable, toDisposable }', 'import { DisposableStore, IDisposable, toDisposable }');
+    contents = replaceOnce(contents, 'import { Disposable, IDisposable, toDisposable }', 'import { Disposable, DisposableStore, IDisposable, toDisposable }');
     // 结果上的注册生命周期在原应用入口合并，预览和所有直接消费者复用同一取消链。
     contents = replaceOnce(contents, '\n\t\tlet edits = liftEdits(', `
     const lifecycleToken = Array.isArray(editsIn) ? undefined : editsIn.lifecycleToken;
@@ -94,7 +94,7 @@ import { INotebookEditorModelResolverService } from '../../notebook/common/noteb
       if (request) options = { ...options, token: request.token };
 \t\tlet edits = liftEdits(`);
     contents = replaceOnce(contents, 'if (edits.length === 0) {', 'if (edits.length === 0 || options?.token?.isCancellationRequested) {');
-    contents = replaceOnce(contents, '\n\t}\n\n\tprivate async _saveAll', '\n    } finally { lifecycleCancellation?.dispose(); request?.dispose(); }\n\t}\n\n\tprivate async _saveAll');
+    contents = replaceOnce(contents, '\n\t}\n\n\tasync applySequence(', '\n    } finally { lifecycleCancellation?.dispose(); request?.dispose(); }\n\t}\n\n\tasync applySequence(');
     contents = replaceOnce(contents, 'if (this._edits.length === 0) {\n\t\t\treturn [];', 'if (this._edits.length === 0 || this._token.isCancellationRequested) {\n\t\t\treturn [];');
     // 最终预览集合先核现有模型版本；原各组临执行检查继续处理随后发生的变化。
     // 未携带版本的原编辑仍不合成版本；已同步 Notebook 与文本由原宿主文档 owner 提供。

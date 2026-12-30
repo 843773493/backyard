@@ -82,6 +82,8 @@ export class InstalledUpdateService extends Disposable implements IUpdateService
   async applyUpdate(): Promise<void> {}
   quitAndInstall(): Promise<void> { return this.bridge.restart(); }
   async isLatestVersion(): Promise<undefined> { return undefined; }
+  // 上游实验组不参与本机更新通道与预下载策略。
+  async setEarlyStagingDefault(): Promise<void> {}
   async setInternalOrg(): Promise<void> {}
   async _applySpecificUpdate(): Promise<void> { throw new Error('请用完整 Windows 安装包离线安装。'); }
 }

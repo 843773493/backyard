@@ -237,6 +237,10 @@ import { ResourceContextKey } from '../../../common/contextkeys.js';
       "\nregisterAction2(class extends Action2 {\n\tconstructor() {\n\t\tsuper({\n\t\t\tid: 'debug.toggleReplIgnoreFocus'", '\n', replaceOnce);
   } else if (index === 14) {
     const commandImports = contents.split('\n').find(line => line.startsWith('import { ADD_CONFIGURATION_ID'));
+    if (!commandImports) throw new Error('缺少固定上游调试命令导入');
+    // 刷新时工作区可在编辑器恢复完成前附加调试。原工具栏只监听后续变化。
+    contents = replaceOnce(contents, 'DebugToolBar, WorkbenchPhase.AfterRestored);',
+      'DebugToolBar, WorkbenchPhase.BlockRestore);');
     let productCommandImports = commandImports;
     // 这些符号只用于上游 launch 入口；其它调试动作仍由原 Workbench 注册。
     for (const name of ['ADD_CONFIGURATION_ID, ', 'DEBUG_QUICK_ACCESS_PREFIX, ', 'DEBUG_RUN_COMMAND_ID, DEBUG_RUN_LABEL, ', 'SELECT_AND_START_ID, SELECT_AND_START_LABEL, ']) {

@@ -89,7 +89,8 @@ async def test_add_plugin_service_and_http_from_original_workbench(
                 "cwd": str(Path.cwd()),
             }}}},
         }}, "ui-enable-plugin")
-        await _plugin(case, state="ready")
+        # 配置绑定不产生 Thread 活动，管理读取不得擅自唤醒进程。
+        assert (await _plugin(case, state="sleeping"))["instance"] is None
     executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert executable, "MCP Add 页面验收需要 Chromium"
     node = shutil.which("node")

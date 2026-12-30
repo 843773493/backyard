@@ -227,7 +227,24 @@ const model = reference.object;`);
         "if (repository.provider.rootUri.scheme === 'backyard-file') return repository.provider.name;\n\tconst folder = workspaceContextService.getWorkspaceFolder(repository.provider.rootUri);");
     }
     if (path === join(upstream, 'src/vs/workbench/contrib/scm/browser/scmViewPane.ts')) {
-      contents = replaceOnce(contents, 'import { basename, dirname }', 'import { basename, dirname, relativePath }');
+      // Throttler 只保留最后一个回调。仓库集合变化不能被随后单仓库的资源刷新覆盖。
+      const update = 'private updateChildren(element?: ISCMRepository) {';
+      contents = replaceOnce(contents, update, `private pendingRepository: ISCMRepository | null | undefined;
+
+	${update}
+		this.pendingRepository = this.pendingRepository === undefined || this.pendingRepository === element
+			? element ?? null : null;`);
+      const refresh = 'if (element && this.tree.hasNode(element)) {';
+      contents = replaceOnce(contents, refresh, `const element = this.pendingRepository;
+					this.pendingRepository = undefined;
+					${refresh}`);
+      // 跨目标仓库列表先更新，异步树随后刷新。只操作已挂入树的节点，与命令可用性判断一致。
+      for (const action of ['collapse', 'expand']) {
+        const operation = `if (this.tree.isCollapsible(repository)) {
+				this.tree.${action}(repository);`;
+        contents = replaceOnce(contents, operation, operation.replace('if (', 'if (this.tree.hasNode(repository) && '));
+      }
+      contents = replaceOnce(contents, 'import { basename, dirname, IExtUri }', 'import { basename, dirname, IExtUri, relativePath }');
       const tree = 'type TreeElement =';
       contents = replaceOnce(contents, tree, `function scmResourcePath(resource: URI, provider: ISCMResourceGroup['provider']): string | undefined {
 	return resource.scheme === 'backyard-file' && provider.rootUri ? relativePath(provider.rootUri, resource) : undefined;
@@ -240,12 +257,12 @@ ${tree}`);
         `tooltip, uri, fileLabelOptions: { hidePath, fileKind, matches, descriptionMatches, strikethrough }, iconResource,
 			relativeDirectory: scmResourcePath(dirname(uri), ResourceTree.isResourceNode(resourceOrFolder)
 				? resourceOrFolder.context.provider : resourceOrFolder.resourceGroup.provider)`);
-      contents = replaceOnce(contents, 'fileDecorations: { colors: false, badges: true }',
-        "fileDecorations: { colors: folder.uri.scheme === 'backyard-file', badges: true }");
+      contents = replaceOnce(contents, 'fileDecorations: { colors: false, badges: true, alignBadgeLastCharacter: true }',
+        "fileDecorations: { colors: folder.uri.scheme === 'backyard-file', badges: true, alignBadgeLastCharacter: true }");
       contents = replaceOnce(contents, `template.fileLabel.setFile(data.uri, {
 			...data.fileLabelOptions,
-			fileDecorations: { colors: false, badges: !icon },
-		});`, `const options = { ...data.fileLabelOptions, fileDecorations: { colors: data.uri.scheme === 'backyard-file', badges: !icon } };
+			fileDecorations: { colors: false, badges: !icon, alignBadgeLastCharacter: true },
+		});`, `const options = { ...data.fileLabelOptions, fileDecorations: { colors: data.uri.scheme === 'backyard-file', badges: !icon, alignBadgeLastCharacter: true } };
 		if (data.relativeDirectory !== undefined) {
 			template.fileLabel.setResource({ resource: data.uri, name: basename(data.uri),
 				description: options.hidePath ? undefined : data.relativeDirectory }, options);

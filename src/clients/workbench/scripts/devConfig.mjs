@@ -70,7 +70,9 @@ export default async function () {
             join(root, 'scripts/actionTitles.mjs'),
             join(root, '../../../package.json'),
             ...brandingIcons.map(name => join(brandingRoot, name)),
-            join(root, 'upstream/product.json'),
+            ...['package.json', 'bun.lock', 'upstream/package.json', 'upstream/product.json', 'upstream/pnpm-lock.yaml',
+              'upstream/remote/pnpm-lock.yaml', 'upstream/remote/web/package.json', 'upstream/extensions/git/package.json']
+              .map(name => join(root, name)),
             join(root, '../shared/core/i18n/messages/en.json'),
             join(root, '../shared/core/i18n/messages/zh-cn.json'),
             join(localizationRoot, 'zh-cn-upstream-main.json'),

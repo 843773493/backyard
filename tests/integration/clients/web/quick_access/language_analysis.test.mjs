@@ -77,6 +77,25 @@ test('旧版本请求最后取消时，不能删除已完成的新版本符号�
   });
 });
 
+test('旧代符号转换抛错时仍复用已完成的新版本', async () => {
+  await fixture(async f => {
+    const model = f.model('model-A', 'gateway-A');
+    const old = f.get(model);
+    model.version++;
+    const latest = f.get(model);
+    f.calls[1].gate.resolve(symbols('latest'));
+    const current = await latest;
+    // 由原 OutlineModel 解析返回值时抛错，触发缓存的失败清理分支。
+    f.calls[0].gate.resolve({ [Symbol.iterator]() { throw new Error('旧代符号无法枚举'); } });
+    await expect(old).rejects.toThrow('旧代符号无法枚举');
+    const cached = f.get(model);
+    expect(f.calls).toHaveLength(2);
+    expect(await cached).toBe(current);
+    expect(names(current)).toEqual(['latest']);
+    receipt.checks.push('旧版本构建异常只清理原代，新缓存可用');
+  });
+});
+
 test('同一版本并发复用在途分析，单个消费者取消不影响另一个', async () => {
   await fixture(async f => {
     const model = f.model('model-A', 'gateway-A'), cancelled = new m.CancellationTokenSource();

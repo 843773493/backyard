@@ -98,7 +98,7 @@ async function expectRestoredAnswer(thread) {
   await expect(transcript).toContainText(answer);
 }
 const chooseTheme = async (target, name, scheme) => {
-  const command = target.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.selectTheme'));
+  const command = page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.selectTheme'));
   await target.locator('.quick-input-widget input').fill(name);
   await target.locator('.quick-input-list .monaco-list-row').filter({ hasText: name }).first().click();
   await command;
@@ -511,8 +511,9 @@ try {
   await terminalInput.pressSequentially("printf '\\033[31mANSI_%s\\033[0m\\nPLAIN_%s\\n\\033[?25h' NATIVE NATIVE; read -r theme_line", { delay: 1 });
   await terminalInput.press('Enter');
   const darkTerminal = await terminalColors(auxiliary, terminalFrame);
-  await page.bringToFront();
-  await chooseTheme(page, 'Light Modern', 'light');
+  // 主题选择器属于当前活动的扩展窗口；选择后同时核对主窗口和终端。
+  await chooseTheme(auxiliary, 'Light Modern', 'light');
+  await expect(page.locator('.monaco-workbench')).toHaveClass(/\bvs\b(?!-dark)/);
   await expect.poll(() => surfaceColor(terminalFrame.locator('html'))).toEqual(attached.terminal.light);
   await expect(terminalFrame.locator('#attach-toggle.is-attached')).toBeAttached();
   await auxiliary.bringToFront();

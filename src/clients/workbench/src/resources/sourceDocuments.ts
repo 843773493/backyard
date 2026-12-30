@@ -55,7 +55,7 @@ export class SourceDocuments extends Disposable implements ITextModelContentProv
     });
     try {
       const result = await gateway.request<ResourceNavigationResultDTO>('/api/v1/resources/navigation', {
-        signal: controller.signal, method: 'POST', operation: 'read', body: JSON.stringify({ uri: source.uri, operation: 'read', read_format: 'auto',
+        signal: controller.signal, method: 'POST', body: JSON.stringify({ uri: source.uri, operation: 'read', read_format: 'auto',
           max_bytes: 33554432, max_response_bytes: 50331648 }),
       }, workspaceFileRequestKey(source, resource));
       controller.signal.throwIfAborted();

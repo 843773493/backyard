@@ -56,7 +56,7 @@ export async function targetSettingsContract(mode) {
       choices.push({ title: options.title, prompt: options.prompt, placeholder: options.placeHolder,
         labels: items.map(item => item.label), details: items.map(item => item.detail), actions: items.map(item => item.action), requests: requests.length });
       if (options.title === '选择业务配置目标') return mode === 'cancel-target' ? undefined : items.find(item => item.owner.workspaceId === ownerA.workspace_id);
-      if (options.title === '选择默认 Agent 配置来源') return mode === 'cancel-source' ? undefined : items.find(item => item.source_key === sourceKey);
+      if (options.title === '选择默认 Agent 配置来源') return mode === 'cancel-source' ? undefined : items.find(item => item.sourceKey === sourceKey);
       if (options.title === '默认 Agent 来源与应用状态') {
         if (items.every(item => item.action === undefined)) return undefined;
         menuCount++;

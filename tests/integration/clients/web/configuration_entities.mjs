@@ -96,6 +96,10 @@ try {
       await quick.locator('.monaco-list-row').filter({ hasText: theme }).first().click();
       await selecting;
       await expect(page.locator('.monaco-workbench').first()).toHaveClass(new RegExp(`(?:^| )${cssClass}(?: |$)`));
+      if (name === 'agent-derived-tasks') {
+        await idle.scrollIntoViewIfNeeded();
+        await page.screenshot({ path: path.join(artifacts, `agent-derived-tasks-${cssClass}.png`) });
+      }
       const { stdout, stderr } = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', page.url(),
         '--cdp', `http://127.0.0.1:${port}`, '--selector', `.backyard-react-surface >> ${selector}`], { timeout: 25_000 });
       await writeFile(path.join(artifacts, `contrast-${name}-${cssClass}.log`), stdout + stderr);
@@ -810,6 +814,10 @@ try {
   const derived = agent.locator('details').filter({ has: page.getByText('派生任务', { exact: true }) });
   await openDetails(derived);
   await derived.getByRole('checkbox', { name: '在改名时生成建议', exact: true }).check();
+  const idle = derived.locator('.configuration-option-section').filter({ has: page.getByRole('checkbox', { name: '静默后压缩上下文' }) });
+  await idle.getByRole('checkbox', { name: '静默后压缩上下文' }).check();
+  await expect(idle).toContainText('使用 Agent 默认');
+  await expect(idle).toContainText('默认方案');
   const quietAfter = derived.getByRole('textbox', { name: '静默时长', exact: true });
   await expect(quietAfter).toHaveAttribute('placeholder', '00:01:00');
   await quietAfter.fill('00:24:00');
@@ -849,7 +857,7 @@ try {
   assert.equal(created.source_effective.agents[agentId].model_plan_id, 'default');
   assert.deepEqual(parse(created.jsonc).settings.workspace.agents[agentId].derived_tasks, {
     session_naming: { suggestion: { enabled: true } },
-    context_compaction: { idle: { quiet_after: '00:01:00' } },
+    context_compaction: { idle: { enabled: true, quiet_after: '00:01:00' } },
   });
   // 来源保存与运行应用分开断言，不能把待重启的候选冒充当前生效值。
   if (created.status.restart_required) {

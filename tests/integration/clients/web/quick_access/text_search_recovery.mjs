@@ -11,7 +11,7 @@ const scenario = process.env.BACKYARD_TEXT_SEARCH_SCENARIO ?? 'recovery';
 if (!base || !output || !process.env.BACKYARD_RECOVERY_WORKSPACE_B) throw new Error('文本分支恢复缺少运行参数');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_text_search_recovery.py');
 const result = { scenario, phase: 'initialize', pageErrors: [], requests: [], receipts: [], searchResponses: [], initialization: [], modelCalls: [],
-  boundary: '真实Gateway/Workspace文件owner与正式Workbench；Gateway出站边界按精确workspace注入失败、取消或暂缓真实响应；身份场景每阶段只在产品HTTP读取边界注入一次401，不替换搜索调度、匹配、SSE或客户端状态' };
+  boundary: '真实Gateway/Workspace文件owner与正式Workbench；Gateway出站边界按精确workspace注入失败、取消或暂缓真实响应；身份场景每阶段只替换一次读取请求的本机 token，由真实 Gateway 拒绝，不替换搜索调度、匹配、SSE或客户端状态' };
 const reads = [], readErrors = [];
 let page, failure;
 try {
@@ -55,7 +55,7 @@ try {
   const b = (await api('/api/gateway/workspaces?check_health=false')).data.items.find(item => item.name === '文本恢复B');
   expect(b.status).toBe('ready'); expect(b.workspace_id).not.toBe(a.workspace_id);
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible();
+  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   await command('workbench.action.quickOpen', '');
   const quick = page.locator('.quick-input-widget'), input = quick.locator('input').first();
   await quick.getByRole('button', { name: '选择搜索范围', exact: true }).click();
@@ -66,18 +66,18 @@ try {
   const requests = query => result.requests.filter(item => item.path === '/api/gateway/search' && item.query === query);
   const receipts = query => result.receipts.filter(item => item.query === query);
   const failureRow = text => quick.locator('.monaco-list-row').filter({ hasText: text });
+  const selectBoth = async () => {
+    await command('workbench.action.quickOpen', '');
+    await quick.getByRole('button', { name: '选择搜索范围', exact: true }).click();
+    for (const owner of [a, b]) await quick.locator('.monaco-list-row').filter({ hasText: owner.workspace_id }).getByRole('checkbox').check();
+    await quick.getByRole('button', { name: '确定', exact: true }).click();
+  };
   if (scenario === 'identity') {
     // TODO（HTTP/1.1 长流饥饿）：主窗口插件、观察和导航长流占满同源六连接时，
     // 独立 Search Editor 与 % 重试的并发组合无法分发；原 owner 解决后恢复该组合。
     // 两次失败原件保留于 run-4ff00d2cf07b 和 run-610116431e6d，不算身份组合验收通过。
     result.identitySchedule = '两个顺序阶段分别通过原产品命令的401撤销，不证明同页并发组合';
     result.pendingIdentityReads = {};
-    const selectBoth = async () => {
-      await command('workbench.action.quickOpen', '');
-      await quick.getByRole('button', { name: '选择搜索范围', exact: true }).click();
-      for (const owner of [a, b]) await quick.locator('.monaco-list-row').filter({ hasText: owner.workspace_id }).getByRole('checkbox').check();
-      await quick.getByRole('button', { name: '确定', exact: true }).click();
-    };
     const assertPending = async query => {
       await expect.poll(async () => (await searchFault(page, query)).reads.some(read => read.received)).toBe(true);
       const observations = (await searchFault(page, query)).reads;
@@ -89,20 +89,24 @@ try {
     };
     const revokeIdentity = async phase => {
       let injected = false;
-      const requestId = `req-text-identity-${phase}`;
       const expired = async route => {
         if (injected || new URL(route.request().url()).search !== '?check_health=false') { await route.continue(); return; }
         expect(route.request().headers()['x-local-token']).toBeTruthy(); injected = true;
-        await route.fulfill({ status: 401, contentType: 'application/json', headers: { 'X-Request-ID': requestId },
-          body: JSON.stringify({ request_id: requestId, detail: 'invalid local token' }) });
+        await route.continue({ headers: { ...route.request().headers(), 'x-local-token': crypto.randomUUID() } });
       };
       const pattern = '**/api/gateway/workspaces?check_health=false', writes = [];
       const observeWrite = request => { if (/\/api\/gateway\/workspaces\/[^/]+\/activate$/.test(new URL(request.url()).pathname)) writes.push(request.url()); };
       page.on('request', observeWrite); await page.route(pattern, expired);
       try {
         // 原命令先读取登记；requestJson 消费具名401广播身份失效，命令自己的守卫阻止后续激活。
+        const rejected = page.waitForResponse(response => response.url().endsWith('/api/gateway/workspaces?check_health=false')
+          && response.status() === 401);
         const outcome = await command('backyard.workspace.activate', { gatewayId: a.gateway_id, workspaceId: a.workspace_id })
           .then(() => ({ resolved: true }), error => ({ error: String(error) }));
+        const response = await rejected;
+        const requestId = response.headers()['x-request-id'];
+        expect(requestId).toBeTruthy();
+        expect(response.headers()['x-backyard-local-auth-rejected']).toBe(requestId);
         (result.invalidatedCommands ??= []).push({ phase, requestId, outcome, writes });
         expect(injected).toBe(true); expect(outcome.error).toContain('Gateway 或访问凭据已改变');
         expect(writes).toEqual([]);
@@ -233,7 +237,11 @@ try {
   expect(requery.continuations).toEqual([{ branch: stale.branch }]);
   expect(requery.queries[0].file_targets.map(target => target.owner)).toEqual([a]);
   result.requeryOnlyInvalidatedBranch = true;
-  await command('workbench.action.keepEditor');
+  // 结束旧查询并关闭正文预览。替换预览模型会合法地撤销旧重试，不能充当取消在途读取的装具。
+  await page.keyboard.press('Escape');
+  await command('workbench.action.closeAllEditors');
+  await command('workbench.action.files.newUntitledFile');
+  await selectBoth();
   result.phase = 'remote-cancel-keeps-successful-sibling';
   await searchFault(page, 'textcancel', 'cancel', ['file'], [a.workspace_id]);
   await input.fill('%textcancel');

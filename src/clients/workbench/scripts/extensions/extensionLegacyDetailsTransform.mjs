@@ -39,7 +39,7 @@ export function transformLegacyExtensionDetails(root, path, source, replaceOnce)
     text = replace(text, `\t\t\t\tsecondaryActions: [withNotificationActionTelemetry(toAction({
 \t\t\t\t\tid: extensionId,
 \t\t\t\t\tlabel: localize('manageExtension', "Manage Extension"),
-\t\t\t\t\trun: () => this._commandService.executeCommand('_extensions.manage', extensionId)
+\t\t\t\t\trun: () => this._commandService.executeCommand(MANAGE_EXTENSION_COMMAND_ID, extensionId)
 \t\t\t\t}), NotificationActionTelemetryId.ManageExtension)]
 `, '');
     return pruneImports(path, text);
@@ -55,7 +55,7 @@ export function transformLegacyExtensionDetails(root, path, source, replaceOnce)
 \t\t\t\t\tid: options.source.identifier.value,
 \t\t\t\t\tlabel: nls.localize('manageExtension', "Manage Extension"),
 \t\t\t\t\trun: () => {
-\t\t\t\t\t\treturn this._commandService.executeCommand('_extensions.manage', options.source!.identifier.value);
+\t\t\t\t\t\treturn this._commandService.executeCommand(MANAGE_EXTENSION_COMMAND_ID, options.source!.identifier.value);
 \t\t\t\t\t}
 \t\t\t\t}), NotificationActionTelemetryId.ManageExtension));
 \t\t\t}
@@ -244,9 +244,10 @@ export function transformLegacyExtensionDetails(root, path, source, replaceOnce)
 
   result = edit('contrib/chat/browser/aiCustomization/aiCustomizationManagementEditor.ts', null, (text, replace) => {
     text = text.replace("import { showExtensionsWithIdsCommandId } from '../../../extensions/browser/extensionsActions.js';\n", '');
-    text = replace(text,
-      '\t\tif (item.extensionId) {\n\t\t\tawait this.commandService.executeCommand(showExtensionsWithIdsCommandId, [item.extensionId]);\n\t\t}\n',
-      '');
+    const start = text.indexOf('\t\tif (item.extensionId) {');
+    const end = text.indexOf('\n\t}', start);
+    if (start < 0 || end < 0) throw new Error('迁移指引扩展动作已变化');
+    text = replace(text, text.slice(start, end), '');
     return pruneImports(path, text);
   });
   if (result !== undefined) return result;
@@ -411,6 +412,9 @@ export function transformLegacyExtensionDetails(root, path, source, replaceOnce)
 
   result = edit('contrib/chat/browser/aiCustomization/mcpListWidget.ts', null, (text, replace) => {
     text = replace(text, "import { ExtensionEditorTab, IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';", "import { IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';");
+    text = replace(text, `\t\t\thover: localize('openExtensionDetails', "Open extension details for {0}", name),
+\t\t\tariaLabel: localize('openExtensionDetails', "Open extension details for {0}", name),
+\t\t\topen: () => extensionsWorkbenchService.open(extensionId.value, { tab: ExtensionEditorTab.Features, feature: 'mcp' }),`, `\t\t\thover: localize('mcpSourceExtension', "Provided by {0}", name),`);
     text = replace(text, `\t\t\t\thover: localize('openExtensionDetails', "Open extension details for {0}", extensionName),
 \t\t\t\tariaLabel: localize('openExtensionDetails', "Open extension details for {0}", extensionName),
 \t\t\t\topen: () => extensionsWorkbenchService.open(extensionId.value, { tab: ExtensionEditorTab.Features, feature: 'mcp' }),`, `\t\t\t\thover: localize('mcpSourceExtension', "Provided by {0}", extensionName),

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readdirSync, readSync } from "node:fs";
 import path from "node:path";
 
 const sourceRoots = [
@@ -12,10 +12,24 @@ const ignored = new Set(["AGENTS.md", "bun.lockb", "dist", "node_modules", "out"
 
 function hashFiles(root, entries, exclude) {
   const hash = createHash("sha256");
+  const buffer = Buffer.allocUnsafe(256 * 1024);
   function consume(relative) {
     const file = path.join(root, relative);
-    const content = readFileSync(file);
-    hash.update(JSON.stringify([relative, content.length])).update(content);
+    const fd = openSync(file, 'r');
+    try {
+      const { size } = fstatSync(fd);
+      hash.update(JSON.stringify([relative, size]));
+      let bytes = 0;
+      for (;;) {
+        const length = readSync(fd, buffer, 0, buffer.length, null);
+        if (!length) break;
+        hash.update(buffer.subarray(0, length));
+        bytes += length;
+      }
+      if (bytes !== size) throw new Error(`计算构建摘要期间文件大小变化：${file}`);
+    } finally {
+      closeSync(fd);
+    }
   }
   function walk(directory) {
     for (const entry of readdirSync(path.join(root, directory), { withFileTypes: true })
@@ -57,6 +71,8 @@ export function workbenchAssetsDigest(root) {
 if (import.meta.main) {
   const [root, assets] = process.argv.slice(2);
   const receipt = JSON.parse(readFileSync(path.join(assets, "build-receipt.json"), "utf8"));
+  const { verifyCheckout } = await import('./dependencies.mjs');
+  verifyCheckout(path.join(root, 'src/clients/workbench'), receipt.upstream);
   if (receipt.source_sha256 !== workbenchSourceDigest(root, receipt.with_desktop === true) || receipt.assets_sha256 !== workbenchAssetsDigest(assets)) {
     throw new Error(`Workbench 预构建制品与当前源码或原构建回执不符: ${assets}`);
   }

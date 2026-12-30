@@ -1,9 +1,9 @@
 import { t } from '../../../shared/core/i18n/index.js';
-import { Emitter } from '../../upstream/src/vs/base/common/event.js';
+import { Emitter, Event } from '../../upstream/src/vs/base/common/event.js';
 import { DisposableStore, IDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { isEqual, isEqualOrParent } from '../../upstream/src/vs/base/common/resources.js';
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
-import { IWorkspaceContextService, IWorkspaceFolderData, IWorkspaceFoldersChangeEvent, IWorkspaceFoldersWillChangeEvent, Workspace, WorkspaceFolder, WorkbenchState } from '../../upstream/src/vs/platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, IWorkspaceFolderData, IWorkspaceFoldersChangeEvent, IWorkspaceFoldersWillChangeEvent, Workspace, WorkspaceFolder, WorkbenchMode, WorkbenchState } from '../../upstream/src/vs/platform/workspace/common/workspace.js';
 import type { IFolderQuery } from '../../upstream/src/vs/workbench/services/search/common/search.js';
 import { gatewayWorkspaceKey, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { workspaceFileSource, workspaceFileUri } from '../workspace/workspaceFiles.js';
@@ -56,6 +56,10 @@ export class SearchWorkspaceContext implements IWorkspaceContextService {
     if (previousState !== this.getWorkbenchState()) this.stateChanged.fire(this.getWorkbenchState());
   }
 
+  readonly onDidChangeWorkbenchScope = Event.None;
+  readonly onDidChangeWorkbenchMode = Event.None;
+  getWorkbenchScope() { return undefined; }
+  getWorkbenchMode() { return WorkbenchMode.Editor; }
   getWorkspace() { return this.workspace; }
   async getCompleteWorkspace() { return this.workspace; }
   getWorkbenchState() { return this.workspace.folders.length === 0 ? WorkbenchState.EMPTY : this.workspace.folders.length === 1 ? WorkbenchState.FOLDER : WorkbenchState.WORKSPACE; }

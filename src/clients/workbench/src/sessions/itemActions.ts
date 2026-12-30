@@ -1,5 +1,4 @@
 import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
-import { inspectThreadItem } from "../../../web/src/api/session/sessionTurnHistory.js";
 import { t } from '../../../shared/core/i18n/index.js';
 import type { ModelRequestTarget } from '../../../web/src/state/tokenUsage.js';
 import type { ChatItemMenuAction, ChatItemMenuRequest, ChatItemTarget } from '../../../web/src/components/chat/itemContextMenu.js';
@@ -8,7 +7,7 @@ import type { ThreadOwner } from '../workspace/agentApi.js';
 import { gateway } from '../workspace/agentApi.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { withWorkspaceFileConnection } from "../workspace/workspaceFiles.js";
-import { contextContentUri, itemContentUri } from '../resources/itemDocuments.js';
+import { contextContentUri, inspectItem, itemContentUri } from '../resources/itemDocuments.js';
 import { resourceReference } from '../resources/resourceActions.js';
 import { ThreadInput } from './threadInput.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
@@ -23,10 +22,6 @@ import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/
 import { IEditorGroupsService } from '../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
 import { IOpenerService } from '../../upstream/src/vs/platform/opener/common/opener.js';
 import { Disposable } from '../../upstream/src/vs/base/common/lifecycle.js';
-
-export function inspectItem(owner: ThreadOwner, request: ThreadItemInspectionRequest, signal?: AbortSignal): Promise<ThreadItemInspectionDTO> {
-  return inspectThreadItem(0, workspaceRequestKey(owner), owner.sessionId, owner.threadId, request, signal);
-}
 
 /** 只在菜单接受后查询；请求／Trace 交回发起 Tab 原有定位链路。 */
 export class ChatItemActions extends Disposable {

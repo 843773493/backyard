@@ -27,12 +27,12 @@ import { editorGroupSourcePaths, transformEditorGroups } from './workspace/edito
 import { outputSourcePaths, transformOutput } from './panels/outputTransform.mjs';
 import { localHistorySourcePaths, transformLocalHistory } from './workspace/localHistoryTransform.mjs';
 import { fileEditorsSourcePaths, transformFileEditors } from './workspace/fileEditorsTransform.mjs';
-import { builtinScannerPath, gitActionButtonPath, gitArtifactProviderPath, gitBlamePath, gitCloneManagerPath, gitCommandsPath, gitDiagnosticsPath, gitImplementationPath, gitModelPath, gitMultiDiffSourcePath, gitMultiDiffTemplatePath, gitPostCommitPath, gitRepositoryPath, gitStatusbarPath, gitTimelineProviderPath, localizeBuiltinGit, transformGitActionButton, transformGitArtifacts, transformGitBlame, transformGitClone, transformGitCloneManager, transformGitCommands, transformGitDiagnostics, transformGitModel, transformGitMultiDiffSource, transformGitMultiDiffTemplate, transformGitPostCommit, transformGitRepository, transformGitStatusbar, transformGitTimeline } from './workspace/gitTransform.mjs';
+import { builtinScannerPath, gitActionButtonPath, gitArtifactProviderPath, gitBlamePath, gitCloneManagerPath, gitCommandsPath, gitDiagnosticsPath, gitImplementationPath, gitModelPath, gitMultiDiffSourcePath, gitMultiDiffTemplatePath, gitPostCommitPath, gitRepositoryPath, gitSourceControlPath, gitStatusbarPath, gitTimelineProviderPath, localizeBuiltinGit, transformGitActionButton, transformGitArtifacts, transformGitBlame, transformGitClone, transformGitCloneManager, transformGitCommands, transformGitDiagnostics, transformGitModel, transformGitMultiDiffSource, transformGitMultiDiffTemplate, transformGitPostCommit, transformGitRepository, transformGitSourceControl, transformGitStatusbar, transformGitTimeline } from './workspace/gitTransform.mjs';
 import { quickAccessSourcePaths, transformQuickAccess } from './search/quickAccessTransform.mjs';
 import { auxiliaryWindowSourcePaths, transformAuxiliaryWindows } from './shell/auxiliaryWindowTransform.mjs';
 import { productSurfaceSourcePaths, transformProductSurfaces } from './shell/productSurfaceTransform.mjs';
 
-export const pinnedUpstreamCommit = 'fc8954c90fe6dea1f4c411dd73fdfe5f1913b5ca';
+export const pinnedUpstreamCommit = '5333c1dd678257d8b3d71cbd683e0923ad2d3d0d';
 const terminalMenusPath = 'src/vs/workbench/contrib/terminal/browser/terminalMenus.ts';
 export const transformedSourcePaths = [...new Set([
   'src/vs/platform/actionWidget/browser/actionList.ts',
@@ -76,10 +76,10 @@ export const transformedSourcePaths = [...new Set([
   gitMultiDiffTemplatePath,
   gitPostCommitPath,
   gitRepositoryPath,
+  gitSourceControlPath,
   gitActionButtonPath,
   gitStatusbarPath,
   builtinScannerPath,
-  'src/vs/editor/contrib/documentSymbols/browser/outlineModel.ts',
   'src/vs/workbench/services/extensionManagement/browser/webExtensionsScannerService.ts',
   'src/vs/workbench/services/configuration/common/configurationCache.ts',
   'src/vs/workbench/services/configuration/browser/configuration.ts',
@@ -134,8 +134,8 @@ export function sourceTransform(root, productConfiguration, extensions, nlsMessa
   const upstream = join(root, 'upstream');
   const product = {
     ...productConfiguration,
-    // 官方 1.145.0 资源匹配当前 Webview v6 协议；保留原 UUID 子域隔离，替换上游陈旧的 v4 地址。
-    webviewContentExternalBaseUrlTemplate: 'https://{{uuid}}.vscode-cdn.net/stable/a717861c07586a53d83b80d742cd3f59b20a6273/out/vs/workbench/contrib/webview/browser/pre/',
+    // Webview 和 Service Worker 使用同一上游版本，保留官方 UUID 子域隔离。
+    webviewContentExternalBaseUrlTemplate: `https://{{uuid}}.vscode-cdn.net/stable/${pinnedUpstreamCommit}/out/vs/workbench/contrib/webview/browser/pre/`,
   };
   delete product.onboardingKeymaps;
   delete product.onboardingThemes;
@@ -193,9 +193,9 @@ export function sourceTransform(root, productConfiguration, extensions, nlsMessa
         'const useCustomTitle = (isNative || Boolean(auxiliaryWindow.window.backyardWindowControls)) && hasCustomTitlebar(this.configurationService);');
     }
     if (path === join(upstream, 'src/vs/platform/actionWidget/browser/actionList.ts')) {
-      // 已位于列表正上方的搜索框无需搬动。重复插入会让浏览器丢失输入焦点。
-      contents = replaceOnce(contents, 'if (listParent && this._filterContainer?.parentElement === listParent) {',
-        'if (listParent && this._filterContainer?.parentElement === listParent && this._filterContainer.nextElementSibling !== this.domNode) {');
+      // 相邻文本节点不应让刷新候选时重新插入已获得焦点的搜索框。
+      contents = replaceOnce(contents, 'this._filterContainer.nextSibling !== this.domNode',
+        'this._filterContainer.nextElementSibling !== this.domNode');
     }
     if (path === join(upstream, 'src/vs/workbench/services/notification/common/notificationService.ts')) {
       contents = `import { errorDiagnostic, errorSummary, isErrorReported } from ${JSON.stringify(resolve(root, '../web/src/utils/errorMessage.js'))};
@@ -381,18 +381,8 @@ export class WebLanguagePacksService extends LanguagePackBaseService {
       }
     }
     if (path === join(upstream, 'src/vs/workbench/contrib/localization/browser/localization.contribution.ts')) {
-      contents = replaceOnce(contents,
-        "import { Registry } from '../../../../platform/registry/common/platform.js';\n",
-        '');
-      contents = replaceOnce(contents,
-        "import { Extensions as WorkbenchExtensions, IWorkbenchContributionsRegistry } from '../../../common/contributions.js';",
-        "import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';");
-      contents = replaceOnce(contents,
-        "import { LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';\n",
-        '');
-      contents = replaceOnce(contents,
-        "const workbenchRegistry = Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench);\nworkbenchRegistry.registerWorkbenchContribution(WebLocalizationWorkbenchContribution, LifecyclePhase.Eventually);",
-        "registerWorkbenchContribution2('backyard.localization.web', WebLocalizationWorkbenchContribution, WorkbenchPhase.BlockRestore);");
+      contents = replaceOnce(contents, 'WebLocalizationWorkbenchContribution, WorkbenchPhase.Eventually',
+        'WebLocalizationWorkbenchContribution, WorkbenchPhase.BlockRestore');
     }
     if (path === join(upstream, 'src/vs/workbench/services/localization/browser/localeService.ts')) {
       // 清除偏好回到固定中文；语言包扩展 ID 不再参与本地语言 owner。
@@ -653,6 +643,7 @@ this._register(toDisposable(workspaceContext.subscribe(() => {
     if (path === join(upstream, gitMultiDiffSourcePath)) contents = transformGitMultiDiffSource(contents, replaceOnce);
     if (path === join(upstream, gitMultiDiffTemplatePath)) contents = transformGitMultiDiffTemplate(contents, replaceOnce);
     if (path === join(upstream, gitPostCommitPath)) contents = transformGitPostCommit(contents);
+    if (path === join(upstream, gitSourceControlPath)) contents = transformGitSourceControl(contents);
     if (path === join(upstream, gitRepositoryPath)) contents = transformGitRepository(contents);
     if (path === join(upstream, gitBlamePath)) contents = transformGitBlame(contents);
     if (path === join(upstream, gitDiagnosticsPath)) contents = transformGitDiagnostics(contents);
@@ -662,19 +653,12 @@ this._register(toDisposable(workspaceContext.subscribe(() => {
     if (path === join(upstream, gitStatusbarPath)) contents = transformGitStatusbar(contents);
     if (path === join(upstream, builtinScannerPath)) contents = localizeBuiltinGit(root, contents, replaceOnce);
     contents = transformSettingsEditorScope(root, path, contents, replaceOnce);
-    if (path === join(upstream, 'src/vs/editor/contrib/documentSymbols/browser/outlineModel.ts')) {
-      // 旧版本的最后一个消费者取消时，只释放原分析条目，不能删掉后来建立的新版本缓存。
-      const cancel = `data.source.cancel();
-\t\t\t\tthis._cache.delete(textModel.id);`;
-      contents = replaceOnce(contents, cancel, `data.source.cancel();
-if (this._cache.peek(textModel.id) === data) this._cache.delete(textModel.id);`);
-    }
     if (path === join(upstream, 'src/vs/workbench/services/configuration/browser/configuration.ts')) {
       // 默认值／scope／信任变化只重解析已加载正文；真实文件变化仍由原 watcher 更新缓存。
-      contents = replaceOnce(contents, `const configurationModel = this.folderConfiguration.reparse({ scopes: this.scopes, skipRestricted: this.isUntrusted() });
+      contents = replaceOnce(contents, `const configurationModel = this.folderConfiguration.reparse(this.getParseOptions());
 \t\tthis.updateCache();
 \t\treturn configurationModel;`,
-        'return this.folderConfiguration.reparse({ scopes: this.scopes, skipRestricted: this.isUntrusted() });');
+        'return this.folderConfiguration.reparse(this.getParseOptions());');
     }
     if (path === join(upstream, 'src/vs/workbench/services/configuration/common/configurationCache.ts')) {
       contents = `import { ILogService } from '../../../../platform/log/common/log.js';\n` + contents;

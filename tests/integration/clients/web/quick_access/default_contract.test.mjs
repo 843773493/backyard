@@ -46,6 +46,10 @@ async function exercise(name, argument) {
   } finally { await context.close(); }
 }
 
+test('列表布局遇到相邻文本节点保留筛选框焦点，次序反转时重新排列', async () => {
+  expect(await exercise('actionFilterFocusContract')).toEqual({ stable: true, reordered: true });
+});
+
 test('配置保存原FileService保留cause，原保存通知显示原因和HTTP诊断且保留动作', async () => {
   const result = await exercise('configurationSaveFailureContract');
   expect(result.causePreserved).toBe(true);

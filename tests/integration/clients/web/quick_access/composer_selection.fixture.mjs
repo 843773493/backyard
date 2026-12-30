@@ -23,7 +23,8 @@ export async function composerResourceSelectionContract(mode) {
   class Pane extends ThreadPane {
     constructor(index) {
       super({ id: index + 1 }, {}, { getColorTheme: () => ({}), onDidColorThemeChange: Event.None }, { onWillSaveState: Event.None, getObject: () => ({}) },
-        { getValue: () => undefined, onDidChangeConfiguration: Event.None });
+        { getValue: () => undefined, onDidChangeConfiguration: Event.None },
+        {}, {}, {}, {}, {}, {}, {}, {}, {}, { onWillShutdown: Event.None });
       const input = new ThreadInput({ ...owner, workspaceKey: '', sessionId: `session-${index}`, threadId: `thread-${index}`, title: `Thread ${index}` });
       this.target = { input, conversation: { captureDraft() {
         events.push(`capture:${index}`);

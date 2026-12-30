@@ -31,8 +31,12 @@ export function transformOutline(root, path, source, replaceOnce) {
     'interface INavigablePickEntry {\n\treadonly identity: unknown;\n\treadonly acceptInPlace?: boolean;');
   contents = replaceOnce(contents, 'disposables, this.outlineToNavigableEntries(outline));\n\t\treturn disposables;',
     'disposables, () => this.outlineToNavigableEntries(outline), outline.onDidChange);\n\t\treturn disposables;');
-  contents = replaceOnce(contents, 'disposables, this.outlineToNavigableEntries(outline));\n\n\t\t}).catch',
-    'disposables, () => this.outlineToNavigableEntries(outline), outline.onDidChange);\n\n\t\t}).catch');
+  // 分页大纲在首批结果后仍会更新，统一由同一订阅维护候选与选择。
+  const start = contents.indexOf('const picks = disposables.add(new DisposableStore());');
+  const end = contents.indexOf('\n\n\t\t}).catch', start);
+  if (start < 0 || end < 0) throw new Error('大纲选择器注册边界已变化');
+  contents = replaceOnce(contents, contents.slice(start, end),
+    'this.installNavigablePicks(picker, disposables, () => this.outlineToNavigableEntries(outline), outline.onDidChange);');
   contents = replaceOnce(contents, 'label: element.label,\n\t\t\tdescription: element.description,',
     'identity: element.element,\n\t\t\tacceptInPlace: element.acceptInPlace,\n\t\t\tlabel: element.label,\n\t\t\tdescription: element.description,');
   contents = replaceOnce(contents, 'entries: readonly INavigablePickEntry[]): void {\n\t\tconst items: IGotoSymbolQuickPickItem[] = entries.map',

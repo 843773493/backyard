@@ -4,6 +4,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 import { searchRequest, searchReceipt } from '../../../../support/workbench/search-observation.mjs';
+import { observeRealtime } from '../../../../support/workbench/realtime.mjs';
 import { writeUserSettings } from '../../../../support/workbench/settings.mjs';
 
 const fixture = JSON.parse(process.env.BACKYARD_MODEL_COVERAGE_FIXTURE);
@@ -47,11 +48,17 @@ try {
     if (!payload.request_id || payload.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify(payload));
     return { status: response.status, payload };
   }, { path, owner, body });
-  const commandReady = page.waitForResponse(response => response.url().endsWith('/api/gateway/service-plugins/commands/events')
-    && response.status() === 200, { timeout: 30_000 });
+  const commands = new Set();
+  const realtime = observeRealtime(page, {
+    headers(request, frame) {
+      if (request.path === '/api/gateway/service-plugins/commands/events' && frame.status === 200) commands.add(request);
+    },
+    end(request) { commands.delete(request); },
+  });
   await page.goto(fixture.baseUrl, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
-  await commandReady;
+  await expect.poll(() => commands.size, { timeout: 30_000 }).toBeGreaterThan(0);
+  realtime.dispose();
   const owners = fixture.gatewayIds.map(gateway_id => ({ gateway_id, workspace_id: fixture.workspaceId }));
   const health = await api('/api/gateway/health'), registry = await api('/api/gateway/workspaces?check_health=false');
   expect(health.payload.data.gateway_id).toBe(owners[0].gateway_id);

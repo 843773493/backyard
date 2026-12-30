@@ -219,7 +219,7 @@ const settingsEditorMembers = ['notifySettingsDirty', 'discardSettingsUpdates', 
   'disableAiSearchToggle', 'clearInput', 'dispose', 'onSearchInputChanged', 'triggerSearch', 'createFilterModel',
   'triggerFilterPreferences', 'onDidFinishSearch', 'doLocalSearch', 'doRemoteSearch', 'doAiSearch', 'getLLMRankedResults',
   'searchWithProvider', '_searchPreferencesModel', 'parseSettingFromJSON', 'onDidSettingsTargetChange',
-  'getViewState', 'settingsViewSlot', 'rememberSettingsView', '_setOptions', 'showDefinitions', 'showCategory', 'openSettingsFile',
+  'getViewState', 'settingsViewSlot', 'rememberSettingsView', 'toAvailableSettingsTarget', '_setOptions', 'showDefinitions', 'showCategory', 'openSettingsFile',
   'updateSettingsCategoryFilter', 'leaveSettingsSearch', 'settingsSectionOptions'];
 
 class SearchResultModelBoundary {
@@ -241,7 +241,7 @@ const { AiSearchProvider } = evaluate(await source('workbench/contrib/preference
     IAiSettingsSearchService, SettingMatchType, EMBEDDINGS_SEARCH_PROVIDER_NAME, LLM_RANKED_SEARCH_PROVIDER_NAME,
   });
 const { SettingsEditor2 } = evaluate(await source('workbench/contrib/preferences/browser/settingsEditor2.ts'), ['SettingsEditor2'], {
-  EditorPane: EditorPaneBoundary,
+  EditorPane: EditorPaneBoundary, ConfigurationTarget,
   SettingsTreeSettingElement: class SettingsTreeSettingElement {},
   MODIFIED_SETTING_TAG, SHOW_AI_RESULTS_DISABLED_LABEL: 'No AI results available',
   CancellationTokenSource, SearchResultIdx, SearchResultModel: SearchResultModelBoundary, SettingMatchType, StopWatch,

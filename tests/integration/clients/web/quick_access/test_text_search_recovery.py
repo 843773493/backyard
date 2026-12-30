@@ -20,8 +20,13 @@ from tests.harness.python.web_workbench import (
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
+from tests.support.api_waiters import wait_for_active_local_workspace
 from tests.support.paths import chromium_temporary_environment
-from tests.support.processes.gateway import close_gateway_process, start_gateway_process
+from tests.support.processes.gateway import (
+    LOCAL_TOKEN_HEADERS,
+    close_gateway_process,
+    start_gateway_process,
+)
 from tests.support.workspaces import (
     install_test_workspace_config,
     prepare_test_workspace,
@@ -73,6 +78,7 @@ async def test_text_branch_failure_remote_cancel_and_explicit_retry(
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "120", "--",
                "node", "tests/integration/clients/web/quick_access/text_search_recovery.mjs"]
     try:
+        await wait_for_active_local_workspace(f"http://127.0.0.1:{gateway.port}", LOCAL_TOKEN_HEADERS)
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
                 env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",

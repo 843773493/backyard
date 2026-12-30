@@ -125,6 +125,13 @@ async def test_cross_end_state_sync_through_two_gateways(
                     return {"pid": remote.pid}
 
                 replay.control.bind_process_control("gateway", control_gateway)
+            if scope == "file_route":
+                def interrupt_file_route(operation: str) -> dict[str, str]:
+                    assert operation == "interrupt"
+                    source.interrupt_tunnel_to(target)
+                    return {"route": "a->b"}
+
+                replay.control.bind_process_control("file-route", interrupt_file_route)
             if scope in {"transcript", "thread_availability"}:
                 replay.control.bind_process_control("b", target.restart_backend)
             configuration = commentjson.loads((target.workspace / ".bkyd/workspace.jsonc").read_text(encoding="utf-8"))

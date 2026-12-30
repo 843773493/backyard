@@ -54,13 +54,17 @@ export function transformHarnessWelcome(root, path, contents, replaceOnce) {
   replace("\t\tthis.categoriesSlideShown.set(toEnable === 'categories', undefined);", "\t\tthis.categoriesSlide.inert = toEnable !== 'categories';");
   for (const disabled of [false, true]) {
     for (const element of ['button', 'input']) {
-      replace(`\t\t\t// eslint-disable-next-line no-restricted-syntax\n\t\t\tthis.container.querySelector('.gettingStartedSlideCategories')!.querySelectorAll('${element}').forEach(button => button.disabled = ${disabled});\n`);
+      replace(`\t\t\t// eslint-disable-next-line eslint-js/no-restricted-syntax\n\t\t\tthis.container.querySelector('.gettingStartedSlideCategories')!.querySelectorAll('${element}').forEach(button => button.disabled = ${disabled});\n`);
     }
   }
   replace('override clearInput() {', 'override clearInput() {\n\t\tthis.categoriesSlideDisposables.clear();');
 
-  for (const name of ['splitRecentLabel', 'IDefaultAccountService', 'GettingStartedIndexList', 'createAgentsBanner',
-    'AgentsWindowGraphic', 'IChatEntitlementService', 'startEntries', 'WorkbenchStateContext', 'OpenRecentAction',
+  replace('\t\t\t\t\tthis.gettingStartedList.value?.setEntries(this.gettingStartedCategories);\n');
+  replace('getActiveElement, isAncestorOfActiveElement, isHTMLElement, ');
+  replace('\t\t@IContextMenuService private readonly contextMenuService: IContextMenuService,\n');
+  for (const name of ['IContextMenuService', 'WelcomeSignInCard', 'AgentsWindowGraphicVariant, getWelcomePageCardSurface, WelcomeSignInStyle',
+    'logLevelUpWalkthroughTrigger', 'splitRecentLabel', 'IDefaultAccountService', 'GettingStartedIndexList', 'createAgentsBanner',
+    'AgentsWindowGraphic, AgentsWindowGraphicDesign', 'IChatEntitlementService', 'startEntries', 'WorkbenchStateContext', 'OpenRecentAction',
     'IWindowOpenable', 'onUnexpectedError']) {
     const line = contents.match(new RegExp(`^import \\{ ${name} \\} from .+\\n`, 'm'));
     if (!line) throw new Error(`缺少欢迎页上游导入：${name}`);
@@ -72,7 +76,7 @@ export function transformHarnessWelcome(root, path, contents, replaceOnce) {
     '@ILabelService private readonly labelService: ILabelService,']) replace(`\t\t${line}\n`);
   between("import { IRecentFolder,", "import { OpenFileFolderAction,");
   replace("import { ILabelService, Verbosity } from '../../../../platform/label/common/label.js';\n");
-  replace("import { autorun, derived, observableValue } from '../../../../base/common/observable.js';\n");
+  replace("import { autorun, derived, observableFromEvent, observableValue } from '../../../../base/common/observable.js';\n");
   replace('ContextKeyExpr, ContextKeyExpression,', 'ContextKeyExpr,');
   replace('firstSessionDateStorageKey, ITelemetryService,', 'ITelemetryService,');
   replace('hiddenEntriesConfigurationKey, parseDescription', 'parseDescription');

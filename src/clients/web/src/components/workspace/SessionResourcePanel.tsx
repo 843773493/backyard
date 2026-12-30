@@ -2,7 +2,7 @@ import { t } from "../../../../shared/core/i18n/index.js";
 import { useState, type ReactNode } from "react";
 import type { WorkspaceFileNode } from "../../types/backend";
 import WorkspaceFileTreeWithFavorites from "./fileTree/WorkspaceFileTreeWithFavorites";
-import type { WorkspaceFileTreeReveal } from "./fileTree/WorkspaceFileTree";
+import type { WorkspaceFileTreeProps, WorkspaceFileTreeReveal } from "./fileTree/WorkspaceFileTree";
 
 export type SessionResourceTab = "files" | "tasks" | "connections" | "threads" | "teams" | "debug";
 
@@ -34,7 +34,7 @@ interface SessionResourcePanelProps {
   onCollapseAll: () => void;
   onOpenFile: (node: WorkspaceFileNode) => void;
   showFileTreeMenu?: import("./fileTree/WorkspaceFileTreeContextMenu").ShowFileTreeMenu;
-  registerFileDropTarget?: (element: HTMLElement) => () => void;
+  registerFileDropTarget?: WorkspaceFileTreeProps["registerFileDropTarget"];
   onStatusChange: (message: string) => void;
 }
 

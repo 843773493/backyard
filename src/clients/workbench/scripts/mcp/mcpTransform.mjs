@@ -105,12 +105,14 @@ export class MCPContextsInitialisation extends Disposable implements IWorkbenchC
         && node.expression.expression.getText(file) === 'this._register'
         && node.expression.arguments[0]?.getText(file).startsWith('mcpGalleryManifestService.onDidChangeMcpGalleryManifest(')
       || ts.isIfStatement(node)
-        && node.expression.getText(file) === '!this.isGalleryDiscoveryEnabled()'
+        && node.expression.getText(file) === 'this.shouldShowLegacyGallery()'
         && node.thenStatement.getText(file).includes('mcpGalleryManifestService.getMcpGalleryManifest()')
       || ts.isFunctionDeclaration(node)
-        && ['shouldLoadMcpGallerySnapshot', 'shouldShowLegacyMcpGallery'].includes(node.name?.text));
-    contents = replaceOnce(contents, "import { IMcpGalleryManifestService } from '../../../../../platform/mcp/common/mcpGalleryManifest.js';\n", '');
+        && ['shouldLoadMcpGallerySnapshot', 'shouldShowLegacyMcpGallery', 'shouldRestartLegacyMcpGallerySearch'].includes(node.name?.text));
+    contents = replaceOnce(contents, "import { IMcpGalleryManifest, IMcpGalleryManifestService } from '../../../../../platform/mcp/common/mcpGalleryManifest.js';\n", '');
     contents = replaceOnce(contents, '\t\t@IMcpGalleryManifestService private readonly mcpGalleryManifestService: IMcpGalleryManifestService,\n', '');
+    contents = replaceSection(contents, '\t\t\t\tthis.galleryCts?.dispose(true);\n\t\t\t\tthis.galleryCts = undefined;\n\t\t\t\tthis.delayedGallerySearch.cancel();',
+      '\n\t\t\t}\n\t\t\tif (e.affectsConfiguration(mcpAccessConfig))', '\t\t\t\tvoid this.refresh();', replaceOnce);
     contents = contents.replaceAll('this.delayedGallerySearch.cancel();\n', '');
     contents = contents.replaceAll('\t\t\tthis.galleryCts?.dispose(true);\n\t\t\tthis.galleryCts = undefined;\n', '');
     contents = contents.replaceAll('\t\t\tthis.galleryCts?.dispose(true);\n', '');
@@ -133,26 +135,26 @@ export class MCPContextsInitialisation extends Disposable implements IWorkbenchC
 		this.filterServers();
 	}
 `, replaceOnce);
-    contents = replaceOnce(contents, '\t\t\tif (this.searchQuery.trim() && !this.isGalleryDiscoveryEnabled()) {\n\t\t\t\tvoid this.queryMcpSearch();\n\t\t\t} else {\n\t\t\t\tvoid this.refresh();\n\t\t\t}', '\t\t\tvoid this.refresh();');
+    contents = replaceOnce(contents, '\t\t\tif (this.searchQuery.trim() && this.shouldShowLegacyGallery()) {\n\t\t\t\tvoid this.queryMcpSearch();\n\t\t\t} else {\n\t\t\t\tvoid this.refresh();\n\t\t\t}', '\t\t\tvoid this.refresh();');
     contents = replaceSection(contents,
       '\tprivate isGalleryDiscoveryEnabled(): boolean {',
       '\n\tsetVisible(visible: boolean): void {', '', replaceOnce);
     contents = replaceSection(contents,
       '\tpublic showBrowseMarketplace(): void {',
-      '\n\tprivate addSurfaceActivation(', '', replaceOnce);
+      '\n\tprivate getMcpServerCompatibilityKind(', '', replaceOnce);
     contents = replaceSection(contents,
       '\tprivate getAvailableGalleryServers(): IWorkbenchMcpServer[] {',
       '\n\tprivate renderMcpTree(): void {', '', replaceOnce);
     contents = contents.replace(/^\s*this\.(?:gallerySnapshotServers|galleryServers|gallerySnapshotFailed|gallerySnapshotLoading|gallerySearchLoading)\s*=.*\n/gm, '');
-    contents = replaceOnce(contents, '\t\tconst showGallery = !this.isGalleryDiscoveryEnabled();\n', '');
+    contents = replaceOnce(contents, '\t\tconst showGallery = this.shouldShowLegacyGallery();\n', '');
     contents = replaceOnce(contents, "\t\t\t['available', showGallery ? this.getAvailableGalleryServers().map(server => ({ type: 'marketplace-item', server })) : []],\n", '');
     contents = replaceOnce(contents,
       "\t\t\t{ id: 'available', label: localize('availableMcpServersSection', \"Available\"), description: localize('availableMcpServersSectionDescription', \"Browse and install MCP servers from the marketplace.\"), icon: Codicon.globe },\n", '');
     contents = replaceOnce(contents,
       `\t\t].filter(group => group.id === 'available'
 			? showGallery
-			: group.id === 'user' || group.id === 'workspace' || isAICustomizationWorkspaceGroupKey(group.id) || grouped.get(group.id)!.length > 0);`,
-      `\t\t].filter(group => group.id === 'user' || group.id === 'workspace' || isAICustomizationWorkspaceGroupKey(group.id) || grouped.get(group.id)!.length > 0);`);
+			: group.id === 'user' || (group.id === 'workspace' && workspaceGroups.length === 0) || isAICustomizationWorkspaceGroupKey(group.id) || grouped.get(group.id)!.length > 0);`,
+      `\t\t].filter(group => group.id === 'user' || (group.id === 'workspace' && workspaceGroups.length === 0) || isAICustomizationWorkspaceGroupKey(group.id) || grouped.get(group.id)!.length > 0);`);
     contents = replaceOnce(contents,
       `\t\t\tthis.emptyText.textContent = this.gallerySearchLoading
 				? localize('searchingMcpMarketplace', "Searching the MCP marketplace...")
@@ -168,8 +170,8 @@ export class MCPContextsInitialisation extends Disposable implements IWorkbenchC
       "\t\treturn entry.type === 'marketplace-item' ? `marketplace:${entry.server.id}` : getMcpRowKey(entry);",
       '\t\treturn getMcpRowKey(entry);');
     contents = replaceSection(contents,
-      '\tprotected appendMarketplaceServerRow(parent: HTMLElement, server: IWorkbenchMcpServer): void {',
-      '\n\tprivate getInstalledEntryDescription(entry: IMcpInstalledEntry): string {', '', replaceOnce);
+      '\tprivate async installMarketplaceServer(server: IWorkbenchMcpServer, button: Button): Promise<void> {',
+      '\n\tprivate isInstalledEntryEnabled(entry: IMcpInstalledEntry): boolean {', '', replaceOnce);
     contents = contents.replaceAll("\t\t\t\t\tcase 'marketplace-item':\n", '');
     contents = contents.replaceAll("\t\t\t\tcase 'marketplace-item':\n", '');
     contents = replaceOnce(contents, '\t\tconst marketplaceRenderer = new McpMarketplaceItemRenderer((server, button) => this.installMarketplaceServer(server, button));\n', '');
@@ -182,7 +184,7 @@ export class MCPContextsInitialisation extends Disposable implements IWorkbenchC
     contents = replaceOnce(contents,
       '\t\t// Marketplace (gallery) entries are always clickable so users can install/inspect them,\n\t\t// even when no description is returned by the gallery. Installed rows only opt-in to the\n\t\t// detail view when there is something extra to show.\n\t\tconst isGallery = !element.server.local;\n\t\tconst hasDetail = !!description || isGallery;',
       '\t\tconst hasDetail = !!description;');
-    contents = replaceOnce(contents, "\t\t\tif (event.element && event.element.type !== 'group-header' && event.element.type !== 'marketplace-item') {", "\t\t\tif (event.element && event.element.type !== 'group-header') {");
+    contents = replaceOnce(contents, "\t\t\tif (element && element.type !== 'group-header' && element.type !== 'marketplace-item') {", "\t\t\tif (element && element.type !== 'group-header') {");
     contents = replaceOnce(contents, "\t\t\titemRenderer.setFocusedRowKey(entry && entry.type !== 'group-header' && entry.type !== 'marketplace-item' ? getMcpRowKey(entry) : undefined);\n\t\t\tmarketplaceRenderer.setFocusedServerId(entry?.type === 'marketplace-item' ? entry.server.id : undefined);", "\t\t\titemRenderer.setFocusedRowKey(entry && entry.type !== 'group-header' ? getMcpRowKey(entry) : undefined);");
     contents = replaceSection(contents,
       'interface IMcpMarketplaceItemTemplateData {',
@@ -212,7 +214,7 @@ export class MCPContextsInitialisation extends Disposable implements IWorkbenchC
   }
 
   if (relative.endsWith('/customizationMarketplaceSources.ts')) {
-    contents = replaceOnce(contents, "import { mcpGalleryServiceUrlConfig } from '../../mcp/common/mcpManagement.js';\n", '');
+    contents = replaceOnce(contents, "import { mcpGalleryServiceEnablementConfig, mcpGalleryServiceUrlConfig } from '../../mcp/common/mcpManagement.js';\n", '');
     contents = replaceSection(contents,
       '\tMcpGallery: {',
       '\tAgentFinderPublicFeed: {', '', replaceOnce);
@@ -328,7 +330,7 @@ export class MCPContextsInitialisation extends Disposable implements IWorkbenchC
 
   if (relative.endsWith('/aiCustomizationManagementEditor.ts')) {
     contents = replaceOnce(contents,
-      "import { normalizeMcpGalleryUrl } from '../../../../../platform/customizationMarketplace/common/mcpGalleryMarketplaceProvider.js';\n", '');
+      'mcpAccessConfig, McpAccessValue, normalizeMcpGalleryUrl', 'mcpAccessConfig, McpAccessValue');
     contents = replaceOnce(contents,
       "\t\tconst sourceIds = (githubRegistry\n\t\t\t? [CustomizationMarketplaceSources.AgentFinderPublicFeed.id, CustomizationMarketplaceSources.McpGallery.id]\n\t\t\t: [CustomizationMarketplaceSources.McpGallery.id])\n\t\t\t.filter(id => sources.some(source => source.id === id));",
       "\t\tconst sourceIds = githubRegistry && sources.some(source => source.id === CustomizationMarketplaceSources.AgentFinderPublicFeed.id)\n\t\t\t? [CustomizationMarketplaceSources.AgentFinderPublicFeed.id]\n\t\t\t: [];");
@@ -393,7 +395,6 @@ export function transformMcp(root, path, source, replaceOnce) {
     for (const line of [
       "registerWorkbenchContribution2('mcpResourceFilesystem', McpResourceFilesystem, WorkbenchPhase.BlockRestore);",
       'registerWorkbenchContribution2(McpLanguageModelToolContribution.ID, McpLanguageModelToolContribution, WorkbenchPhase.AfterRestored);',
-      "registerWorkbenchContribution2('mcpGatewayToolBrokerRemote', McpGatewayToolBrokerContribution, WorkbenchPhase.AfterRestored);",
       "registerWorkbenchContribution2('mcpActionRendering', MCPServerActionRendering, WorkbenchPhase.BlockRestore);",
       "registerWorkbenchContribution2('mcpAddContext', McpAddContextContribution, WorkbenchPhase.Eventually);",
       'registerWorkbenchContribution2(McpConfigMigrationContribution.ID, McpConfigMigrationContribution, WorkbenchPhase.Eventually);',
@@ -403,13 +404,15 @@ export function transformMcp(root, path, source, replaceOnce) {
       '../common/discovery/mcpDiscovery.js', '../common/discovery/nativeMcpRemoteDiscovery.js',
       '../common/discovery/pluginMcpDiscovery.js', '../common/discovery/workspaceMcpDiscoveryAdapter.js',
       '../common/discovery/workspaceDotMcpDiscovery.js', '../common/mcpLanguageModelToolContribution.js',
-      '../common/mcpResourceFilesystem.js', './mcpGatewayToolBrokerContribution.js', './mcpAddContextContribution.js',
+      '../common/mcpResourceFilesystem.js', './mcpAddContextContribution.js',
       './mcpDiscovery.js', './mcpMigration.js',
     ]) {
       const line = contents.split('\n').find(line => line.startsWith('import ') && line.endsWith(`from '${module}';`));
       if (!line) throw new Error(`上游 MCP import 锚点缺失：${module}`);
       contents = replaceOnce(contents, line + '\n', '');
     }
+    contents = replaceOnce(contents, 'registerAction2(McpAuthenticateAgentHostServerCommand);\n', '');
+    contents = replaceOnce(contents, 'McpAuthenticateAgentHostServerCommand, ', '');
     contents = replaceOnce(contents, 'McpConfirmationServerOptionsCommand, MCPServerActionRendering, McpServerOptionsCommand', 'McpConfirmationServerOptionsCommand, McpServerOptionsCommand');
   }
   if (relative.endsWith('/mcpCommands.ts')) {
@@ -700,8 +703,6 @@ if (this.id === 'backyard.mcp.view') {
     // 原列表的 hidden 规则归 Extensions 容器；项目面板在可移动视图自身接回原样式作用域。
     contents = replaceOnce(contents, '\t\tsuper.renderBody(container);', "\t\tsuper.renderBody(container);\nif (this.id === 'backyard.mcp.view') { this.element.classList.add('extensions-viewlet'); container.classList.add('backyard-mcp-services'); }");
     contents = replaceOnce(contents, "private currentQuery = '@mcp';", "private currentQuery = '@mcp';\nprivate workspaceMcpQueryFailed = false;");
-    contents = replaceOnce(contents, '\t\tthis.currentQuery = query;', '\t\tthis.workspaceMcpQueryFailed = false;\n\t\ttry {\n\t\tthis.currentQuery = query;');
-    contents = replaceOnce(contents, '\t\treturn this.input.model;\n\t}\n\n\tprivate renderInput()', '\t\treturn this.input.model;\n\t\t} catch (error) { this.workspaceMcpQueryFailed = true; throw error; }\n\t}\n\n\tprivate renderInput()');
     contents = replaceOnce(contents, '\t\tthis._register(this.list.onContextMenu(e => this.onContextMenu(e), this));', `\t\tthis._register(this.list.onContextMenu(e => this.onContextMenu(e), this));
 if (this.id === 'backyard.mcp.view') void this.show('').catch(error => {
   if (!isCancellationError(error)) this.updateBody({ text: errorSummary(error), severity: Severity.Error });

@@ -12,6 +12,12 @@ for (const ancestor of ['plain', 'tests', 'test', 'node_modules']) {
     const root = join(fixtures, ancestor, 'source');
     const files = {
       'upstream/extensions/esbuild-extension-common.mts': 'options.alias = { };',
+      'upstream/pnpm-lock.yaml': `importers:
+  extensions/sample/client:
+    dependencies:
+      shared: {specifier: 1.0.0, version: 1.0.0}
+packages: {shared@1.0.0: {}}
+snapshots: {shared@1.0.0: {}}`,
       'upstream/extensions/sample/package.json': JSON.stringify({ name: 'sample', browser: './browser.js' }),
       'upstream/extensions/sample/client/package.json': '{"dependencies":{"shared":"1.0.0"}}',
       'node_modules/shared/index.js': '共享浏览器依赖',
@@ -55,6 +61,8 @@ test('内置扩展缓存跨发行输出目录复用，只在扩展输入变化�
   const repository = join(fixtures, 'repository');
   const upstream = join(root, 'upstream');
   const files = {
+    'bun.lock': '工作台依赖',
+    'upstream/pnpm-lock.yaml': 'importers: {}',
     'package.json': '{"version":"0.0.1"}',
     'upstream/extensions/esbuild-extension-common.mts': 'options.alias = { };',
     'upstream/extensions/markdown-language-features/package.json': '{"name":"markdown-language-features","browser":"./browser.js"}',
@@ -110,11 +118,14 @@ test('内置扩展缓存跨发行输出目录复用，只在扩展输入变化�
   await writeFile(join(repository, 'bun.lock'), '锁定依赖 v2');
   expect(await build('updated-dependency', '新转换')).toEqual(updated[0]);
   expect(await readFile(builds, 'utf8')).toBe('compiled\n'.repeat(3));
+  await writeFile(join(root, 'bun.lock'), '工作台依赖 v2');
+  expect(await build('updated-workbench-dependency', '新转换')).toEqual(updated[0]);
+  expect(await readFile(builds, 'utf8')).toBe('compiled\n'.repeat(4));
   const cacheFiles = await readdir(join(directory, `${process.platform}-${process.arch}`));
   expect(cacheFiles.filter(name => /^[0-9a-f]{64}$/.test(name))).toHaveLength(1);
 
   await writeFile(join(upstream, 'extensions/markdown-language-features/src/preview/preview.ts'), '本地试验源码');
   expect((await build('dirty', '新转换')).content).toBe('本地试验源码 新转换');
-  expect(await readFile(builds, 'utf8')).toBe('compiled\n'.repeat(4));
+  expect(await readFile(builds, 'utf8')).toBe('compiled\n'.repeat(5));
   expect(await readdir(join(directory, `${process.platform}-${process.arch}`))).toEqual(cacheFiles);
 });

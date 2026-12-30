@@ -12,14 +12,14 @@ import { IEditorGroupsService } from '../../upstream/src/vs/workbench/services/e
 import { IEditorResolverService } from '../../upstream/src/vs/workbench/services/editor/common/editorResolverService.js';
 import type { GatewayResourceAddressDTO } from '@backyard/protocol/json/gateway/v2/public';
 import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
-import { inspectItem } from '../sessions/itemActions.js';
+import { inspectItem } from './itemDocuments.js';
 import { ThreadInput, threadOpenOptions } from '../sessions/threadInput.js';
 import { withWorkspaceFileConnection, workspaceFileEditorInput, workspaceFileUri } from '../workspace/workspaceFiles.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { sourceDocumentUri } from './sourceDocuments.js';
 import { captureSearchOwner } from '../search/target.js';
 import { ConfigurationSourceOwner } from '../settings/sources/sourceOwner.js';
-import { openConfigurationSourceCommand, type ConfigurationSourceOpenRequest } from '../settings/sources/commands.js';
+import { openConfigurationSourceCommand, type ConfigurationSourceOpenRequest } from '../settings/scope.js';
 import type { ThreadEditorOptions } from '../sessions/threadPane.js';
 import { t } from '../../../shared/core/i18n/index.js';
 

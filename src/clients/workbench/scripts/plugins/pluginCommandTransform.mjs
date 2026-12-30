@@ -33,7 +33,7 @@ registerPluginKeybinding(keybinding: Keybinding, commandId: string, args: unknow
 private readonly pluginKeybindingsChanged = new Emitter<void>();
 readonly onDidChangePluginKeybindings = this.pluginKeybindingsChanged.event;
 registerPluginKeybinding(keybinding: Keybinding, commandId: string, args: unknown, when: ContextKeyExpression | undefined): IDisposable {
-const handle = this._registerDefaultKeybinding(keybinding, commandId, args, KeybindingWeight.ExternalExtension, 0, when);
+const handle = this._registerDefaultKeybinding(keybinding, commandId, args, KeybindingWeight.ExternalExtension, 0, when, undefined, undefined);
 this.pluginKeybindingsChanged.fire();
 return toDisposable(() => { handle.dispose(); this.pluginKeybindingsChanged.fire(); });
 }`);
@@ -49,8 +49,6 @@ return toDisposable(() => { handle.dispose(); this.pluginKeybindingsChanged.fire
   }
   if (file(pluginCommandSourcePaths[5])) {
     contents = `import { pluginCommandPaletteContext, pluginCommandPaletteActions } from ${JSON.stringify(join(root, 'src/extensions/pluginCommandRegistry.js'))};\n` + contents;
-    contents = replaceOnce(contents, "import { Action2, IMenuService, MenuId, MenuItemAction, SubmenuItemAction } from '../../../../platform/actions/common/actions.js';",
-      "import { Action2, IMenuService, MenuItemAction, SubmenuItemAction } from '../../../../platform/actions/common/actions.js';");
     contents = replaceOnce(contents, 'protected async getCommandPicks(token: CancellationToken): Promise<Array<ICommandQuickPick>> {',
       `protected async getCommandPicks(token: CancellationToken, runOptions?: import('../../../../platform/quickinput/common/quickAccess.js').IQuickAccessProviderRunOptions): Promise<Array<ICommandQuickPick>> {
 const commandContext = this.editorService.activeEditorPane?.scopedContextKeyService || this.editorGroupService.activeGroup.scopedContextKeyService;
@@ -59,8 +57,8 @@ const pluginContext = pluginCommandPaletteContext(commandContext, runOptions);`)
     contents = replaceOnce(contents, 'private getGlobalCommandPicks(): ICommandQuickPick[] {',
       `private getGlobalCommandPicks(scopedContextKeyService: import('../../../../platform/contextkey/common/contextkey.js').IContextKeyService, pluginContext: import('../../../../platform/contextkey/common/contextkey.js').IContextKeyService): ICommandQuickPick[] {`);
     contents = replaceOnce(contents, '\t\tconst scopedContextKeyService = this.editorService.activeEditorPane?.scopedContextKeyService || this.editorGroupService.activeGroup.scopedContextKeyService;\n', '');
-    contents = replaceOnce(contents, 'this.menuService.getMenuActions(MenuId.CommandPalette, scopedContextKeyService)', 'pluginCommandPaletteActions(this.menuService, scopedContextKeyService, pluginContext)');
-    contents = replaceOnce(contents, 'commandId: action.item.id,', 'commandId: action.item.id,\nargs: action.item.pluginCommandArgs ? [...action.item.pluginCommandArgs] : undefined,');
+    contents = replaceOnce(contents, 'getEnabledMenuItems(MenuId.CommandPalette, scopedContextKeyService)', 'pluginCommandPaletteActions(context => getEnabledMenuItems(MenuId.CommandPalette, context), scopedContextKeyService, pluginContext)');
+    contents = replaceOnce(contents, 'commandId: command.id,', 'commandId: command.id,\nargs: command.pluginCommandArgs ? [...command.pluginCommandArgs] : undefined,');
   }
   if (file(pluginCommandSourcePaths[6])) {
     contents = `import { isPluginCommandId } from ${JSON.stringify(join(root, 'src/extensions/pluginCommandRegistry.js'))};\n` + contents;

@@ -364,7 +364,7 @@ async function executeNetworkAction(
   });
 }
 
-export function registerCloneGitCommands(gitText: (message: string) => string): void {
+export function registerCloneGitCommands(gitText: (message: string) => string, revealRepository: (key: string, id: string) => void): void {
   for (const id of ['git.clone', 'git.cloneRecursive']) {
     CommandsRegistry.registerCommand(id, async (accessor, url?: string) => {
       const browser = accessor.get(IWorkspaceBrowser), input = accessor.get(IQuickInputService);
@@ -409,8 +409,13 @@ export function registerCloneGitCommands(gitText: (message: string) => string): 
       if (action === PostCloneAction.OpenNewWindow) {
         openGitWindow({ ...owner, repositoryId: result.repository_id, root: result.root_uri });
       } else if (action === PostCloneAction.Open || action === PostCloneAction.AddToWorkspace) {
+        if (browser.state.requestKey !== requestKey) throw new Error(t('workbench.managementTarget.accessChanged'));
         await browser.openRepository(selectedKey, roots.workspace_uri, result.root_uri);
-        if (action === PostCloneAction.Open) await views.openView(VIEW_PANE_ID, true);
+        if (browser.state.requestKey !== requestKey) return;
+        if (action === PostCloneAction.Open) {
+          await views.openView(VIEW_PANE_ID, true);
+          if (browser.state.requestKey === requestKey) revealRepository(selectedKey, result.repository_id);
+        }
       }
     });
   }

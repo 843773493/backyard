@@ -19,7 +19,7 @@ const source = await readFile(path, 'utf8');
 const parsed = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
 const owner = parsed.statements.find(node => node.name?.text === 'ConfigurationSourceFiles');
 const printer = ts.createPrinter();
-const methods = ['preflight', 'showValidation', 'clearValidation', 'observeDraftVersion'].map(name => {
+const methods = ['checkDraft', 'preflight', 'showValidation', 'clearValidation', 'observeDraftVersion'].map(name => {
   const method = owner.members.find(node => node.name?.text === name);
   if (!method) throw new Error(`实际来源编辑器缺少 ${name}`);
   return printer.printNode(ts.EmitHint.Unspecified, method, parsed);
@@ -43,7 +43,7 @@ function fixture() {
   const edit = { sourceKey: 'workspace', baseline: {}, document: { nodes: [{ source_key: 'parent', source_uri: uri + '/parent' },
     { source_key: 'workspace', source_uri: uri }] },
     owner: { intent: (_key, text) => ({ jsonc: text }), preflight: async () => ({}) } };
-  Object.assign(files, { edit: () => edit, models: { getModel: key => key === resource ? model : undefined },
+  Object.assign(files, { edits: new Map([[resource.toString(), edit]]), edit: () => edit, models: { getModel: key => key === resource ? model : undefined },
     markers: { changeOne: (owner, target, values) => publications.push({ owner, target, values }), remove: (_owner, targets) => removals.push(targets) } });
   const error = (issues, sourceUri = uri) => new HttpRequestError(422, 'Unprocessable Content', {
     code: 'unknown_error', message: '字段类型不正确', details: { source_uri: sourceUri, issues },

@@ -42,7 +42,7 @@ import { sourceDocumentUri } from './sourceDocuments.js';
 import { resourceActionCommand, resourceFocusCommand } from './runtimeActions.js';
 import { openWorkspaceMcpServerCommand } from '../mcp/service.js';
 import { ConfigurationSourceOwner } from '../settings/sources/sourceOwner.js';
-import { openConfigurationSourceCommand, type ConfigurationSourceOpenRequest } from '../settings/sources/commands.js';
+import { openConfigurationSourceCommand, type ConfigurationSourceOpenRequest } from '../settings/scope.js';
 
 interface SourcePick extends IPickerQuickAccessItem { id: string; filterLabel?: string; resourceId?: string; resource?: URI; resourceOwner?: ResourceReferenceOwner }
 export interface ResourceAccessOptions extends SearchInvocationOptions { resourceThread?: SourceRun['thread']; resourceRecipient?: ComposerResourceTarget | null; resourceReferencesOnly?: boolean; resourceReferenceBack?: () => void }

@@ -30,7 +30,7 @@ function fixture(direction = 'right', existing = true, kind = 'file') {
   const source = makeGroup(1), other = makeGroup(2), side = makeGroup(3), live = new Map([[1, source], [2, other]]);
   const opened = [], located = [], added = [], picking = Promise.withResolvers();
   let menu;
-  const groups = { activeGroup: source, getGroup: id => live.get(id),
+  const groups = { activeGroup: source, getPart: group => { expect(group).toBe(source); return groups; }, getGroup: id => live.get(id),
     getGroups: () => [...live.values()],
     findGroup(location, from) { located.push({ location, from }); return existing ? side : undefined; },
     addGroup(from, direction) { added.push({ from, direction }); live.set(side.id, side); return side; } };
@@ -53,14 +53,14 @@ function fixture(direction = 'right', existing = true, kind = 'file') {
     dispose: () => menu.onHide() };
 }
 
-test('文件编辑和文件操作同级展示，目录仅提供文件操作', async () => {
+test('文件编辑和文件操作同级展示，目录提供复制 URI 与文件操作', async () => {
   const file = fixture();
   const directory = fixture('right', true, 'directory');
   try {
     const ids = file.actions.map(action => action.id);
     expect(ids).toContain('backyard.file.openWith');
     expect(ids).toContain('backyard.fileTree.createFile');
-    expect(directory.actions.map(action => action.id)).toEqual(['backyard.fileTree.createFile']);
+    expect(directory.actions.map(action => action.id)).toEqual(['backyard.resource.copyUri', 'vs.actions.separator', 'backyard.fileTree.createFile']);
     await file.actions.find(action => action.id === 'backyard.fileTree.createFile').run();
     expect(file.created).toEqual([path]);
   } finally { file.dispose(); directory.dispose(); }
@@ -129,7 +129,7 @@ test('普通打开避开锁定发起组，原生复用已打开编辑器', async
     expect(f.opened[0].target).toBe(f.other.id);
     expect(f.opened[0].preferred).toBe(m.ACTIVE_GROUP);
     f.configuration.getValue = key => key === 'workbench.editor.revealIfOpen' ? true : 'off';
-    f.side.editors = [{ matches: () => true }];
+    f.side.editors = [{ matches: () => true, hasCapability: () => false }];
     f.live.set(f.side.id, f.side);
     await f.action('open').run();
     expect(f.opened[1].target).toBe(f.side.id);
@@ -144,7 +144,7 @@ test('锁定相邻组不接收新文件；已有文件可在锁定相邻组后�
     await f.action('openSide').run();
     expect(f.added).toEqual([{ from: f.source, direction: m.GroupDirection.RIGHT }]);
     expect(f.opened[0].preferred).toBe(m.SIDE_GROUP);
-    f.side.editors = [{ matches: () => true }];
+    f.side.editors = [{ matches: () => true, hasCapability: () => false }];
     f.added.length = 0;
     const [group, activation] = await m.findGroup(f.accessor, { resource: {}, options: { sourceGroup: 1, preserveFocus: true } }, m.SIDE_GROUP);
     expect(group).toBe(f.side); expect(activation).toBeUndefined(); expect(f.added).toEqual([]);
@@ -172,7 +172,7 @@ test('普通后台打开沿原激活规则，全组锁定时只在发起组旁�
     f.source.isLocked = f.other.isLocked = true;
     const [created] = await m.findGroup(f.accessor, { resource: {}, options: { sourceGroup: 1 } }, m.ACTIVE_GROUP);
     expect(created).toBe(f.side); expect(f.added).toEqual([{ from: f.source, direction: m.GroupDirection.RIGHT }]);
-    f.source.editors = [{ matches: () => true }];
+    f.source.editors = [{ matches: () => true, hasCapability: () => false }];
     expect((await m.findGroup(f.accessor, { resource: {}, options: { sourceGroup: 1 } }, m.ACTIVE_GROUP))[0]).toBe(f.source);
   } finally { f.dispose(); }
 });

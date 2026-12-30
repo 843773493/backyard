@@ -2,7 +2,6 @@ import PanelFeedback from '../../../web/src/components/feedback/PanelFeedback.js
 import { t } from '../../../shared/core/i18n/index.js';
 import { createElement, useMemo } from 'react';
 import { MutableDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
-import { registerInputDropTarget } from '../../upstream/src/vs/workbench/browser/dnd.js';
 import { ViewPane, type IViewPaneOptions } from '../../upstream/src/vs/workbench/browser/parts/views/viewPane.js';
 import { IKeybindingService } from '../../upstream/src/vs/platform/keybinding/common/keybinding.js';
 import { IContextMenuService } from '../../upstream/src/vs/platform/contextview/browser/contextView.js';
@@ -23,6 +22,7 @@ import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferen
 import { gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { ReactSurface } from '../react/surface.js';
 import type { ShowFileTreeMenu } from '../../../web/src/components/workspace/fileTree/WorkspaceFileTreeContextMenu.js';
+import { registerFileDropTarget } from '../resources/fileDrop.js';
 import { showFileTreeMenu } from '../resources/fileOpenMenu.js';
 import { IWorkspaceBrowser } from './browseWorkspace.js';
 import { gitFileTreeDecorations } from './gitDecorations.js';
@@ -37,10 +37,6 @@ import actionButtonStyles from '@backyard/ui/action-button.css?text';
 
 export const filesViewId = 'backyard.workspace.files';
 
-const registerDrop = (element: HTMLElement) => {
-  const drop = registerInputDropTarget(element);
-  return () => drop.dispose();
-};
 const keepSearchOpen = () => {};
 
 function BrowseFiles({ browser, visible, decorateGit, activeFile, reveal, pick, open, menu, reportStatus }: {
@@ -72,7 +68,7 @@ function BrowseFiles({ browser, visible, decorateGit, activeFile, reveal, pick, 
     collapseVersion={0} expandedPaths={browser.expanded(selectedKey)}
     onExpandedPathsChange={paths => browser.storeExpanded(selectedKey, paths)}
     workspaceControls={control} searchWorkspace decorations={decorations} onCloseSearch={keepSearchOpen}
-    registerFileDropTarget={registerDrop}
+    registerFileDropTarget={registerFileDropTarget}
     onOpenFile={(node, pinned) => open(node.path, Boolean(pinned))} showFileTreeMenu={menu} onStatusChange={reportStatus}
   /></div>;
 }

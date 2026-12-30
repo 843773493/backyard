@@ -364,6 +364,14 @@ try {
     await pageA.keyboard.press('Escape');
     await expect(modal(pageA)).toBeHidden();
   }
+  if (profile) {
+    await themeContrast('Dark High Contrast', 'hc-black');
+    await inspectTree('hc-black');
+    await openSync('hc-black');
+    await measure('hc-black');
+    await pageA.keyboard.press('Escape');
+    await expect(modal(pageA)).toBeHidden();
+  }
   await themeContrast('Light Modern', 'vs');
   await inspectTree('vs');
   await openSync('vs');
@@ -390,8 +398,9 @@ try {
   assert(syncRequests.some(item => item.method === 'GET' && item.path.endsWith('/definition-sync')
     && item.headers.gateway_id === input.gatewayB && item.headers.connection_id === input.connectionId));
   const fromOrigin = syncRequests.filter(item => item.headers.gateway_id === input.gatewayB);
-  assert.equal(fromOrigin.filter(item => item.path.endsWith('/definition-sync/sources')).length, 2 + repeats);
-  assert.equal(fromOrigin.filter(item => item.method === 'GET' && item.path.endsWith('/definition-sync')).length, 5 + 2 * repeats);
+  const previews = 2 + repeats + Number(contrast);
+  assert.equal(fromOrigin.filter(item => item.path.endsWith('/definition-sync/sources')).length, previews);
+  assert.equal(fromOrigin.filter(item => item.method === 'GET' && item.path.endsWith('/definition-sync')).length, 2 * previews + 1);
   assert(fromOrigin.every(item => item.method === 'GET' && item.path.includes('/definition-sync')));
   assert.equal(syncRequests.filter(item => item.method === 'PUT').length, 1);
   assert.equal(syncRequests.find(item => item.method === 'PUT').headers.gateway_id, input.gatewayA);
@@ -403,7 +412,7 @@ try {
     const count = result.requests.length;
     await pageA.waitForTimeout(2000);
     assert(!result.requests.slice(count).some(item => item.path.includes('/definition-sync')));
-    const warm = result.importSamples.slice(1);
+    const warm = result.importSamples.slice(1).filter(sample => sample.cssClass !== 'hc-black');
     assert.equal(warm.length, 20);
     result.budget = {};
     for (const name of ['catalogMs', 'previewMs']) {

@@ -34,8 +34,9 @@ async function api(path, data) {
       headers: { 'X-Local-Token': token, 'Content-Type': 'application/json',
         ...(route ? { 'X-Backyard-Target-Gateway-Id': route.gateway_id, 'X-Backyard-Workspace-Id': route.workspace_id } : {}) },
       body: data === undefined ? undefined : JSON.stringify(data) });
+    const headersMs = performance.now() - started;
     const text = await response.text(), body = JSON.parse(text);
-    return { body, status: response.status, ok: response.ok, requestHeader: response.headers.get('x-request-id'),
+    return { body, headersMs, status: response.status, ok: response.ok, requestHeader: response.headers.get('x-request-id'),
       elapsedMs: performance.now() - started, bytes: new TextEncoder().encode(text).length, path };
   }, { path, data, token, route });
   const { body, ok, requestHeader, ...sample } = receipt;
@@ -196,6 +197,36 @@ try {
   }
   expect(result.fileObservationApi[observedPaths[0]].items).toBe(50);
 
+  // 暖读仍经完整产品路由，逐次核对来源和正文。样本只记体积、耗时与请求身份。
+  const session = sessions[0];
+  const sourceKey = 'workspace_root_mutable_override';
+  for (const [kind, path, verify] of [
+    ['session', `/api/v1/sessions/${session.sessionId}/bootstrap?thread_id=${session.threadId}`, data => {
+      expect(data.session.workspace_id).toBe(workspace.workspace_id);
+      expect(data.session.session_id).toBe(session.sessionId);
+      expect(data.thread_id).toBe(session.threadId);
+    }],
+    ['settings', '/api/v1/config/sources/' + sourceKey, data => {
+      expect(data.gateway_id).toBe(health.gateway_id);
+      expect(data.workspace_id).toBe(workspace.workspace_id);
+      expect(data.source_key).toBe(sourceKey);
+      expect(data.jsonc.trim()).not.toBe('');
+    }],
+  ]) {
+    result.phase = 'first-' + kind + '-read';
+    const first = await api(path);
+    verify(first.body);
+    result.phase = 'warm-' + kind + '-read';
+    const warm = [];
+    for (let index = 0; index < 20; index++) {
+      const sample = await api(path);
+      verify(sample.body);
+      if (kind === 'settings') expect(sample.body.jsonc).toBe(first.body.jsonc);
+      warm.push(sample.elapsedMs);
+    }
+    result.api[path] = { first: first.elapsedMs, ...summary(warm) };
+  }
+
   // 记录既定样本后按最慢一次判定，首开慢样本也保留，不重跑挑最好结果。
   result.phase = 'file-editor-open';
   for (let index = 0; index < 6; index++) {
@@ -243,13 +274,19 @@ try {
     const pick = quick.locator(`[data-quick-input-id="session:${health.gateway_id}/${workspace.workspace_id}/${owner.sessionId}"]`);
     await expect(pick).toHaveCount(1);
     const started = performance.now();
+    // 多个分支会替换候选节点，等选中行可见并完成刷新后点击。等待也计入总预算。
+    await expect(pick).toBeVisible();
+    await expect(quick.locator('.monaco-progress-container.active')).toHaveCount(0);
     // 15秒只用于保留慢操作的原始结果；成功仍须满足下面的2秒断言。
     // 并行等待必须统一收敛，防止失败清理时未处理的Promise覆盖真正失败原因。
-    const [response] = await Promise.all([page.waitForResponse(response => {
-      const url = new URL(response.url());
-      return url.pathname === `/api/v1/sessions/${owner.sessionId}/bootstrap`
-        && url.searchParams.get('thread_id') === owner.threadId;
-    }, { timeout: 15_000 }), pick.click()]);
+    const bootstrap = url => url.pathname === `/api/v1/sessions/${owner.sessionId}/bootstrap`
+      && url.searchParams.get('thread_id') === owner.threadId;
+    // 按同一点击记录派发、响应头与输入就绪，保留完整耗时用于预算判定。
+    const [requestMs, { response, headersMs }, clickMs] = await Promise.all([
+      page.waitForRequest(request => bootstrap(new URL(request.url())), { timeout: 15_000 }).then(() => performance.now() - started),
+      page.waitForResponse(response => bootstrap(new URL(response.url())), { timeout: 15_000 }).then(response => ({ response, headersMs: performance.now() - started })),
+      pick.click().then(() => performance.now() - started),
+    ]);
     const thread = page.locator(`section.backyard-thread[data-workspace-id="${workspace.workspace_id}"]`
       + `[data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
     await expect(thread.getByTestId('composer-input')).toBeVisible({ timeout: 15_000 });
@@ -263,7 +300,7 @@ try {
     const elapsed = performance.now() - started;
     result.sessionOpenMs.push(elapsed);
     result.samples.push({ phase: result.phase, path: new URL(response.url()).pathname,
-      requestId: body.request_id, bytes: Buffer.byteLength(JSON.stringify(body)), elapsedMs: elapsed });
+      requestId: body.request_id, bytes: Buffer.byteLength(JSON.stringify(body)), clickMs, requestMs, headersMs, elapsedMs: elapsed });
     perf.record('end', 'ui.session.open', { stage_id: crypto.randomUUID(), elapsed_ns: Math.round(elapsed * 1e6), status: 'passed', inclusive: true },
       { cache_state: 'alternating_existing_sessions' });
     await observer.checkpoint('session.open', index);
@@ -273,6 +310,13 @@ try {
   expect(Math.max(...result.sessionOpenMs), '每次接受会话到正确Composer可操作的总预算').toBeLessThanOrEqual(2000);
   result.domNodes = await page.locator('*').count();
   expect(result.domNodes).toBeLessThan(20_000);
+  // 全部取样后统一断言，避免一个慢请求遮蔽文件及会话打开的真实结果。
+  for (const [path, measured] of Object.entries(result.api)) {
+    if (measured.first === undefined) continue;
+    expect(measured.first, path).toBeLessThanOrEqual(3000);
+    expect(measured.p95, path).toBeLessThanOrEqual(500);
+    expect(measured.max, path).toBeLessThanOrEqual(1500);
+  }
   expect(result.pageErrors).toEqual([]);
   expect(result.forbiddenExecutions).toEqual([]);
   expect(result.externalTranslationRequests).toEqual([]);

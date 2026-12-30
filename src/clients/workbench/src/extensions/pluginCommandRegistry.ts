@@ -3,7 +3,7 @@ import { KeybindingParser } from '../../upstream/src/vs/base/common/keybindingPa
 import { KeyCode, ScanCode } from '../../upstream/src/vs/base/common/keyCodes.js';
 import { KeyCodeChord, ScanCodeChord } from '../../upstream/src/vs/base/common/keybindings.js';
 import { isMacintosh, isWindows } from '../../upstream/src/vs/base/common/platform.js';
-import { MenuId, MenuRegistry, MenuItemAction, type IMenuService } from '../../upstream/src/vs/platform/actions/common/actions.js';
+import { MenuId, MenuRegistry, type IMenuItem } from '../../upstream/src/vs/platform/actions/common/actions.js';
 import type { ICommandAction } from '../../upstream/src/vs/platform/action/common/action.js';
 import { CommandsRegistry } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { ContextKeyExpr, Parser, type ContextKeyExpression, type IContextKeyService } from '../../upstream/src/vs/platform/contextkey/common/contextkey.js';
@@ -39,12 +39,10 @@ export function pluginCommandPaletteContext(context: IContextKeyService, options
 }
 
 /** 原生命令保持原 scoped context；只有自有贡献使用打开浮层前的冻结条件。 */
-export function pluginCommandPaletteActions(menus: IMenuService, live: IContextKeyService, frozen: IContextKeyService) {
-  const native = menus.getMenuActions(MenuId.CommandPalette, live).map(([group, actions]) =>
-    [group, actions.filter(action => !(action instanceof MenuItemAction && action.item.pluginCommandArgs))] as const);
-  const plugins = menus.getMenuActions(MenuId.CommandPalette, frozen).map(([group, actions]) =>
-    [group, actions.filter(action => action instanceof MenuItemAction && !!action.item.pluginCommandArgs)] as const);
-  return [...native, ...plugins];
+export function pluginCommandPaletteActions(enabled: (context: IContextKeyService) => IMenuItem[],
+  live: IContextKeyService, frozen: IContextKeyService) {
+  return [...enabled(live).filter(item => !item.command.pluginCommandArgs),
+    ...enabled(frozen).filter(item => item.command.pluginCommandArgs)];
 }
 
 export function isPluginCommandId(id: string): boolean { return id.startsWith('backyard.plugin:'); }

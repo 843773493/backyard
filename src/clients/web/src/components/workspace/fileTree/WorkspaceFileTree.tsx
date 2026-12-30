@@ -6,7 +6,8 @@ import {
   useMemo,
   useRef,
   useState,
-  type DragEvent,
+  type DragEvent as ReactDragEvent,
+  useLayoutEffect,
   type ReactNode,
 } from "react";
 import { searchWorkspaceFileNames } from "../../../api/composerReferences";
@@ -78,7 +79,7 @@ export interface WorkspaceFileTreeProps {
   searchWorkspace?: boolean;
   decorations?: ReadonlyMap<string, FileTreeDecoration>;
   showFileTreeMenu?: import("./WorkspaceFileTreeContextMenu").ShowFileTreeMenu;
-  registerFileDropTarget?: (element: HTMLElement) => () => void;
+  registerFileDropTarget?: (element: HTMLElement, accepts: (hit: Element) => boolean) => () => void;
   onStatusChange: (text: string) => void;
 }
 
@@ -150,10 +151,6 @@ export default function WorkspaceFileTree({
   } | null>(null);
   const roots = rootResult?.port === port && rootResult.workspaceId === workspaceId ? rootResult.value : null;
   const treeRef = useRef<HTMLDivElement>(null);
-  const acceptsFileDrop = active && roots !== null;
-  useEffect(() => {
-    if (acceptsFileDrop && treeRef.current) return registerFileDropTarget?.(treeRef.current);
-  }, [acceptsFileDrop, registerFileDropTarget]);
   const [rootsError, setRootsError] = useState<string | null>(null);
   const [rootsReloadNonce, setRootsReloadNonce] = useState(0);
   const ROOT_PATH = roots?.workspace_uri ?? "";
@@ -627,20 +624,41 @@ export default function WorkspaceFileTree({
     );
   };
 
-  // 文件树节点行的唯一渲染实现：树形递归路径与虚拟滚动扁平行共用，
-  // 避免两处逐字重复维护出偏移。
-  const allowFileDrop = (event: DragEvent) => {
-    if (event.dataTransfer.types.includes("Files")) {
-      event.preventDefault();
-      event.dataTransfer.dropEffect = "copy";
-    }
-  };
-  const dropFiles = (event: DragEvent, directory: string) => {
-    const files = Array.from(event.dataTransfer.files);
-    if (files.length === 0) return;
+  const dropTarget = useCallback((hit: Element) => {
+    const tree = treeRef.current;
+    if (!active || !tree || !roots || rootsError) return;
+    const row = hit.closest<HTMLElement>("[data-drop-directory]");
+    const directory = row?.dataset.dropDirectory;
+    if (!row || !tree.contains(row) || !directory || !resourceFileRootUri(directory)?.includes("/resources/files/")) return;
+    const snapshot = directories[directory];
+    if (snapshot?.loading || snapshot?.error) return;
+    return { row, directory, roots, snapshot };
+  }, [active, roots, rootsError, directories]);
+  const previousDrop = useRef<ReturnType<typeof dropTarget>>(undefined);
+  useLayoutEffect(() => {
+    if (active && treeRef.current && roots) return registerFileDropTarget?.(treeRef.current, hit => !!dropTarget(hit));
+  }, [active, roots, dropTarget, registerFileDropTarget]);
+  const allowFileDrop = (event: ReactDragEvent) => {
+    previousDrop.current = event.dataTransfer.types.includes("Files") ? dropTarget(event.target as Element) : undefined;
+    if (!previousDrop.current) return;
     event.preventDefault();
     event.stopPropagation();
-    menu.dropFiles(directory, files);
+    event.dataTransfer.dropEffect = "copy";
+  };
+  const dropFiles = (event: ReactDragEvent) => {
+    const previous = previousDrop.current;
+    previousDrop.current = undefined;
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const current = dropTarget(event.target as Element);
+    const files = Array.from(event.dataTransfer.files);
+    if (!current || current.row !== previous?.row || current.directory !== previous.directory ||
+        current.roots !== previous.roots || current.snapshot !== previous.snapshot || !files.length) {
+      onStatusChange(t("fileTree.status.invalidDrop"));
+      return;
+    }
+    menu.dropFiles(current.directory, files);
   };
 
   const pathLabel = (uri: string) => fileTreePathLabel(uri,
@@ -670,7 +688,7 @@ export default function WorkspaceFileTree({
         aria-label={decoration ? `${label} · ${decoration.label}` : workspaceQuery ? label : undefined}
         onClick={(event) => { if (!searchWorkspace || event.detail < 2) handleNodeClick(node); }}
         onDoubleClick={searchWorkspace && !isDirectory ? () => handleNodeClick(node, true) : undefined}
-        onDrop={(event) => dropFiles(event, isDirectory ? node.path : parentFileTreePath(node.path))}
+        data-drop-directory={isDirectory ? node.path : parentFileTreePath(node.path)}
         {...contextMenuProps(node.path, node.name, node.kind)}
       >
         <span
@@ -812,7 +830,7 @@ export default function WorkspaceFileTree({
           data-file-uri={row.treePath}
           aria-expanded={row.expanded}
           onClick={() => toggleDirectory(row.treePath, row.title)}
-          onDrop={(event) => dropFiles(event, row.treePath)}
+          data-drop-directory={row.treePath}
           {...contextMenuProps(row.treePath, row.label, "directory", row.shortcutSource)}
         >
           <span
@@ -997,7 +1015,8 @@ export default function WorkspaceFileTree({
         </button>
       ))}
       <div ref={treeRef} className="files-tree-root" role="tree" aria-label={t("fileTree.ariaLabel")} aria-busy={fileTreeLoading}
-        onDragOver={allowFileDrop} onDrop={(event) => { if (roots) dropFiles(event, ROOT_PATH); }}>
+        onDragOver={allowFileDrop} onDrop={dropFiles}
+        onDragLeave={event => { if (!event.relatedTarget || !("nodeType" in event.relatedTarget) || !event.currentTarget.contains(event.relatedTarget as Node)) previousDrop.current = undefined; }}>
         {workspaceQuery ? currentSearch?.nodes.map(node =>
           <div className="files-tree-node" key={node.path}>{renderNodeButton(node, 0, false)}</div>
         ) : visibleRows.length > FILE_TREE_VIRTUALIZATION_THRESHOLD ? (
@@ -1026,7 +1045,7 @@ export default function WorkspaceFileTree({
                   data-file-uri={shortcut.path}
                   aria-expanded={expanded}
                   onClick={() => toggleDirectory(treePath, shortcut.path)}
-                  onDrop={(event) => dropFiles(event, treePath)}
+                  data-drop-directory={treePath}
                   {...contextMenuProps(treePath, shortcut.label, "directory", shortcut.source)}
                 >
                   <span
@@ -1048,7 +1067,7 @@ export default function WorkspaceFileTree({
           type="button"
           ref={reveal?.path === ROOT_PATH ? focusRevealedRow : undefined}
           className={`files-tree-item root files-tree-row${activeFilePath === ROOT_PATH ? " active" : ""}`}
-          data-file-uri={ROOT_PATH}
+          data-file-uri={ROOT_PATH} data-drop-directory={ROOT_PATH}
           disabled={!roots}
           aria-expanded={rootExpanded}
           onClick={() => toggleDirectory(
@@ -1075,7 +1094,7 @@ export default function WorkspaceFileTree({
           disabled={!roots}
           aria-expanded={filesystemRootExpanded}
           onClick={() => toggleDirectory(FILESYSTEM_ROOT_PATH, filesystemLabel)}
-          onDrop={(event) => { if (roots) dropFiles(event, FILESYSTEM_ROOT_PATH); }}
+          data-drop-directory={FILESYSTEM_ROOT_PATH}
           {...contextMenuProps(FILESYSTEM_ROOT_PATH, filesystemLabel, "directory")}
         >
           <span

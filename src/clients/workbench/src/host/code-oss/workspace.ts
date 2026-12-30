@@ -20,6 +20,8 @@ async function rejectProjectMutation(): Promise<never> {
 
 export class EmptyWindowWorkspaceEditingService implements IWorkspaceEditingService {
   declare readonly _serviceBrand: undefined;
+  readonly onWillRemoveFolders = Event.None;
+  readonly setFolderLocation = rejectProjectMutation;
   readonly onDidEnterWorkspace = Event.None;
   readonly addFolders = rejectProjectMutation;
   readonly removeFolders = rejectProjectMutation;

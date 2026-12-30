@@ -89,7 +89,7 @@ const tree = evaluate(treeParsed, {
 function fixture(targetContext = { _serviceBrand: undefined, target: undefined }, remoteAuthority, inspect) {
   const calls = [], hostLabels = [], configuration = {
     inspect(key, overrides) { calls.push({ key, overrides }); return inspect?.(key, overrides) ?? { defaultValue: false, userRemoteValue: true }; },
-    isSettingAppliedForAllProfiles: () => true,
+    onDidChangeLayoutSettings: Event.None, isSettingAppliedForAllProfiles: () => true,
   };
   const environment = { remoteAuthority, isSessionsWindow: false }, context = {
     onDidChangeWorkbenchState: Event.None, onDidChangeWorkspaceFolders: Event.None,
@@ -102,7 +102,7 @@ function fixture(targetContext = { _serviceBrand: undefined, target: undefined }
     [ILanguageService, { getLanguageName: id => id === 'javascript' ? 'JavaScript' : undefined, isRegisteredLanguageId: () => true }],
     [IWorkbenchConfigurationService, configuration], [IUserDataProfileService, { currentProfile: { isDefault: false, useDefaultFlags: { settings: false } } }],
     [IProductService, {}], [IExperimentalSettingsService, { hasAssignment: () => false }],
-    [IManagedSettingsPresentationService, { getValue: () => undefined }],
+    [IManagedSettingsPresentationService, { getValue: () => undefined, getDefaultDescription: () => undefined }],
   ));
   const objects = [];
   return { di, calls, hostLabels, environment,

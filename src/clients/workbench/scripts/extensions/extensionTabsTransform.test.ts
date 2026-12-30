@@ -156,8 +156,10 @@ function loadRuntime(): Promise<Runtime> {
     const receiverNames = ['ExtHostEditorTab', 'ExtHostEditorTabGroup', 'ExtHostEditorTabs', 'isTabGroup'];
     const receiver = evaluate(await declarations('src/vs/workbench/api/common/extHostEditorTabs.ts', receiverNames), receiverNames,
       { Emitter, URI, diffSets, assertReturnsDefined, typeConverters, ...types, ...protocol, MainContext: { MainThreadEditorTabs: {} } });
+    const compatible = evaluate(await declarations('src/vs/workbench/contrib/customEditor/common/customEditor.ts',
+      ['isCustomEditorCompatibleInput']), ['isCustomEditorCompatibleInput'], { URI });
     const owner = evaluate(await declarations('src/vs/workbench/api/browser/mainThreadEditorTabs.ts', ['MainThreadEditorTabs'], true), ['MainThreadEditorTabs'], {
-      Event, URI, DisposableMap, DisposableStore, isEqual, ...editor, ...grouping, ...positions, ...columns, ...protocol,
+      Event, URI, DisposableMap, DisposableStore, isEqual, ...compatible, ...editor, ...grouping, ...positions, ...columns, ...protocol,
       EditorInput, AbstractTextResourceEditorInput, NotebookEditorInput, CustomEditorInput, WebviewInput, TerminalEditorInput,
       ChatEditorInput, SideBySideEditorInput, DiffEditorInput, MergeEditorInput, InteractiveEditorInput, MultiDiffEditorInput,
       ExtHostContext: { ExtHostEditorTabs: {} },
@@ -227,6 +229,8 @@ class EditorModel {
   readonly onDidEditorsChange = this.changed.event;
   readonly onDidAddGroup = this.added.event;
   readonly onDidRemoveGroup = this.removed.event;
+  readonly activeChanged = new Emitter<EditorGroup>();
+  readonly onDidChangeActiveGroup = this.activeChanged.event;
   readonly onDidMoveGroup = this.moved.event;
   readonly groups: EditorGroup[];
   readonly addCalls: EditorGroup[] = [];

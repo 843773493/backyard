@@ -76,7 +76,9 @@ async function loadServices(route: McpWorkspaceRequestTarget, signal: AbortSigna
   ]);
   return inventory.packages.flatMap(({ manifest }) => manifest?.plugins.flatMap(plugin => {
     const scope = plugin.instance_scope === 'workspace' ? workspace_id : undefined;
-    if (!runtime.plugins.some(slot => slot.state === 'ready' && slot.binding?.package_id === manifest.package_id &&
+    // 已绑定的休眠工作区服务可以被显式配置；只读选择不触发实例启动。
+    if (!runtime.plugins.some(slot => (slot.state === 'ready' || (scope && slot.state === 'sleeping')) &&
+      slot.binding?.package_id === manifest.package_id &&
       slot.binding.package_version === manifest.version && slot.binding.plugin_id === plugin.id &&
       (slot.binding.workspace_id ?? undefined) === scope)) return [];
     return (plugin.contributes?.services ?? []).filter(item => item.service_type === 'mcp' && item.protocol === 'streamable-http')

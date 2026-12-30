@@ -3,6 +3,7 @@ import { join } from 'node:path';
 export const gitCommandsPath = 'extensions/git/src/commands.ts';
 export const gitImplementationPath = 'extensions/git/src/git.ts';
 export const gitModelPath = 'extensions/git/src/model.ts';
+export const gitSourceControlPath = 'extensions/git/src/sourceControl.ts';
 export const gitRepositoryPath = 'extensions/git/src/repository.ts';
 export const gitPostCommitPath = 'extensions/git/src/postCommitCommands.ts';
 export const gitStatusbarPath = 'extensions/git/src/statusbar.ts';
@@ -259,7 +260,7 @@ export function gitWorktreeName(branch: string | undefined, commitish: string, b
 }
 type GroupResource = { resourceUri: string; type: string };
 export async function openAllGitChanges<R>(
-  repository: { workingTreeGroup: { resourceStates: { resourceUri: R; type: string }[] }; untrackedGroup: { resourceStates: { resourceUri: R; type: string }[] } },
+  repository: { workingTreeChanges: { resourceUri: R; type: string }[]; untrackedChanges: { resourceUri: R; type: string }[] },
   open: (uri: R) => Promise<unknown>,
 ): Promise<void> {
   const Status = { DELETED: 'D', DELETED_BY_THEM: 'UD', DELETED_BY_US: 'DU', BOTH_DELETED: 'DD' };
@@ -274,8 +275,8 @@ export async function viewGitGroupChanges<R>(
     .replace(/await commands\.executeCommand\('_workbench\.openScmMultiDiffEditor', \{[\s\S]*?\}\);/,
       'await open(`\${repository.sourceControl.label}: \${resourceGroup.label}`, repository.root, resourceGroup.id);')}
 type GroupRepository = {
-  workingTreeGroup: { resourceStates: GroupResource[] };
-  untrackedGroup: { resourceStates: GroupResource[] };
+  workingTreeChanges: GroupResource[];
+  untrackedChanges: GroupResource[];
   add(paths: string[], options?: { update: boolean }): Promise<void>;
   revert(paths: string[]): Promise<void>;
 };
@@ -331,6 +332,7 @@ export async function chooseProtectedCommitBranch(config: GitConfig, protectedBr
 }
 export async function smartCommitMode(
   config: GitConfig, noStagedChanges: boolean, noUnstagedChanges: boolean,
+  canContinueWithoutStaging: boolean, mergeReadyToCommit: boolean,
   prompt: (message: string, options: { modal: boolean }, ...choices: string[]) => Promise<string | undefined>,
   translate: (message: string) => string,
 ): Promise<'index' | 'tracked' | 'all' | undefined> {
@@ -338,7 +340,7 @@ export async function smartCommitMode(
   let enableSmartCommit = config.get<boolean>('enableSmartCommit') === true;
   ${smart[1].replaceAll('l10n.t(', 'translate(').replace('window.showWarningMessage(', 'prompt(')
     .replaceAll("config.update(", "await config.update(")}
-  return !opts.all ? (noStagedChanges ? undefined : 'index') :
+  return !opts.all ? (noStagedChanges && !mergeReadyToCommit && !canContinueWithoutStaging ? undefined : 'index') :
     config.get('smartCommitChanges') === 'tracked' || config.get('untrackedChanges') !== 'mixed' ? 'tracked' : 'all';
 }
 export async function confirmSync(
@@ -473,8 +475,22 @@ export async function showUnsafeRepositoryNotification(
 `;
 }
 
+export function transformGitSourceControl(source) {
+  const count = source.match(/\tprivate setCountBadge\(\): void \{[\s\S]*?(\t\tlet count =\s*[\s\S]*?)(?=\t\tthis\.sourceControl\.count = count;)/);
+  if (!count) throw new Error('上游 Git 徽标计算入口已变化');
+  return `export function gitCountBadge<T>(
+  countBadge: 'all' | 'tracked' | 'off', untrackedChanges: 'mixed' | 'separate' | 'hidden',
+  merge: readonly T[], index: readonly T[], workingTree: readonly T[], untracked: readonly T[],
+  isUntracked: (resource: T) => boolean,
+): number {
+  ${count[1].replace(/this\.repository\.(merge|index|workingTree|untracked)Changes/g, '$1')
+    .replace('r => r.type === Status.UNTRACKED || r.type === Status.IGNORED', 'isUntracked')}
+  return count;
+}
+`;
+}
+
 export function transformGitRepository(source) {
-  const count = source.match(/\tprivate setCountBadge\(\): void \{[\s\S]*?(\t\tlet count =\s*[\s\S]*?)(?=\t\tthis\._sourceControl\.count = count;)/);
   const headLabel = source.match(/get headLabel\(\): string (\{[\s\S]*?\r?\n\t\})/)?.[1];
   const syncTooltip = source.match(/get syncTooltip\(\): string (\{[\s\S]*?\r?\n\t\})/)?.[1];
   const statusColor = source.match(/static getStatusColor\(type: Status\): ThemeColor (\{[\s\S]*?\r?\n\t\})/)?.[1];
@@ -485,7 +501,7 @@ export function transformGitRepository(source) {
   const ignorePaths = ignore?.match(/const textToAppend = files[\s\S]*?\.join\([^\n]+\);/)?.[0];
   const ignoreText = ignore?.match(/const text = lastLine\.isEmptyOrWhitespace \? [^\n]+;/)?.[0];
   const randomName = source.match(/async generateRandomBranchName\(\): Promise<string \| undefined> \{[\s\S]*?(\t\tconst dictionaries:[\s\S]*?\r?\n\t\})/)?.[1];
-  if (!count || !headLabel || !syncTooltip || !statusColor || !statusText || !iconPath || !icons.length || !ignorePaths || !ignoreText || !randomName) {
+  if (!headLabel || !syncTooltip || !statusColor || !statusText || !iconPath || !icons.length || !ignorePaths || !ignoreText || !randomName) {
     throw new Error('固定 Code OSS 的 Git 仓库展示或忽略文件接缝已变更');
   }
   return `${source.slice(0, source.indexOf('*/') + 2)}
@@ -504,19 +520,10 @@ export function appendGitIgnore(paths: string[], lastLine: string): string {
   ${ignoreText.replace('lastLine.isEmptyOrWhitespace', '!lastLine.trim()')}
   return text;
 }
-export function gitCountBadge<T>(
-  countBadge: 'all' | 'tracked' | 'off', untrackedChanges: 'mixed' | 'separate' | 'hidden',
-  merge: readonly T[], index: readonly T[], workingTree: readonly T[], untracked: readonly T[],
-  isUntracked: (resource: T) => boolean,
-): number {
-  ${count[1].replace(/this\.(merge|index|workingTree|untracked)Group\.resourceStates/g, '$1')
-    .replace('r => r.type === Status.UNTRACKED || r.type === Status.IGNORED', 'isUntracked')}
-  return count;
-}
 export function gitHeadLabel(HEAD: { name?: string; commit?: string }, unstaged: number, staged: number, integrating: boolean): string ${headLabel
     .replace('const HEAD = this.HEAD;', '')
-    .replace('this.workingTreeGroup.resourceStates.length + this.untrackedGroup.resourceStates.length', 'unstaged')
-    .replace('this.indexGroup.resourceStates.length', 'staged')
+    .replace('this.workingTreeChanges.length + this.untrackedChanges.length', 'unstaged')
+    .replace('this.indexChanges.length', 'staged')
     .replace('this.mergeInProgress || !!this.rebaseCommit', 'integrating')}
 export function gitSyncTooltip(HEAD: { name?: string; commit?: string; upstream?: string; ahead: number; behind: number },
   translate: (message: string, ...args: (string | number)[]) => string): string ${syncTooltip
@@ -534,7 +541,7 @@ export function transformGitStatusbar(source) {
   const icon = source.match(/private getIcon\(\): string \{([\s\S]*?)\r?\n\t\}/)?.[1];
   const tooltip = source.match(/private getTooltip\(\): string \{([\s\S]*?)\r?\n\t\}/)?.[1];
   if (!checkout || !sync || !icon || !tooltip) throw new Error('固定 Code OSS 的 Git 状态栏接缝已变更');
-  const adapt = body => body.replaceAll('this.state.', 'state.').replaceAll('this.repository.', 'repository.')
+  const adapt = body => body.replaceAll('this.sourceControl', 'sourceControl').replaceAll('this.state.', 'state.').replaceAll('this.repository.', 'repository.')
     .replaceAll('l10n.t(', 'translate(');
   return `${source.slice(0, source.indexOf('*/') + 2)}
 import { gitHeadLabel } from './repository.js';
@@ -545,15 +552,15 @@ export function gitStatusCommands<T>(sourceControl: T, HEAD: GitHead, hasRemotes
   operation: GitOperation | undefined, staged: number, unstaged: number, integration: 'merge' | 'rebase' | undefined,
   syncTooltip: string, translate: Translate) {
   const state = { isCheckoutRunning: operation === 'checkout', isCommitRunning: operation === 'commit', isSyncRunning: operation === 'sync' };
-  const repository = { sourceControl, rebaseCommit: integration === 'rebase', headLabel: gitHeadLabel(HEAD, unstaged, staged, !!integration),
+  const repository = { rebaseCommit: integration === 'rebase', headLabel: gitHeadLabel(HEAD, unstaged, staged, !!integration),
     syncLabel: \`\${HEAD.behind}↓ \${HEAD.ahead}↑\`, syncTooltip };
   const checkoutIcon = () => {
     ${adapt(icon).replace(/if \(!repository\.HEAD\) \{[\s\S]*?\}/, '')
       .replace('repository.HEAD.type === RefType.Head && repository.HEAD.name', 'HEAD.name')
       .replace(/\s*case repository\.isBranchProtected\(\):\s*return '\$\(lock\)';/, '')
       .replace('repository.mergeInProgress || !!repository.rebaseCommit', '!!integration')
-      .replace('repository.indexGroup.resourceStates.length', 'staged')
-      .replace('repository.workingTreeGroup.resourceStates.length + repository.untrackedGroup.resourceStates.length', 'unstaged')
+      .replace('repository.indexChanges.length', 'staged')
+      .replace('repository.workingTreeChanges.length + repository.untrackedChanges.length', 'unstaged')
       .replace(/\s*\/\/ Tag\s*if \(repository\.HEAD\.type === RefType\.Tag\) \{[\s\S]*?\}/, '')}
   };
   const checkoutTooltip = () => {${adapt(tooltip)}};
@@ -572,7 +579,7 @@ export function transformGitActionButton(source) {
   const sync = source.match(/private getSyncChangesActionButton\(\): SourceControlActionButton \| undefined \{[\s\S]*?(const branchIsAheadOrBehind[\s\S]*?)\r?\n\t\}/)?.[1];
   const eligibility = source.match(/private repositoryHasChangesToCommit\(\): boolean \{[\s\S]*?(const resources = [\s\S]*?)\r?\n\t\}/)?.[1];
   if (!publish || !sync || !eligibility) throw new Error('固定 Code OSS 的 Git 操作按钮接缝已变更');
-  const adapt = body => body.replaceAll('this.state.', 'state.').replaceAll('this.repository.', 'repository.')
+  const adapt = body => body.replaceAll('this.sourceControl', 'sourceControl').replaceAll('this.state.', 'state.').replaceAll('this.repository.', 'repository.')
     .replaceAll('l10n.t(', 'translate(').replaceAll(/state\.HEAD\?\.type === RefType\.Tag \|\| /g, '')
     .replace(/translate\(\{ message: ('[^']+'), args: \[([^\]]+)\], comment: \[[^\]]+\] \}\)/g, 'translate($1, $2)')
     .replace(/translate\(\{ message: ('[^']+'), comment: \[[^\]]+\] \}\)/g, 'translate($1)');
@@ -584,16 +591,16 @@ export function gitActionNetworkButtons<T>(sourceControl: T, HEAD: GitHead, oper
   syncTooltip: string, translate: Translate) {
   const state = { HEAD, isCommitInProgress: operation === 'commit', isSyncInProgress: operation === 'sync',
     isCheckoutInProgress: operation === 'checkout', isMergeInProgress: integration === 'merge', isRebaseInProgress: integration === 'rebase' };
-  const repository = { HEAD, sourceControl, syncTooltip };
+  const repository = { HEAD, syncTooltip };
   const publish = () => {${adapt(publish)}};
   const sync = () => {${adapt(sync)}};
   return publish() ?? sync();
 }
 export function gitHasChangesToCommit<T>(index: readonly T[], working: readonly T[], isTracked: (resource: T) => boolean,
   enableSmartCommit: boolean, suggestSmartCommit: boolean, smartCommitChanges: 'all' | 'tracked'): boolean {
-  ${eligibility.replace('const resources = [...this.repository.indexGroup.resourceStates];', 'if (index.length) return true;')
-    .replace('resources.push(...this.repository.workingTreeGroup.resourceStates);', 'return working.length !== 0;')
-    .replace('resources.push(...this.repository.workingTreeGroup.resourceStates.filter(r => r.type !== Status.UNTRACKED));', 'return working.some(isTracked);')
+  ${eligibility.replace('const resources = [...this.repository.indexChanges];', 'if (index.length) return true;')
+    .replace('resources.push(...this.repository.workingTreeChanges);', 'return working.length !== 0;')
+    .replace('resources.push(...this.repository.workingTreeChanges.filter(r => r.type !== Status.UNTRACKED));', 'return working.some(isTracked);')
     .replace('return resources.length !== 0;', 'return false;')}
 }
 `;
@@ -618,7 +625,7 @@ export function gitPostCommitCommands(sourceControl: unknown, branch: string | u
   const alwaysCommitToNewBranch = isBranchProtected && branchProtectionPrompt === 'alwaysCommitToNewBranch';
   const commit = () => {
     ${localize(commitLabels).replace('const branch = this.repository.HEAD?.name;', '').replace('this.repository.operations.isRunning(OperationKind.Commit)', 'running')}
-    ${localize(commands).replaceAll('this.repository.sourceControl', 'sourceControl')}
+    ${localize(commands).replaceAll('this.repository.sourceControl.sourceControl', 'sourceControl')}
   };
   const getNetwork = () => {
     ${localize(networkLabels).replace(/const isCommitInProgress = [^\n]+;/, 'const isCommitInProgress = running;')}

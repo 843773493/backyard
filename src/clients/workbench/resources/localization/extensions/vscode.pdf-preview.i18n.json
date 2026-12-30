@@ -1,0 +1,48 @@
+{
+  "version": "1.0.0",
+  "contents": {
+    "package": {
+      "displayName": "PDF 预览",
+      "description": "提供内置的 PDF 文件预览。",
+      "customEditor.accessibilityHelpContent": "在 PDF 预览中，可以阅读和选择文本，也可以打开链接。状态栏、编辑器标题栏、预览底部工具栏和命令面板提供以下命令。\n- 查找<keybinding:pdfPreview.find>打开顶部查找框，在整个文档中搜索并显示匹配数。按 Enter 查找下一项，按 Shift+Enter 查找上一项，按 Escape 关闭。\n- 查找下一项<keybinding:pdfPreview.findNext>和查找上一项<keybinding:pdfPreview.findPrevious>继续上次搜索。\n- 转到页<keybinding:pdfPreview.goToPage>聚焦工具栏页码。输入页码或页面标签后按 Enter 跳转，按 Escape 返回文档。\n- 转到编辑器中的符号<keybinding:workbench.action.gotoSymbol>列出大纲章节并跳到所选章节。标题栏的“转到章节”功能相同。大纲视图和面包屑也会显示章节和当前页所属章节。\n- 选择缩放级别<keybinding:pdfPreview.selectZoom>、放大<keybinding:pdfPreview.zoomIn>和缩小<keybinding:pdfPreview.zoomOut>调整页面大小。从页码按 Tab 也可以访问这些工具栏控件。\n- 另存为<keybinding:workbench.action.files.saveAs>保存文件副本。",
+      "command.category": "PDF",
+      "command.zoomIn": "放大",
+      "command.zoomOut": "缩小",
+      "command.selectZoom": "选择缩放级别…",
+      "command.goToPage": "转到页…",
+      "command.goToSection": "转到章节…",
+      "command.find": "查找",
+      "command.findNext": "查找下一项",
+      "command.findPrevious": "查找上一项"
+    },
+    "bundle": {
+      "({0} of {1})": "（第 {0} 页，共 {1} 页）",
+      "Close": "关闭",
+      "Enter the password of {0}.": "请输入 {0} 的密码。",
+      "Find": "查找",
+      "Fit Page": "适应页面",
+      "Fit Width": "适应宽度",
+      "Go to Page": "转到页",
+      "Next Match": "下一个匹配项",
+      "No results": "无结果",
+      "PDF Page": "PDF 页码",
+      "PDF Zoom": "PDF 缩放",
+      "Page and Zoom": "页码与缩放",
+      "Page {0} of {1}": "第 {0} 页，共 {1} 页",
+      "Page {0}": "第 {0} 页",
+      "Page": "页码",
+      "Previous Match": "上一个匹配项",
+      "Select Zoom Level": "选择缩放级别",
+      "Select zoom level": "选择缩放级别",
+      "The PDF is protected with a password.": "此 PDF 受密码保护。",
+      "The file is not a valid PDF document.": "此文件不是有效的 PDF 文档。",
+      "The password is incorrect. Enter the password of {0}.": "密码错误。请输入 {0} 的密码。",
+      "This document has no page {0}.": "本文档中没有第 {0} 页。",
+      "Zoom In": "放大",
+      "Zoom Out": "缩小",
+      "Zoom": "缩放",
+      "of {0}": "共 {0} 页",
+      "{0} of {1}": "第 {0} 项，共 {1} 项"
+    }
+  }
+}

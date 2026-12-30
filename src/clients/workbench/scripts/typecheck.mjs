@@ -3,7 +3,7 @@ import { rmSync } from 'node:fs';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { pinnedUpstreamCommit, transformedSourcePaths } from './sourceTransform.mjs';
-import { extensionDependencies } from './dependencies.mjs';
+import { verifyCheckout, verifyDependencies } from './dependencies.mjs';
 import { projectTypecheckSources } from './typecheckProjection.mjs';
 import { actionTitleKeys, writeActionTitleProjection, writeBootstrapMessageProjection } from './actionTitles.mjs';
 import { parseArgs } from 'node:util';
@@ -14,8 +14,8 @@ await writeBootstrapMessageProjection(root);
 const { values, positionals } = parseArgs({ args: process.argv.slice(2), options: { 'project-root': { type: 'string' }, 'noEmit': { type: 'boolean' } }, allowPositionals: true });
 if (values['project-root'] !== undefined && !isAbsolute(values['project-root'])) throw new Error('--project-root 必须是绝对路径');
 const repository = values['project-root'] ?? execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, encoding: 'utf8' }).trim();
-const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: join(root, 'upstream'), encoding: 'utf8' }).trim();
-if (commit !== pinnedUpstreamCommit) throw new Error(`上游版本不匹配：${commit}`);
+const commit = verifyCheckout(root, pinnedUpstreamCommit);
+const dependencies = await verifyDependencies(root);
 // 各次检查只清理自己的投影，避免同时运行的编译器读到被替换的源文件。
 const buildRoot = join(repository, 'out/build');
 await mkdir(buildRoot, { recursive: true });
@@ -30,7 +30,6 @@ await writeFile(configuration, JSON.stringify({ extends: join(projectedRoot, 'ts
 const configurations = [{ path: configuration, compiler: 'tsgo' }];
 // 扩展沿自己的 Node／vscode 声明检查，不能混入 Workbench 的全局计时器和 bundler 模块语义。
 const extensionNames = [...new Set(transformedSourcePaths.filter(path => path.startsWith('extensions/')).map(path => path.split('/')[1]))];
-const dependencies = await extensionDependencies(root);
 for (const name of extensionNames) {
   const extensionConfiguration = join(projectedRoot, `tsconfig_typecheck_${name}.jsonc`);
   await writeFile(extensionConfiguration, JSON.stringify({

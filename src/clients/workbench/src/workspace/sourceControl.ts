@@ -40,7 +40,8 @@ import { IQuickDiffService } from '../../upstream/src/vs/workbench/contrib/scm/c
 import { openParentsCommand, openRepositoriesInParentFolders, refresh, refreshCommand } from '../../upstream/extensions/git/src/commands.js';
 import { showParentRepositoryNotification, showUnsafeRepositoryNotification } from '../../upstream/extensions/git/src/model.js';
 import { gitPostCommitCommands, gitPrimaryCommit, type GitBranchProtectionPrompt } from '../../upstream/extensions/git/src/postCommitCommands.js';
-import { gitCountBadge, gitStatusIcon, gitStatusText, gitSyncTooltip } from '../../upstream/extensions/git/src/repository.js';
+import { gitCountBadge } from '../../upstream/extensions/git/src/sourceControl.js';
+import { gitStatusIcon, gitStatusText, gitSyncTooltip } from '../../upstream/extensions/git/src/repository.js';
 import { gitActionNetworkButtons, gitHasChangesToCommit } from '../../upstream/extensions/git/src/actionButton.js';
 import { gitStatusCommands, type GitHead, type GitOperation } from '../../upstream/extensions/git/src/statusbar.js';
 import { gatewayWorkspaceKey, gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
@@ -486,6 +487,9 @@ class SelectWorkspace extends Action2 {
   }
 }
 
+// 恢复阶段工具栏和命令面板即可选择目标，Git 观察仍在恢复完成后启动。
+registerAction2(SelectWorkspace);
+
 class WorkspaceSourceControl extends Disposable {
   static readonly ID = 'backyard.workspaceSourceControl';
   private readonly observation = this._register(new MutableDisposable());
@@ -541,7 +545,6 @@ class WorkspaceSourceControl extends Disposable {
     super();
     this._register(actionViews.register(MenuId.SCMTitle, selectBrowseWorkspace, (action, options, instantiation) =>
       action instanceof MenuItemAction ? instantiation.createInstance(SelectWorkspaceViewItem, action, options) : undefined));
-    this._register(registerAction2(SelectWorkspace));
     this.welcome = sourceControlState.bindTo(contexts);
     this.repositoryCount = openRepositoryCount.bindTo(contexts);
     this.parentCount = parentRepositoryCount.bindTo(contexts);
@@ -724,7 +727,7 @@ class WorkspaceSourceControl extends Disposable {
       this.requestedRepository = undefined;
       const entry = this.repositories.get(JSON.stringify([selectedKey, requested.id]));
       if (entry) {
-        this.scmViews.visibleRepositories = [entry.repository];
+        this.scmViews.toggleVisibility(entry.repository, true);
         this.scmViews.focus(entry.repository);
       }
       else this.notifications.error(t('workbench.git.ownerMismatch'));
@@ -806,10 +809,11 @@ function localRepository(context: unknown, scm: ISCMService, view: ISCMViewServi
   return candidate?.provider instanceof WorkspaceGitProvider ? candidate : undefined;
 }
 
-registerLocalGitCommands(WorkspaceGitProvider, GitResourceGroup, localRepository, gitText,
-  (key, id) => getWorkbenchContribution<WorkspaceSourceControl>(WorkspaceSourceControl.ID).revealRepository(key, id));
+const revealRepository = (key: string, id: string) =>
+  getWorkbenchContribution<WorkspaceSourceControl>(WorkspaceSourceControl.ID).revealRepository(key, id);
+registerLocalGitCommands(WorkspaceGitProvider, GitResourceGroup, localRepository, gitText, revealRepository);
 registerNetworkGitCommands(WorkspaceGitProvider, localRepository, gitText);
-registerCloneGitCommands(gitText);
+registerCloneGitCommands(gitText, revealRepository);
 
 const realtimeCommand = 'backyard.git.configureRealtime';
 CommandsRegistry.registerCommand(realtimeCommand, async (accessor, context?: unknown) => {

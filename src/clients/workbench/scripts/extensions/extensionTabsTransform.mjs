@@ -20,6 +20,8 @@ export function transformExtensionTabs(root, path, source, replaceOnce) {
 \t\t\t\tthis._logService.error('Failed to update model, rebuilding');
 \t\t\t\tthis._createTabsModel();
 \t\t\t}`, '\t\t\tthis._updateTabsModel(event);');
+  contents = replaceOnce(contents, '\tprivate _activeGroupId: number | undefined;\n', '');
+  contents = replaceOnce(contents, '\t\t\tif (this._editorGroupsService.activeGroup.id !== this._activeGroupId) {\n\t\t\t\tthis._onDidGroupActivate();\n\t\t\t}', '\t\t\tthis._syncActiveGroups();');
   contents = replaceOnce(contents, 'this._editorGroupsService.whenReady.then(() => this._createTabsModel());', `this._dispoables.add(this._editorGroupsService.onDidMoveGroup(() => this._createTabsModel()));
     this._editorGroupsService.whenReady.then(() => {
       if (this._disposed) return;

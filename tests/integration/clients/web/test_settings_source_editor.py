@@ -11,7 +11,6 @@ from pathlib import Path
 from zipfile import ZipFile
 
 import commentjson
-import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
@@ -19,6 +18,7 @@ from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
+from tests.support.api_waiters import wait_for_active_local_workspace
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
@@ -65,11 +65,7 @@ async def test_settings_source_editor_preserves_owner_and_draft(
         port=ports.port(20), backyard_home=gateway_home,
         artifacts_dir=context.artifacts_dir / "gateway", extra_env={"BACKYARD_WEB_ASSETS": str(assets)})
     try:
-        with httpx.Client(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS, timeout=30) as client:
-            health = client.get("/api/gateway/health").raise_for_status().json()["data"]
-            workspace_list = client.get("/api/gateway/workspaces").raise_for_status().json()["data"]
-            assert workspace_list["active_workspace"]
-            assert workspace_list["active_workspace"]["gateway_id"] == health["gateway_id"]
+        await wait_for_active_local_workspace(f"http://127.0.0.1:{gateway.port}", LOCAL_TOKEN_HEADERS)
         result_path = context.artifacts_dir / "settings-source-editor.json"
         environment = os.environ | {
             "BACKYARD_SETTINGS_SOURCE_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{gateway.port}",

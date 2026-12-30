@@ -294,14 +294,19 @@ try {
     assert.equal(target.remote_gateways.length, 1);
     const connection = target.remote_gateways[0].gateway_connection_id;
     const previous = rootStreams[0].ready.at(-1);
+    // 手动恢复会保留健康隧道。先核实没有重复订阅，再中断装具持有的 A→B 转发。
+    const healthy = await api(pages[0], `/api/gateway/remote-gateways/${connection}/reconnect`, { method: "POST" });
+    expect(rootStreams.map(report => report.ready.length)).toEqual(ready);
+    expect(rootStreams[0].closed.some(stream => stream.id === previous)).toBe(false);
+    await testControl({ action: "process", name: "file-route", operation: "interrupt" });
+    await expect.poll(() => rootStreams[0].closed.some(stream => stream.id === previous), { timeout: 30_000 }).toBe(true);
     const replacement = await api(pages[0], `/api/gateway/remote-gateways/${connection}/reconnect`, { method: "POST" });
     assert(replacement.body.data.items.some(item => item.gateway_id === owner.gatewayId && item.workspace_id === owner.workspaceId));
-    await expect.poll(() => rootStreams[0].closed.some(stream => stream.id === previous), { timeout: 30_000 }).toBe(true);
     await expect.poll(() => rootStreams[0].ready.length, { timeout: 30_000 }).toBeGreaterThan(ready[0]);
     const after = "after-ssh-reconnect.txt";
     await writeFile(path.join(ownerPath, after), "同一目录在新 SSH 连接下继续观察\n", { flag: "wx" });
     for (const tree of fileTrees) await expect(tree.getByText(after, { exact: true })).toBeVisible();
-    result.fileRoute = { reopened: true, requestId: replacement.requestId, connection,
+    result.fileRoute = { reopened: true, healthyRequestId: healthy.requestId, requestId: replacement.requestId, connection,
       otherSubscriptionUnchanged: rootStreams[1].ready.length === ready[1] };
 
     result.fileRouteIdle = [];

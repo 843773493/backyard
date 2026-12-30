@@ -19,6 +19,7 @@ function replaceBetween(source, first, next, replacement = '') {
   const start = source.indexOf(first);
   const end = source.indexOf(next, start + first.length);
   if (start === -1 || end === -1) throw new Error(`缺少固定上游的原生项目边界：${first}`);
+  if (start !== source.lastIndexOf(first)) throw new Error(`原生项目锚点必须恰好一次：${first}`);
   return source.slice(0, start) + replacement + source.slice(end);
 }
 
@@ -128,6 +129,7 @@ CommandsRegistry.registerCommand('workbench.action.files.openFileFolderInNewWind
     contents = replaceBetween(contents, '\topenWorkspaceSettings(options:', '\tasync openGlobalKeybindingSettings', `
 	async openWorkspaceSettings(): Promise<never> { return rejectNativeProject(); }
 	async openFolderSettings(): Promise<never> { return rejectNativeProject(); }
+	async openLayoutSettings(): Promise<never> { return rejectNativeProject(); }
 
 `);
   } else if (source('actions')) {

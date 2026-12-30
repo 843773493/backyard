@@ -65,7 +65,7 @@ describe('只读来源文档的原内容 Provider', () => {
         expect(request.mock.calls).toHaveLength(1);
         expect(request.mock.calls[0][0]).toBe('/api/v1/resources/navigation');
         expect(request.mock.calls[0][2]).toBe(workspaceRequestKey(route));
-        expect(request.mock.calls[0][1]?.operation).toBe('read');
+        expect(request.mock.calls[0][1]?.operation).toBeUndefined();
         expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toMatchObject({ uri: source.uri, operation: 'read', read_format: 'auto' });
         expect(fixture.created).toEqual([{ content: '# 原来源', uri: resource }]);
         const editors = { activeEditor: { resource } } as IEditorService;

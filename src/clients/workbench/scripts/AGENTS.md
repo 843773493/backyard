@@ -16,7 +16,9 @@ Web 与 Electron 共用的唯一完整 Code OSS 工作台入口。复用同级 w
 
 `server.mjs` 是 Electron 与独立静态服务的同一 HTTP／SSE／WebSocket 代理；响应关闭时释放对应 HTTP 上游请求，不等待已经结束的请求体再次触发 aborted，也不能关闭其它 owner 的连接。传输边界验证归 `tests/integration/clients/web/workbench_server.test.mjs`，不替代真实 Gateway 或原生宿主验收。
 
-`sourceTransform.mjs` 同时服务正式构建和 Vite。日志及设置共用的 IndexedDB 连接随浏览器文档释放，不能在同步 shutdown 开始时主动关闭并中止仍在提交的日志；不得屏蔽存储错误或替换持久日志。正式元数据页面回归同时验证真实刷新恢复与受控生命周期后的日志提交。
+`dependencies.mjs` 按上游根与 remote 的 pnpm 多文档锁及实际 importer 解析依赖。升级时从 Workbench 目录运行 `bun scripts/dependencies.mjs` 和 `bun install`，复核独立锁、翻译来源、子模块 gitlink 和实际检出。禁止在 upstream 内安装依赖或手改制品回执。Webview 使用同一固定提交对应的隔离宿主资源。
+
+`sourceTransform.mjs` 同时服务正式构建、Vite 和真实转换源码类型检查。日志及设置共用的 IndexedDB 连接随浏览器文档释放，不能在同步 shutdown 开始时主动关闭并中止仍在提交的日志；不得屏蔽存储错误或替换持久日志。正式元数据页面回归同时验证真实刷新恢复与受控生命周期后的日志提交。
 
 根目录保留构建、启动、静态服务和转换总入口。领域转换与定向测试分布在 `extensions/`、`mcp/`、`panels/`、`plugins/`、`search/`、`settings/`、`shell/` 和 `workspace/`。领域转换声明覆盖的上游路径，由 `sourceTransform.mjs` 汇入构建、Vite 和类型检查共用的清单。
 

@@ -121,10 +121,10 @@ provideTextContent: async resource => modelService.getModel(resource)
     contents = replaceOnce(contents, 'private pauseSearching: boolean = false;', 'protected pauseSearching: boolean = false;\nprivate searchGeneration = 0;');
     contents = replaceOnce(contents, 'private readConfigFromWidget(): SearchConfiguration {\n\t\treturn {',
       'private readConfigFromWidget(): SearchConfiguration {\n\t\treturn {\nscope: this.getInput()?.tryReadConfigSync()?.scope,');
-    const build = `\t\tconst folderResources = this.contextService.getWorkspace().folders;
-\t\tlet query: ITextQuery;
+    contents = replaceOnce(contents, '\t\tconst folderResources = this.contextService.getWorkspace().folders;\n\t\tconst queryBuilder = this.instantiationService.createInstance(QueryBuilder);\n', '');
+    contents = replaceOnce(contents, '\t\t\tignoreGlobCase: queryBuilder.ignoreGlobCaseForResources(folderResources.map(folder => folder.uri)) || undefined,\n', '');
+    const build = `\t\tlet query: ITextQuery;
 \t\ttry {
-\t\t\tconst queryBuilder = this.instantiationService.createInstance(QueryBuilder);
 \t\t\tquery = queryBuilder.text(content, folderResources.map(folder => folder.uri), options);
 \t\t}
 \t\tcatch (err) {
@@ -137,7 +137,9 @@ this.runSearchDelayer.cancel();
 this.searchModel.cancelSearch(true);
 }
 protected buildTextQuery(content: IPatternInfo, options: ITextQueryBuilderOptions, _config: SearchConfiguration): ITextQuery {
-return this.instantiationService.createInstance(QueryBuilder).text(content, this.contextService.getWorkspace().folders.map(folder => folder.uri), options);
+const folders = this.contextService.getWorkspace().folders.map(folder => folder.uri);
+const builder = this.instantiationService.createInstance(QueryBuilder);
+return builder.text(content, folders, { ...options, ignoreGlobCase: builder.ignoreGlobCaseForResources(folders) || undefined });
 }
 private async doRunSearch() {
 const generation = ++this.searchGeneration;

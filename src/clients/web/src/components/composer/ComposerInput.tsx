@@ -73,7 +73,7 @@ export default function ComposerInput({
       <div className="composer-copy sessions-chat-editor">
         {beforeInput}
         <div className={prediction ? "composer-text-entry has-composer-prediction" : "composer-text-entry"}>
-          <textarea {...input} ref={textareaRef} rows={1}
+          <textarea {...input} ref={textareaRef} rows={1} data-accept-attachments={disabled ? undefined : ""}
           onScroll={event => setScrollTop(event.currentTarget.scrollTop)}
           onPaste={event => {
             const files = attachmentFilesFromClipboard(event.clipboardData);
@@ -82,7 +82,7 @@ export default function ComposerInput({
             onAttachFiles(files);
           }}
           onDragOver={event => {
-            if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+            if (!disabled && event.dataTransfer.types.includes("Files")) event.preventDefault();
           }}
           onDrop={event => {
             const files = Array.from(event.dataTransfer.files);

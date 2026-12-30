@@ -100,7 +100,7 @@ test('原 Worker 的 validator、owner MIME 和拒绝根沿同一读取链', asy
   const errors: unknown[][] = [];
   const services = new Map<unknown, unknown>([
     [IUriIdentityService, { extUri }], [ILogService, { trace() {}, error(...args: unknown[]) { errors.push(args); } }],
-    [IFileService, { async readFileStream(uri: URI, options: { etag?: string }) {
+    [IFileService, { canHandleResource: async () => true, getProvider: () => undefined, async readFileStream(uri: URI, options: { etag?: string }) {
       reads.push({ uri, options });
       return { value: undefined, etag: 'observed-version', mtime: 42, size: 10 };
     } }],

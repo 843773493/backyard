@@ -164,7 +164,7 @@ describe('后端文件目录根和稳定投影', () => {
         const [endpoint, options, routeId] = request.mock.calls.at(-1)!;
         expect(endpoint).toBe(`/api/v1/workspaces/${owner.workspaceId}/resources/navigation`);
         expect(options?.method).toBe('POST');
-        expect(options?.operation).toBe('read');
+        expect(options?.operation).toBeUndefined();
         expect(JSON.parse(String(options?.body))).toEqual({ uri: path, operation: 'describe' });
         expect(routeId).toBe(ownerKey);
       }
@@ -884,7 +884,7 @@ describe('后端文件目录读取', () => {
       }
       expect(stat.mock.calls).toEqual([[resource]]); expect(readdir.mock.calls).toEqual([[resource]]);
       expect(request.mock.calls).toEqual([[`/api/v1/workspaces/${owner.workspaceId}/resources/navigation`, {
-        method: 'POST', operation: 'read', body: JSON.stringify({ uri: root, operation: 'describe' }),
+        method: 'POST', body: JSON.stringify({ uri: root, operation: 'describe' }),
       }, ownerKey]]);
       expect(list.mock.calls).toEqual([[0, root, ownerKey, undefined, { complete: true }]]);
       expect(discovery).not.toHaveBeenCalled();

@@ -174,10 +174,101 @@ export async function runFileCanonical({ run, launch }) {
     const mixed = thread.locator("[data-file-uri=" + JSON.stringify(targets[0].rootUri + '/Mixed') + "]").and(thread.locator('button.files-tree-item'));
     await observe('tree.expandMixed', () => mixed.click());
     const fileRow = thread.locator("[data-file-uri=" + JSON.stringify(targets[0].rootUri + '/Mixed/Doc.json') + "]").and(thread.locator('button.files-tree-item'));
+    await observe('tree.dropAcrossEditor', async () => {
+      const path = join(output, '..', 'tree-drop.txt');
+      await writeFile(path, 'tree-drop-content');
+      const drag = await page.context().newCDPSession(page);
+      const requests = [], attachments = [];
+      const observeUpload = request => {
+        const url = new URL(request.url());
+        if (url.pathname === '/api/v1/workspace/files/transfers/attachments' && request.method() === 'POST') {
+          const { session_id, thread_id } = request.postDataJSON();
+          attachments.push({ session_id, thread_id, workspace: request.headers()['x-backyard-workspace-id'] });
+        }
+        if (url.pathname === '/api/v1/workspace/files/transfers' && request.method() === 'POST') {
+          requests.push({ path: url.searchParams.get('path'), workspace: request.headers()['x-backyard-workspace-id'] });
+        }
+      };
+      const move = async (type, target) => {
+        const rect = await target.boundingBox();
+        expect(rect).toBeTruthy();
+        await drag.send('Input.dispatchDragEvent', { type, x: rect.x + rect.width / 2, y: rect.y + rect.height / 2,
+          data: { items: [], files: [path], dragOperationsMask: 1 } });
+      };
+      page.on('request', observeUpload);
+      try {
+        await expect(fileRow).toBeVisible();
+        // 只在子目录命中过，松手时行已换成根目录，不能把文件改投根目录。
+        // 浏览器会取消没有 dragover 的落点，用 DOM 事件精确构造换行和 drop 之间的窗口。
+        await workspaceRoot.evaluate((root, directory) => {
+          const dataTransfer = new DataTransfer();
+          dataTransfer.items.add(new File(['wrong-owner'], 'must-not-transfer.txt'));
+          const fire = (row, type) => row.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }));
+          if (fire(directory, 'dragover') || fire(root, 'drop')) throw new Error('未命中文件树的拖放处理');
+        }, await mixed.elementHandle());
+        await expect(page.locator('.part.statusbar')).toContainText('上传位置不可用或已变化');
+        expect(requests).toEqual([]);
+        await move('dragEnter', thread.locator('.chat-transcript').first().or(thread.getByTestId('composer-input')).first());
+        await move('dragOver', workspaceRoot);
+        await move('dragOver', mixed);
+        await move('dragOver', fileRow);
+        await host.inspectDrop?.('tree');
+        expect(requests).toEqual([]);
+        await move('drop', fileRow);
+        await expect.poll(() => readFile(join(nativeRoot, 'Mixed/tree-drop.txt'), 'utf8')
+          .catch(error => { if (error.code !== 'ENOENT') throw error; return null; }), { timeout: 15_000 }).toBe('tree-drop-content');
+        expect(requests).toHaveLength(1);
+        expect(requests[0].path).toBe(targets[0].rootUri + '/Mixed');
+        expect(requests[0].workspace).toBe(active.workspace_id);
+
+        const composer = thread.getByTestId('composer-input');
+        await expect(composer).toBeEnabled();
+        await host.dropTheme?.('Dark Modern', 'vs-dark');
+        await move('dragEnter', fileRow);
+        await move('dragOver', composer);
+        await host.inspectDrop?.('composer');
+        expect(attachments).toEqual([]);
+        await move('drop', composer);
+        await expect(thread.locator('.composer-attachment-name')).toHaveText('tree-drop.txt', { timeout: 15_000 });
+        expect(attachments).toEqual([{ session_id: session.session_id, thread_id: await thread.getAttribute('data-thread-id'),
+          workspace: active.workspace_id }]);
+        expect(requests).toHaveLength(1);
+        result.composerDrops = attachments;
+        await thread.locator('.composer-attachment').hover();
+        await thread.locator('.composer-attachment-remove').click();
+        await expect(thread.locator('.composer-attachment')).toHaveCount(0);
+
+        await host.dropTheme?.('Dark High Contrast', 'hc-black');
+        const browse = page.locator('.browse-workspace-files');
+        const header = page.locator('.pane-header').filter({ hasText: /^文件$/ });
+        if (!await browse.isVisible()) await header.click();
+        await Promise.all([command('backyard.workspaceFiles.selectWorkspace'),
+          page.locator('.backyard-search-dropdown').getByRole('option').filter({ hasText: 'Canonical B' }).click()]);
+        const otherDirectory = browse.locator('button.files-tree-item[data-file-uri=' + JSON.stringify(targets[1].rootUri + '/Mixed') + ']');
+        await expect(otherDirectory).toBeVisible();
+        await expect(fileRow).toBeVisible();
+        await move('dragEnter', fileRow);
+        await move('dragOver', otherDirectory);
+        await host.inspectDrop?.('browse');
+        expect(requests).toHaveLength(1);
+        await move('drop', otherDirectory);
+        await expect.poll(() => readFile(join(required('BACKYARD_CANONICAL_OTHER'), 'Mixed/tree-drop.txt'), 'utf8')
+          .catch(error => { if (error.code !== 'ENOENT') throw error; return null; }), { timeout: 15_000 }).toBe('tree-drop-content');
+        expect(requests).toHaveLength(2);
+        expect(requests[1]).toEqual({ path: targets[1].rootUri + '/Mixed', workspace: other.workspace_id });
+        expect(attachments).toHaveLength(1);
+        result.fileDrops = requests;
+        await header.click();
+        await host.dropTheme?.('Light Modern', 'vs');
+      } finally {
+        page.off('request', observeUpload);
+        await drag.detach();
+      }
+    });
     const tabsBeforePreview = await groups().getByRole('tab').count();
     await observe('tree.file.singleClick', () => fileRow.click());
     await observe('tree.file.sessionPreview', async () => {
-      const preview = await filePreviewEditor(page, thread, await fileRow.getAttribute('title'));
+      const preview = await filePreviewEditor(page, thread, await fileRow.getAttribute('data-file-uri'));
       await expect.poll(() => readFilePreviewText(preview)).toBe('{"diskOwner":1}\n');
     });
     await expect(docTabs()).toHaveCount(0);
@@ -190,6 +281,7 @@ export async function runFileCanonical({ run, launch }) {
     await expect(fileMenu.getByRole('menuitem', { name: '新建文件', exact: true })).toBeVisible();
     await expect(fileMenu.getByRole('menuitem', { name: '打开方式…', exact: true })).toBeVisible();
     await expect(fileMenu.getByRole('menuitem', { name: 'VS Code', exact: true })).toHaveCount(0);
+    await host.inspectDrop?.('menu');
     await page.keyboard.press('Escape');
     await expect(fileMenu).toBeHidden();
     await expect(fileRow).toBeFocused();
@@ -214,7 +306,8 @@ export async function runFileCanonical({ run, launch }) {
     expect(receipt.scope.owners).toEqual([{ gateway_id: targets[0].gatewayId, workspace_id: targets[0].workspaceId }]);
     const entries = receipt.pages.filter(event => event.page.files).flatMap(event => event.page.files.entries);
     expect(entries.some(entry => entry.canonical_uri === targets[0].rootUri + '/Mixed/Doc.json')).toBe(true);
-    await expect(quick).toContainText('文件 · 本次查询完成');
+    // 查询结果可能分页；按实际 file 分支返回的规范身份接受，不依赖状态行是否进入虚拟列表视口。
+    await expect(quick.locator(`[data-quick-input-id="${canonical}"]`)).toHaveCount(1);
     await quick.locator(`[data-quick-input-id="${canonical}"]`).click();
     await expect(quick).not.toBeVisible(); await expect(docTabs()).toHaveCount(1);
     await expect(editor().locator('.view-lines')).toContainText('savedBase');

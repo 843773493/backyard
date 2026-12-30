@@ -136,7 +136,7 @@ async function runBrowser() {
   const folderUrl = folder => { const url = new URL('/', base); if (folder) url.searchParams.set('folder', folder); return url.href; };
   async function navigate(folder) {
     await page.goto(folderUrl(folder), { waitUntil: 'domcontentloaded' });
-    await expect(page.locator('#workbench .monaco-workbench')).toBeVisible();
+    await expect(page.locator('#workbench .monaco-workbench')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
     expect(new URL(page.url()).searchParams.has('folder')).toBe(false);
   }

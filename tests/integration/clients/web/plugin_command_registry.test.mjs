@@ -39,7 +39,7 @@ async function bundle(platform, filename) {
   const outfile = join(run.artifactsDir, filename);
   const built = await build({
     stdin: { contents: `
-export { PluginCommandContributions, pluginCommandId, pluginGatewayContextKey, pluginWorkspaceContextKey,
+export { PluginCommandContributions, pluginCommandId, pluginGatewayContextKey, pluginRouteContextKey, pluginWorkspaceContextKey,
   pluginCommandPaletteContext, pluginCommandPaletteActions } from './src/clients/workbench/src/extensions/pluginCommandRegistry.ts';
 export { setLocaleResources } from './src/clients/shared/core/i18n/index.ts';
 export { CommandsRegistry } from './src/clients/workbench/upstream/src/vs/platform/commands/common/commands.js';
@@ -120,7 +120,7 @@ test('插件命令校验从bundle内共享setLocaleResources读取真实双语�
 });
 
 function context(target, values = {}) {
-  const all = { [m.pluginGatewayContextKey]: target.gateway_id, [m.pluginWorkspaceContextKey]: target.workspace_id, ...values };
+  const all = { [m.pluginGatewayContextKey]: target.gateway_id, [m.pluginWorkspaceContextKey]: target.workspace_id, [m.pluginRouteContextKey]: target.gateway_connection_id ?? '', ...values };
   return { getValue: key => all[key] };
 }
 
@@ -168,6 +168,7 @@ test('同逻辑命令共用dispatcher并按目标隔离声明，拒绝无效更�
     const aContext = context(a, { editorTextFocus: true, resourceScheme: 'file', resourceExtname: '.ts' });
     const bContext = context(b, { editorHasSelection: true, resourceScheme: 'file', resourceExtname: '.ts' });
     expect(aTitle.precondition.evaluate(aContext)).toBe(true);
+    expect(aTitle.precondition.evaluate(context(a, { editorTextFocus: true, [m.pluginRouteContextKey]: 'other' }))).toBe(false);
     expect(aTitle.precondition.evaluate(bContext)).toBe(false);
     expect(bTitle.precondition.evaluate(bContext)).toBe(true);
     expect(bTitle.precondition.evaluate(aContext)).toBe(false);
@@ -441,14 +442,12 @@ test('Quick Access上下文只冻结插件命令，原生菜单读取实时上�
   expect(frozen.getContextKeyValue('editorTextFocus')).toBe(true);
   expect(frozen.getContextKeyValue('resourceScheme')).toBe('file');
 
-  const native = new m.MenuItemAction({ id: 'native.command', title: 'Native' }, undefined, undefined, undefined, undefined,
-    { contextMatchesRules: () => true }, { executeCommand: async () => undefined });
-  const plugin = new m.MenuItemAction({ id: 'plugin.command', title: 'Plugin', pluginCommandArgs: [Object.freeze({})] }, undefined,
-    undefined, undefined, undefined, { contextMatchesRules: () => true }, { executeCommand: async () => undefined });
+  const native = { command: { id: 'native.command', title: 'Native' } };
+  const plugin = { command: { id: 'plugin.command', title: 'Plugin', pluginCommandArgs: [Object.freeze({})] } };
   const seen = [];
-  const actions = m.pluginCommandPaletteActions({ getMenuActions(_id, context) { seen.push(context); return [['commands', [native, plugin]]]; } }, live, frozen);
+  const actions = m.pluginCommandPaletteActions(context => { seen.push(context); return [native, plugin]; }, live, frozen);
   expect(seen).toEqual([live, frozen]);
-  expect(actions.map(([, items]) => items)).toEqual([[native], [plugin]]);
+  expect(actions).toEqual([native, plugin]);
   checks.push('插件Quick Access上下文冻结Gateway/workspace及公开UI键；原生命令菜单仍使用实时ContextKeyService');
 });
 

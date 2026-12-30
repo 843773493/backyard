@@ -13,7 +13,9 @@ export function transformMcpWorkbenchView(path, source, replaceOnce, replaceSect
       "import { CustomizationMarketplaceConfiguration } from '../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';\n",
       "import { AICustomizationManagementSection } from '../../chat/common/aiCustomizationWorkspaceService.js';\n",
       "import { CustomizationMarketplaceWelcome } from '../../chat/browser/aiCustomization/customizationMarketplaceWelcome.js';\n",
-      '\tshowWelcomeContent?: boolean;\n',
+      "import { IMcpGalleryManifestService } from '../../../../platform/mcp/common/mcpGalleryManifest.js';\n",
+      '\t\t@IMcpGalleryManifestService mcpGalleryManifestService: IMcpGalleryManifestService,\n',
+      '\tprivate queryGeneration = 0;\n',
       '\tprivate listContainer: HTMLElement | null = null;\n',
       '\tprivate welcomeContainer: HTMLElement | null = null;\n',
       '\t\tprivate readonly mpcViewOptions: McpServerListViewOptions,\n',
@@ -21,8 +23,8 @@ export function transformMcpWorkbenchView(path, source, replaceOnce, replaceSect
     ]) contents = replaceOnce(contents, line, '');
     contents = replaceSection(contents, 'export interface McpServerListViewOptions {', 'interface IQueryResult {', '', replaceOnce);
     contents = replaceOnce(contents, '\tdisposables: DisposableStore;\n', '\tdisposables: DisposableStore;\n\tmessage?: Message;\n');
-    contents = replaceSection(contents, '\tprivate showWelcomeContent(', '\tprivate updateBody(', '', replaceOnce);
-    contents = replaceOnce(contents, '\t\tthis.showWelcomeContent(!!this.input.showWelcomeContent);\n\t\tif (!this.input.showWelcomeContent) {\n\t\t\tthis.updateBody();\n\t\t}', '\t\tthis.updateBody(this.input.message);');
+    contents = replaceSection(contents, '\t\tthis.showMarketplaceWelcome(', '\tprivate updateBody(',
+      '\t\tthis.updateBody(this.input.message, announce);\n\t}\n\n', replaceOnce);
     contents = replaceOnce(contents, '\t\tthis.listContainer = dom.append(container, mcpServersList);', '\t\tconst listContainer = dom.append(container, mcpServersList);');
     contents = replaceOnce(contents, '\t\t\tthis.listContainer,', '\t\t\tlistContainer,');
 
@@ -32,7 +34,7 @@ export function transformMcpWorkbenchView(path, source, replaceOnce, replaceSect
     contents = replaceOnce(contents, "private currentQuery = '@mcp';", "private currentQuery = '@mcp';\nprivate queryCancellation: CancellationTokenSource | undefined;");
     contents = replaceOnce(contents, '@IConfigurationService private readonly marketplaceConfigurationService:', '@IConfigurationService configurationService:');
     contents = replaceOnce(contents, 'contextMenuService, marketplaceConfigurationService, contextKeyService', 'contextMenuService, configurationService, contextKeyService');
-    contents = replaceOnce(contents, '\t\tthis._register(this.marketplaceConfigurationService.onDidChangeConfiguration(event => {\n\t\t\tif (event.affectsConfiguration(CustomizationMarketplaceConfiguration.MarketplaceEnabled) && this.isBodyVisible()) {\n\t\t\t\tvoid this.show(this.currentQuery);\n\t\t\t}\n\t\t}));\n', '');
+    contents = replaceSection(contents, '\t\tthis._register(this.marketplaceConfigurationService.onDidChangeConfiguration(', '\n\t}\n', '', replaceOnce);
     contents = replaceOnce(contents, '\t\tthis._register(observeWorkspaceMcpView(this, this.mcpWorkbenchService));', `\t\tthis._register(toDisposable(() => this.queryCancellation?.dispose(true)));
 \t\tthis._register(observeWorkspaceMcpView(this, this.mcpWorkbenchService));`);
     contents = replaceOnce(contents, '\t\t\t\tmultipleSelectionSupport: false,', `\t\t\t\tonResolveError: error => {
@@ -40,7 +42,7 @@ export function transformMcpWorkbenchView(path, source, replaceOnce, replaceSect
 \t\t\t\t},
 \t\t\t\tmultipleSelectionSupport: false,`);
 
-    contents = replaceSection(contents, '\tasync show(query: string):', '\n\tprivate renderInput()', `\tasync revealServer(id: string): Promise<boolean> {
+    contents = replaceSection(contents, '\tasync show(query: string):', '\n\tprivate setInput(', `\tasync revealServer(id: string): Promise<boolean> {
 \t\tconst model = await this.show('');
 \t\tif (!this.list || this.input?.model !== model) return false;
 \t\tfor (let index = 0; index < model.length; index++) {
@@ -64,14 +66,7 @@ export function transformMcpWorkbenchView(path, source, replaceOnce, replaceSect
 \t\t\t\tinput.disposables.dispose();
 \t\t\t\tthrow new CancellationError();
 \t\t\t}
-\t\t\tthis.input?.disposables.dispose();
-\t\t\tthis.input = input;
-\t\t\tthis.renderInput();
-\t\t\tif (input.onDidChangeModel) input.disposables.add(input.onDidChangeModel(model => {
-\t\t\t\tif (this.input !== input) return;
-\t\t\t\tinput.model = model;
-\t\t\t\tthis.renderInput();
-\t\t\t}));
+\t\t\tthis.setInput(input);
 \t\t\treturn input.model;
 \t\t} catch (error) {
 \t\t\tif (this.queryCancellation !== cancellation || cancellation.token.isCancellationRequested) throw new CancellationError();
@@ -108,7 +103,7 @@ export function transformMcpWorkbenchView(path, source, replaceOnce, replaceSect
 \t\treturn { model: new PagedModel(servers), onDidChangeModel: onDidChangeModel.event, disposables };
 \t}
 `, replaceOnce);
-    contents = replaceOnce(contents, '\tprivate updateBody(message?: Message): void {', `\tprivate updateBody(message?: Message): void {
+    contents = replaceOnce(contents, '\tprivate updateBody(message?: Message, announce = true): void {', `\tprivate updateBody(message?: Message, announce = true): void {
 \t\tconst catalogError = this.mcpWorkbenchService instanceof WorkspaceMcpWorkbenchService ? this.mcpWorkbenchService.localCatalogError : undefined;
 \t\tif (!message && catalogError) message = { text: catalogError, severity: Severity.Error };
 \t\tif (!this.input && !message && this.bodyTemplate) {
@@ -118,8 +113,9 @@ export function transformMcpWorkbenchView(path, source, replaceOnce, replaceSect
 \t\t}
 \t\tthis.bodyTemplate?.messageContainer.parentElement?.classList.toggle('has-mcp-items', (this.input?.model.length ?? 0) > 0);`);
     contents = replaceOnce(contents, "localize('no extensions found', \"No MCP Servers found.\")", "localize('workbench.mcp.emptyServices', 'No MCP services in this workspace.')");
-    contents = replaceOnce(contents, 'new SyncDescriptor(McpServersListView, [{ showMarketplaceWelcome: true }])', 'new SyncDescriptor(McpServersListView)');
-    contents = replaceOnce(contents, 'new SyncDescriptor(McpServersListView, [{}])', 'new SyncDescriptor(McpServersListView)');
+    const view = 'new SyncDescriptor(McpServersListView, [{ showMarketplaceWelcome: true }])';
+    if (contents.split(view).length !== 3) throw new Error('MCP 列表注册数量已变更');
+    contents = contents.replaceAll(view, 'new SyncDescriptor(McpServersListView)');
   }
   if (path.endsWith('/progressService.ts')) {
     contents = replaceOnce(contents, `\t\tpromise.finally(() => {

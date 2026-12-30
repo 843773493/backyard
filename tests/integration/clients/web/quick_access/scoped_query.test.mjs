@@ -36,9 +36,8 @@ const structuralModules = new Map([
   ['src/vs/workbench/contrib/chat/browser/chatSlashCommands.ts', ["command: 'plugins'", 'registerSlashCommand']],
   ['src/vs/platform/product/common/product.ts', ['/*BUILD->INSERT_PRODUCT_CONFIGURATION*/', pinnedUpstreamCommit]],
   ['src/vs/workbench/contrib/mcp/common/mcpTypes.ts', ['queryGallery(', 'IMcpWorkbenchService']],
-  ['src/vs/workbench/contrib/chat/browser/aiCustomization/toolsListWidget.ts', ['createInstalledPluginItem', 'selection: file.range']],
+  ['src/vs/workbench/contrib/chat/browser/aiCustomization/toolsListWidget.ts', ['onDidRequestShowPlugin', 'selection: file.range']],
   ['src/vs/workbench/contrib/chat/browser/aiCustomization/aiCustomizationDiscoveryPage.ts', ['getPluginCustomizationMarketplaceSourceId', 'marketplace?.sourceId === this.selectedSourceId']],
-  ['src/vs/workbench/contrib/chat/browser/aiCustomization/pluginListWidget.ts', ['showMarketplaceActions', "executeCommand<boolean>('workbench.action.chat.installPluginFromSource')"]],
   ['src/vs/workbench/contrib/chat/browser/aiCustomization/customizationMarketplace.contribution.ts', ["localize('customizationDiscovery.help.overview'", 'customizationMarketplace.contribution#customizationDiscovery.help.overview']],
   ['src/vs/workbench/contrib/chat/browser/aiCustomization/customizationMigrationCategories.ts', ['PluginMarketplaces', 'CustomizationMigrationCategoryId.McpServers']],
   ['src/vs/workbench/contrib/chat/browser/aiCustomization/customizationMigrationAccessibility.ts', ['migrationHelpPluginMarketplaces', 'migrationHelpOverview']],
@@ -46,15 +45,41 @@ const structuralModules = new Map([
   ['src/vs/workbench/contrib/chat/common/promptSyntax/service/customizationMigrationService.ts', ['PluginMarketplaces', 'migrateMcpServers', '缺少 ICustomizationMigrationService']],
   ['src/vs/workbench/contrib/chat/browser/aiCustomization/customizationMigration.ts', ['isPluginMarketplaceCustomizationMigrationCandidate', 'isMcpServerCustomizationMigrationCandidate']],
 ]);
-// 这两个转换核边界存在后生成正文／裁去尾部，重复尾部不会留下第二套实现。
+// 这些转换核边界存在后生成正文／裁去尾部，重复尾部不会留下第二套实现。
 const boundaryModules = new Map([
+  ['src/vs/workbench/contrib/search/browser/searchQuickAccess.contribution.ts', ['缺少固定上游的工作区符号注册', 'ctor: WorkspaceQuickAccess']],
+  ['extensions/git/src/artifactProvider.ts', ['Git 仓库工件已变更', 'sortRefByName']],
+  ['extensions/git/src/timelineProvider.ts', ['Git 时间线分页已变更', 'getWorkspaceTimelinePage']],
+  ['extensions/git/src/blame.ts', ['Git Blame 模板已变更', 'gitBlameText']],
+  ['extensions/git/src/diagnostics.ts', ['Git 提交输入诊断已变更', 'DiagnosticCodes']],
+  ['extensions/git/src/git.ts', ['Git 克隆目录命名接缝已变更', 'gitCloneFolder']],
+  ['extensions/git/src/cloneManager.ts', ['Git 克隆后打开接缝已变更', 'PostCloneAction']],
+  ['extensions/git/src/model.ts', ['Git 仓库发现提示接缝已变更', 'showParentRepositoryNotification']],
+  ['extensions/git/src/postCommitCommands.ts', ['Git 提交操作接缝已变更', 'GitBranchProtectionPrompt']],
+  ['extensions/git/src/repository.ts', ['Git 仓库展示或忽略文件接缝已变更', 'generateRandomBranchName']],
+  ['extensions/git/src/sourceControl.ts', ['Git 徽标计算入口已变化', 'gitCountBadge']],
+  ['extensions/git/src/actionButton.ts', ['Git 操作按钮接缝已变更', 'gitActionNetworkButtons']],
+  ['extensions/git/src/statusbar.ts', ['Git 状态栏接缝已变更', 'gitStatusCommands']],
   ['src/vs/workbench/contrib/mcp/browser/mcpWorkbenchService.ts', ['上游 MCP 初始上下文贡献缺失', 'export class MCPContextsInitialisation']],
   ['src/vs/workbench/contrib/chat/browser/widget/chatAgentHover.ts', ['Chat Agent 扩展详情悬浮入口缺失', 'export class ChatAgentHover']],
 ]);
 // 唯一 AST owner 和具名边界保留自己的拒绝原因，其余文本 seam 必须明确报告“恰好一次”。
 const anchorErrors = new Map([
+  ['extensions/git/src/commands.ts', ['Git 命令接缝已变更', 'Git 提交变体接缝已变更']],
+  ['src/vs/workbench/browser/actions/helpActions.ts', ['上游入口边界已变化']],
+  ['src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostUntitledProvisionalSessionService.ts', ['上游临时会话退出入口已变化']],
+  ['src/vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted.contribution.ts', ['上游入口边界已变化']],
+  ['src/vs/workbench/browser/workbench.contribution.ts', ['上游入口边界已变化']],
+  ['src/vs/editor/common/standaloneStrings.ts', ['上游入口边界已变化']],
+  ['src/vs/workbench/services/workspaces/browser/workspaceEditingService.ts', ['缺少固定上游的原生项目边界']],
+  ['src/vs/workbench/services/workspaces/browser/workspacesService.ts', ['缺少固定上游的原生项目边界']],
+  ['src/vs/workbench/browser/actions/workspaceCommands.ts', ['缺少固定上游的原生项目边界']],
+  ['src/vs/workbench/browser/actions/workspaceActions.ts', ['缺少固定上游的原生项目边界']],
+  ['src/vs/workbench/contrib/chat/browser/aiCustomization/aiCustomizationManagementEditor.ts', ['迁移指引扩展动作已变化']],
+  ['src/vs/workbench/contrib/debug/browser/debug.contribution.ts', ['缺少固定上游调试命令导入']],
+  ['src/vs/workbench/contrib/preferences/browser/settingsLayout.ts', ['设置转换锚点缺失：const COMMONLY_USED_SETTINGS:']],
   ['src/vs/editor/browser/editorExtensions.ts', ['原查找锚点数量不匹配', '原查找锚点数量不匹配']],
-  ['src/vs/workbench/contrib/chat/browser/actions/chatPluginActions.ts', ['缺少 provider 插件来源安装动作', 'InstallFromSourceAction precondition锚点数量错误']],
+  ['src/vs/workbench/contrib/chat/browser/actions/chatPluginActions.ts', ['缺少旧插件函数 getInstalledPluginContentUri', 'InstallFromSourceAction precondition锚点数量错误']],
   ['src/vs/workbench/services/extensionManagement/browser/webExtensionsScannerService.ts', ['原扩展管理 owner 不唯一：WebExtensionsScannerService', '原扩展管理 owner 不唯一：WebExtensionsScannerService']],
   ['src/vs/workbench/contrib/mcp/browser/mcpCommands.ts', ['上游 MCP 命令 seam 缺失：McpAgentHostServerOptionsCommand']],
   ['src/vs/workbench/contrib/mcp/browser/mcpServerActions.ts', ['上游 MCP InstallAction 边界缺失']],
@@ -71,13 +96,12 @@ const anchorErrors = new Map([
   ['src/vs/workbench/contrib/extensions/browser/extensionsActions.ts', ['按 Extension ID 搜索的旧 Workbench 命令与固定上游不匹配', '按 Extension ID 搜索的旧 Workbench 命令与固定上游不匹配']],
   ['src/vs/workbench/contrib/remoteTunnel/electron-browser/remoteTunnel.contribution.ts', ['Remote Tunnel 的旧扩展详情动作数量或结构不符', 'Remote Tunnel 的旧扩展详情动作数量或结构不符']],
   ['src/vs/workbench/services/extensionManagement/common/extensionManagement.ts', ['原扩展管理 owner 不唯一：IWebExtensionsScannerService', '原扩展管理 owner 不唯一：IWebExtensionsScannerService']],
-  ['src/vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent.ts', ['欢迎页插件步骤与固定上游不匹配', '欢迎页插件步骤与固定上游不匹配']],
+  ['src/vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent.ts', ['上游入口边界已变化']],
   ['src/vs/workbench/contrib/notebook/browser/contrib/cellStatusBar/statusBarProviders.ts', ['Notebook 未知语言的旧扩展市场入口与固定上游不匹配', 'Notebook 未知语言的旧扩展市场入口与固定上游不匹配']],
   ['src/vs/workbench/api/common/extHostLanguageFeatures.ts', ['CodeActionAdapter 原文档 owner 构造入口已变化']],
   ['src/vs/workbench/contrib/chat/browser/widget/input/editor/chatInputCompletions.ts', ['聊天扩展安装补全登记数量不符：0', '聊天扩展安装补全登记数量不符：2']],
   ['src/vs/workbench/contrib/chat/browser/aiCustomization/customizationMigrationServiceImpl.ts', ['缺少 CustomizationMigrationService']],
   ['src/vs/workbench/services/preferences/common/preferencesEditorInput.ts', ['设置转换锚点缺失：export class SettingsEditor2Input']],
-  ['src/vs/workbench/contrib/preferences/browser/preferences.contribution.ts', ['设置转换锚点缺失：\tserialize(input: SettingsEditor2Input)']],
 ]);
 const newlineReceipts = [];
 afterAll(async () => {
@@ -105,21 +129,26 @@ for (const phase of ['routes', 'roots']) {
       const entered = Promise.withResolvers(), release = Promise.withResolvers();
       const calls = [];
       let readingSignal;
-      m.workspaceContext.publish({ ...previous, gatewayId: change === 'initial-gateway' ? null : owner.gatewayId });
       m.invalidateGatewayToken(0);
-      m.installSessionApiFetchMock(async ({ path, init }) => {
-        calls.push(path);
-        const currentPhase = path === '/api/gateway/workspaces' ? 'routes' : 'roots';
-        expect(['/api/gateway/workspaces', '/api/v1/workspace/files/roots']).toContain(path);
-        if (currentPhase === phase) {
-          readingSignal = init.signal;
+      m.workspaceContext.publish({ ...previous, gatewayId: change === 'initial-gateway' ? null : owner.gatewayId });
+      const readDirectory = m.workspaceContext.readDirectory;
+      async function observe(step, signal) {
+        calls.push(step);
+        if (step === phase) {
+          readingSignal = signal;
           entered.resolve();
-          // 明确让 HTTP 替身迟到，即使取消也返回原数据，核业务层不能接纳它。
+          // 目录共享读取和不响应取消的 HTTP 都可能在身份变化后才返回。
           await release.promise;
         }
-        const data = currentPhase === 'routes' ? { items: [{ gateway_id: owner.gatewayId,
-          workspace_id: owner.workspaceId, name: '工作区 A', status: 'ready' }] } : { workspace_uri: root };
-        return Response.json({ code: 0, message: 'ok', request_id: `scope-${calls.length}`, data });
+      }
+      m.workspaceContext.readDirectory = async signal => {
+        await observe('routes', signal);
+        return { items: [{ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, name: '工作区 A', status: 'ready' }] };
+      };
+      m.installSessionApiFetchMock(async ({ path, init }) => {
+        expect(path).toBe('/api/v1/workspace/files/roots');
+        await observe('roots', init.signal);
+        return Response.json({ code: 0, message: 'ok', request_id: 'scope-roots', data: { workspace_uri: root } });
       });
       try {
         const pending = m.loadSearchScope([owner], new AbortController().signal).then(value => ({ value }), error => ({ error }));
@@ -128,7 +157,7 @@ for (const phase of ['routes', 'roots']) {
         else if (change === 'gateway-roundtrip') {
           m.workspaceContext.publish({ ...m.workspaceContext.getSnapshot(), gatewayId: 'gateway-b' });
           m.workspaceContext.publish({ ...m.workspaceContext.getSnapshot(), gatewayId: owner.gatewayId });
-        } else m.workspaceContext.publish({ ...m.workspaceContext.getSnapshot(), gatewayId: owner.gatewayId, activeId: 'workspace-b' });
+        } else m.workspaceContext.publish({ ...m.workspaceContext.getSnapshot(), gatewayId: owner.gatewayId, activeId: JSON.stringify([owner.gatewayId, 'workspace-b']) });
         release.resolve();
         const result = await pending;
         if (change === 'credential' || change === 'gateway-roundtrip') {
@@ -147,7 +176,7 @@ for (const phase of ['routes', 'roots']) {
           m.workspaceContext.publish({ ...m.workspaceContext.getSnapshot(), gatewayId: 'gateway-b' });
           expect(readingSignal.aborted).toBe(false);
         }
-      } finally { release.resolve(); m.unwrapSessionApiFetch(); m.workspaceContext.publish(previous); }
+      } finally { release.resolve(); m.workspaceContext.readDirectory = readDirectory; m.unwrapSessionApiFetch(); m.workspaceContext.publish(previous); }
     });
   }
 }

@@ -257,12 +257,9 @@ export function registerLocalGitCommands(
     const provider = withRepository(accessor, context)?.provider;
     if (!provider) return;
     const editors = accessor.get(IEditorService);
-    const group = (kind: 'unstaged' | 'untracked') => ({
-      resourceStates: provider.groups.find(entry => entry.kind === kind)!.resources.map(resource => ({
-        resourceUri: resource.file, type: resource.entry.unstaged ?? '',
-      })),
-    });
-    await openAllGitChanges({ workingTreeGroup: group('unstaged'), untrackedGroup: group('untracked') },
+    const group = (kind: 'unstaged' | 'untracked') => provider.groups.find(entry => entry.kind === kind)!.resources
+      .map(resource => ({ resourceUri: resource.file, type: resource.entry.unstaged ?? '' }));
+    await openAllGitChanges({ workingTreeChanges: group('unstaged'), untrackedChanges: group('untracked') },
       resource => editors.openEditor({ resource, options: { preserveFocus: true, inactive: true, pinned: true } }));
   });
   for (const [id, kind] of [['git.viewChanges', 'unstaged'], ['git.viewStagedChanges', 'staged'],
@@ -553,8 +550,8 @@ export function registerLocalGitCommands(
       const entries = (group: 'unstaged' | 'untracked') => provider.groups.find(item => item.kind === group)!.resources
         .flatMap(resource => paths(resource, false).map(resourceUri => ({ resourceUri, type: resource.entry.untracked ? 'untracked' : 'tracked' })));
       await operation({
-        workingTreeGroup: { resourceStates: entries('unstaged') },
-        untrackedGroup: { resourceStates: entries('untracked') },
+        workingTreeChanges: entries('unstaged'),
+        untrackedChanges: entries('untracked'),
         add: async (repository_paths, options) => {
           if (repository_paths.length) await provider.act({ action: 'stage', repository_paths: [...new Set(repository_paths)], update: options?.update });
         },
@@ -900,7 +897,10 @@ export function registerLocalGitCommands(
       if (variant.all === true) {
         mode = config.get('smartCommitChanges') === 'tracked' || config.get('untrackedChanges') !== 'mixed' ? 'tracked' : 'all';
       } else if (variant.all === undefined && !variant.amend && !variant.empty && !staged && working.length) {
-        mode = await smartCommitMode(config, !staged, !working.length, prompt, gitText);
+        mode = await smartCommitMode(config, !staged, !working.length,
+          !!integration && working.every(row => row.entry.untracked),
+          integration === 'merge' && !provider.groups.some(group => group.kind === 'conflict' && group.resources.length),
+          prompt, gitText);
         if (!mode) return;
       }
       let allowEmpty = variant.empty === true;

@@ -20,7 +20,9 @@
 
 `test_remote_model_coverage` 使用两个真实 Gateway／Backend 和相同 workspace UUID，经原编辑器修改本地模型，核分区覆盖身份、A+B 小配额、合法续页、仅 A、onlyOpenEditors、首批本地结果及剩余远端配额。SSH 连接沿既有 loopback 装具；仅具名出站失败和一次真实回执延迟为故障边界，原匹配、调度和 SSE 不替换。核真实请求／终态计量、原 owner 身份、模型变化后旧 cursor／重试拒绝，不把状态提示行当正文匹配或将回环验收称为真实跨机。
 
-`scoped_query.test.mjs` 的范围加载场景经真实 sourceTransform、HTTP 客户端和身份事件，在路由或根元数据的明确 HTTP 延迟边界触发凭据失效及 Gateway 往返切换；迟到数据不能形成新范围，活动工作区变化及初次身份发布仍保持发起 owner。完成后验证订阅释放；不将该服务合同称作完整 Workbench 撤权页面。
+`default_contract.test.mjs` 以 Chromium 真实焦点核验原 ActionListWidget 布局时跳过相邻文本节点、必要时重新排序。列表数据为空，不代替完整工作台操作。
+
+`scoped_query.test.mjs` 的范围加载场景经真实 sourceTransform、HTTP 客户端和身份事件，在共享目录 readDirectory 或根元数据 HTTP 的明确延迟边界触发凭据失效及 Gateway 往返切换；迟到数据不能形成新范围，活动工作区变化及初次身份发布仍保持发起 owner。完成后验证订阅释放；不将该服务合同称作完整 Workbench 撤权页面。
 
 `test_recent_history` 由真实产品入口创建 A/B 同名 Session，打开 Thread／文件／来源后关闭，并经原 `prepareToClose()` 提交展示态再刷新；只读核原 IndexedDB 的 `history.entries`，不预写存储。冷启动从原范围选择器明确选择 A，不先打开资源补造历史；验证去重、单条移除不关闭 Tab／删除业务、两次恢复及 A/B 草稿。普通页面刷新未完成异步提交、导航默认范围、Electron 和异常退出不由该场景证明。
 

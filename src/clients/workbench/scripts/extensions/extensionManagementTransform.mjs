@@ -101,7 +101,7 @@ export function transformExtensionManagement(root, path, source, replaceOnce) {
       ['searchBuiltInExtensionsContextKey', ''], ['searchWorkspaceUnsupportedExtensionsContextKey', ''],
       ['searchDeprecatedExtensionsContextKey', ''], ['searchRestartRequiredExtensionsContextKey', ''],
       ['recommendedExtensionsContextKey', ''], ['searchDelayer', ''], ['root', ''], ['header', ''], ['searchBox', ''],
-      ['notificationContainer', ''], ['searchViewletState', "\n  private queryValue = '';"], ['extensionGalleryManifest', ''], ['notificationDisposables', ''],
+      ['notificationContainer', ''], ['searchViewletState', "\n  private queryValue = '';"], ['extensionGalleryManifest', ''],
       ['_dimension', ''],
       ['constructor', `\n  constructor(
         @IInstantiationService instantiationService: IInstantiationService,
@@ -337,8 +337,7 @@ Registry.as<IQuickAccessRegistry>(Extensions.Quickaccess).registerQuickAccessPro
   ctor: InstallExtensionQuickAccessProvider, prefix: InstallExtensionQuickAccessProvider.PREFIX,
   placeholder: '安装自有插件包 · ZIP、开发目录或已配置的自有来源', helpEntries: [{ description: '安装目标插件包' }]
 });
-Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench)
-  .registerWorkbenchContribution(ExtensionsViewletViewsContribution, LifecyclePhase.Restored);
+registerWorkbenchContribution2(ExtensionsViewletViewsContribution.ID, ExtensionsViewletViewsContribution, WorkbenchPhase.AfterRestored);
 
 CommandsRegistry.registerCommand('workbench.extensions.search', (accessor: ServicesAccessor, query: string = '') =>
   accessor.get(IExtensionsWorkbenchService).openSearch(query));
@@ -430,12 +429,10 @@ function transformNotebookLegacyConsumers(root, path, source, replaceOnce) {
     contents = replaceOnce(contents,
       '\t\tquickPick.placeholder = localize(\'selectKernel.placeholder\', "Type to choose a kernel source");',
       '\t\tconst sourcePlaceholder = localize(\'selectKernel.placeholder\', "Type to choose a kernel source");\n\t\tconst emptySourcePlaceholder = localize(\'selectKernel.emptySources\', "No kernels or kernel sources are available");\n\t\tquickPick.placeholder = sourcePlaceholder;');
-    contents = replaceOnce(contents,
-      '\t\t\tthis._calculdateKernelSources(editor).then(quickPickItems => {\n\t\t\t\tquickPick.items = quickPickItems;\n\t\t\t\tif (quickPick.items.length > 0) {\n\t\t\t\t\tquickPick.busy = false;\n\t\t\t\t}\n\t\t\t});',
-      '\t\t\tthis._calculdateKernelSources(editor).then(quickPickItems => {\n\t\t\t\tquickPick.items = quickPickItems;\n\t\t\t\tquickPick.placeholder = quickPickItems.length ? sourcePlaceholder : emptySourcePlaceholder;\n\t\t\t\tquickPick.busy = false;\n\t\t\t});');
-    contents = replaceOnce(contents,
-      '\t\t\t\tconst quickPickItems = await this._calculdateKernelSources(editor);\n\t\t\t\tquickPick.items = quickPickItems;\n\t\t\t\tquickPick.busy = false;',
-      '\t\t\t\tconst quickPickItems = await this._calculdateKernelSources(editor);\n\t\t\t\tquickPick.items = quickPickItems;\n\t\t\t\tquickPick.placeholder = quickPickItems.length ? sourcePlaceholder : emptySourcePlaceholder;\n\t\t\t\tquickPick.busy = false;');
+    contents = replaceOnce(contents, 'const updateItems = async (isInitial = false)', 'const updateItems = async ()');
+    contents = replaceOnce(contents, 'void updateItems(true);', 'void updateItems();');
+    contents = replaceOnce(contents, 'if (!isInitial || items.length > 0) {\n\t\t\t\tquickPick.busy = false;\n\t\t\t}',
+      'quickPick.placeholder = items.length ? sourcePlaceholder : emptySourcePlaceholder;\n\t\t\tquickPick.busy = false;');
     contents = rewriteNotebookMethod(path, contents, 'KernelPickerMRUStrategy', 'displaySelectAnotherQuickPick', (parsed, ifStatements) => {
       const matches = ifStatements.filter(node => node.expression.getText(parsed) === 'isSourcePick(selectedKernelPickItem)');
       if (matches.length !== 1 || !matches[0].elseStatement) throw new Error('Notebook 旧 kernel 安装分支与固定上游不匹配');

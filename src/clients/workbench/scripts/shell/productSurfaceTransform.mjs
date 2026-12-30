@@ -10,6 +10,7 @@ const browserUpdateService = 'src/vs/workbench/services/update/browser/updateSer
 const updateContribution = 'src/vs/workbench/contrib/update/browser/update.ts';
 const updateTitleBarEntry = 'src/vs/workbench/contrib/update/browser/updateTitleBarEntry.ts';
 const updateTooltip = 'src/vs/workbench/contrib/update/browser/updateTooltip.ts';
+const provisionalSessions = 'src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostUntitledProvisionalSessionService.ts';
 const editorConfiguration = 'src/vs/workbench/browser/parts/editor/editorConfiguration.ts';
 const issueService = 'src/vs/workbench/contrib/issue/browser/issueService.ts';
 const issueReporterOverlay = 'src/vs/workbench/contrib/issue/browser/issueReporterOverlay.ts';
@@ -18,8 +19,6 @@ const baseIssueReporterService = 'src/vs/workbench/contrib/issue/browser/baseIss
 const startupPage = 'src/vs/workbench/contrib/welcomeGettingStarted/browser/startupPage.ts';
 const gettingStarted = 'src/vs/workbench/contrib/welcomeGettingStarted/browser/gettingStarted.contribution.ts';
 const gettingStartedContent = 'src/vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent.ts';
-const gettingStartedService = 'src/vs/workbench/contrib/welcomeGettingStarted/browser/gettingStartedService.ts';
-const layout = 'src/vs/workbench/browser/layout.ts';
 const commandsQuickAccess = 'src/vs/workbench/contrib/quickaccess/browser/commandsQuickAccess.ts';
 const anythingQuickAccess = 'src/vs/workbench/contrib/search/browser/anythingQuickAccess.ts';
 const quickAccess = 'src/vs/workbench/browser/quickaccess.ts';
@@ -30,8 +29,8 @@ const chatSessionStore = 'src/vs/workbench/contrib/chat/common/model/chatSession
 const releaseIdentity = "declare const __BACKYARD_RELEASE__: { version: string; commit: string; date: string };\n";
 
 export const productSurfaceSourcePaths = [
-  commonMain, webMain, helpActions, editorConfiguration, issueService, issueReporterOverlay, issueReporterModel, baseIssueReporterService,
-  startupPage, gettingStarted, gettingStartedContent, gettingStartedService, layout, commandsQuickAccess, anythingQuickAccess, quickAccess,
+  commonMain, webMain, helpActions, provisionalSessions, editorConfiguration, issueService, issueReporterOverlay, issueReporterModel, baseIssueReporterService,
+  startupPage, gettingStarted, gettingStartedContent, commandsQuickAccess, anythingQuickAccess, quickAccess,
   workbenchConfiguration, editorAccessibilityHelp, standaloneStrings, chatSessionStore, windowActions, browserDialog,
   menubarControl, browserUpdateService, updateContribution, updateTitleBarEntry, updateTooltip,
 ];
@@ -40,6 +39,7 @@ function removeSection(source, from, to) {
   const start = source.indexOf(from);
   const end = source.indexOf(to, start + from.length);
   if (start < 0 || end < 0) throw new Error(`上游入口边界已变化：${from} → ${to}`);
+  if (start !== source.lastIndexOf(from)) throw new Error(`上游入口锚点必须恰好一次：${from}`);
   return source.slice(0, start) + source.slice(end);
 }
 
@@ -49,9 +49,13 @@ export function transformProductSurfaces(upstream, path, source, replaceOnce) {
       // 连接目标和端口转发由 Gateway 管理。
       for (const name of [
         'remote/browser/remote.contribution',
-        'welcomeAgentSessions/browser/agentSessionsWelcome.contribution',
+        'sessions/providers/remoteAgentHost/browser/editorCloudSandboxPorts.contribution',
+        // 原 AI 用量分析仅服务于上游独立报告，不采集产品工作区数据。
+        'aiToolUsage/browser/aiToolUsage.contribution',
         'welcomeOnboarding/browser/welcomeOnboarding.contribution',
         'chat/browser/onboarding/modelPickerTryout.contribution',
+        'chat/browser/onboarding/agentsWindowTryouts.contribution',
+        'chat/browser/onboarding/agentPickerSpotlight.contribution',
         'chat/browser/onboarding/chatInputSpotlightTour',
       ]) source = replaceOnce(source, `import './contrib/${name}.js';\n`, '');
       return source;
@@ -198,6 +202,16 @@ ${entry}_productService: IProductService): { title: string; details: string; det
   return { title, details, detailsToCopy: [title, details, 'User Agent: ' + userAgent].join('\\n') };
 }`);
     }
+    case provisionalSessions: {
+      // 浏览器不能等待 shutdown joiner。原清理方法同步摘除所属草稿，随后 dispose 不重复释放。
+      const start = source.indexOf('this._register(lifecycleService.onWillShutdown(e => e.join(');
+      const end = source.indexOf('\n\t\t}', start);
+      if (start < 0 || end < 0) throw new Error('上游临时会话退出入口已变化');
+      source = replaceOnce(source, source.slice(start, end),
+        'this._register(lifecycleService.onWillShutdown(() => this._disposeOwnedBackendsOnShutdown()));');
+      source = replaceOnce(source, "import { localize } from '../../../../../../nls.js';\n", '');
+      return replaceOnce(source, 'ILifecycleService, WillShutdownJoinerOrder', 'ILifecycleService');
+    }
     case editorConfiguration:
       source = replaceOnce(source, "\t\t'mainThreadWebview-simpleBrowser.view',\n", '');
       return replaceOnce(source, `		{
@@ -237,34 +251,11 @@ ${entry}_productService: IProductService): { title: string; details: string; det
       return removeSection(source, '\n\tprivate tryShowOnboarding(): void {', '\n}\n\nfunction isStartupPageEnabled(');
     }
     case gettingStarted: {
-      for (const line of [
-        "import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';",
-        "import { AgentSessionsWelcomePage } from '../../welcomeAgentSessions/browser/agentSessionsWelcome.js';",
-        "import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';",
-        '\t\tconst configurationService = accessor.get(IConfigurationService);',
-        '\t\tconst chatEntitlementService = accessor.get(IChatEntitlementService);',
-      ]) source = replaceOnce(source, line + '\n', '');
-      const oldWelcome = '\t\t// If no specific walkthrough is requested and agent sessions welcome is preferred';
-      const start = source.indexOf('\t\t\tif (walkthroughID) {', source.indexOf(oldWelcome));
-      const end = source.indexOf('\n\t\t}\n\t}\n});', start);
-      if (start < 0 || end < 0) throw new Error('上游欢迎页命令边界已变化');
-      const openWelcome = source.slice(start, end).replace(/^\t/gm, '');
-      source = removeSection(source, oldWelcome, '\n\t}\n});');
-      source = replaceOnce(source, 'const activeEditor = editorService.activeEditor;\n', 'const activeEditor = editorService.activeEditor;\n\n' + openWelcome);
-      source = replaceOnce(source, ", 'agentSessionsWelcomePage'", '');
-      source = removeSection(source, "\t\t\t\tlocalize({ comment: ['This is the description for a setting. Values surrounded by single quotes are not to be translated.'], key: 'workbench.startupEditor.agentSessionsWelcomePage'", '\t\t\t],');
       return removeSection(source, "\t\t'workbench.welcomePage.experimentalOnboarding': {", '\n\t}\n});');
     }
     case gettingStartedContent:
       source = removeSection(source, 'export type BuiltinGettingStartedStartEntry = {', 'type GettingStartedWalkthroughContent =');
       return removeSection(source, 'type GettingStartedStartEntryContent =', 'const Button =');
-    case gettingStartedService:
-      source = replaceOnce(source, "\t\tconst startupEditor = this.configurationService.getValue<string>('workbench.startupEditor');\n", '');
-      return replaceOnce(source, " && startupEditor !== 'agentSessionsWelcomePage'", '');
-    case layout:
-      source = removeSection(source, "\t\t\tconst startupEditor = this.configurationService.getValue<'none'", '\t\t\t} else if (');
-      source = replaceOnce(source, "\t\t\t} else if (\n\t\t\t\tdefaultAuxiliaryBarVisibility", "\t\t\tif (\n\t\t\t\tdefaultAuxiliaryBarVisibility");
-      return removeSection(source, '\tprivate applyAuxiliaryBarHiddenOverride(', '\tsave(workspace: boolean, global: boolean)');
     case commandsQuickAccess: {
       for (const line of [
         "import { CHAT_OPEN_ACTION_ID } from '../../chat/browser/actions/chatActions.js';",

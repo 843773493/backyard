@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import shutil
 import subprocess
 import tarfile
@@ -17,15 +16,21 @@ def snapshot_workbench_sources(project_root: Path, runtime: Path) -> tuple[Path,
     snapshot.mkdir(parents=True)
     archive = runtime / "source.tar"
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=project_root, text=True).strip()
+    # 独立索引保留构建所需的真实 gitlink，不能让 git 回溯到外层工作树。
+    subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", str(project_root), str(snapshot)],
+                   cwd=runtime, check=True)
+    subprocess.run(["git", "read-tree", head], cwd=snapshot, check=True)
+    link = subprocess.check_output(["git", "ls-files", "--stage", "--", "src/clients/workbench/upstream"], cwd=project_root)
+    subprocess.run(["git", "update-index", "--index-info"], input=link, cwd=snapshot, check=True)
     subprocess.run(["git", "archive", "--format=tar", "-o", str(archive), head],
                    cwd=project_root, check=True)
     with tarfile.open(archive) as files:
         files.extractall(snapshot, filter="data")
     archive.unlink()
     # 完整带入当前差异，避免测试与生产源码错配；后续观测修改只发生在该独占副本。
-    difference = subprocess.check_output(["git", "diff", "--binary", head], cwd=project_root)
-    subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], input=difference,
-                   cwd=snapshot, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(snapshot.parent)}, check=True)
+    difference = subprocess.check_output(["git", "diff", "--binary", "--ignore-submodules=all", head], cwd=project_root)
+    if difference:
+        subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], input=difference, cwd=snapshot, check=True)
     # 未提交的新源码也属于当前完整实现，不能只快照已跟踪文件。
     untracked = subprocess.check_output(
         ["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=project_root,

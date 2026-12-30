@@ -21,6 +21,6 @@ test('聊天输入继续提供 Agent 补全并移除 Gallery 扩展安装建议'
   expect(converted).not.toContain('@tag:chat-participant');
   expect(converted).toContain("_debugDisplayName: 'chatAgentAndSubcommand'");
   expect(converted).toContain("_debugDisplayName: 'mcpPromptSlashCommands'");
-  expect(converted).toContain('registerWorkbenchContribution(SlashCommandCompletions');
-  expect(converted).toContain('registerWorkbenchContribution(AgentCompletions');
+  expect(converted).toContain('registerWorkbenchContribution2(SlashCommandCompletions.ID, SlashCommandCompletions');
+  expect(converted).toContain('registerWorkbenchContribution2(AgentCompletions.ID, AgentCompletions');
 });

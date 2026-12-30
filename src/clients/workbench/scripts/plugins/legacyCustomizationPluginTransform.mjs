@@ -3,6 +3,7 @@ import ts from 'typescript';
 import { pruneUnusedImportsAndConstants } from '../extensions/extensionManagementTransform.mjs';
 
 export const legacyCustomizationPluginSourcePaths = [
+  'src/vs/workbench/contrib/chat/browser/aiCustomization/customizationHarnessService.ts',
   'src/vs/workbench/contrib/chat/browser/aiCustomization/aiCustomizationWorkspaceService.ts',
   'src/vs/workbench/contrib/chat/browser/aiCustomization/aiCustomizationManagementEditor.ts',
   'src/vs/workbench/contrib/chat/browser/aiCustomization/aiCustomizationManagement.contribution.ts',
@@ -12,7 +13,6 @@ export const legacyCustomizationPluginSourcePaths = [
   'src/vs/workbench/contrib/chat/browser/aiCustomization/aiCustomizationDiscoveryPage.ts',
   'src/vs/workbench/contrib/chat/browser/aiCustomization/customizationMarketplaceInstallService.ts',
   'src/vs/workbench/contrib/chat/browser/aiCustomization/pluginCustomizationMarketplaceProvider.ts',
-  'src/vs/workbench/contrib/chat/browser/aiCustomization/pluginListWidget.ts',
   'src/vs/workbench/contrib/chat/browser/actions/chatPluginActions.ts',
   'src/vs/workbench/contrib/chat/browser/aiCustomization/customizationMarketplace.contribution.ts',
   'src/vs/workbench/contrib/chat/browser/aiCustomization/customizationMigrationCategories.ts',
@@ -120,7 +120,8 @@ function removeEditorPluginDetail(path, source) {
     'pluginDetailScrollUpdate', 'pluginDetailInput', 'pluginDetailOrigin', 'createEmbeddedPluginDetail',
     'showEmbeddedPluginDetail', 'updatePluginDetailBackButton', 'openSkillFromPluginDetail',
     'openPromptsItemFromPluginDetail', 'openSectionFromPluginDetail', 'showPluginDetail', 'goBackFromPluginDetail',
-    'ensureMarketplaceDetailInstallState',
+    'ensureMarketplaceDetailInstallState', 'pluginMarketplacesWidget', 'pluginMarketplacesVisible',
+    'showPluginMarketplaces', 'getPluginMarketplacesWidget',
   ]);
   const edits = editor.members.filter(member => {
     const name = member.name?.getText(file);
@@ -129,10 +130,14 @@ function removeEditorPluginDetail(path, source) {
   for (const edit of edits.sort((left, right) => right.start - left.start)) {
     source = source.slice(0, edit.start) + source.slice(edit.end);
   }
-  source = source.replace("type CustomizationDetailOrigin =\n\t| CustomizationDetailBaseOrigin\n\t| { readonly kind: 'pluginDetail'; readonly item: IAgentPluginItem; readonly origin: CustomizationDetailBaseOrigin };", 'type CustomizationDetailOrigin = CustomizationDetailBaseOrigin;');
+  source = source.replace("type CustomizationDetailOrigin =\n\t| CustomizationDetailBaseOrigin\n\t| { readonly kind: 'pluginDetail'; readonly item: PluginDetailInput; readonly origin: CustomizationDetailBaseOrigin };", 'type CustomizationDetailOrigin = CustomizationDetailBaseOrigin;');
   source = source.replace("private viewMode: 'list' | 'migration' | 'editor' | 'marketplaceDetail' | 'mcpDetail' | 'connectorDetail' | 'pluginDetail' = 'list';", "private viewMode: 'list' | 'migration' | 'editor' | 'marketplaceDetail' | 'mcpDetail' | 'connectorDetail' = 'list';");
   source = source.replace("\t\tconst isPluginDetailMode = this.viewMode === 'pluginDetail';\n\t\tconst isDetailMode = isMarketplaceDetailMode || isMcpDetailMode || isConnectorDetailMode || isPluginDetailMode;", "\t\tconst isDetailMode = isMarketplaceDetailMode || isMcpDetailMode || isConnectorDetailMode;");
   source = source.replace("\t\tconst isPluginsSection = this.selectedSection === AICustomizationManagementSection.Plugins;\n", '');
+  source = source.replace(/^\t+(?:const pluginsVisible = |this\.pluginMarketplaces(?:Visible|Widget)).*\n/gm, '')
+    .replace(/\t\tconst isPlugin = this\.selectedSection === AICustomizationManagementSection.Plugins;\n\t\tif \(!isPlugin && /, '\t\tif (')
+    .replace(/const revealed = isPlugin\s*\? await this\.pluginListWidget\?\.revealAndSelectItemByUri\(uri\)\s*:/, 'const revealed =')
+    .replace('attempt === 0 && !isPlugin', 'attempt === 0');
   source = source.replace("import { PluginListWidget } from './pluginListWidget.js';\n", '');
   source = source.replace("import { AgentPluginItemKind, IAgentPluginItem } from '../agentPluginEditor/agentPluginItems.js';\n", '');
   source = source.replace("import { IAgentPluginService } from '../../common/plugins/agentPluginService.js';\n", '');
@@ -181,6 +186,9 @@ function removePluginManagementActions(path, source, replaceOnce) {
     source = source.slice(0, edit.start) + source.slice(edit.end);
   }
   source = removePluginUninstallFallback(path, source, replaceOnce);
+  source = replaceOnce(source, 'AI_CUSTOMIZATION_ITEM_PLUGIN_REQUIRED_KEY, ', '');
+  source = replaceOnce(source, 'showDiscover, showPluginMarketplaces, searchQuery', 'showDiscover, searchQuery');
+  source = replaceOnce(source, '\t\t} else if (showPluginMarketplaces && pane instanceof AICustomizationManagementEditor) {\n\t\t\tpane.showPluginMarketplaces();\n', '');
   source = replaceOnce(source, "import { SYNCED_CUSTOMIZATION_SCHEME } from '../../../../services/agentHost/common/agentHostFileSystemService.js';\n", '');
   const transformed = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const extractPluginUri = transformed.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === 'extractPluginUri');
@@ -194,49 +202,49 @@ function removeMcpPluginDetailActions(relative, path, source, replaceOnce) {
       "function getMcpEntrySource(element: IMcpInstalledEntry, labelService: ILabelService, agentPluginService: IAgentPluginService, extensionsWorkbenchService?: IExtensionsWorkbenchService, openPlugin?: (plugin: IAgentPlugin) => void): { label: string; hover: string; ariaLabel?: string; open?(): void } | undefined {",
       "function getMcpEntrySource(element: IMcpInstalledEntry, labelService: ILabelService, agentPluginService: IAgentPluginService, extensionsWorkbenchService?: IExtensionsWorkbenchService): { label: string; hover: string; ariaLabel?: string; open?(): void } | undefined {");
     source = replaceOnce(source,
-      "export function getAgentHostMcpServerSource(server: AgentHostMcpServer, plugin: { readonly name: string; readonly uri: string } | undefined, labelService: ILabelService, agentPluginService: IAgentPluginService, openPlugin?: (plugin: IAgentPlugin) => void, openFile?: (source: NonNullable<IMcpServerDetailInput['source']>) => void): ReturnType<typeof getMcpEntrySource> {",
+      "export function getAgentHostMcpServerSource(server: AgentHostMcpServer, plugin: { readonly name: string; readonly uri: string } | undefined, labelService: ILabelService, agentPluginService: IAgentPluginService, openPlugin?: (plugin: IAgentPlugin) => void, openFile?: (source: NonNullable<IMcpServerDetailInput['source']>) => void, clientPluginUri?: URI): ReturnType<typeof getMcpEntrySource> {",
       "export function getAgentHostMcpServerSource(server: AgentHostMcpServer, plugin: { readonly name: string; readonly uri: string } | undefined, labelService: ILabelService, agentPluginService: IAgentPluginService, openFile?: (source: NonNullable<IMcpServerDetailInput['source']>) => void): ReturnType<typeof getMcpEntrySource> {");
-    source = replaceOnce(source,
-      "\t\tconst pluginUri = URI.parse(plugin.uri);\n\t\tconst clientPlugin = agentPluginService.plugins.get().find(candidate => isEqual(candidate.uri, pluginUri));\n\t\tif (clientPlugin && openPlugin) {\n\t\t\treturn {\n\t\t\t\tlabel: clientPlugin.label,\n\t\t\t\thover: localize('openPluginDetails', \"Open plugin details for {0}\", clientPlugin.label),\n\t\t\t\tariaLabel: localize('openPluginDetails', \"Open plugin details for {0}\", clientPlugin.label),\n\t\t\t\topen: () => openPlugin(clientPlugin),\n\t\t\t};\n\t\t}\n", '');
-    source = replaceOnce(source,
-      "\t\t\t\thover: localize('openPluginDetails', \"Open plugin details for {0}\", plugin.label),\n\t\t\t\tariaLabel: localize('openPluginDetails', \"Open plugin details for {0}\", plugin.label),\n\t\t\t\topen: openPlugin ? () => openPlugin(plugin) : undefined,",
-      "\t\t\t\thover: localize('workbench.mcp.serverProvidedBy', \"MCP server provided by {0}\", plugin.label),");
+    const clientPlugin = source.indexOf('const clientPlugin = clientPluginUri &&');
+    const label = source.indexOf("return {\n\t\t\tlabel: getCustomizationContributionSourceLabel('plugin', plugin.name)", clientPlugin);
+    if (clientPlugin < 0 || label < 0) throw new Error('MCP 插件来源展示已变化');
+    source = replaceOnce(source, source.slice(clientPlugin, label), '');
+    source = replaceOnce(source, "hover: plugin ? localize('openPluginDetails', \"Open plugin details for {0}\", name) : label,\n\t\t\t\tariaLabel: plugin ? localize('openPluginDetails', \"Open plugin details for {0}\", name) : undefined,\n\t\t\t\topen: plugin && openPlugin ? () => openPlugin(plugin) : undefined,",
+      "hover: localize('workbench.mcp.serverProvidedBy', \"MCP server provided by {0}\", name),");
     source = replaceOnce(source,
       'const source = getMcpEntrySource(element, this.labelService, this.agentPluginService, this.extensionsWorkbenchService, this._openPlugin);',
       'const source = getMcpEntrySource(element, this.labelService, this.agentPluginService, this.extensionsWorkbenchService);');
     source = replaceOnce(source,
       '\t\tprivate readonly _openPlugin: (plugin: IAgentPlugin) => void,\n', '');
     source = replaceOnce(source,
-      '\t\t\tplugin => this._onDidRequestShowPlugin.fire(createInstalledPluginItem(plugin)),\n', '');
+      '\t\t\tplugin => this._onDidRequestShowPlugin.fire({ uri: plugin.uri, name: plugin.label }),\n', '');
     source = replaceOnce(source,
-      '\t\tconst source = getMcpEntrySource(entry, this.labelService, this.agentPluginService, this.extensionsWorkbenchService, plugin => this._onDidRequestShowPlugin.fire(createInstalledPluginItem(plugin)));',
+      '\t\tconst source = getMcpEntrySource(entry, this.labelService, this.agentPluginService, this.extensionsWorkbenchService, plugin => this._onDidRequestShowPlugin.fire({ uri: plugin.uri, name: plugin.label }));',
       '\t\tconst source = getMcpEntrySource(entry, this.labelService, this.agentPluginService, this.extensionsWorkbenchService);');
     source = replaceOnce(source,
       '\t\t@IDialogService private readonly dialogService: IDialogService,\n', '');
     source = removeClassMembersByNames(path, source, 'McpListWidget', ['_onDidRequestShowPlugin', 'onDidRequestShowPlugin']);
+    source = replaceOnce(source, '\t\t@IProductService private readonly productService: IProductService,\n', '');
     source = removeClassPluginContextActions(path, source);
-    source = removeTopLevelFunction(path, source, 'createInstalledPluginItem');
+    source = replaceOnce(source, 'openPlugin?: (plugin: IAgentPlugin) => void, openFile?: (uri: URI)', 'openFile?: (uri: URI)');
+    source = replaceOnce(source, 'extensionsWorkbenchService, openPlugin);', 'extensionsWorkbenchService);');
   } else {
-    source = source.replace("import { IAgentPluginItem } from '../agentPluginEditor/agentPluginItems.js';\n", '');
-    source = source.replace('createInstalledPluginItem, ', '');
-    source = source.replace("\t\t\tthis._agentPluginService,\n\t\t\tplugin => this._onDidRequestShowPlugin.fire(createInstalledPluginItem(plugin)),\n\t\t\tfile => void this._editorService.openEditor({ resource: file.uri, options: { selection: file.range, pinned: true } }),",
-      "\t\t\tthis._agentPluginService,\n\t\t\tfile => void this._editorService.openEditor({ resource: file.uri, options: { selection: file.range, pinned: true } }),");
-    source = source.replace('\tprivate readonly _onDidRequestShowPlugin = this._register(new Emitter<IAgentPluginItem>());\n\treadonly onDidRequestShowPlugin = this._onDidRequestShowPlugin.event;\n', '');
-    source = source.replace("\t\t\tthis._agentPluginService,\n\t\t\tplugin => this._onDidRequestShowPlugin.fire(createInstalledPluginItem(plugin)),\n", "\t\t\tthis._agentPluginService,\n");
+    source = removeClassMembersByNames(path, source, 'ToolsListWidget', ['_onDidRequestShowPlugin', 'onDidRequestShowPlugin']);
+    source = source.replaceAll(/^\t+plugin => this\._onDidRequestShowPlugin\.fire\(.+\),\n/gm, '');
+    source = replaceOnce(source, '\t\t\tplugin ? this._agentHostCustomizationService.getClientPluginUri(this._harnessService.activeSessionResource.get(), plugin) : undefined,\n', '');
   }
   return pruneUnusedImportsAndConstants(path, source);
 }
 
 function removeLegacyPluginMarketplaceBrowser(path, source, replaceOnce) {
   for (const [before, after] of [
-    ["import { createPluginCustomizationMarketplaceProviders, getAllPluginCustomizationMarketplaceSourceInfos, getPluginCustomizationMarketplaceSourceInfos, isPluginMarketplaceAvailableInDiscover } from './pluginCustomizationMarketplaceProvider.js';\n", ''],
+    ["import { createPluginCustomizationMarketplaceProviders, getAllPluginCustomizationMarketplaceSourceInfos, getPluginCustomizationMarketplaceNavigationSourceId, getPluginCustomizationMarketplaceSourceInfos, isPluginMarketplaceAvailableInDiscover } from './pluginCustomizationMarketplaceProvider.js';\n", ''],
     ["type CustomizationMarketplaceBrowseSourceCategory = 'mcpGallery' | 'copilotConnectors' | 'publicFeed' | 'pluginMarketplace' | 'providerMarketplace' | 'other';", "type CustomizationMarketplaceBrowseSourceCategory = 'mcpGallery' | 'copilotConnectors' | 'publicFeed' | 'providerMarketplace' | 'other';"],
     ["\tif (sourceId.startsWith(CustomizationMarketplaceSources.PluginMarketplaces.id)) {\n\t\treturn 'pluginMarketplace';\n\t}\n", ''],
     ["\t\tconst pluginSources = this.marketplaceManagementProvider\n\t\t\t? []\n\t\t\t: getAllPluginCustomizationMarketplaceSourceInfos(this.pluginMarketplaceService);\n", ''],
     ['\t\t\t\t...pluginSources,\n', ''],
     ["\t\tconst githubFeedAvailable = this.isGitHubFeedAvailable();\n\t\tconst pluginSources = this.marketplaceManagementProvider\n\t\t\t? []\n\t\t\t: getPluginCustomizationMarketplaceSourceInfos(this.configurationService, this.pluginMarketplaceService, githubFeedAvailable);\n", "\t\tconst githubFeedAvailable = this.isGitHubFeedAvailable();\n"],
     ["\t\tif (this.configurationService.getValue<boolean>(ChatConfiguration.PluginsEnabled) !== true) {\n\t\t\treturn [];\n\t\t}\n", ''],
-    ["\t\treturn this.getProviderMarketplaces(includeUnavailable)\n\t\t\t.map(marketplace => ({\n\t\t\t\tid: getProviderMarketplaceSourceId(marketplace.name),\n\t\t\t\tdisplayName: marketplace.name,\n\t\t\t\tenablementSetting: CustomizationMarketplaceConfiguration.MarketplaceEnabled,\n\t\t\t\tconfigurationDependencies: [ChatConfiguration.PluginsEnabled, CustomizationMarketplaceConfiguration.AgentFinderPublicFeedEnabled],\n\t\t\t}));", "\t\treturn this.getProviderMarketplaces(includeUnavailable)\n\t\t\t.map(marketplace => ({\n\t\t\t\tid: getProviderMarketplaceSourceId(marketplace.name),\n\t\t\t\tdisplayName: marketplace.name,\n\t\t\t\tenablementSetting: CustomizationMarketplaceConfiguration.MarketplaceEnabled,\n\t\t\t\tconfigurationDependencies: [CustomizationMarketplaceConfiguration.AgentFinderPublicFeedEnabled],\n\t\t\t}));"],
+    ["configurationDependencies: [ChatConfiguration.PluginsEnabled, CustomizationMarketplaceConfiguration.AgentFinderPublicFeedEnabled]", "configurationDependencies: [CustomizationMarketplaceConfiguration.AgentFinderPublicFeedEnabled]"],
     ["\t\treturn this.providerMarketplaces.filter(marketplace => includeUnavailable ||\n\t\t\tmarketplace.available !== false && isPluginMarketplaceAvailableInDiscover(this.configurationService, marketplace.source, this.isGitHubFeedAvailable()));", "\t\treturn this.providerMarketplaces.filter(marketplace => includeUnavailable || marketplace.available !== false);"],
     ["\t\tconst pluginProviders = managementProvider\n\t\t\t? []\n\t\t\t: createPluginCustomizationMarketplaceProviders(\n\t\t\t\tthis.instantiationService,\n\t\t\t\tthis.configurationService,\n\t\t\t\tthis.pluginMarketplaceService,\n\t\t\t\tgithubFeedAvailable,\n\t\t\t);\n", ''],
     ["\t\t\t...pluginProviders.map(provider => provider.id),\n", ''],
@@ -252,12 +260,15 @@ function removeLegacyPluginMarketplaceBrowser(path, source, replaceOnce) {
       source = replaceOnce(source, before, after);
     }
   }
+  const start = source.indexOf('getPluginMarketplaceSourceId(sessionResource: URI,');
+  const end = source.indexOf('getSourceRecoveryAction(', start);
+  if (start < 0 || end < 0) throw new Error('插件市场导航入口已变化');
+  source = source.slice(0, start) + source.slice(end);
   return pruneUnusedImportsAndConstants(path, source);
 }
 
 function removeLegacyPluginMarketplaceDiscovery(path, source) {
-  source = source.replace("import { MANAGE_PLUGIN_MARKETPLACES_COMMAND_ID } from '../actions/chatPluginActions.js';\n", '');
-  source = source.replace("import { getPluginCustomizationMarketplaceSourceId } from './pluginCustomizationMarketplaceProvider.js';\n", '');
+  source = source.replace(/\n\t\t\tif \(this\.visibleSectionIds\.has\(AICustomizationManagementSection\.Plugins\)\) \{\n\t\t\t\tactions\.push\(.*\n\t\t\t\}\n\t\t\tactions\.push\(.*AddPluginMarketplaceAction\.ID.*;/, '');
   source = source.replace(/\n\t\tconst configure = disposables\.add\(new Action\([\s\S]*?\n\t\t\)\);\n\t\tthis\.contextMenuService\.showContextMenu\(\{\n\t\t\tgetAnchor: \(\) => this\.sourceButton\.element,\n\t\t\tgetActions: \(\) => \[allSources, \.\.\.sourceActions, new Separator\(\), configure\],/, '\n\t\tthis.contextMenuService.showContextMenu({\n\t\t\tgetAnchor: () => this.sourceButton.element,\n\t\t\tgetActions: () => [allSources, ...sourceActions],');
   source = source.replace(/\n\t\t\t\tconst pluginMarketplaceReference = item\.pluginDetail\?\.kind === AgentPluginItemKind\.Installed\n\t\t\t\t\t\? item\.pluginDetail\.plugin\.fromMarketplace\?\.marketplaceReference\n\t\t\t\t\t: undefined;\n\t\t\t\tconst sourceId = marketplace\?\.sourceId \?\? \(pluginMarketplaceReference \? getPluginCustomizationMarketplaceSourceId\(pluginMarketplaceReference\) : undefined\);\n\t\t\t\treturn sourceId === this\.selectedSourceId;/, '\n\t\t\t\treturn marketplace?.sourceId === this.selectedSourceId;');
   return pruneUnusedImportsAndConstants(path, source);
@@ -396,8 +407,8 @@ function removePluginMarketplaceMigration(path, source, replaceOnce) {
   source = replaceOnce(source,
     '\t\tif (type === CustomizationMigrationType.PluginMarketplaces) {\n\t\t\treturn { type, candidates: [] };\n\t\t}\n', '');
   source = replaceOnce(source,
-    '\t\tconst [userDataMigration, promptFilesMigration, configuredLocationsMigration, mcpServerMigration, pluginMarketplacesMigration, chatParticipantsMigration, toolSetsMigration] = await Promise.all([',
-    '\t\tconst [userDataMigration, promptFilesMigration, configuredLocationsMigration, mcpServerMigration, chatParticipantsMigration, toolSetsMigration] = await Promise.all([');
+    '\t\tconst [userDataMigration, promptFilesMigration, configuredLocationsMigration, hookMigration, mcpServerMigration, pluginMarketplacesMigration, chatParticipantsMigration, toolSetsMigration] = await Promise.all([',
+    '\t\tconst [userDataMigration, promptFilesMigration, configuredLocationsMigration, hookMigration, mcpServerMigration, chatParticipantsMigration, toolSetsMigration] = await Promise.all([');
   source = replaceOnce(source,
     '\t\tconst pluginMarketplaceCandidates = pluginMarketplacesMigration.candidates.filter(candidate => !isIgnored(CustomizationMigrationType.PluginMarketplaces, candidate.storage));\n', '');
   source = replaceOnce(source, '\t\t\t+ pluginMarketplaceCandidates.length\n', '');
@@ -649,7 +660,7 @@ function removeClassPluginContextActions(path, source) {
   if (!method) throw new Error('缺少 getMcpServerManagementActions');
   let action;
   const visit = node => {
-    if (ts.isIfStatement(node) && node.expression.getText(file) === 'plugin'
+    if (ts.isIfStatement(node) && node.expression.getText(file) === 'entry.extensionId && sourceAction'
       && node.getText(file).includes("'mcpServer.showPlugin'") && node.getText(file).includes("'mcpServer.uninstallPlugin'")) {
       action = node;
       return;
@@ -677,6 +688,16 @@ export function transformLegacyCustomizationPlugins(root, path, source, replaceO
   if (!relative || !legacyCustomizationPluginSourcePaths.includes(relative)) return source;
 
   switch (relative) {
+    case 'src/vs/workbench/contrib/chat/browser/aiCustomization/customizationHarnessService.ts': {
+      // 保留空窗口描述符，不装配原生市场、插件和 MCP 操作。
+      const descriptor = replaceOnce(source, '[{ ...createVSCodeHarnessDescriptor(), operations: localHarness }]', '[createVSCodeHarnessDescriptor()]');
+      const detached = descriptor.replace(/\n\tprivate readonly _localHarness: LocalCustomizationHarness;\n/, '')
+        .replace(/\n\t\t@IInstantiationService instantiationService: IInstantiationService,/, '')
+        .replace(/\n\t\tconst localHarness = instantiationService.createInstance\(LocalCustomizationHarness\);/, '')
+        .replace(/\n\t\tthis\._localHarness = localHarness;/, '')
+        .replace(/\n\toverride dispose\(\): void \{\s*this\._localHarness\.dispose\(\);\s*super.dispose\(\);\s*\}/, '');
+      return pruneUnusedImportsAndConstants(path, detached);
+    }
     case 'src/vs/workbench/contrib/chat/browser/actions/chatPluginActions.ts':
       return removeLegacyPluginMarketplaceActions(path, source);
     case 'src/vs/workbench/contrib/chat/browser/aiCustomization/aiCustomizationWorkspaceService.ts':
@@ -694,8 +715,8 @@ export function transformLegacyCustomizationPlugins(root, path, source, replaceO
       return pruneUnusedImportsAndConstants(path, removeConstructorParameter(path, removeLegacyPluginMarketplaceBrowser(path, source, replaceOnce), 'CustomizationMarketplaceWorkbenchService', 'instantiationService'));
     case 'src/vs/workbench/contrib/chat/browser/aiCustomization/aiCustomizationDiscoveryPage.ts':
       return removeLegacyPluginMarketplaceDiscovery(path, source);
-    case 'src/vs/workbench/contrib/chat/browser/aiCustomization/pluginListWidget.ts':
-      return removeLegacyPluginMarketplaceListActions(path, source);
+    case 'src/vs/workbench/contrib/chat/browser/aiCustomization/customizationMarketplace.contribution.ts':
+      return pruneUnusedImportsAndConstants(path, source.replace(/\n\t\tconst marketplaces = editor instanceof AICustomizationManagementEditor[\s\S]*?(?=\n\t\tconst welcomePage = editor)/, ''));
     case 'src/vs/workbench/contrib/chat/browser/aiCustomization/customizationMarketplaceInstallService.ts':
       return removeConfiguredPluginInstallFlow(path, source);
     case 'src/vs/workbench/contrib/chat/browser/aiCustomization/customizationMigrationServiceImpl.ts':
@@ -729,40 +750,6 @@ export function transformLegacyCustomizationPlugins(root, path, source, replaceO
 }
 
 
-function removeLegacyPluginMarketplaceListActions(path, source) {
-  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
-  const edits = [];
-  const visit = node => {
-    if (ts.isMethodDeclaration(node) && node.name.getText(file) === 'showMarketplaceActions') {
-      edits.push({ start: node.getFullStart(), end: node.end, text: '' });
-      return;
-    }
-    if (ts.isPropertyDeclaration(node) && node.name.getText(file) === 'marketplaceActionsButton') {
-      edits.push({ start: node.getFullStart(), end: node.end, text: '' });
-    }
-    if (ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => ts.isIdentifier(declaration.name) && declaration.name.text === 'moreLabel')) {
-      edits.push({ start: node.getFullStart(), end: node.end, text: '' });
-    }
-    if (ts.isExpressionStatement(node) && node.getText(file).includes('marketplaceActionsButton')) {
-      edits.push({ start: node.getFullStart(), end: node.end, text: '' });
-      return;
-    }
-    if (ts.isImportDeclaration(node) && node.moduleSpecifier.getText(file) === "'../actions/chatPluginActions.js'") {
-      edits.push({ start: node.getFullStart(), end: node.end, text: '' });
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(file);
-  for (const edit of edits.sort((left, right) => right.start - left.start)) {
-    source = source.slice(0, edit.start) + edit.text + source.slice(edit.end);
-  }
-  source = source.replace(
-    "this.commandService.executeCommand<boolean>('workbench.action.chat.installPluginFromSource', { skipReveal: true })",
-    "this.commandService.executeCommand<boolean>('workbench.action.chat.installPluginFromSource')",
-  );
-  return pruneUnusedImportsAndConstants(path, source);
-}
-
 function removeLegacyPluginMarketplaceActions(path, source) {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const removedNames = new Set(['ManagePluginsAction', 'AddPluginMarketplaceAction', 'ManagePluginMarketplacesAction', 'IMarketplaceQuickPickItem', 'IProviderMarketplaceQuickPickItem', 'IInstallFromSourceActionOptions']);
@@ -772,26 +759,34 @@ function removeLegacyPluginMarketplaceActions(path, source) {
   ).map(statement => ({ start: statement.getFullStart(), end: statement.end }));
   for (const edit of edits.sort((left, right) => right.start - left.start)) source = source.slice(0, edit.start) + source.slice(edit.end);
 
-  const transformed = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
-  const action = transformed.statements.find(statement => ts.isClassDeclaration(statement) && statement.name?.text === 'InstallFromSourceAction');
-  if (!action) throw new Error('缺少 provider 插件来源安装动作');
-  const run = action.members.find(member => ts.isMethodDeclaration(member) && member.name.getText(transformed) === 'run');
-  if (!run?.body) throw new Error('缺少 InstallFromSourceAction.run');
-  const replacements = [
-    ['async run(accessor: ServicesAccessor, options?: IInstallFromSourceActionOptions): Promise<boolean> {', 'async run(accessor: ServicesAccessor): Promise<boolean> {'],
-    ['const pluginInstallService = accessor.get(IPluginInstallService);', ''],
-    ['const extensionsWorkbenchService = accessor.get(IExtensionsWorkbenchService);', ''],
-    ['const validationError = pluginInstallProvider ? undefined : pluginInstallService.validatePluginSource(source);\n\t\t\tif (validationError) {\n\t\t\t\tinputBox.validationMessage = validationError;\n\t\t\t\treturn;\n\t\t\t}', 'if (!pluginInstallProvider) {\n\t\t\t\tinputBox.validationMessage = localize(\'pluginSourceUnavailable\', "The selected agent does not support installing plugins from source.");\n\t\t\t\treturn;\n\t\t\t}'],
-    ['let success: boolean;\n\t\t\t\tif (pluginInstallProvider) {\n\t\t\t\t\tawait pluginInstallProvider.installFromSource(sessionResource, source);\n\t\t\t\t\tsuccess = true;\n\t\t\t\t} else {\n\t\t\t\t\tconst result = await pluginInstallService.installPluginFromSource(source);\n\t\t\t\t\tsuccess = result.success;\n\t\t\t\t\tif (!success && result.message) {\n\t\t\t\t\t\tinputBox.validationMessage = result.message;\n\t\t\t\t\t}\n\t\t\t\t}', 'await pluginInstallProvider.installFromSource(sessionResource, source);\n\t\t\t\tinstalled = true;'],
-    ['if (!success) {\n\t\t\t\t\tinputBox.show();\n\t\t\t\t} else {\n\t\t\t\t\tinstalled = true;\n\t\t\t\t\tif (!options?.skipReveal) {\n\t\t\t\t\t\tconst ref = parseMarketplaceReference(source);\n\t\t\t\t\t\tif (ref) {\n\t\t\t\t\t\t\textensionsWorkbenchService.openSearch(`@agentPlugins ${ref.displayLabel}`);\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t\tstore.dispose();\n\t\t\t\t}', 'store.dispose();'],
-  ];
-  const runStart = run.getStart(transformed);
-  let runText = source.slice(runStart, run.end);
-  for (const [before, after] of replacements) {
-    if (!runText.includes(before)) throw new Error(`provider插件安装转换锚点缺失：${before.slice(0, 80)}`);
-    runText = runText.replace(before, after);
+  for (const name of ['getInstalledPluginContentUri', 'waitForMarketplaceInventory', 'promptMarketplaceSource']) {
+    source = removeTopLevelFunction(path, source, name);
   }
-  source = source.slice(0, runStart) + runText + source.slice(run.end);
+  const replaceSection = (first, next, replacement) => {
+    const start = source.indexOf(first);
+    const end = source.indexOf(next, start + first.length);
+    if (start < 0 || end < 0) throw new Error('插件安装入口已变化：' + first);
+    source = source.slice(0, start) + replacement + source.slice(end);
+  };
+  source = source.replace('options?: IInstallFromSourceActionOptions', '').replace('ServicesAccessor, ):', 'ServicesAccessor):');
+  replaceSection('const commandService = accessor.get(ICommandService);', 'const fileDialogService =', '');
+  replaceSection('// Holds the active session', 'const inputBox =', '');
+  replaceSection('const operations = pluginOperations.get();', '// Show busy state', `const pluginInstallProvider = customizationHarnessService.getDescriptorForSession(sessionResource)?.pluginInstallProvider;
+      if (!pluginInstallProvider) {
+        notificationService.error(getPluginInstallUnavailableMessage());
+        return;
+      }
+
+      `);
+  replaceSection('const pluginId = await progressService.', '}, () => operations.install', `await progressService.withProgress({
+          location: ProgressLocation.Notification,
+          title: localize('installingPluginFromSource', "Installing plugin from source..."),
+          cancellable: false,
+        `);
+  replaceSection('}, () => operations.install', '} catch (e) {', `}, () => pluginInstallProvider.installFromSource(sessionResource, source));
+        installed = true;
+        store.dispose();
+      `);
   const actionPrecondition = 'precondition: ChatContextKeys.enabled,';
   if (source.split(actionPrecondition).length !== 2) throw new Error('InstallFromSourceAction precondition锚点数量错误');
   source = source.replace(actionPrecondition, 'precondition: ContextKeyExpr.and(ChatContextKeys.enabled, PluginInstallProviderAvailableContext),');
@@ -801,18 +796,11 @@ function removeLegacyPluginMarketplaceActions(path, source) {
   source = source.replace(menuAnchor, `ContextKeyExpr.equals('view', InstalledAgentPluginsViewId),
 					PluginInstallProviderAvailableContext,
 					ChatContextKeys.Setup.hidden.negate(),`);
-  const harnessServiceAnchor = `const customizationHarnessService = accessor.get(ICustomizationHarnessService);
-
-		const store = new DisposableStore();`;
-  if (source.split(harnessServiceAnchor).length !== 2) throw new Error('InstallFromSourceAction harness锚点数量错误');
-  source = source.replace(harnessServiceAnchor, `const customizationHarnessService = accessor.get(ICustomizationHarnessService);
-		if (!customizationHarnessService.getDescriptorForSession(customizationHarnessService.activeSessionResource.get())?.pluginInstallProvider) {
-			accessor.get(INotificationService).info(localize('pluginSourceUnavailable', "The selected agent does not support installing plugins from source."));
-			return false;
-		}
-
-		const store = new DisposableStore();`);
-
+  source = source.replace('const store = new DisposableStore();', `if (!customizationHarnessService.getDescriptorForSession(customizationHarnessService.activeSessionResource.get())?.pluginInstallProvider) {
+      notificationService.info(getPluginInstallUnavailableMessage());
+      return false;
+    }
+    const store = new DisposableStore();`);
   source = source.replace("import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';", "import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';");
   source = source.replace("import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';", "import { ContextKeyExpr, IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';");
   source = source.replace("import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';", "import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';\nimport { IWorkbenchContribution, WorkbenchPhase, registerWorkbenchContribution2 } from '../../../../common/contributions.js';");

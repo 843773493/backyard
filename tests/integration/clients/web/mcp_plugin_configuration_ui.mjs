@@ -6,12 +6,12 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { parse, modify, applyEdits } from 'jsonc-parser';
-import { pluginScopeAction, selectPluginSource } from '../../../support/workbench/service_plugin_controls.mjs';
+import { pluginScopeAction } from '../../../support/workbench/service_plugin_controls.mjs';
 
 const fixture = JSON.parse(process.env.BACKYARD_BROWSER_FIXTURE);
 const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts, '必须指定浏览器产物目录');
-const result = { phase: 'initialization', pageErrors: [], writes: [], initialization: [], mcpOperations: [], managementReads: [], sourceCatalogRequests: [], externalRequests: [] };
+const result = { phase: 'initialization', pageErrors: [], writes: [], initialization: [], mcpOperations: [], managementReads: [], sourceCatalogRequests: [], webviewFrames: [], externalRequests: [] };
 let browser;
 let page;
 const mcpWrites = [];
@@ -31,7 +31,13 @@ try {
     if (request.method() === 'GET' && /\/config\/sources\/[^/]+$/.test(url.pathname)) result.managementReads.push({ kind: 'source', path: url.pathname,
       gatewayId: request.headers()['x-backyard-target-gateway-id'], workspaceId: request.headers()['x-backyard-workspace-id'] });
     if (url.pathname.endsWith('/service-plugins/source-catalog')) result.sourceCatalogRequests.push(request.postDataJSON());
-    if (['http:', 'https:'].includes(url.protocol) && url.origin !== new URL(fixture.baseUrl).origin) result.externalRequests.push(request.url());
+    if (['http:', 'https:'].includes(url.protocol) && url.origin !== new URL(fixture.baseUrl).origin) {
+      // 详情页异步创建的隔离框架可能晚于管理动作；只区分宿主的两个框架文档，仍检查其它所有外部请求。
+      const frame = request.isNavigationRequest() && request.method() === 'GET' && url.protocol === 'https:'
+        && /^[a-z0-9]+\.vscode-cdn\.net$/.test(url.hostname)
+        && /^\/stable\/[a-f0-9]{40}\/out\/vs\/workbench\/contrib\/webview\/browser\/pre\/(index|fake)\.html$/.test(url.pathname);
+      (frame ? result.webviewFrames : result.externalRequests).push(request.url());
+    }
   });
   await page.goto(fixture.baseUrl, { waitUntil: 'domcontentloaded' });
   // 首次加载正式静态包单列，不把上游 expect 的默认5秒当作普通业务交互预算。
@@ -434,18 +440,18 @@ try {
     await quick.getByRole('button', { name: '选择来源所属工作区', exact: true }).click();
     const owner = quick.locator('.monaco-list-row').filter({ hasText: workspace.name }).first();
     await expect(owner).toBeVisible();
-    await owner.press('Space');
+    await owner.getByRole('checkbox').check();
     await expect(owner.locator('.monaco-checkbox')).toHaveAttribute('aria-checked', 'true');
-    await quick.locator('input').first().press('Enter');
+    await quick.getByRole('button', { name: '确定', exact: true }).click();
     await expect(quick.locator('input').first()).toHaveValue('resource ');
   };
   const findMcp = async () => { await openResourcePicker(); return searchMcp(); };
-  await findMcp();
+  const selectedServer = await findMcp();
   expect(resourceOwnerReads.length).toBeGreaterThan(0);
   expect(resourceOwnerReads.every(request => request.gatewayId === fixture.gatewayId
     && request.workspaceId === fixture.workspaceId)).toBe(true);
-  await expect(quick.locator('.monaco-list-row.focused')).toContainText('ui-plugin');
-  await quick.locator('input').first().press('Enter');
+  // 同批来源可有独立错误提示，接受明确命中的 MCP 行。
+  await selectedServer.click();
   await expect(page.locator('.tab').filter({ hasText: 'MCP 服务器: ui-plugin' })).toBeVisible();
   const details = page.locator('.mcp-server-editor').filter({ visible: true });
   await expect(details).toContainText('ui-plugin'); await expect(details).toContainText(workspace.name);
@@ -471,8 +477,8 @@ try {
     result.actionStage = 'manage-open-picker';
     const row = await findMcp();
     const moreActions = row.getByRole('button', { name: '更多 MCP 动作', exact: true });
-    await expect(moreActions).toBeEnabled();
     await row.hover();
+    await expect(moreActions).toBeEnabled();
     await expect(moreActions).toBeVisible();
     // 目录到齐会替换原行；locator 会重新取得节点并核可见、稳定和真实鼠标命中。
     await moreActions.click();
@@ -481,7 +487,7 @@ try {
   const submit = async (action, label) => {
     await manage();
     result.actionStage = `${action}-choose-item`;
-    const choice = quick.locator('.monaco-list-row').filter({ hasText: label });
+    const choice = quick.locator('.monaco-list-row').filter({ has: page.getByText(label, { exact: true }) });
     await expect(choice).toHaveCount(1);
     await expect(choice).toBeVisible();
     result.actionStage = `${action}-click-item`;
@@ -567,8 +573,9 @@ try {
   await expect(settings.locator('.settings-context-label')).toContainText(fixture.gatewayId);
   await expect(settings.locator('.settings-context-label')).toContainText(fixture.workspaceId);
   await settings.getByLabel('来源、保存与生效状态', { exact: true }).click();
-  await expect(settings.locator('.settings-context-label').getByRole('combobox', { name: '配置来源', exact: true }))
-    .toHaveValue('工作区设置');
+  const sourceTree = settings.locator('.settings-context-label .configuration-source-inheritance .source-tree');
+  await sourceTree.locator('summary').first().click();
+  await expect(sourceTree.locator('[aria-current=true]')).toHaveText(/工作区专属设置.*当前来源/);
   assert(result.managementReads.slice(sourceStart).some(item => item.kind === 'source' && item.gatewayId === fixture.gatewayId
     && item.workspaceId === fixture.workspaceId && item.path.endsWith('/workspace_root_mutable_override')));
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeActiveEditor'));
@@ -598,7 +605,7 @@ try {
   assert.equal(result.externalRequests.length, externalBefore);
   const sourceAction = await pluginScopeAction(page, '管理插件下载源');
   await sourceAction.click({ delay: 150 });
-  await selectPluginSource(page, 'gateway_mutable_override');
+  await quick.getByText('gateway_mutable_override', { exact: true }).click();
   await expect(settings).toBeVisible();
   await expect(settings.locator('.settings-context-label')).toContainText(fixture.gatewayId);
   await expect(settings.locator('.settings-category-context .settings-scope-button')).toHaveText('Gateway 设置');

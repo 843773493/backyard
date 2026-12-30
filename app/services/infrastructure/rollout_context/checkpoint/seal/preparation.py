@@ -233,6 +233,7 @@ class PreparedProviderContext:
     canonical_refs: tuple[ContextRef, ...] | HistoryPages[ContextRef] = ()
     selection_origin: tuple[str, int] | None = None
     notice_sequence: int | None = None
+    reused_selection: bool = False
     inherited_snapshot: ContextAssemblySnapshot | None = None
     ready_candidate: ReadyCompactionCandidate | None = None
     activation_payloads: dict[tuple[object, ...], object] = field(default_factory=dict)
@@ -1237,7 +1238,7 @@ def prepare_context_or_reuse_seal(
                 activation_snapshot, wire_profile, wire_params, model_capacity, context_source_manager, csm_batch,
                 request, simulate_candidate, item_sequence, reassess_sources, project_retained_input, tuple(boundary_items),
                 lambda: tuple(item.item_id for item in compaction_history()), ordered, canonical, selection_origin,
-                notice_sequence=notice_sequence, ready_candidate=ready_candidate, inherited_snapshot=inherited_snapshot,
+                notice_sequence=notice_sequence, reused_selection=reuse, ready_candidate=ready_candidate, inherited_snapshot=inherited_snapshot,
                 activation_payloads=payloads, skill_catalog=frozen_skills,
             )
         plan = projection.plan
@@ -1293,7 +1294,9 @@ def _adopt_request(owner, prepared: PreparedProviderContext, plan: ContextReques
     bind = owner._activation_store().bind_assembly
     seal_key, boundary = prepared.seal_key, prepared.boundary_inputs
     queue = owner.active_writes()
-    predecessor = queue.selection.previous if queue is not None and not ns and prepared.source_manager is not None else None
+    # 从提交视图重建的选集只使用持久前驱。活动窗口保留的预分配序号可能已在封存时重绑。
+    predecessor = (queue.selection.previous if prepared.reused_selection and queue is not None
+                   and not ns and prepared.source_manager is not None else None)
     if prepared.inherited_snapshot is not None:
         if queue is None or predecessor is not None or queue.predecessor is None or queue.predecessor.snapshot is not prepared.inherited_snapshot:
             raise ProviderPreparationConflict("跨轮前驱在准备期间发生变化")

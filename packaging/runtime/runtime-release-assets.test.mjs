@@ -295,6 +295,9 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
     else if (specifier === "../../scripts/plugins/pack-developer-tools.mjs") exports = {
       packDeveloperTools: mockPluginPack("developer-tools"),
     };
+    else if (specifier === "../../scripts/plugins/pack-cua-driver.mjs") exports = {
+      packCuaDriver: mockPluginPack("cua-driver"),
+    };
     else if (specifier === "../../scripts/plugins/pack-gateway-channels.mjs") exports = {
       packGatewayChannels: mockPluginPack("gateway-channels"),
     };
@@ -334,7 +337,16 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
       },
     };
     else if (specifier === "./versions.mjs") exports = { ...await import(new URL(specifier, builderUrl).href), BACKYARD_VERSION: fixtureVersion };
-    else if (specifier === "./windows-python-dependencies.mjs") exports = { installWindowsPythonDependencies() {} };
+    else if (specifier === "./windows-python-dependencies.mjs") exports = {
+      async installWindowsPythonDependencies() {
+        const { createHash } = await import("node:crypto");
+        const packages = path.relative(fixtureRoot, path.join(runtimePackageRoot, "python/Lib/site-packages"));
+        const hash = createHash("sha256").update("worker").digest("base64url");
+        write(path.join(packages, "../../Scripts/monty.exe"), "worker");
+        write(path.join(packages, "pydantic_monty_client-1.7.0.dist-info/RECORD"), "");
+        write(path.join(packages, "pydantic_monty_runtime-1.7.0.dist-info/RECORD"), `../../Scripts/monty.exe,sha256=${hash},6\n`);
+      },
+    };
     else {
       exports = { ...await import(specifier.startsWith(".") ? new URL(specifier, builderUrl).href : specifier) };
       if (specifier === "node:child_process" || specifier === "cross-spawn") {
@@ -467,6 +479,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   assert.deepEqual(fs.readFileSync(repeat), fs.readFileSync(path.join(runtimePackageRoot, themeArchive)));
   assert.deepEqual(runtimeManifest.bundled_plugins, [
     { package_id: "backyard.developer-tools", package_version: fixturePluginVersion, archive: "application/resources/plugins/developer-tools.zip" },
+    { package_id: "backyard.cua-driver", package_version: fixturePluginVersion, archive: "application/resources/plugins/cua-driver.zip" },
     { package_id: themeManifest.package_id, package_version: themeVersion, archive: themeArchive },
     { package_id: "backyard.team", package_version: fixturePluginVersion, archive: "application/resources/plugins/team.zip" },
   ]);
@@ -489,7 +502,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   assert.equal(runtimeManifest.optional_plugins.length, 1);
   assert.equal(runtimeManifest.optional_plugins[0].archive, "application/resources/plugins/gateway-channels.zip");
   assert.match(runtimeManifest.optional_plugins[0].digest, /^sha256:[a-f0-9]{64}$/);
-  const expectedPluginOptions = ["developer-tools", "mcp-stdio", "team", "gateway-channels"].map(name => [name, {
+  const expectedPluginOptions = ["developer-tools", "cua-driver", "mcp-stdio", "team", "gateway-channels"].map(name => [name, {
     projectRoot: fixtureRoot, output: path.join(runtimePackageRoot, "application/resources/plugins", `${name}.zip`),
     target: expectedTarget, bundled: true,
     bunExecutable, nodeExecutable, uvExecutable, pythonExecutable,

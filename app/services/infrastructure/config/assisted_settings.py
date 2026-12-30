@@ -12,6 +12,7 @@ from jsonpointer import resolve_pointer
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.config_sources import config_revision
+from app.schemas.gateway.config import GatewayConfigSourceDocumentDTO
 from app.schemas.internal_v2.config import (
     ConfigSourceDocumentDTO,
     ConfigSourceEditRequest,
@@ -190,7 +191,7 @@ def _public_values(values: Mapping, kind: str, path: tuple[str, ...], keys: tupl
     return result
 
 
-def query_settings(document: ConfigSourceValues, agent_id: str, *, domain: Domain | None,
+def query_settings(document: ConfigSourceValues | GatewayConfigSourceDocumentDTO, agent_id: str, *, domain: Domain | None,
                    schema: dict | None = None, scope: str = "workspace",
                    plugins: dict[str, PluginFields] | None = None, plugin_writable: bool = False,
                    identity: str | None = None, query: str = "", offset: int = 0, limit: int = 10) -> dict:
@@ -215,7 +216,8 @@ def query_settings(document: ConfigSourceValues, agent_id: str, *, domain: Domai
             value = resolve_pointer(layer, identity, REMOVE)
             if value is not REMOVE:
                 item[key] = public_value(path, value, schema=root, node=field_schema(root, path, layer))
-        item["origins"] = [o.model_dump() for o in getattr(document, "active_origins", ()) if o.path == identity]
+        origins = document.origins if isinstance(document, GatewayConfigSourceDocumentDTO) else document.active_origins
+        item["origins"] = [o.model_dump() for o in origins if o.path == identity]
         if len(json.dumps(item, ensure_ascii=False).encode()) > 32768:
             raise ValueError("对象超出读取预算，请选择子字段")
         page = {"items": [item], "next_offset": None}

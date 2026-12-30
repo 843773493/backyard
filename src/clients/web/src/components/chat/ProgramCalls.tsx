@@ -26,6 +26,13 @@ export function detailFailure(cause: unknown): Issue {
 
 type Issue = { state: "expired" | "notRetained" | "loadFailed" | "limited" | "access"; reason: string; retryable?: boolean };
 
+export function detailIssue(state?: string | null, reason?: string | null): Issue | undefined {
+  if (state === "expired") return { state, reason: reason ?? t("chat.tool.expiredReason") };
+  if (state === "limited") return { state, reason: reason ?? t("chat.tool.limited") };
+  if (state === "not_retained") return { state: "notRetained", reason: reason ?? t("chat.tool.notRetainedReason") };
+  return undefined;
+}
+
 export function DetailStatus({ issue, retry }: { issue?: Issue | null; retry: () => void }) {
   if (!issue) return null;
   return <span className="chat-tool-detail-state" role="status">
@@ -39,14 +46,19 @@ function useEvidence(owner: ProgramHistoryOwner | undefined, open: boolean, sequ
   const [result, setResult] = useState<{ key: string; page?: HistoryEvidencePage; issue?: Issue }>();
   const key = JSON.stringify([owner, sequence, version]);
   const current = result?.key === key ? result : undefined;
+  const invalidate = (reason: string) => setResult({ key, issue: { state: "access", reason } });
   useEffect(() => {
+    if (!open && current?.issue?.state === "access") {
+      setResult(undefined);
+      return;
+    }
     if (!owner || !current?.page) return;
     const { apiPort, workspaceId } = owner;
     if (!open && !canReusePreview(apiPort, workspaceRequestTargetFromKey(workspaceId))) {
       setResult(undefined);
       return;
     }
-    return onWorkspaceAccessInvalidated(apiPort, workspaceId, () => setResult(undefined));
+    return onWorkspaceAccessInvalidated(apiPort, workspaceId, () => invalidate(t("gateway.connections.accessChanged")));
   }, [key, open, current]);
   useEffect(() => {
     if (!open || !owner || current) return;
@@ -54,25 +66,24 @@ function useEvidence(owner: ProgramHistoryOwner | undefined, open: boolean, sequ
     void readProgramCalls(owner, controller.signal, sequence, version).then(page => {
       if (controller.signal.aborted) return;
       if (page.detail_state === "available") setResult({ key, page });
-      else setResult({ key, issue: {
-        state: page.detail_state === "expired" ? "expired" : page.detail_state === "limited" ? "limited" : "notRetained",
-        reason: page.detail_reason ?? t("chat.tool.notRetainedReason"),
-      } });
+      else setResult({ key, issue: detailIssue(page.detail_state, page.detail_reason) });
     }).catch(cause => {
       if (!controller.signal.aborted) setResult({ key, issue: detailFailure(cause) });
     });
     return () => controller.abort();
   }, [key, open, current]);
-  return { ...current, retry: () => setResult(undefined) };
+  return { ...current, invalidate, retry: () => setResult(undefined) };
 }
 
 type Row = Pick<ProgramCallEvidence, "sequence" | "tool_name" | "target" | "status" | "elapsed_ms" | "unavailable">;
 
-function ChildCall({ row, owner, version }: { row: Row; owner?: ProgramHistoryOwner; version?: TranscriptHistoryVersionDTO }) {
+function ChildCall({ row, owner, version, invalidate }: { row: Row; invalidate: (reason: string) => void; owner?: ProgramHistoryOwner; version?: TranscriptHistoryVersionDTO }) {
   const [open, setOpen] = useState(false);
   const detail = useEvidence(owner, open, row.sequence, version);
-  const issue: Issue | undefined = detail.issue ?? (row.unavailable
-    ? { state: "notRetained", reason: t("chat.tool.notRetainedReason") } : undefined);
+  const issue = detail.issue ?? detailIssue(row.unavailable ? "not_retained" : undefined);
+  useEffect(() => {
+    if (issue?.state === "access") invalidate(issue.reason);
+  }, [issue?.state, issue?.reason]);
   const name = row.target ?? row.tool_name;
   const active = row.status === "running";
   const success = row.status === "success" || row.status === "succeeded";
@@ -119,7 +130,7 @@ export function ProgramCalls({ attempt, itemId, open, children, view }: {
     summary: rows.length ? t("chat.tool.callProgress", rows.length, rows.length - running, running, failed) : undefined,
     status: <DetailStatus issue={list.issue} retry={list.retry} />,
     content: open && rows.length > 0 && <div className="chat-program-calls">
-      {rows.map(row => <ChildCall key={row.sequence} row={row} owner={list.page ? owner : undefined} version={list.page?.version} />)}
+      {rows.map(row => <ChildCall key={row.sequence} row={row} invalidate={list.invalidate} owner={list.page ? owner : undefined} version={list.page?.version} />)}
     </div>,
   });
 }

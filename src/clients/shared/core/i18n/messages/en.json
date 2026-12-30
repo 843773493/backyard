@@ -967,6 +967,7 @@
   "chat.tool.invocationContent": "**Invocation**\n{0} -> {1}",
   "chat.tool.listDebugConfigurations": "Inspect debug configurations",
   "chat.tool.access": "Details unavailable",
+  "chat.tool.expiredReason": "The original output is missing or has changed.",
   "chat.tool.expired": "Expired",
   "chat.tool.notRetained": "Not retained",
   "chat.tool.loadFailed": "Load failed",

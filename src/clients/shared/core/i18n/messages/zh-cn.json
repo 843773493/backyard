@@ -967,6 +967,7 @@
   "chat.tool.invocationContent": "**调用入口**\n{0} -> {1}",
   "chat.tool.listDebugConfigurations": "查看调试配置",
   "chat.tool.access": "详情不可用",
+  "chat.tool.expiredReason": "原始输出文件已缺失或内容发生变化。",
   "chat.tool.expired": "已失效",
   "chat.tool.notRetained": "未保留",
   "chat.tool.loadFailed": "加载失败",

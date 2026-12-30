@@ -6,7 +6,7 @@ import React from "react";
 import { deriveToolRowDisplay, type McpToolReference } from "../../state/display/toolDisplay";
 import type { TimelineItem } from "../../state/timeline/timelineTypes";
 import MarkdownContent from "./MarkdownContent";
-import { DetailStatus, detailFailure, ProgramCalls, type CallDisplay } from "./ProgramCalls";
+import { DetailStatus, detailFailure, detailIssue, ProgramCalls, type CallDisplay } from "./ProgramCalls";
 import { errorMessage } from "../../utils/errorMessage";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { MessageSearchLocation, MessageSearchLocationContext } from "./messageSearchLocation";
@@ -136,6 +136,7 @@ function ToolRow({
 
   const resultSource = item.responseSources?.find(part => part.kind === "tool_result");
   const program = item.toolName === "run_code";
+  const issue = error ?? detailIssue(item.toolDetailState);
   const inputTarget = () => responseItemTarget(item, "tool_call");
   const resultTarget = () => responseItemTarget(item, "tool_result");
   const inputMenu = useChatItemMenu(() => responseItemMenuActions(item, onForkItem, "tool_call"), Boolean(inputSource), inputTarget);
@@ -164,7 +165,7 @@ function ToolRow({
             />
           ) : null}
         </TooltipButton>
-        {error ? <DetailStatus issue={error} retry={() => setError(null)} /> : calls.status}
+        {issue ? <DetailStatus issue={issue} retry={() => setError(null)} /> : calls.status}
         {download && fileReferences ? <TooltipButton type="button" className="chat-file-reference chat-tool-download"
           tooltip={downloadError ? failureSummary(downloadError) : downloadLabel} aria-label={downloadLabel} aria-invalid={!!downloadError}
           disabled={downloading} aria-busy={downloading} onClick={async () => {

@@ -9,6 +9,7 @@ from backyard_plugin_sdk.request_context import (
     set_current_request_id,
 )
 
+from app.protocol.http_operations import lookup_operation
 from app.schemas.gateway.plugin_installation import (
     FrozenPluginInstallArtifact,
     InstallPluginRequest,
@@ -106,7 +107,8 @@ async def test_install_and_receipt_use_same_operation_identity(requests: AsyncMo
     finally:
         reset_current_request_id(token)
     assert requests.request.await_count == 2
-    assert requests.request.await_args_list[1].args[0].name == "QUERY_RECEIPT"
+    call, path = requests.request.await_args_list[1].args
+    assert lookup_operation(call.method, path)[1] == "receipt"
 
 
 @pytest.mark.anyio
@@ -175,7 +177,7 @@ async def test_uninstall_preflight_is_a_read_and_returns_no_operation_receipt(re
         installation_id=INSTALLATION_ID, operation_id=OPERATION_ID)
 
     async def answer(call, path, *, json_body, request_id, **kwargs):
-        assert call.name == "QUERY"
+        assert lookup_operation(call.method, path)[1] == "read"
         assert path == "/api/gateway/service-plugins/uninstall/preflight"
         assert json_body["installation_id"] == INSTALLATION_ID
         assert json_body["operation_id"] == OPERATION_ID

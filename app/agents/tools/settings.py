@@ -181,7 +181,7 @@ class SettingsSession:
     ):
         listed_type = ConfigSourcesDTO if target.scope == "workspace" else GatewayConfigSourcesDTO
         list_path = "/api/v1/config/sources" if target.scope == "workspace" else "/api/gateway/config/sources"
-        listed = await self._owner_request(target, list_path, GatewayCall.READ, listed_type)
+        listed = await self._owner_request(target, list_path, GatewayCall.GET, listed_type)
         sources = sorted((item for item in listed.sources if item.source_key), key=lambda item: item.precedence, reverse=True)
         selected = next((item for item in sources if item.source_key == source_key), None) if source_key else None
         if source_key and selected is None:
@@ -195,7 +195,7 @@ class SettingsSession:
                 continue
             prefix = "/api/v1/config/sources/" if target.scope == "workspace" else "/api/gateway/config/sources/"
             doc_type = ConfigSourceDocumentDTO if target.scope == "workspace" else GatewayConfigSourceDocumentDTO
-            document = await self._owner_request(target, prefix + source.source_key, GatewayCall.READ, doc_type)
+            document = await self._owner_request(target, prefix + source.source_key, GatewayCall.GET, doc_type)
             if document.layer != source.layer:
                 raise ConfigConflictError("配置来源的归属在读取期间发生变化，请重新选择")
             if read_only or document.writable:
@@ -289,7 +289,7 @@ class SettingsSession:
                 expected_active_digest=document.active_digest, idempotency_key=operation_id)
             preflight_path = f"/api/gateway/config/sources/{source_key}/preflight"
             result_type = GatewayConfigSourcePreflightDTO
-        preflight = await self._owner_request(target, preflight_path, GatewayCall.QUERY, result_type, request)
+        preflight = await self._owner_request(target, preflight_path, GatewayCall.POST, result_type, request)
         pointer = "/" + "/".join(path_key)
         if not preflight.changed_paths or any(
             path != pointer and not pointer.startswith(path + "/") and not path.startswith(pointer + "/")
@@ -327,7 +327,7 @@ class SettingsSession:
         except (OSError, TimeoutError, httpx.TransportError, ValueError):
             try:
                 document = await self._owner_request(target, route + f"?idempotency_key={request.idempotency_key}",
-                                                     GatewayCall.RECEIPT, doc_type)
+                                                     GatewayCall.GET, doc_type)
             except (OSError, TimeoutError, ValueError, httpx.HTTPError):
                 return {"operation_id": request.idempotency_key, "gateway_id": target.gateway_id, "state": "unknown"}
         if document.edit is None or document.edit.idempotency_key != request.idempotency_key:

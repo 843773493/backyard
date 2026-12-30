@@ -969,7 +969,7 @@ describe("Gateway 受管工作区新增", () => {
     const { hook, calls } = await mountHook(appState(), {
       updateUiSettings: async () => { throw new Error("不应把原生目录复制到UI设置"); },
     });
-    const payload = { root_path: "/tmp/用户选择的目录", ...(connectionId ? { gateway_connection_id: connectionId } : {}) };
+    const payload = { root_path: "/tmp/用户选择的目录", ...(connectionId ? { target: { gateway_id: "gateway-test", gateway_connection_id: connectionId } } : {}) };
 
     await hook.addManagedGatewayWorkspace(payload);
 

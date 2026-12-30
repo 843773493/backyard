@@ -25,6 +25,7 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.gateway.management_targets import (
     GatewayManagementDirectoryDTO,
     GatewayManagementTargetDTO,
@@ -43,6 +44,7 @@ router = APIRouter()
 
 
 @router.get("/api/gateway/client-recovery", response_model=APIResponse[GatewayClientRecoveryDTO])
+@http_operation("local", "read")
 async def get_client_recovery(
     _: Annotated[str, Depends(verify_gateway_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -54,6 +56,7 @@ async def get_client_recovery(
 
 
 @router.get("/api/gateway/management/gateways", response_model=APIResponse[GatewayManagementDirectoryDTO])
+@http_operation("local", "read")
 async def list_management_gateways(
     _: Annotated[str, Depends(verify_gateway_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -85,6 +88,7 @@ def management_directory(registry: GatewayWorkspaceRegistry) -> GatewayManagemen
     "入口 Gateway 连接目录；订阅时发送完整快照，成功提交后合并推送最新状态",
     {"snapshot": GatewayManagementDirectoryDTO}, models={"GatewayManagementDirectoryDTO": GatewayManagementDirectoryDTO},
 ))
+@http_operation("local", "subscribe")
 async def watch_management_gateways(
     _: Annotated[str, Depends(verify_gateway_token)],
     registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
@@ -105,6 +109,7 @@ async def watch_management_gateways(
 
 
 @router.get("/api/gateway/workspaces", response_model=APIResponse[GatewayWorkspaceListDTO])
+@http_operation("local", "read")
 async def list_workspaces(
     _: Annotated[str, Depends(verify_gateway_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -121,6 +126,7 @@ async def list_workspaces(
     "入口 Gateway 工作区目录；订阅和提交后返回当前权威目录，不发起健康探测",
     {"snapshot": GatewayWorkspaceListDTO},
 ))
+@http_operation("local", "subscribe")
 async def watch_workspaces(
     _: Annotated[str, Depends(verify_gateway_token)],
     registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],

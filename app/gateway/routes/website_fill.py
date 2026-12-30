@@ -13,6 +13,7 @@ from app.gateway.auth import verify_gateway_token
 from app.gateway.routes.secrets import get_secret_vault
 from app.gateway.secrets.vault import SecretVault
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalWorkspaceId
 from app.schemas.gateway.secrets import SecretBinding, SecretId, SecretUse
 from app.schemas.gateway.service_plugin import PluginBinding
@@ -38,6 +39,7 @@ class WebsiteFillRequest(BaseModel):
 
 
 @router.post("/api/gateway/website-fill", dependencies=[Depends(verify_gateway_token)])
+@http_operation("gateway", "write")
 async def website_fill(request: Request, response: Response, payload: WebsiteFillRequest,
                        vault: Annotated[SecretVault, Depends(get_secret_vault)]) -> APIResponse[dict[str, str]]:
     response.headers["Cache-Control"] = "no-store"

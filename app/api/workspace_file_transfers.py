@@ -32,6 +32,7 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.workspace import WorkspaceFileScope
 from app.schemas.internal_v2.workspace_file_operations import (
@@ -102,6 +103,7 @@ def _public_receipt(receipt: WorkspaceFileOperationReceiptDTO | AttachmentUpload
 
 
 @router.post("", status_code=202, response_model=APIResponse[WorkspaceFileOperationReceiptDTO])
+@http_operation("workspace", "write")
 async def begin_file_transfer(
     payload: WorkspaceUploadStart, workspace: TransferWorkspace, actor: TransferActor, request_id: TransferRequestId,
     path: str = "", scope: WorkspaceFileScope = "workspace",
@@ -120,6 +122,7 @@ async def begin_file_transfer(
 
 
 @router.post("/attachments", status_code=202, response_model=APIResponse[AttachmentUploadReceipt])
+@http_operation("workspace", "write")
 async def begin_attachment_transfer(
     payload: AttachmentUploadStart, workspace: TransferWorkspace, actor: TransferActor, request_id: TransferRequestId,
 ):
@@ -131,6 +134,7 @@ async def begin_attachment_transfer(
 
 
 @router.post("/attachments/from-file", response_model=APIResponse[AttachmentUploadReceipt])
+@http_operation("workspace", "write")
 async def begin_attachment_from_file(
     payload: AttachmentTransferFromFile, workspace: TransferWorkspace, actor: TransferActor, request_id: TransferRequestId,
 ):
@@ -145,6 +149,7 @@ async def begin_attachment_from_file(
 
 
 @router.post("/server", status_code=202, response_model=APIResponse[WorkspaceFileOperationReceiptDTO])
+@http_operation("workspace", "write")
 async def begin_server_file_transfer(
     payload: WorkspaceServerTransferStart, workspace: TransferWorkspace, actor: TransferActor, request_id: TransferRequestId,
 ):
@@ -167,6 +172,7 @@ async def begin_server_file_transfer(
 
 
 @router.post("/server-copy", status_code=202, response_model=APIResponse[WorkspaceFileOperationReceiptDTO])
+@http_operation("workspace", "write")
 async def begin_same_host_file_copy(
     payload: WorkspaceServerCopy, workspace: TransferWorkspace, actor: TransferActor, request_id: TransferRequestId,
 ):
@@ -188,6 +194,7 @@ async def begin_same_host_file_copy(
 
 
 @router.post("/{operation_id}/claim")
+@http_operation("workspace", "write")
 async def claim_file_transfer(
     operation_id: str, payload: WorkspaceUploadClaim, workspace: TransferWorkspace,
     actor: TransferActor, request_id: TransferRequestId,
@@ -205,6 +212,7 @@ async def claim_file_transfer(
 
 
 @router.post("/{operation_id}/parts/{index}/handshake")
+@http_operation("workspace", "write")
 async def handshake_file_transfer(
     operation_id: str, index: int, workspace: TransferWorkspace, actor: TransferActor,
     sender: TransferSender, endpoint: TransferEndpoint, request_id: TransferRequestId,
@@ -222,6 +230,7 @@ async def handshake_file_transfer(
 
 
 @router.post("/{operation_id}/parts/{index}/chunk")
+@http_operation("workspace", "write")
 async def upload_file_transfer_chunk(
     operation_id: str, index: int, request: Request, workspace: TransferWorkspace, actor: TransferActor,
     sender: TransferSender, endpoint: TransferEndpoint, request_id: TransferRequestId,
@@ -241,6 +250,7 @@ async def upload_file_transfer_chunk(
 
 
 @router.post("/{operation_id}/complete", response_model=TransferReceipt)
+@http_operation("workspace", "write")
 async def complete_file_transfer(
     operation_id: str, workspace: TransferWorkspace, actor: TransferActor,
     sender: TransferSender, request_id: TransferRequestId,
@@ -263,6 +273,7 @@ async def complete_file_transfer(
 
 
 @router.get("")
+@http_operation("workspace", "read")
 async def list_file_transfers(workspace: TransferWorkspace, actor: TransferActor, request_id: TransferRequestId,
                               before: Annotated[int | None, Query(gt=0)] = None):
     result = await workspace.file_operations.upload_receiver.observation_snapshot(actor, before)
@@ -270,6 +281,7 @@ async def list_file_transfers(workspace: TransferWorkspace, actor: TransferActor
 
 
 @router.get("/events", response_class=StreamingResponse)
+@http_operation("workspace", "subscribe")
 async def file_transfer_events(workspace: TransferWorkspace, actor: TransferActor):
     owner = workspace.file_operations
     receiver = owner.upload_receiver
@@ -301,6 +313,7 @@ async def file_transfer_events(workspace: TransferWorkspace, actor: TransferActo
 
 
 @router.get("/{operation_id}", response_model=TransferReceipt)
+@http_operation("workspace", "read")
 async def get_file_transfer(
     operation_id: str, workspace: TransferWorkspace, actor: TransferActor, request_id: TransferRequestId,
     result_key: AttachmentResultKey = None,
@@ -326,6 +339,7 @@ async def get_file_transfer(
 
 
 @router.get("/{operation_id}/details")
+@http_operation("workspace", "read")
 async def get_file_transfer_details(
     operation_id: str, workspace: TransferWorkspace, actor: TransferActor, request_id: TransferRequestId,
 ):
@@ -341,6 +355,7 @@ async def get_file_transfer_details(
 
 
 @router.post("/{operation_id}/pause", response_model=TransferReceipt)
+@http_operation("workspace", "write")
 async def pause_file_transfer(
     operation_id: str, workspace: TransferWorkspace,
     actor: TransferActor, request_id: TransferRequestId,
@@ -356,6 +371,7 @@ async def pause_file_transfer(
 
 
 @router.post("/{operation_id}/source-stopped", response_model=TransferReceipt)
+@http_operation("workspace", "write")
 async def stop_server_file_source(
     operation_id: str, workspace: TransferWorkspace, actor: TransferActor, sender: TransferSender,
     request_id: TransferRequestId,
@@ -371,6 +387,7 @@ async def stop_server_file_source(
 
 
 @router.post("/{operation_id}/cancel", response_model=TransferReceipt)
+@http_operation("workspace", "write")
 async def cancel_file_transfer(
     operation_id: str, request: Request, workspace: TransferWorkspace, actor: TransferActor,
     request_id: TransferRequestId,

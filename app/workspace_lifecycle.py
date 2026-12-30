@@ -768,7 +768,7 @@ class WorkspaceLifespan:
             request_id = f"workspace-activity-{container.workspace_id}-{snapshot.activity_revision}"
             try:
                 response, _ = await container.config_service.gateway_requests.request(
-                    GatewayCall.WRITE,
+                    GatewayCall.POST,
                     f"/api/internal/service-plugins/workspaces/{container.workspace_id}/activity",
                     json_body={
                         "activity_revision": snapshot.activity_revision,

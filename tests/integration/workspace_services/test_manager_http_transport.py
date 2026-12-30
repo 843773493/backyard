@@ -103,7 +103,7 @@ async def test_shared_tls_context_preserves_owner_headers_and_tcp_cancellation(
         for client in clients:
             native_http.entered.clear()
             native_http.disconnected.clear()
-            pending = asyncio.create_task(client._json_request(GatewayCall.READ, "/wait"))
+            pending = asyncio.create_task(client._json_request(GatewayCall.GET, "/wait"))
             try:
                 await asyncio.wait_for(native_http.entered.wait(), 3)
             finally:

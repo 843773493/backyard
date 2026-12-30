@@ -46,6 +46,7 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.protocol.http_operations import http_operation
 from app.protocol.realtime import REALTIME_MAX_LINE_BYTES
 from app.protocol.request_lifetime import cancel_on_client_disconnect
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
@@ -93,6 +94,7 @@ MessageStreamReadScope = Annotated[MessageStreamRead, Depends(_message_stream_re
 
 @router.post("/{session_id}/threads/{thread_id}/composer-predictions",
              response_model=APIResponse[ComposerPredictionDTO], response_model_exclude_none=True)
+@http_operation("workspace", "write")
 async def observe_composer_prediction(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, body: ComposerPredictionRequest,
     request: Request, response: Response,
@@ -372,6 +374,7 @@ async def _stream_message_events(
         "transcript.snapshot_reference": TranscriptSnapshotReferenceDTO,
     }),
 )
+@http_operation("workspace", "subscribe")
 async def thread_transcript_events(
     session_id: CanonicalSessionId,
     thread_id: CanonicalThreadId,
@@ -407,6 +410,7 @@ async def thread_transcript_events(
         "transcript.history_version": TranscriptPositionDTO,
     }),
 )
+@http_operation("workspace", "subscribe")
 async def thread_history_events(
     session_id: CanonicalSessionId,
     thread_id: CanonicalThreadId,
@@ -435,6 +439,7 @@ async def thread_history_events(
     summary="订阅 Turn 消息流",
     responses=_EXPIRED_RESPONSE,
 )
+@http_operation("workspace", "read")
 async def stream_message_events(
     session_id: CanonicalSessionId,
     turn_id: str,
@@ -529,6 +534,7 @@ async def stream_message_events(
     summary="获取 Turn 消息流快照",
     responses=_EXPIRED_RESPONSE,
 )
+@http_operation("workspace", "read")
 async def get_message_stream_snapshot(
     session_id: CanonicalSessionId,
     turn_id: str,
@@ -582,6 +588,7 @@ async def get_message_stream_snapshot(
     summary="获取 Turn 消息流事件",
     responses={410: {"description": "消息流原始过程已过期（message_stream_expired）或事件游标已裁剪（message_stream_cursor_gone）"}},
 )
+@http_operation("workspace", "read")
 async def list_message_stream_events(
     response: Response,
     session_id: CanonicalSessionId,

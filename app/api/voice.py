@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from app.api import voice_calls
 from app.api.deps import get_config_service, verify_local_token
+from app.protocol.http_operations import http_operation
 from app.runtime.voice_transcription import transcribe_recording
 from app.schemas.internal_v2.common import APIResponse
 from app.services.infrastructure.attachment_blob_catalog.uploads import (
@@ -22,6 +23,7 @@ _RECORDING_TYPES = {"audio/webm": "webm", "audio/mp4": "mp4", "audio/wav": "wav"
 
 
 @router.post("/transcriptions")
+@http_operation("workspace", "write")
 async def transcribe(
     request: Request, response: Response,
     config: Annotated[ConfigService, Depends(get_config_service)],

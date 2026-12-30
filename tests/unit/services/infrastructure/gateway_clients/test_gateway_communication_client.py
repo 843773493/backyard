@@ -93,7 +93,7 @@ class ReadyResponses:
 async def test_write_cannot_supply_transport_headers(ready_responses: ReadyResponses, header: str) -> None:
     transport = GatewayRequests(GatewayTransportConnection(), ready_responses.http, lambda: "local")
     with pytest.raises(ValueError, match="不能覆盖"):
-        await transport.request(GatewayCall.WRITE, "/api/gateway/communication", json_body={},
+        await transport.request(GatewayCall.POST, "/api/gateway/communication", json_body={},
                                 request_id=REQUEST_ID, target_headers={header: "untrusted"})
     assert not ready_responses.requests
 

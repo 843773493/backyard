@@ -1,9 +1,9 @@
-import type { GatewayWorkspace } from "../../../types/backend";
+import type { GatewayWorkspace, WorkspaceDirectoryTarget } from "../../../types/backend";
 import { t } from "../../../../../shared/core/i18n/index.js";
 
 export interface WorkspaceAddGatewayChoice {
   key: string;
-  connectionId: string | null;
+  target?: WorkspaceDirectoryTarget;
   kind: "local" | "remote";
   name: string;
   detail: string;
@@ -31,7 +31,6 @@ export function buildWorkspaceAddGatewayChoices(
   const choices: WorkspaceAddGatewayChoice[] = [
     {
       key: "local",
-      connectionId: null,
       kind: "local",
       name: t("gateway.workspaceAdd.currentComputer"),
       detail: "",
@@ -49,7 +48,7 @@ export function buildWorkspaceAddGatewayChoices(
     const address = `${remote.username}@${remote.host}:${remote.port}`;
     choices.push({
       key: connectionId,
-      connectionId,
+      target: { gateway_id: remote.gateway_id, gateway_connection_id: connectionId },
       kind: "remote",
       name: displayName,
       detail: address,

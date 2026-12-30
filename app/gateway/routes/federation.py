@@ -45,6 +45,7 @@ from app.gateway.routes._shared import (
     workspace_creation_access_error,
 )
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
+from app.protocol.http_operations import http_operation
 from app.schemas.gateway.diagnostics import GatewayDiagnosticsDTO
 from app.schemas.gateway.directory import GatewayDirectoryListDTO
 from app.schemas.gateway.federation import (
@@ -66,6 +67,7 @@ router = APIRouter()
     "/api/gateway/federation/manifest",
     response_model=APIResponse[FederationProtocolManifestDTO],
 )
+@http_operation("local", "read")
 async def federation_manifest(
     request: Request,
     _: Annotated[GatewayAuthContext, Depends(verify_federation_discovery_token)],
@@ -103,6 +105,7 @@ async def federation_manifest(
     "/api/gateway/federation/workspaces",
     response_model=APIResponse[FederationWorkspaceListDTO],
 )
+@http_operation("local", "read")
 async def federation_workspaces(
     verify_identity: Annotated[bool, Query()] = False,
     _: object = Depends(verify_federation_discovery_token),
@@ -154,6 +157,7 @@ async def federation_workspaces(
     "/api/gateway/federation/diagnostics",
     response_model=APIResponse[GatewayDiagnosticsDTO],
 )
+@http_operation("local", "read")
 async def federation_diagnostics(
     request: Request,
     workspace_id: str | None = Query(default=None),
@@ -184,6 +188,7 @@ async def federation_diagnostics(
     "/api/gateway/federation/managed-workspaces",
     response_model=APIResponse[GatewayManagedWorkspaceListDTO],
 )
+@http_operation("local", "read")
 async def federation_managed_workspaces(
     _: object = Depends(verify_federation_token),
     request_id: str = Depends(get_request_id),
@@ -199,6 +204,7 @@ async def federation_managed_workspaces(
     "/api/gateway/federation/managed-workspaces",
     response_model=APIResponse[GatewayManagedWorkspaceListDTO],
 )
+@http_operation("local", "write")
 async def create_federation_managed_workspace(
     payload: CreateFederationManagedWorkspaceRequest,
     request: Request,
@@ -238,6 +244,7 @@ async def create_federation_managed_workspace(
     "/api/gateway/federation/managed-workspaces/{workspace_id}",
     response_model=APIResponse[GatewayManagedWorkspaceListDTO],
 )
+@http_operation("local", "write")
 async def remove_federation_managed_workspace(
     workspace_id: str,
     payload: Annotated[GatewayRuntimeGroupRequest | None, Body()] = None,
@@ -270,6 +277,7 @@ async def remove_federation_managed_workspace(
     "/api/gateway/federation/directories",
     response_model=APIResponse[GatewayDirectoryListDTO],
 )
+@http_operation("local", "read")
 async def list_federation_directories(
     request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_federation_token)],

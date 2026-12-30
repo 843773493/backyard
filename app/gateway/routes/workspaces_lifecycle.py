@@ -29,9 +29,6 @@ from app.gateway.auth import (
     verify_gateway_access,
     verify_gateway_token,
 )
-from app.gateway.federation import (
-    request_remote_gateway_management,
-)
 from app.gateway.managed_workspaces import create_direct_managed_workspace
 from app.gateway.registry import (
     GatewayWorkspaceRegistry,
@@ -46,14 +43,15 @@ from app.gateway.routes._shared import (
     resolve_management_directory,
     resolve_workspace_key,
 )
-from app.gateway.routes.workspaces_managed import _remote_gateway_credential
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.gateway.runtime.local_workspace import wait_for_workspace_health
 from app.gateway.runtime.workspace import WorkspaceRuntime
+from app.gateway.server.management_routes import request_selected_gateway
 from app.gateway.ssh_connections import (
     list_ssh_connection_options,
     resolve_ssh_connection_request,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.gateway.directory import GatewayDirectoryListDTO
 from app.schemas.gateway.lifecycle import (
     GatewayRuntimeGroupRequest,
@@ -82,6 +80,7 @@ def _workspace_name(root_path: str, fallback: str = "workspace") -> str:
     "/api/gateway/local-directories",
     response_model=APIResponse[GatewayDirectoryListDTO],
 )
+@http_operation("gateway", "read")
 async def list_local_directories(
     request: Request,
     path: str | None = Query(
@@ -93,7 +92,6 @@ async def list_local_directories(
     base_path: str | None = Query(default=None, description="相对路径所基于的目标目录 URI"),
     _: str = Depends(verify_gateway_token),
     request_id: str = Depends(get_request_id),
-    registry: GatewayWorkspaceRegistry = Depends(get_registry),
     filesystem_root: bool = False,
     show_hidden: bool = True,
     workspace_add: bool = False,
@@ -110,9 +108,8 @@ async def list_local_directories(
             }
         )
         try:
-            remote_data = await request_remote_gateway_management(
-                gateway_url=registry.remote_gateway_url(gateway_connection_id),
-                credential=_remote_gateway_credential(gateway_connection_id),
+            remote_data = await request_selected_gateway(
+                request, connection_id=gateway_connection_id,
                 method="GET",
                 path=f"/api/gateway/federation/directories?{query}",
                 request_id=request_id,
@@ -156,6 +153,7 @@ async def list_local_directories(
     "/api/gateway/ssh-connections",
     response_model=APIResponse[SshConnectionOptionListDTO],
 )
+@http_operation("gateway", "read")
 async def list_ssh_connections(
     _: str = Depends(verify_gateway_token),
     request_id: str = Depends(get_request_id),
@@ -175,6 +173,7 @@ async def list_ssh_connections(
     "/api/gateway/workspaces/local",
     response_model=APIResponse[GatewayWorkspaceListDTO],
 )
+@http_operation("gateway", "write")
 async def add_local_workspace(
     payload: AddLocalWorkspaceRequest,
     request: Request,
@@ -257,6 +256,7 @@ async def add_local_workspace(
     "/api/gateway/remote-gateways",
     response_model=APIResponse[GatewayWorkspaceListDTO],
 )
+@http_operation("gateway", "write")
 async def add_remote_gateway(
     payload: AddRemoteGatewayRequest,
     request: Request,
@@ -298,6 +298,7 @@ async def add_remote_gateway(
 
 
 @router.post("/api/gateway/workspaces/ssh")
+@http_operation("gateway", "write")
 async def reject_legacy_ssh_workspace(
     _: str = Depends(verify_gateway_token),
 ):
@@ -315,6 +316,7 @@ async def reject_legacy_ssh_workspace(
     "/api/gateway/workspaces/{workspace_id}/activate",
     response_model=APIResponse[ActivateGatewayWorkspaceResultDTO],
 )
+@http_operation("gateway", "write")
 async def activate_workspace(
     workspace_id: str,
     request: Request,
@@ -337,6 +339,7 @@ async def activate_workspace(
     "/api/gateway/workspaces/{workspace_id}/default",
     response_model=APIResponse[GatewayWorkspaceListDTO],
 )
+@http_operation("gateway", "write")
 async def set_default_workspace(
     workspace_id: str,
     request: Request,
@@ -366,6 +369,7 @@ async def set_default_workspace(
     "/api/gateway/workspaces/{workspace_id}/reconnect",
     response_model=APIResponse[GatewayWorkspaceListDTO],
 )
+@http_operation("gateway", "write")
 async def reconnect_workspace(
     workspace_id: str,
     request: Request,
@@ -410,6 +414,7 @@ async def reconnect_workspace(
     "/api/gateway/workspaces/{workspace_id}/runtime/start",
     response_model=APIResponse[GatewayRuntimeStateResultDTO],
 )
+@http_operation("gateway", "write")
 async def start_managed_workspace_backend(
     workspace_id: str,
     request: Request,
@@ -457,6 +462,7 @@ async def start_managed_workspace_backend(
     "/api/gateway/workspaces/{workspace_id}/runtime/stop",
     response_model=APIResponse[GatewayRuntimeStateResultDTO],
 )
+@http_operation("gateway", "write")
 async def stop_managed_workspace_backend(
     workspace_id: str,
     request: Request,
@@ -494,6 +500,7 @@ async def stop_managed_workspace_backend(
     "/api/gateway/workspaces/{workspace_id}/runtime/restart-safe",
     response_model=APIResponse[GatewayRuntimeRestartResultDTO],
 )
+@http_operation("gateway", "write")
 async def safe_restart_managed_workspace_backend(
     workspace_id: str,
     request: Request,
@@ -535,6 +542,7 @@ async def safe_restart_managed_workspace_backend(
     "/api/gateway/workspaces/{workspace_id}/runtime/restart-force",
     response_model=APIResponse[GatewayRuntimeRestartResultDTO],
 )
+@http_operation("gateway", "write")
 async def force_restart_managed_workspace_backend(
     workspace_id: str,
     request: Request,
@@ -576,6 +584,7 @@ async def force_restart_managed_workspace_backend(
     "/api/gateway/workspaces/{workspace_id}/probe",
     response_model=APIResponse[GatewayWorkspaceListDTO],
 )
+@http_operation("gateway", "write")
 async def probe_external_workspace_backend(
     workspace_id: str,
     request: Request,
@@ -614,6 +623,7 @@ async def probe_external_workspace_backend(
     "/api/gateway/workspaces/order",
     response_model=APIResponse[GatewayWorkspaceListDTO],
 )
+@http_operation("gateway", "write")
 async def reorder_workspaces(
     payload: ReorderGatewayWorkspacesRequest,
     _: str = Depends(verify_gateway_token),
@@ -634,6 +644,7 @@ async def reorder_workspaces(
     "/api/gateway/workspaces/{workspace_id}",
     response_model=APIResponse[GatewayWorkspaceListDTO],
 )
+@http_operation("gateway", "write")
 async def update_workspace(
     workspace_id: str,
     request: Request,
@@ -664,6 +675,7 @@ async def update_workspace(
     "/api/gateway/workspaces/{workspace_id}",
     response_model=APIResponse[GatewayWorkspaceListDTO],
 )
+@http_operation("gateway", "write")
 async def remove_workspace(
     workspace_id: str,
     request: Request,

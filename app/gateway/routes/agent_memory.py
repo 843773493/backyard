@@ -1,5 +1,6 @@
 """Gateway 直接拥有个人记忆。项目库只由所属 Workspace 的代理接收。"""
 
+from contextlib import ExitStack
 from typing import Annotated
 
 import httpx
@@ -18,7 +19,6 @@ from app.gateway.routes._shared import get_registry
 from app.gateway.server.management_routes import (
     check_management_route,
     management_gateway_route,
-    wait_for_remote_read,
 )
 from app.gateway.user_data import UserDataDisabled, UserDataUnavailable
 from app.protocol.gateway_http import (
@@ -26,6 +26,7 @@ from app.protocol.gateway_http import (
     MEMORY_WORKSPACE_HEADER,
     TARGET_GATEWAY_ID_HEADER,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalGatewayId
 from app.schemas.internal_v2.agent_memory import (
     DefaultMemoryRoute,
@@ -70,25 +71,27 @@ async def _personal_memory(
     connection_id = request.headers.get("X-Backyard-Gateway-Connection-Id")
     handed_off = False
     try:
-        if (auth.kind == "local" and gateway_id != get_registry(request).gateway_id
-                and (request.method == "GET" or request.url.path == "/api/gateway/agent-memory/read")):
-            await wait_for_remote_read(request, gateway_id=gateway_id, connection_id=connection_id)
-            actor = memory_actor(request, auth)
-        with management_gateway_route(
-            request, gateway_id=gateway_id, gateway_connection_id=connection_id,
-            auth=auth,
-        ) as route:
+        with ExitStack() as references:
+            route = await management_gateway_route(
+                references,
+                request,
+                gateway_id=gateway_id,
+                gateway_connection_id=connection_id,
+                auth=auth,
+            )
             if route is None:
                 return request.app.state.personal_memory, actor
+            actor = memory_actor(request, auth)
             headers = dict(route.headers)
             if "/" in actor:
                 headers[MEMORY_WORKSPACE_HEADER] = actor.split("/", 1)[1]
             if request.method == "POST":
                 headers["Content-Type"] = "application/json"
             handed_off = True
-            response = await request.app.state.http_client.request(
-                request.method, route.base_url + request.url.path, headers=headers, content=await request.body(),
-            )
+            async with route.response_budget():
+                response = await request.app.state.http_client.request(
+                    request.method, route.base_url + request.url.path, headers=headers, content=await request.body(),
+                )
             check_management_route(request, route)
             if response.headers.get("X-Request-ID") != get_request_id(request):
                 raise HTTPException(502, "个人记忆响应身份不符")
@@ -112,6 +115,7 @@ router = memory_router(_personal_memory, prefix="/api/gateway/agent-memory")
 
 
 @router.get("/default", include_in_schema=False)
+@http_operation("gateway", "read")
 async def default_agent_memory_route(
     request: Request, _: Annotated[str, Depends(verify_gateway_token)],
     request_id: Annotated[str, Depends(get_request_id)],

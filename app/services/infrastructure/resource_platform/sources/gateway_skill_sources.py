@@ -188,7 +188,7 @@ class GatewaySkillSources:
     async def metadata(self, *, gateway_id: str) -> GatewaySkillSourcesMetadataDTO:
         """发现只读取原 Gateway 发布的投影，不绑定来源或启动观察。"""
         response, request_id = await self._requests.request(
-            GatewayCall.READ, f"/api/gateway/skill-source-connections/{gateway_id}/workspaces/{self._workspace_id}/metadata",
+            GatewayCall.GET, f"/api/gateway/skill-source-connections/{gateway_id}/workspaces/{self._workspace_id}/metadata",
         )
         response.raise_for_status()
         envelope = APIResponse[GatewaySkillSourcesMetadataDTO].model_validate_json(response.content)

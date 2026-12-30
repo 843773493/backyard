@@ -295,25 +295,17 @@ async def test_directory_selection_rejects_foreign_owner_and_implicit_relative_b
 async def test_remote_gateway_directory_browser_delegates_to_federation_api(
     monkeypatch: pytest.MonkeyPatch, gateway_directory_request: Request,
 ) -> None:
-    class FakeRegistry:
-        def remote_gateway_url(self, connection_id: str) -> str:
-            assert connection_id == "rgw_remote"
-            return "http://remote-gateway.test"
-
     uri = resource_display_uri(scope="gateway", scope_id="gateway_00000000000070008000000000000002",
                                kind="files", tail_segments=("00000000000070008000000000000003",))
     data = {"name": "projects", "path": uri, "parent_path": uri, "home_path": uri,
             "entries": [{"name": "alpha project", "path": uri + "/alpha%20project"}],
             "truncated": False, "limit": 25}
     request_remote = AsyncMock(return_value=data)
-    monkeypatch.setattr("app.gateway.routes.workspaces_lifecycle.request_remote_gateway_management", request_remote)
-    monkeypatch.setattr("app.gateway.routes.workspaces_lifecycle._remote_gateway_credential",
-                        lambda connection_id: f"token-for-{connection_id}")
+    monkeypatch.setattr("app.gateway.routes.workspaces_lifecycle.request_selected_gateway", request_remote)
     response = await list_local_directories(
         request=gateway_directory_request, path=r"C:\projects", base_path=uri, limit=25,
         gateway_connection_id="rgw_remote", _="local-token", request_id="req_remote_directory",
         show_hidden=False, filesystem_root=True, workspace_add=True,
-        registry=FakeRegistry(),  # type: ignore[arg-type]
     )
     assert response.data == GatewayDirectoryListDTO.model_validate(data)
     assert request_remote.await_args.kwargs["path"].startswith("/api/gateway/federation/directories?")
@@ -343,8 +335,7 @@ async def test_registration_http_consumes_selected_directory_uri(
     listing = await _directory_listing(directory_registration_request, str(directory_root), limit=120)
     app = directory_registration_request.app
     registry = AsyncMock()
-    registry.active_workspace_dto = None
-    registry.list_dtos.return_value = []
+    registry.workspace_directory.return_value = {"active_workspace": None, "items": [], "directory_cursor": "cursor"}
     app.include_router(router)
     app.dependency_overrides[verify_gateway_token] = lambda: "local-token"
     app.dependency_overrides[get_request_id] = lambda: "req-register-uri"

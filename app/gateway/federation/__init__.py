@@ -479,8 +479,11 @@ async def send_remote_gateway_management(
     last_event_id: str | None = None,
     stream: bool = False,
     timeout_seconds: float = 45,
+    read_deadline: str | None = None,
 ) -> httpx.Response:
     """管理调用共用唯一发送入口；流响应把原客户端交给响应关闭链。"""
+    from app.protocol.gateway_http import GATEWAY_READ_DEADLINE_HEADER
+
     if content is not None and payload is not None:
         raise ValueError("Gateway 管理请求不能同时提供 JSON 对象与原始正文")
     headers = {
@@ -491,6 +494,8 @@ async def send_remote_gateway_management(
         headers["X-Backyard-Target-Gateway-Id"] = target_gateway_id
     if sender_gateway_id is not None:
         headers["X-Backyard-Gateway-Id"] = sender_gateway_id
+    if read_deadline is not None:
+        headers[GATEWAY_READ_DEADLINE_HEADER] = read_deadline
     if content_type is not None:
         headers["Content-Type"] = content_type
     if last_event_id is not None:
@@ -543,6 +548,7 @@ async def request_remote_gateway_management(
     request_id: str,
     payload: dict[str, object] | None = None,
     timeout_seconds: float = 45,
+    read_deadline: str | None = None,
 ) -> dict[str, object]:
     response = await send_remote_gateway_management(
         gateway_url=gateway_url,
@@ -552,6 +558,7 @@ async def request_remote_gateway_management(
         request_id=request_id,
         payload=payload,
         timeout_seconds=timeout_seconds,
+        read_deadline=read_deadline,
     )
     response.raise_for_status()
     return _response_data(response)

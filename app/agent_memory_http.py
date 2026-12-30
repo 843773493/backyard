@@ -6,6 +6,7 @@ from typing import Annotated
 from backyard_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Path, Response
 
+from app.protocol.http_operations import http_operation
 from app.schemas.internal_v2.agent_memory import (
     MEMORY_CONTRIBUTION_ID_PATTERN,
     MEMORY_OPERATION_ID_PATTERN,
@@ -40,6 +41,7 @@ def memory_router(endpoint: Callable, *, prefix: str) -> APIRouter:
     Endpoint = Annotated[MemoryEndpoint, Depends(endpoint)]
 
     @router.post("/read")
+    @http_operation("owner", "read")
     async def read_memory(payload: MemoryRead, target: Endpoint, request_id: _RequestId) -> APIResponse[MemoryResult]:
         if isinstance(target, Response):
             return target
@@ -51,6 +53,7 @@ def memory_router(endpoint: Callable, *, prefix: str) -> APIRouter:
         return APIResponse(data=MemoryResult(result), request_id=request_id)
 
     @router.post("/writes/{operation_id}", response_model_exclude_unset=True)
+    @http_operation("owner", "write")
     async def apply_memory_write(
         operation_id: _OperationId, payload: MemoryMutation, target: Endpoint, request_id: _RequestId,
     ) -> APIResponse[MemoryWriteReceipt]:
@@ -64,6 +67,7 @@ def memory_router(endpoint: Callable, *, prefix: str) -> APIRouter:
         return APIResponse(data=MemoryWriteReceipt.model_validate(result), request_id=request_id)
 
     @router.get("/writes/{operation_id}", response_model_exclude_unset=True)
+    @http_operation("owner", "receipt")
     async def get_memory_write_receipt(
         operation_id: _OperationId, target: Endpoint, request_id: _RequestId,
     ) -> APIResponse[MemoryWriteReceipt]:
@@ -75,6 +79,7 @@ def memory_router(endpoint: Callable, *, prefix: str) -> APIRouter:
         return APIResponse(data=receipt, request_id=request_id)
 
     @router.post("/publications/{action_id}")
+    @http_operation("owner", "write")
     async def apply_history_publication(
         action_id: _OperationId, payload: HistoryMemoryPublication, target: Endpoint, request_id: _RequestId,
     ) -> APIResponse[MemoryResult]:
@@ -88,6 +93,7 @@ def memory_router(endpoint: Callable, *, prefix: str) -> APIRouter:
         return APIResponse(data=MemoryResult({"revision": revision}), request_id=request_id)
 
     @router.get("/publications/{action_id}")
+    @http_operation("owner", "receipt")
     async def get_history_publication_receipt(
         action_id: _OperationId, target: Endpoint, request_id: _RequestId,
     ) -> APIResponse[MemoryResult]:
@@ -98,6 +104,7 @@ def memory_router(endpoint: Callable, *, prefix: str) -> APIRouter:
         return APIResponse(data=MemoryResult({"revision": revision}), request_id=request_id)
 
     @router.post("/publications/{action_id}/withdraw")
+    @http_operation("owner", "write")
     async def withdraw_history_publication(
         action_id: _OperationId, payload: HistoryMemoryWithdrawal, target: Endpoint, request_id: _RequestId,
     ) -> APIResponse[MemoryResult]:
@@ -111,6 +118,7 @@ def memory_router(endpoint: Callable, *, prefix: str) -> APIRouter:
         return APIResponse(data=MemoryResult({"status": "committed"}), request_id=request_id)
 
     @router.get("/publications/{action_id}/withdraw/{contribution_id}")
+    @http_operation("owner", "receipt")
     async def get_history_withdrawal_receipt(
         action_id: _OperationId, contribution_id: Annotated[str, Path(pattern=MEMORY_CONTRIBUTION_ID_PATTERN)], target: Endpoint, request_id: _RequestId,
     ) -> APIResponse[MemoryResult]:

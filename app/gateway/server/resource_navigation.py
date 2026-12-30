@@ -37,6 +37,7 @@ from app.protocol.federation import (
     FederationError,
 )
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.http_operations import http_operation
 from app.schemas.gateway.federation_targets import ResourceNavigationGrantTarget
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.communication import ResourceNavigationRelayRequest
@@ -229,6 +230,7 @@ async def _navigate_target(
 
 
 @router.post("/api/v1/resources/navigation", response_model=APIResponse[ResourceNavigationResultDTO])
+@http_operation("workspace", "read", reread=True)
 async def navigate_resource(
     payload: ResourceNavigationRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
@@ -237,6 +239,7 @@ async def navigate_resource(
 
 
 @router.post("/api/v1/workspaces/{workspace_id}/resources/navigation", response_model=APIResponse[ResourceNavigationResultDTO])
+@http_operation("workspace", "read", reread=True)
 async def navigate_workspace_resource(
     workspace_id: str, payload: ResourceNavigationRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
@@ -246,6 +249,7 @@ async def navigate_workspace_resource(
 
 @router.post("/api/gateway/resource-navigation/workspaces/{source_workspace_id}",
              response_model=APIResponse[ResourceNavigationResultDTO], dependencies=[Depends(verify_gateway_token)])
+@http_operation("gateway", "read")
 async def navigate_from_workspace(
     source_workspace_id: str, payload: ResourceNavigationRequest, request: Request,
 ) -> Response:

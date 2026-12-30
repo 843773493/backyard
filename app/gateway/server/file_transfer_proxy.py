@@ -21,6 +21,7 @@ from app.gateway.proxy_upstream import UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS
 from app.gateway.registry import WorkspaceTarget
 from app.gateway.routes._shared import get_registry
 from app.gateway.runtime.workspace_uploads import WorkspaceUploadProcesses
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalWorkspaceId
 from app.schemas.internal_v2.workspace_file_transfers import (
     COPY_PARTY_PASSWORD_HEADER,
@@ -87,6 +88,7 @@ def file_transfer_policy(request: Request, segments: list[str]) -> FileTransferP
 
 @router.get(UPLOAD_PUBLICATION_AUTH_PATH, status_code=204, include_in_schema=False,
             dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+@http_operation("gateway", "write")
 def authorize_file_transfer_publication(
     request: Request, workspace_id: CanonicalWorkspaceId, gateway_id: str, peer_gateway_id: str,
 ) -> Response:

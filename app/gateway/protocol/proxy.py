@@ -4,11 +4,8 @@ import re
 
 from backyard.gateway.v2 import proxy_pb2
 
-# 实时接入与上游连接池选择共用同一登记，新增订阅不能挤占普通 API 的连接额度。
-_STREAM_PATHS = {
-    "GET": re.compile(r"(?:/api/v1/(?:workspaces/[^/]+/)?(?:sessions/client-actions/events|session-catalog/(?:events/stream|snapshot/events)|resources/events|persistent-tasks/events|mcp/events|config/events/stream|jobs/control/events|workspace/files/transfers/events|debug/node/(?:events|configuration-events|summary-events)|sessions/(?:history/evidence/events|[^/]+/(?:traces/stream|control/events|resources/events|threads/[^/]+/(?:questions|history|compaction|transcript)/events)))|/api/gateway/(?:config/events/stream|config/user-data/events|diagnostics/(?:logs|resources|history)/stream|management/gateways/events|maintenance/installation-update/events|workspaces/events|provider-usage/events|port-forwards/events))"),
-    "POST": re.compile(r"(?:/api/v1/(?:workspaces/[^/]+/)?(?:workspace/files/events|sessions/[^/]+/threads/[^/]+/status-notices/events)|/api/gateway/(?:service-plugins/(?:status|commands|configuration-schemas|inventory)|channels)/events)"),
-}
+from app.protocol.http_operations import lookup_operation
+
 _PLUGIN_OBSERVATION_STREAM = re.compile(
     r"/api/gateway/service-plugins/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/services/[A-Za-z0-9._-]+"
     r"/observations/[a-z][a-z0-9_-]{0,63}/events",
@@ -23,8 +20,8 @@ def is_plugin_observation_stream(method: str, path: str) -> bool:
 
 
 def is_realtime_subscription_path(method: str, path: str) -> bool:
-    pattern = _STREAM_PATHS.get(method)
-    return (pattern is not None and pattern.fullmatch(path) is not None) or is_plugin_observation_stream(method, path)
+    operation = lookup_operation(method, path)
+    return (operation is not None and operation[1] == "subscribe") or is_plugin_observation_stream(method, path)
 
 
 def is_proxied_event_stream_path(method: str, path: str) -> bool:

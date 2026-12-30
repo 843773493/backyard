@@ -8,6 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
+from app.protocol.federation import OperationKind
 from app.schemas.canonical_params import CanonicalWorkspaceId
 from app.schemas.gateway.federation_targets import (
     ContextGrantTarget,
@@ -216,7 +217,7 @@ class TextMutationRelayRequest(BaseModel):
 class CommunicationGatewayRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    operation: Literal["send", "reply", "read", "wait", "fork_source", "fork_target", "file_write", "thread_activity", "thread_start_or_steer_turn", "thread_withdraw"]
+    operation: OperationKind
     target: GlobalThreadAddress | None = None
     resource_target: ContextGrantTarget | None = None
     fork_target: ForkGrantTarget | None = None

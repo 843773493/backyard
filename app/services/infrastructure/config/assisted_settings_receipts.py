@@ -103,7 +103,7 @@ async def recover_settings_receipt(service: ConfigService, raw: str, ack: str | 
             prefix = "/api/v1/config/sources/" if workspace else "/api/gateway/config/sources/"
             document = await request_settings_owner(
                 service, operation, prefix + operation.source_key + "?" + urlencode({"idempotency_key": key}),
-                GatewayCall.RECEIPT, ConfigSourceDocumentDTO if workspace else GatewayConfigSourceDocumentDTO,
+                GatewayCall.GET, ConfigSourceDocumentDTO if workspace else GatewayConfigSourceDocumentDTO,
             )
             edit = document.edit
             if edit is not None and edit.idempotency_key == key:

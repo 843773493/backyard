@@ -21,6 +21,7 @@ from app.gateway.routes.workspaces import management_directory
 from app.gateway.runtime.port_forwarding import PortForwardManager
 from app.gateway.server.port_forwarding import get_port_forward_manager
 from app.gateway.ssh_config import resolve_user_ssh_host
+from app.protocol.http_operations import http_operation
 from app.schemas.gateway.management_targets import (
     GatewayManagementDirectoryDTO,
     UpdateReverseGatewayAccessRequest,
@@ -36,6 +37,7 @@ from app.schemas.internal_v2.common import APIResponse
 router = APIRouter()
 
 @router.get("/api/gateway/ssh-connections/resolve", response_model=APIResponse[SshConnectionOptionDTO])
+@http_operation("gateway", "read")
 async def resolve_ssh_alias(
     host: str, _: Annotated[str, Depends(verify_gateway_token)], request_id: Annotated[str, Depends(get_request_id)],
 ):
@@ -48,6 +50,7 @@ async def resolve_ssh_alias(
 
 
 @router.post("/api/gateway/remote-gateways/test", response_model=APIResponse[RemoteGatewayTestResultDTO])
+@http_operation("local", "write")
 async def test_gateway_connection(
     payload: RemoteGatewayTestRequest, request: Request,
     _: Annotated[str, Depends(verify_gateway_token)], request_id: Annotated[str, Depends(get_request_id)],
@@ -70,6 +73,7 @@ async def test_gateway_connection(
 
 
 @router.patch("/api/gateway/remote-gateways/{connection_id}", response_model=APIResponse[GatewayManagementDirectoryDTO])
+@http_operation("local", "write")
 async def update_gateway_connection(
     connection_id: str, payload: UpdateRemoteGatewayRequest, request: Request,
     _: Annotated[str, Depends(verify_gateway_token)], request_id: Annotated[str, Depends(get_request_id)],
@@ -89,6 +93,7 @@ async def update_gateway_connection(
 
 
 @router.put("/api/gateway/remote-gateways/{connection_id}/reverse-access", response_model=APIResponse[GatewayManagementDirectoryDTO])
+@http_operation("local", "write")
 async def update_reverse_gateway_access(
     connection_id: str, payload: UpdateReverseGatewayAccessRequest,
     _: Annotated[str, Depends(verify_gateway_token)], request_id: Annotated[str, Depends(get_request_id)],

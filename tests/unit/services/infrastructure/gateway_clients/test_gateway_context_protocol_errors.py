@@ -139,6 +139,10 @@ async def test_context_response_validation_keeps_original_input_in_diagnostics(
     data = valid
     result = await invoke()
     assert all(result.model_dump()[key] == value for key, value in valid.items())
+    # 两次独立调用各有自己的传输期限，业务身份、正文及其余请求头保持一致。
+    if operation != "inventory":
+        deadlines = [float(item["headers"].pop("X-Backyard-Gateway-Read-Deadline")) for item in wire_requests]
+        assert 0 < deadlines[0] <= deadlines[1]
     assert wire_requests[0] == wire_requests[1]
 
 

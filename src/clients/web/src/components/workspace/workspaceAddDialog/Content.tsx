@@ -12,12 +12,12 @@ export default function WorkspaceAddDialogContent({
 }: WorkspaceAddDialogProps) {
   const [device, setDevice] = useState<WorkspaceAddGatewayChoice | null>(null);
   if (device) {
-    return <GatewayDirectoryPicker apiPort={apiPort} connectionId={device.connectionId}
+    return <GatewayDirectoryPicker apiPort={apiPort} target={device.target}
       title={t("gateway.workspaceAdd.selectFolder")} locationLabel={device.name}
       onBack={() => setDevice(null)} onClose={onClose} selectLabel={t("gateway.workspaceAdd.addWorkspace")}
       confirmMissingLabel={t("gateway.workspaceAdd.createDirectoryAndAdd")}
       onSelect={async selection => {
-        await onAdd({ gateway_connection_id: device.connectionId, root_path: selection.path, create_directory: selection.missing });
+        await onAdd({ target: device.target, root_path: selection.path, create_directory: selection.missing });
         onClose();
       }} />;
   }

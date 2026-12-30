@@ -66,7 +66,11 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
-from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.gateway_http import (
+    GATEWAY_READ_DEADLINE_HEADER,
+    TARGET_GATEWAY_ID_HEADER,
+)
+from app.protocol.http_operations import http_operation
 from app.schemas.gateway.config import (
     GatewayConfigEventDTO,
     GatewayConfigEventsDTO,
@@ -152,53 +156,42 @@ async def _relay_gateway_config(
         return None
     if auth.kind != "local":
         raise HTTPException(status_code=403, detail="联邦入站请求不能借本机凭据再次 Relay 到其它 Gateway")
-    registry = get_registry(request)
-    connection_id = target.connection_id
-    if connection_id is None:
-        matches = [connection for connection in registry.remote_gateway_connections()
-                   if connection.remote_gateway_id == target.gateway_id]
-        if not matches:
-            raise HTTPException(status_code=404, detail="目标 Gateway 未登记远端连接")
-        if len(matches) != 1:
-            raise HTTPException(status_code=409, detail="目标 Gateway 存在多条连接，请明确指定 gateway_connection_id")
-        connection_id = matches[0].connection_id
     references = ExitStack()
-    try:
-        connection = registry.remote_gateway_connection(connection_id)
-        if connection.remote_gateway_id != target.gateway_id:
-            raise HTTPException(status_code=409, detail="远端连接与稳定目标 Gateway 归属不匹配")
-        route = references.enter_context(management_gateway_route(request, gateway_id=target.gateway_id,
-            gateway_connection_id=connection_id, auth=auth))
-        if route is None:
-            raise RuntimeError("远端配置 Relay 不能解析为本机路由")
-        gateway_url = route.base_url
-    except LookupError as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
-    except (PermissionError, RuntimeError) as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
     response: httpx.Response | None = None
     body: UpstreamResponseBody | None = None
     handed_off = False
-    # 在首次 await 前冻结连接、凭据和 URL；换代、拒绝或超时均不重选连接、重放请求。
+    # 准入后沿原登记取得凭据，换代、拒绝或超时均不重放请求。
     try:
+        try:
+            route = await management_gateway_route(
+                references, request, gateway_id=target.gateway_id, gateway_connection_id=target.connection_id, auth=auth
+            )
+            if route is None:
+                raise RuntimeError("远端配置 Relay 不能解析为本机路由")
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+        except (PermissionError, RuntimeError) as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
         path = "/api/gateway/config/" + endpoint
         query = urlencode([(key, value) for key, value in request.query_params.multi_items()
                            if key != "gateway_connection_id"])
         if query:
             path += "?" + query
-        response = await send_remote_gateway_management(
-            gateway_url=gateway_url,
-            credential=route.credential,
-            method=method,
-            path=path,
-            request_id=request_id,
-            content=await request.body(),
-            content_type=request.headers.get("content-type"),
-            target_gateway_id=target.gateway_id,
-            sender_gateway_id=registry.gateway_id,
-            last_event_id=request.headers.get("last-event-id") if stream else None,
-            stream=stream,
-        )
+        async with route.response_budget():
+            response = await send_remote_gateway_management(
+                gateway_url=route.base_url,
+                credential=route.credential,
+                read_deadline=route.headers.get(GATEWAY_READ_DEADLINE_HEADER),
+                method=method,
+                path=path,
+                request_id=request_id,
+                content=await request.body(),
+                content_type=request.headers.get("content-type"),
+                target_gateway_id=target.gateway_id,
+                sender_gateway_id=get_registry(request).gateway_id,
+                last_event_id=request.headers.get("last-event-id") if stream else None,
+                stream=stream,
+            )
         body = UpstreamResponseBody(response, on_close=references.close)
         if stream:
             response = await budgeted_realtime_response(response)
@@ -268,6 +261,7 @@ def _gateway_config_event_dto(event) -> GatewayConfigEventDTO:
 
 
 @router.get("/api/gateway/health", response_model=APIResponse[GatewayHealthDTO])
+@http_operation("local", "read")
 async def health(
     request: Request,
     response: Response,
@@ -297,6 +291,7 @@ async def health(
     response_model=APIResponse[DevelopmentRuntimeRestartDTO],
     dependencies=[Depends(_require_native_gateway_config_target)],
 )
+@http_operation("local", "write")
 async def restart_development_runtime(
     request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
@@ -349,6 +344,7 @@ async def restart_development_runtime(
 
 
 @router.get("/api/gateway/config/user-data/status", response_model=APIResponse[GatewayUserDataStatusDTO])
+@http_operation("gateway", "read")
 async def user_data_status(
     request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
@@ -380,6 +376,7 @@ def _user_data_snapshot(request: Request, auth: GatewayAuthContext) -> GatewayUs
     "用户数据有效来源、连接目录和各项资源的当前可用性",
     {"snapshot": GatewayUserDataStatusDTO}, models={"GatewayUserDataStatusDTO": GatewayUserDataStatusDTO},
 ))
+@http_operation("gateway", "subscribe")
 async def watch_user_data_status(
     request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
@@ -420,6 +417,7 @@ async def watch_user_data_status(
     "/api/gateway/config/sources",
     response_model=APIResponse[GatewayConfigSourcesDTO],
 )
+@http_operation("gateway", "read")
 async def gateway_config_sources(
     request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
@@ -477,6 +475,7 @@ async def gateway_config_sources(
     response_model_exclude_none=True,
     dependencies=[Depends(_require_native_gateway_config_target)],
 )
+@http_operation("gateway", "read")
 def gateway_auxiliary_windows(
     request: Request,
     response: Response,
@@ -503,6 +502,7 @@ def gateway_auxiliary_windows(
     "/api/gateway/config/sources/{source_key}",
     response_model=APIResponse[GatewayConfigSourceDocumentDTO],
 )
+@http_operation("gateway", "read", reread=True)
 async def gateway_config_source_document(
     request: Request,
     source_key: str,
@@ -531,6 +531,7 @@ async def gateway_config_source_document(
     "/api/gateway/config/sources/{source_key}/preflight",
     response_model=APIResponse[GatewayConfigSourcePreflightDTO],
 )
+@http_operation("gateway", "write")
 async def preflight_gateway_config_source(
     request: Request,
     source_key: str,
@@ -561,6 +562,7 @@ async def preflight_gateway_config_source(
     "/api/gateway/config/sources/{source_key}",
     response_model=APIResponse[GatewayConfigSourceDocumentDTO],
 )
+@http_operation("gateway", "write")
 async def save_gateway_config_source(
     request: Request,
     source_key: str,
@@ -594,6 +596,7 @@ async def save_gateway_config_source(
     "/api/gateway/config/reload-status",
     response_model=APIResponse[GatewayConfigReloadStatusDTO],
 )
+@http_operation("gateway", "read")
 async def gateway_config_reload_status(
     request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
@@ -617,6 +620,7 @@ async def gateway_config_reload_status(
     "/api/gateway/config/retry-restart",
     response_model=APIResponse[GatewayConfigReloadStatusDTO],
 )
+@http_operation("gateway", "write")
 async def retry_gateway_config_restart(
     request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
@@ -665,6 +669,7 @@ async def retry_gateway_config_restart(
     "/api/gateway/config/resolve-restart",
     response_model=APIResponse[GatewayConfigReloadStatusDTO],
 )
+@http_operation("gateway", "write")
 async def resolve_gateway_config_restart(
     request: Request,
     payload: GatewayConfigPendingHealthProofRequest,
@@ -714,6 +719,7 @@ async def resolve_gateway_config_restart(
     "/api/gateway/config/discard-restart",
     response_model=APIResponse[GatewayConfigReloadStatusDTO],
 )
+@http_operation("gateway", "write")
 async def discard_gateway_config_restart(
     request: Request,
     payload: GatewayConfigPendingDiscardRequest,
@@ -764,6 +770,7 @@ async def discard_gateway_config_restart(
     "/api/gateway/config/events",
     response_model=APIResponse[GatewayConfigEventsDTO],
 )
+@http_operation("gateway", "read")
 async def gateway_config_events(
     request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
@@ -809,6 +816,7 @@ async def gateway_config_events(
         models={"GatewayConfigEventDTO": GatewayConfigEventDTO, "SseErrorDTO": SseErrorDTO},
     ),
 )
+@http_operation("gateway", "subscribe")
 async def gateway_config_event_stream(
     request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
@@ -864,6 +872,7 @@ async def gateway_config_event_stream(
 
 
 @router.get("/api/gateway/auth/local-credential")
+@http_operation("local", "read")
 async def local_credential(request: Request, response: Response, request_id: Annotated[str, Depends(get_request_id)]):
     if os.environ.get("BACKYARD_LINUX_NPM_UPDATE") == "1":
         require_installation_origin(request)

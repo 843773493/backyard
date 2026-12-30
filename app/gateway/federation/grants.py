@@ -32,12 +32,13 @@ from app.protocol.federation import (
     FEDERATION_GRANT_ORIGIN_MISMATCH,
     FEDERATION_GRANT_PATH_MISMATCH,
     FEDERATION_MALFORMED_FRAME,
+    OPERATIONS,
     FederationError,
+    OperationKind,
 )
 from app.schemas.gateway import federation_targets as grant_targets
 
 GrantKind = Literal["discovery", "operation"]
-OperationKind = Literal["send", "read", "wait", "reply", "fork_source", "fork_target", "file_write", "thread_activity", "thread_start_or_steer_turn", "thread_withdraw"]
 
 # clock skew 与传输重放余量：wait grant 的剩余寿命必须覆盖它加 effective timeout。
 GRANT_CLOCK_SKEW_SECONDS = 5.0
@@ -175,18 +176,7 @@ class FederationGrant:
                     f"未知 grant_kind: {grant_kind!r}",
                 )
             operation = raw.get("operation")
-            if operation is not None and operation not in (
-                "send",
-                "read",
-                "wait",
-                "reply",
-                "fork_source",
-                "fork_target",
-                "file_write",
-                "thread_activity",
-                "thread_start_or_steer_turn",
-                "thread_withdraw",
-            ):
+            if operation is not None and operation not in OPERATIONS:
                 raise FederationError(
                     FEDERATION_GRANT_KIND_MISMATCH, f"未知 operation: {operation!r}"
                 )

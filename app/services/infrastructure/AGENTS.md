@@ -109,6 +109,6 @@ infrastructure/
 
 ## Workspace 发起 Gateway 请求
 
-- 新增普通产品调用从[跨端调用表](../../../docs/architecture/cross-end-routing.md#workspace-发起的-gateway-请求)找到领域客户端，经容器注入的 [GatewayRequests](gateway_client_common.py) 登记读写和查回执语义，沿上层截止时间发送。按原角色核对目标、登记和回执，禁止根据 HTTP 动词判断是否可重发。
+- 新增普通产品调用从[跨端调用表](../../../docs/architecture/cross-end-routing.md#workspace-发起的-gateway-请求)找到领域客户端，经容器注入的 [GatewayRequests](gateway_client_common.py) 选择 HTTP 方法和正文，沿上层截止时间发送。派发语义来自生成的路由合同，复合操作在协议 owner 解码后判定。按原角色核对目标、登记和回执，禁止根据 HTTP 动词判断是否可重发。
 - 同步工具通过工作线程使用原工作区循环，异步入口直接等待。专用观察和字节协议由各自 owner 管理连接、心跳、取消及释放。不要在工具或业务入口另起事件循环、重拨连接或重放写入。
 - 产品插件的有限请求和专用观察分别走 [PluginTransport](gateway_plugin_transport.py) 的对应入口。新增调用路径时核对[架构检查中的领域范围和专用协议样例](../../../tests/unit/services/infrastructure/gateway_clients/test_gateway_request_boundary.py)。

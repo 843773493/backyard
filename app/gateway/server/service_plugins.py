@@ -60,6 +60,7 @@ from app.protocol.event_stream import (
 )
 from app.protocol.federation import FederationError
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalWorkspaceId
 from app.schemas.gateway.plugin_installation import (
     InstallPluginRequest,
@@ -124,12 +125,14 @@ WORKSPACE_PLUGIN_REFRESH_PATH = "/api/internal/service-plugins/workspaces/{works
 
 
 @router.get("/api/gateway/service-plugins/reverse-desktops", dependencies=[Depends(verify_gateway_token)])
+@http_operation("gateway", "read")
 async def reverse_desktops(request: Request) -> APIResponse[ReverseDesktopDirectoryDTO]:
     items = request.app.state.federation_rpc_service.desktop_sources()
     return APIResponse(data=ReverseDesktopDirectoryDTO(items=items), request_id=get_request_id(request))
 
 
 @router.post("/api/gateway/service-plugins/reverse-desktop", dependencies=[Depends(verify_gateway_token)])
+@http_operation("gateway", "write")
 async def reverse_desktop(payload: ReverseDesktopChannelDTO, request: Request) -> APIResponse[ReverseDesktopBindingDTO]:
     rpc = request.app.state.federation_rpc_service
     request_id = get_request_id(request)
@@ -154,6 +157,7 @@ async def reverse_desktop(payload: ReverseDesktopChannelDTO, request: Request) -
 
 @router.post("/api/internal/service-plugins/workspaces/{workspace_id}/schemas", include_in_schema=False,
     dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+@http_operation("local", "read")
 async def workspace_parameter_schemas(workspace_id: CanonicalWorkspaceId, bindings: list[PluginBinding],
     request: Request,
 ) -> APIResponse[WorkspacePluginSchemas]:
@@ -177,6 +181,7 @@ async def workspace_parameter_schemas(workspace_id: CanonicalWorkspaceId, bindin
 
 @router.post(WORKSPACE_PLUGIN_REFRESH_PATH, include_in_schema=False,
     dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+@http_operation("local", "write")
 async def refresh_workspace(workspace_id: CanonicalWorkspaceId, candidate: WorkspacePluginRefreshRequest, request: Request,
     wait_for_handoff: bool = False,
 ) -> APIResponse[WorkspacePluginConfigurationDTO]:
@@ -208,6 +213,7 @@ async def refresh_workspace(workspace_id: CanonicalWorkspaceId, candidate: Works
 
 @router.post("/api/internal/service-plugins/workspaces/{workspace_id}/activity", include_in_schema=False,
     dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+@http_operation("local", "write")
 async def update_workspace_activity(
     workspace_id: CanonicalWorkspaceId, activity: WorkspacePluginActivityRequest, request: Request,
 ) -> APIResponse[bool]:
@@ -223,6 +229,7 @@ async def update_workspace_activity(
 
 @router.post("/api/internal/service-plugins/workspaces/{workspace_id}/validate", include_in_schema=False,
     dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+@http_operation("local", "write")
 async def validate_workspace_bindings(workspace_id: CanonicalWorkspaceId, candidate: WorkspacePluginValidation,
     request: Request,
 ) -> APIResponse[bool]:
@@ -246,6 +253,7 @@ async def validate_workspace_bindings(workspace_id: CanonicalWorkspaceId, candid
 
 @router.post("/api/internal/service-plugins/workspaces/{workspace_id}/apply-candidate", include_in_schema=False,
     dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+@http_operation("local", "write")
 async def apply_workspace_candidate(workspace_id: CanonicalWorkspaceId, candidate: WorkspacePluginCandidateApply,
     request: Request,
 ) -> APIResponse[WorkspacePluginApplyReceipt]:
@@ -269,6 +277,7 @@ async def apply_workspace_candidate(workspace_id: CanonicalWorkspaceId, candidat
 
 @router.post("/api/internal/service-plugins/workspaces/{workspace_id}/candidate-receipt", include_in_schema=False,
     dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+@http_operation("local", "receipt")
 async def read_workspace_candidate_receipt(
     workspace_id: CanonicalWorkspaceId, operation: WorkspacePluginApplyIdentity, request: Request,
 ) -> APIResponse[WorkspacePluginApplyReceipt]:
@@ -293,15 +302,22 @@ def plugin_owner(request: Request) -> GatewayPluginRuntime:
 
 async def relay(request: Request, target: PluginTarget, auth: GatewayAuthContext) -> httpx.Response | None:
     try:
-        with management_gateway_route(request, gateway_id=target.gateway_id,
-            gateway_connection_id=target.gateway_connection_id, auth=auth) as route:
+        with ExitStack() as references:
+            route = await management_gateway_route(
+                references,
+                request,
+                gateway_id=target.gateway_id,
+                gateway_connection_id=target.gateway_connection_id,
+                auth=auth,
+            )
             if route is None:
                 return None
             body = await request.json()
             body.pop("gateway_connection_id", None)
             async with asyncio.timeout(60 if isinstance(target, RestartPluginRequest) else None):
-                response = await request.app.state.http_client.post(route.base_url + request.url.path,
-                    json=body, headers=route.headers, **({"timeout": None} if isinstance(target, RestartPluginRequest) else {}))
+                async with route.response_budget():
+                    response = await request.app.state.http_client.post(route.base_url + request.url.path,
+                        json=body, headers=route.headers, **({"timeout": None} if isinstance(target, RestartPluginRequest) else {}))
             check_management_route(request, route)
             return response
     except TimeoutError as error:
@@ -334,6 +350,7 @@ def relay_http_error(response: httpx.Response, *, gateway_id: str, request_id: s
 
 
 @router.post("/api/gateway/service-plugins/private-inputs", response_model=APIResponse[PluginPrivateInputReference])
+@http_operation("gateway", "write")
 async def write_gateway_private_input(payload: PluginPrivateInputWriteRequest, request: Request, response: Response,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
@@ -365,6 +382,7 @@ async def write_gateway_private_input(payload: PluginPrivateInputWriteRequest, r
 
 
 @router.post("/api/gateway/service-plugins/configuration-schemas")
+@http_operation("gateway", "read")
 async def configuration_schemas(payload: PluginConfigurationSchemasRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
@@ -407,6 +425,7 @@ async def _configuration_schema_snapshot(payload: PluginConfigurationSchemasRequ
 
 @router.post("/api/gateway/service-plugins/configuration-schemas/events", response_class=StreamingResponse,
     responses=event_responses("目标安装域的完整配置声明快照", {"snapshot": PluginConfigurationSchemasDTO}))
+@http_operation("gateway", "subscribe")
 async def configuration_schema_events(payload: PluginConfigurationSchemasRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
@@ -416,6 +435,7 @@ async def configuration_schema_events(payload: PluginConfigurationSchemasRequest
 
 @router.post("/api/gateway/service-plugins/inventory/events", response_class=StreamingResponse,
     responses=event_responses("目标安装域的完整插件库存", {"snapshot": PluginInventoryResultDTO}))
+@http_operation("gateway", "subscribe")
 async def inventory_events(payload: PluginTarget, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
@@ -434,7 +454,7 @@ async def _installed_package_events(payload: PluginConfigurationSchemasRequest |
     body: UpstreamResponseBody | None = None
     handed_off = False
     try:
-        remote = references.enter_context(plugin_gateway_route(request, payload, auth))
+        remote = await plugin_gateway_route(references, request, payload, auth)
         if remote is None:
             check_access()
             stopped, changed = asyncio.Event(), asyncio.Event()
@@ -503,6 +523,7 @@ async def _installed_package_events(payload: PluginConfigurationSchemasRequest |
 
 
 @router.post("/api/gateway/service-plugins/presentation-image", response_class=Response)
+@http_operation("gateway", "read")
 async def presentation_image(payload: PluginPresentationImageRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
@@ -525,6 +546,7 @@ async def presentation_image(payload: PluginPresentationImageRequest, request: R
 
 
 @router.post("/api/gateway/service-plugins/inventory")
+@http_operation("gateway", "read")
 async def inventory(payload: PluginInventoryRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
@@ -553,6 +575,7 @@ async def _inventory_snapshot(request: Request, auth: GatewayAuthContext,
 
 
 @router.post("/api/gateway/service-plugins/install")
+@http_operation("gateway", "write")
 async def install(payload: InstallPluginRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
@@ -583,6 +606,7 @@ async def install(payload: InstallPluginRequest, request: Request,
 
 
 @router.post("/api/gateway/service-plugins/install-operation")
+@http_operation("gateway", "receipt")
 async def installation_operation(payload: PluginInstallOperationRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
 ) -> APIResponse[PluginInstallOperationDTO]:
@@ -599,6 +623,7 @@ async def installation_operation(payload: PluginInstallOperationRequest, request
 
 
 @router.post("/api/gateway/service-plugins/cancel-install")
+@http_operation("gateway", "write")
 async def cancel_installation(payload: PluginInstallOperationRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
 ) -> APIResponse[PluginInstallOperationDTO]:
@@ -615,6 +640,7 @@ async def cancel_installation(payload: PluginInstallOperationRequest, request: R
 
 
 @router.post("/api/gateway/service-plugins/source-catalog")
+@http_operation("gateway", "read")
 async def source_catalog(payload: PluginSourceCatalogRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
 ) -> APIResponse[PluginSourceCatalogDTO]:
@@ -643,6 +669,7 @@ async def source_catalog(payload: PluginSourceCatalogRequest, request: Request,
 
 
 @router.post("/api/gateway/service-plugins/cleanup-bundled")
+@http_operation("gateway", "write")
 async def cleanup_bundled(payload: PluginCleanupRequest, request: Request,
                           auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
                           ) -> APIResponse[PluginCleanupResult]:
@@ -668,6 +695,7 @@ async def cleanup_bundled(payload: PluginCleanupRequest, request: Request,
 
 
 @router.post("/api/gateway/service-plugins/uninstall")
+@http_operation("gateway", "write")
 async def uninstall(payload: PluginUninstallRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
 ) -> APIResponse[PluginUninstallResultDTO]:
@@ -688,6 +716,7 @@ async def uninstall(payload: PluginUninstallRequest, request: Request,
 
 
 @router.post("/api/gateway/service-plugins/uninstall/preflight")
+@http_operation("gateway", "read")
 async def preflight_uninstall(payload: PluginUninstallRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
 ) -> APIResponse[None]:
@@ -718,6 +747,7 @@ def _plugin_runtime_status_snapshot(request: Request, owner: GatewayPluginRuntim
 
 @router.post("/api/gateway/service-plugins/status/events", response_class=StreamingResponse,
     responses=event_responses("目标 Gateway 的完整插件运行状态快照", {"snapshot": PluginRuntimeStatusDTO}))
+@http_operation("gateway", "subscribe")
 async def runtime_status_events(payload: PluginTarget, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
@@ -726,7 +756,7 @@ async def runtime_status_events(payload: PluginTarget, request: Request,
     body: UpstreamResponseBody | None = None
     handed_off = False
     try:
-        remote = references.enter_context(plugin_gateway_route(request, payload, auth))
+        remote = await plugin_gateway_route(references, request, payload, auth)
         if remote is None:
             stopped = asyncio.Event()
 
@@ -773,6 +803,7 @@ async def runtime_status_events(payload: PluginTarget, request: Request,
 
 
 @router.post("/api/gateway/service-plugins/status")
+@http_operation("gateway", "read")
 async def status(payload: PluginTarget, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
@@ -787,6 +818,7 @@ async def status(payload: PluginTarget, request: Request,
 
 
 @router.get("/api/gateway/service-plugins/debugger-contributions", include_in_schema=False)
+@http_operation("gateway", "read")
 async def debugger_contributions(
     workspace_id: CanonicalWorkspaceId,
     request: Request,
@@ -816,6 +848,7 @@ async def debugger_contributions(
 
 
 @router.post("/api/gateway/service-plugins/restart")
+@http_operation("gateway", "write")
 async def restart(payload: RestartPluginRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
@@ -923,6 +956,7 @@ def _recipient(auth: GatewayAuthContext, gateway_id: str) -> str:
 
 
 @router.post("/api/gateway/service-plugins/shared-catalog")
+@http_operation("gateway", "read")
 async def shared_catalog(payload: PluginShareCatalogRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
@@ -952,6 +986,7 @@ async def shared_catalog(payload: PluginShareCatalogRequest, request: Request,
 
 
 @router.post("/api/gateway/service-plugins/shared-template")
+@http_operation("gateway", "read")
 async def read_shared_template(payload: PluginShareSelection, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
@@ -981,6 +1016,7 @@ async def read_shared_template(payload: PluginShareSelection, request: Request,
 
 
 @router.post("/api/gateway/service-plugins/shared-archive")
+@http_operation("gateway", "write")
 async def export_shared_archive(payload: PluginShareSelection, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     owner: Annotated[GatewayPluginRuntime, Depends(plugin_owner)],
@@ -1027,8 +1063,15 @@ async def export_shared_archive(payload: PluginShareSelection, request: Request,
 
 async def _shared_archive_stream(request: Request, auth: GatewayAuthContext,
                                  selection: PluginShareSelection) -> AsyncGenerator[bytes]:
-    with management_gateway_route(request, gateway_id=selection.gateway_id,
-            gateway_connection_id=selection.gateway_connection_id, auth=auth, streaming=True) as route:
+    with ExitStack() as references:
+        route = await management_gateway_route(
+            references,
+            request,
+            gateway_id=selection.gateway_id,
+            gateway_connection_id=selection.gateway_connection_id,
+            auth=auth,
+            streaming=True,
+        )
         if route is None:
             raise ValueError("共享来源必须是另一 Gateway")
         client = request.app.state.streaming_http_client

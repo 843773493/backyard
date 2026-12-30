@@ -14,6 +14,8 @@ message RealtimeRequest {
   map<string, string> headers = 6;
   optional string body = 7;
   optional uint32 consumed_bytes = 8;
+  // 就绪后沿同一订阅归还握手许可，旧代许可无效。
+  optional uint32 handshake_id = 9;
 }
 
 // 所有帧均为 JSON 文本；event 的 data 是结构化业务正文，不嵌套 SSE 或 JSON 字符串。
@@ -30,4 +32,6 @@ message RealtimeResponse {
   optional string error_body = 10;
   google.protobuf.Value detail = 11;
   optional string path = 12;
+  // waiting 释放名额，resume 请求重新取得名额。
+  optional uint32 handshake_id = 13;
 }

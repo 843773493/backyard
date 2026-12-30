@@ -77,6 +77,7 @@ from app.core.trace_middleware import (
     http_failure_headers,
 )
 from app.protocol.codecs.http_validation import request_validation_error_response
+from app.protocol.http_operations import http_operation
 from app.runtime.model_stream import configure_model_stream_from_environment
 from app.runtime.runtime_ports import DEFAULT_RUNTIME_CLOCK_PORTS
 from app.schemas.internal_v2.sse import install_sse_openapi_components
@@ -207,6 +208,7 @@ workspace_health_router = APIRouter()
 
 
 @workspace_health_router.get("/health", summary="健康检查")
+@http_operation("workspace", "read")
 async def health(request: Request):
     container = get_workspace_container(request)
     container.persistent_task_runtime.assert_healthy()

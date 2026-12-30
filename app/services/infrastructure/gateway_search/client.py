@@ -144,7 +144,7 @@ class GatewayResourceSearchClient:
         if cursor is not None:
             params["cursor"] = cursor
         response, _ = await self._requests.request(
-            GatewayCall.READ, f"/api/gateway/search/workspaces?{httpx.QueryParams(params)}", request_id=request_id,
+            GatewayCall.GET, f"/api/gateway/search/workspaces?{httpx.QueryParams(params)}", request_id=request_id,
         )
         await self._check_response(response, request_id)
         payload = response.json()
@@ -174,7 +174,7 @@ class GatewayResourceSearchClient:
         lifecycle = GatewaySearchEventValidator(request, request_id=request_id)
         async with asyncio.timeout_at(deadline):
             async with self._requests.client.stream(
-                GatewayCall.QUERY.method, url,
+                GatewayCall.POST.method, url,
                 json=request.model_dump(mode="json"), headers=headers, timeout=remaining,
             ) as response:
                 await self._check_response(response, request_id)

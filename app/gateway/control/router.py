@@ -10,7 +10,6 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from app.core.failures import failure_detail
-from app.core.path_utils import get_gateway_root
 from app.gateway.auth import (
     GatewayAuthContext,
     verify_gateway_access,
@@ -22,13 +21,14 @@ from app.gateway.control.workspace_discovery import (
     WorkspaceDiscoveryCursorError,
     discover_workspaces,
 )
-from app.gateway.credentials import FederationCredentialStore
 from app.gateway.diagnostics import collect_gateway_diagnostics
-from app.gateway.federation import request_remote_gateway_management
 from app.gateway.proxy_upstream import parse_target_gateway_id
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes._shared import get_registry, get_workspace_navigation_store
-from app.gateway.server.management_routes import remote_management_stream
+from app.gateway.server.management_routes import (
+    remote_management_stream,
+    request_selected_gateway,
+)
 from app.protocol.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
     EVENT_MEDIA_TYPE,
@@ -37,6 +37,7 @@ from app.protocol.event_stream import (
     stream_events_with_heartbeat,
 )
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.http_operations import http_operation
 from app.schemas.gateway.diagnostics import (
     GatewayDiagnosticsDTO,
     GatewayInstanceResourcesDTO,
@@ -69,6 +70,7 @@ def _resource_catalog(request: Request) -> GatewayResourceCatalogService:
     response_model=APIResponse[GatewayResourceListDTO],
     summary="聚合所有 Gateway 工作区的可连接资源",
 )
+@http_operation("gateway", "read")
 async def list_gateway_resources(
     _: str = Depends(verify_gateway_token),
     request_id: str = Depends(get_request_id),
@@ -85,6 +87,7 @@ async def list_gateway_resources(
     response_model=APIResponse[GatewayDiagnosticsDTO],
     summary="查看 Gateway 与托管工作区日志诊断",
 )
+@http_operation("gateway", "read")
 async def get_gateway_diagnostics(
     request: Request,
     gateway_connection_id: str | None = Query(default=None),
@@ -97,6 +100,7 @@ async def get_gateway_diagnostics(
     registry: GatewayWorkspaceRegistry = Depends(get_registry),
     target_gateway_id: Annotated[str | None, Header(alias=TARGET_GATEWAY_ID_HEADER)] = None,
 ):
+    implicit = gateway_connection_id is None
     target_gateway_id = parse_target_gateway_id(target_gateway_id)
     if gateway_connection_id is None and workspace_id is not None:
         try:
@@ -136,9 +140,6 @@ async def get_gateway_diagnostics(
                 or gateway_connection_id not in target.remote_gateway_connection_ids
             ):
                 raise ValueError("所选工作区不属于当前远程 Gateway")
-        credential = FederationCredentialStore(
-            storage_path=get_gateway_root() / "credentials" / "federation.json"
-        ).get(gateway_connection_id)
         params = {
             "tail_lines": str(tail_lines),
             "include_tail": str(include_tail).lower(),
@@ -149,16 +150,14 @@ async def get_gateway_diagnostics(
             ),
             **({"log_id": log_id} if log_id is not None else {}),
         }
-        gateway_url = registry.remote_gateway_url(gateway_connection_id)
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
     try:
-        remote_data = await request_remote_gateway_management(
-            gateway_url=gateway_url,
-            credential=credential,
+        remote_data = await request_selected_gateway(
+            request, connection_id=gateway_connection_id, workspace_id=workspace_id, implicit=implicit,
             method="GET",
             path=f"/api/gateway/federation/diagnostics?{urlencode(params)}",
             request_id=request_id,
@@ -171,6 +170,8 @@ async def get_gateway_diagnostics(
                 "selected_workspace_id": workspace_id,
             }
         )
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
     except ValueError as error:
         raise HTTPException(
             status_code=400,
@@ -202,6 +203,7 @@ async def get_gateway_diagnostics(
         models={"GatewayInstanceResourcesDTO": GatewayInstanceResourcesDTO},
     ),
 )
+@http_operation("gateway", "subscribe")
 async def stream_gateway_instance_resources(
     request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
@@ -235,6 +237,7 @@ async def stream_gateway_instance_resources(
 
 
 @router.get("/search/workspaces", response_model=APIResponse[GatewayWorkspaceDiscoveryResultsDTO])
+@http_operation("gateway", "read")
 async def discover_gateway_workspaces(
     request: Request,
     _: Annotated[str, Depends(verify_gateway_token)],
@@ -263,6 +266,7 @@ async def discover_gateway_workspaces(
     "/workspace-navigation",
     response_model=APIResponse[WorkspaceNavigationTreeDTO],
 )
+@http_operation("gateway", "read")
 async def list_workspace_navigation(
     _: str = Depends(verify_gateway_token),
     request_id: str = Depends(get_request_id),
@@ -279,6 +283,7 @@ async def list_workspace_navigation(
     "/workspace-navigation/folders",
     response_model=APIResponse[WorkspaceNavigationTreeDTO],
 )
+@http_operation("gateway", "write")
 async def create_workspace_folder(
     payload: WorkspaceFolderCreateRequest,
     _: str = Depends(verify_gateway_token),
@@ -297,6 +302,7 @@ async def create_workspace_folder(
     "/workspace-navigation/nodes/{node_id}",
     response_model=APIResponse[WorkspaceNavigationTreeDTO],
 )
+@http_operation("gateway", "write")
 async def update_workspace_navigation_node(
     node_id: str,
     payload: WorkspaceNavigationNodeUpdateRequest,
@@ -318,6 +324,7 @@ async def update_workspace_navigation_node(
     "/workspace-navigation/order",
     response_model=APIResponse[WorkspaceNavigationTreeDTO],
 )
+@http_operation("gateway", "write")
 async def reorder_workspace_navigation(
     payload: WorkspaceNavigationReorderRequest,
     _: str = Depends(verify_gateway_token),
@@ -336,6 +343,7 @@ async def reorder_workspace_navigation(
     "/workspace-navigation/placement",
     response_model=APIResponse[WorkspaceNavigationTreeDTO],
 )
+@http_operation("gateway", "write")
 async def place_workspace_navigation_node(
     payload: WorkspaceNavigationPlacementRequest,
     _: str = Depends(verify_gateway_token),
@@ -356,6 +364,7 @@ async def place_workspace_navigation_node(
     "/workspace-navigation/folders/{node_id}",
     response_model=APIResponse[WorkspaceNavigationTreeDTO],
 )
+@http_operation("gateway", "write")
 async def delete_workspace_folder(
     node_id: str,
     recursive: bool = Query(default=False),
@@ -381,6 +390,7 @@ async def delete_workspace_folder(
     "/workspace-navigation/nodes/{node_id}/breadcrumb",
     response_model=APIResponse[WorkspaceNavigationBreadcrumbDTO],
 )
+@http_operation("gateway", "read")
 async def get_workspace_navigation_breadcrumb(
     node_id: str,
     _: str = Depends(verify_gateway_token),

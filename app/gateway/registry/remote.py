@@ -19,6 +19,10 @@ from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.protocol.federation import (
     FEDERATION_AUTHORIZATION_REVOKED,
     FEDERATION_CAPABILITY_DENIED,
+    FEDERATION_CHANNEL_CLOSED,
+    FEDERATION_DEADLINE_EXCEEDED,
+    FEDERATION_TARGET_AMBIGUOUS,
+    FEDERATION_UNKNOWN_PEER,
     FederationError,
 )
 from app.schemas.gateway.management_targets import GatewayConnectionStateDTO
@@ -29,6 +33,10 @@ if TYPE_CHECKING:
     from . import GatewayWorkspaceRegistry
 
 logger = logging.getLogger(__name__)
+
+
+class GatewayRouteConflict(LookupError):
+    """目标已登记，但选择有歧义或显式连接不属于该目标。"""
 
 
 class RemoteGatewayUnavailable(LookupError):
@@ -129,7 +137,7 @@ class RegistryRemoteMixin:
             raise RemoteGatewayUnavailable(current[0].connection_error or "远程 Gateway 正在恢复")
 
     async def wait_for_connection_read(
-        self, connection_id: str, *, registration_id: str, deadline: float,
+        self, connection_id: str, *, registration_id: str, deadline: float, rpc: bool = False,
     ) -> None:
         """只等原登记正在进行的连接恢复。等待期间不占用路由引用，也不唤醒重拨。"""
         registry = cast("GatewayWorkspaceRegistry", self)
@@ -145,7 +153,7 @@ class RegistryRemoteMixin:
                     if connection.registration_id != registration_id or not connection.enabled:
                         raise LookupError("原远端 Gateway 连接登记已失效或停用")
                     state = self.connection_state(connection_id)
-                    if state.status == "connected" or state.failure_scope == "rpc":
+                    if state.status == "connected" or (not rpc and state.failure_scope == "rpc"):
                         return
                     if state.status not in ("connecting", "reconnecting") or registry.connection_owner is None:
                         raise RemoteGatewayUnavailable(state.connection_error or "远程 Gateway 连接不可用")
@@ -153,6 +161,29 @@ class RegistryRemoteMixin:
                     await changed.wait()
         finally:
             registry.remove_directory_observer(changed.set)
+
+    async def admit_rpc(self, gateway_id: str, connection_id: str | None, deadline_at: float, read: bool) -> None:
+        """直连 RPC 只等原登记，未显式选路时在就绪后再次核对唯一性。"""
+        try:
+            selected = self.connection_for_gateway(gateway_id, connection_id=connection_id)
+            state = self.connection_state(selected.connection_id)
+            if state.status != "connected":
+                if not read:
+                    raise RemoteGatewayUnavailable(state.connection_error or "RPC 通道不可用")
+                await self.wait_for_connection_read(
+                    selected.connection_id, registration_id=selected.registration_id,
+                    deadline=asyncio.get_running_loop().time() + deadline_at - time.time(), rpc=True,
+                )
+                if self.connection_for_gateway(gateway_id, connection_id=connection_id).registration_id != selected.registration_id:
+                    raise LookupError("RPC 连接登记已更换")
+        except TimeoutError as error:
+            raise FederationError(FEDERATION_DEADLINE_EXCEEDED, "等待原 RPC 通道已到期") from error
+        except RemoteGatewayUnavailable as error:
+            raise FederationError(FEDERATION_CHANNEL_CLOSED, str(error)) from error
+        except GatewayRouteConflict as error:
+            raise FederationError(FEDERATION_TARGET_AMBIGUOUS if connection_id is None else FEDERATION_UNKNOWN_PEER, str(error)) from error
+        except LookupError as error:
+            raise FederationError(FEDERATION_UNKNOWN_PEER, str(error)) from error
 
     @asynccontextmanager
     async def authorize_reverse_access(
@@ -292,22 +323,22 @@ class RegistryRemoteMixin:
         if connection_id is not None:
             connection = self.remote_gateway_connection(connection_id)
             if connection.remote_gateway_id != gateway_id:
-                raise LookupError("远端连接与稳定目标 Gateway 归属不匹配")
+                raise GatewayRouteConflict("远端连接与稳定目标 Gateway 归属不匹配")
             return connection
         matches = [item for item in self.remote_gateway_connections() if item.remote_gateway_id == gateway_id]
         if not matches:
             raise LookupError("当前入口没有登记到目标 Gateway 的管理连接")
         if len(matches) > 1:
-            raise LookupError("目标 Gateway 管理连接不能唯一确定，请明确 gateway_connection_id")
+            raise GatewayRouteConflict("目标 Gateway 管理连接不能唯一确定，请明确 gateway_connection_id")
         return matches[0]
 
     def remote_connection_for_target(self, target: WorkspaceTarget, *, connection_id: str | None = None) -> RemoteGatewayConnection:
         """连接关系不是资源身份；多条关系不能隐式选第一条或故障切换。"""
         identities = target.remote_gateway_connection_ids
         if target.connection_kind != "remote_gateway" or (connection_id is None and len(identities) != 1):
-            raise LookupError(f"工作区远端连接不能唯一确定: owner={target.key}, connections={identities}")
+            raise GatewayRouteConflict(f"工作区远端连接不能唯一确定: owner={target.key}, connections={identities}")
         if connection_id is not None and connection_id not in identities:
-            raise LookupError("明确 Gateway 连接不属于所选工作区")
+            raise GatewayRouteConflict("明确 Gateway 连接不属于所选工作区")
         connection = self.remote_gateway_connection(connection_id if connection_id is not None else identities[0])
         if connection.remote_gateway_id != target.gateway_id:
             raise RuntimeError(f"工作区连接归属不匹配: owner={target.key}, connection={connection.connection_id}")

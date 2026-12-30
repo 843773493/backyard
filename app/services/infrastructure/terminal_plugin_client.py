@@ -119,7 +119,7 @@ class TerminalPluginClient:
             **({"managed": managed} if managed is not None else {}),
             **({"independent": independent} if independent is not None else {}),
         }
-        response = await self._json_request(GatewayCall.WRITE, "/api/terminals", payload)
+        response = await self._json_request(GatewayCall.POST, "/api/terminals", payload)
         terminal = self._require_normalized_terminal_record(response)
         if managed is not None and (
             terminal.get("last_command") != managed["command"] or not terminal.get("last_command_status")
@@ -135,15 +135,15 @@ class TerminalPluginClient:
         return terminal
 
     async def get_resource(self, resource_id: str) -> dict[str, object]:
-        response = await self._json_request(GatewayCall.READ, f"/api/terminals/{resource_id}")
+        response = await self._json_request(GatewayCall.GET, f"/api/terminals/{resource_id}")
         return self._require_normalized_terminal_record(response)
 
     async def list_resources(self, *, resource_ids: frozenset[str] | None = None) -> list[dict[str, object]]:
         if resource_ids == frozenset():
             return []
         path = "/api/terminals"
-        response = (await self._json_request(GatewayCall.READ, path) if resource_ids is None else
-                    await self._json_request(GatewayCall.READ, path, query=[("resource_id", value) for value in sorted(resource_ids)]))
+        response = (await self._json_request(GatewayCall.GET, path) if resource_ids is None else
+                    await self._json_request(GatewayCall.GET, path, query=[("resource_id", value) for value in sorted(resource_ids)]))
         data = response.get("data")
         if not isinstance(data, list):
             raise self._protocol_error("list.data", response)
@@ -203,7 +203,7 @@ class TerminalPluginClient:
         request = TerminalReadRequest(cursor=cursor, observe_completion=observe_completion)
         response = await self._json_request(
             # 确认完成会在终端 owner 持久化已读状态。
-            GatewayCall.WRITE if observe_completion else GatewayCall.QUERY,
+            GatewayCall.POST,
             f"/api/terminals/{terminal_id}/read", MessageToDict(request, preserving_proto_field_name=True),
         )
         return self._require_terminal_envelope(response)
@@ -212,7 +212,7 @@ class TerminalPluginClient:
         self, terminal_id: str, *, source_execution_id: str | None,
     ) -> dict[str, object]:
         response = await self._json_request(
-            GatewayCall.WRITE, f"/api/terminals/{terminal_id}/background",
+            GatewayCall.POST, f"/api/terminals/{terminal_id}/background",
             {"source_execution_id": source_execution_id},
         )
         return self._require_normalized_terminal_record(response)
@@ -221,7 +221,7 @@ class TerminalPluginClient:
         self, terminal_id: str, *, completion_event_id: str, command_start_sequence: int,
     ) -> dict[str, object]:
         response = await self._json_request(
-            GatewayCall.WRITE, f"/api/terminals/{terminal_id}/claim-completion-notification",
+            GatewayCall.POST, f"/api/terminals/{terminal_id}/claim-completion-notification",
             {"completion_event_id": completion_event_id, "command_start_sequence": command_start_sequence},
         )
         return self._require_terminal_envelope(response)
@@ -235,7 +235,7 @@ class TerminalPluginClient:
         dispatched: bool,
     ) -> dict[str, object]:
         response = await self._json_request(
-            GatewayCall.WRITE,
+            GatewayCall.POST,
             f"/api/terminals/{terminal_id}/finish-completion-notification",
             {"completion_event_id": completion_event_id, "command_start_sequence": command_start_sequence,
              "dispatched": dispatched},
@@ -250,7 +250,7 @@ class TerminalPluginClient:
         source: str = "agent",
     ) -> dict[str, object]:
         response = await self._json_request(
-            GatewayCall.WRITE,
+            GatewayCall.POST,
             f"/api/terminals/{terminal_id}/write",
             {
                 "data": data,
@@ -266,7 +266,7 @@ class TerminalPluginClient:
         reason: str | None = None,
     ) -> dict[str, object]:
         response = await self._json_request(
-            GatewayCall.WRITE_WITHOUT_BODY if reason is None else GatewayCall.WRITE,
+            GatewayCall.EMPTY_POST if reason is None else GatewayCall.POST,
             f"/api/terminals/{resource_id}/kill",
             None if reason is None else {"reason": reason},
         )
@@ -277,7 +277,7 @@ class TerminalPluginClient:
         return self._require_terminal_envelope(response)
 
     async def cancel_creation(self, resource_id: str, *, owner_revision: int) -> dict[str, object]:
-        response = await self._json_request(GatewayCall.WRITE, f"/api/terminals/{resource_id}/cancel-creation",
+        response = await self._json_request(GatewayCall.POST, f"/api/terminals/{resource_id}/cancel-creation",
                                             {"owner_revision": owner_revision})
         data = response.get("data")
         if not isinstance(data, dict):
@@ -289,7 +289,7 @@ class TerminalPluginClient:
         retained_associations: list[str | None] | None = None,
     ) -> None:
         await self._json_request(
-            GatewayCall.WRITE, f"/api/terminals/{resource_id}/owner-revision",
+            GatewayCall.POST, f"/api/terminals/{resource_id}/owner-revision",
             {"owner_revision": owner_revision, "for_stop": for_stop, "retained_associations": retained_associations},
         )
 
@@ -298,7 +298,7 @@ class TerminalPluginClient:
     ) -> dict[str, object]:
         service: list[PluginServiceReference] = []
         result = await self._json_request(
-            GatewayCall.WRITE, f"/api/terminals/{resource_id}/transport-grant",
+            GatewayCall.POST, f"/api/terminals/{resource_id}/transport-grant",
             {"owner_revision": owner_revision, "association": association}, service=service,
         )
         data = result.get("data")

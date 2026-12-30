@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
 from app.core.env import get_project_root
+from app.protocol.http_operations import http_operation
 
 router = APIRouter()
 
@@ -87,6 +88,7 @@ def _attach_asset(*, kind: str, path: str) -> FileResponse:
 
 
 @router.get("/api/gateway/attach/protocol/{path:path}")
+@http_operation("protocol", "dispatch")
 async def serve_attach_protocol_asset(path: str) -> FileResponse:
     if path.startswith("generated/backyard/terminal/"):
         kind = "terminal"
@@ -107,5 +109,6 @@ async def serve_attach_protocol_asset(path: str) -> FileResponse:
 
 
 @router.get("/api/gateway/attach/{kind}/{path:path}")
+@http_operation("protocol", "dispatch")
 async def serve_attach_asset(kind: str, path: str) -> FileResponse:
     return _attach_asset(kind=kind, path=path)

@@ -44,6 +44,7 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.sse import SseErrorDTO, event_responses
 from app.schemas.internal_v2.workspace import (
@@ -129,6 +130,7 @@ router = APIRouter(prefix="/workspace", tags=["workspace"])
 
 
 @router.get("/git/status", response_model=APIResponse[WorkspaceGitStatusDTO])
+@http_operation("workspace", "read")
 async def get_workspace_git_status(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -162,6 +164,7 @@ async def get_workspace_git_status(
 
 
 @router.get("/git/comparison", response_model=APIResponse[WorkspaceGitComparisonDTO])
+@http_operation("workspace", "read")
 async def get_workspace_git_comparison(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -189,6 +192,7 @@ async def get_workspace_git_comparison(
 
 
 @router.get("/git/merge-preview", response_model=APIResponse[str])
+@http_operation("workspace", "read")
 async def get_workspace_git_merge_preview(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -210,6 +214,7 @@ async def get_workspace_git_merge_preview(
 
 
 @router.get("/git/branches", response_model=APIResponse[WorkspaceGitBranchesDTO])
+@http_operation("workspace", "read")
 async def list_workspace_git_branches(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -224,6 +229,7 @@ async def list_workspace_git_branches(
 
 
 @router.post("/git/local-action", response_model=APIResponse[WorkspaceGitLocalActionDTO])
+@http_operation("workspace", "write")
 async def workspace_git_local_action(
     payload: WorkspaceGitLocalActionRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -242,6 +248,7 @@ async def workspace_git_local_action(
 
 
 @router.get("/git/head", response_model=APIResponse[WorkspaceGitHeadDTO])
+@http_operation("workspace", "read")
 async def get_workspace_git_head(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -261,6 +268,7 @@ async def get_workspace_git_head(
 
 
 @router.get("/git/commit-patch", response_model=APIResponse[str])
+@http_operation("workspace", "read")
 async def get_workspace_git_commit_patch(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -282,6 +290,7 @@ async def get_workspace_git_commit_patch(
 
 
 @router.post("/git/trust-repository", response_model=APIResponse[bool])
+@http_operation("workspace", "write")
 async def trust_workspace_git_repository(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -301,6 +310,7 @@ async def trust_workspace_git_repository(
 
 
 @router.get("/git/stashes", response_model=APIResponse[WorkspaceGitStashesDTO])
+@http_operation("workspace", "read")
 async def get_workspace_git_stashes(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -315,6 +325,7 @@ async def get_workspace_git_stashes(
 
 
 @router.get("/git/worktrees", response_model=APIResponse[WorkspaceGitWorktreesDTO])
+@http_operation("workspace", "read")
 async def get_workspace_git_worktrees(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -331,6 +342,7 @@ async def get_workspace_git_worktrees(
 
 
 @router.get("/git/history/refs", response_model=APIResponse[WorkspaceGitHistoryRefsDTO])
+@http_operation("workspace", "read")
 async def get_workspace_git_history_refs(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -349,6 +361,7 @@ async def get_workspace_git_history_refs(
 
 
 @router.get("/git/history/commits", response_model=APIResponse[WorkspaceGitHistoryPageDTO])
+@http_operation("workspace", "read")
 async def get_workspace_git_history_commits(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -371,6 +384,7 @@ async def get_workspace_git_history_commits(
 
 
 @router.get("/git/history/timeline", response_model=APIResponse[WorkspaceGitTimelineDTO])
+@http_operation("workspace", "read")
 async def get_workspace_git_history_timeline(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -394,6 +408,7 @@ async def get_workspace_git_history_timeline(
 
 
 @router.get("/git/history/blame", response_model=APIResponse[WorkspaceGitBlameDTO])
+@http_operation("workspace", "read")
 async def get_workspace_git_blame(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -417,6 +432,7 @@ async def get_workspace_git_blame(
 
 
 @router.get("/git/history/changes", response_model=APIResponse[WorkspaceGitHistoryChangesDTO])
+@http_operation("workspace", "read")
 async def get_workspace_git_history_changes(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -436,6 +452,7 @@ async def get_workspace_git_history_changes(
 
 
 @router.get("/git/history/ancestor", response_model=APIResponse[WorkspaceGitHistoryAncestorDTO])
+@http_operation("workspace", "read")
 async def get_workspace_git_history_ancestor(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -454,6 +471,7 @@ async def get_workspace_git_history_ancestor(
 
 
 @router.get("/git/history/file", response_model=APIResponse[WorkspaceGitComparisonDTO])
+@http_operation("workspace", "read")
 async def get_workspace_git_history_file(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -478,6 +496,7 @@ async def get_workspace_git_history_file(
 
 
 @router.get("/git/network-options", response_model=APIResponse[WorkspaceGitNetworkOptionsDTO])
+@http_operation("workspace", "read")
 async def workspace_git_network_options(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -492,6 +511,7 @@ async def workspace_git_network_options(
 
 
 @router.get("/git/remote-tags", response_model=APIResponse[WorkspaceGitRemoteTagsDTO])
+@http_operation("workspace", "read")
 async def workspace_git_remote_tags(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -512,6 +532,7 @@ async def workspace_git_remote_tags(
 
 
 @router.post("/git/network-action", status_code=202, response_model=APIResponse[WorkspaceGitNetworkStartedDTO])
+@http_operation("workspace", "write")
 async def workspace_git_network_action(
     payload: WorkspaceGitNetworkRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -526,6 +547,7 @@ async def workspace_git_network_action(
 
 
 @router.post("/git/clone", status_code=202, response_model=APIResponse[WorkspaceGitNetworkStartedDTO])
+@http_operation("workspace", "write")
 async def clone_workspace_git_repository(
     payload: WorkspaceGitCloneRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -540,6 +562,7 @@ async def clone_workspace_git_repository(
 
 
 @router.get("/git/network-action/{operation_id}", response_model=APIResponse[WorkspaceGitNetworkDTO])
+@http_operation("workspace", "read")
 async def workspace_git_network_result(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -552,6 +575,7 @@ async def workspace_git_network_result(
 
 
 @router.post("/git/network-action/{operation_id}/cancel", response_model=APIResponse[WorkspaceGitNetworkDTO])
+@http_operation("workspace", "write")
 async def cancel_workspace_git_network_action(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -578,6 +602,7 @@ async def _workspace_git_network_response(
 
 
 @router.get("/files/roots", response_model=APIResponse[WorkspaceFileRootsDTO])
+@http_operation("workspace", "read")
 async def get_workspace_file_roots(
     _: Annotated[str, Depends(verify_local_token)],
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
@@ -587,6 +612,7 @@ async def get_workspace_file_roots(
 
 
 @router.get("/files/display-path", response_model=APIResponse[str], summary="复制目标主机上的文件路径")
+@http_operation("workspace", "read")
 async def get_workspace_file_display_path(
     uri: Annotated[str, Query(min_length=1, max_length=8192, pattern=r"^backyard://")],
     relative: bool,
@@ -602,6 +628,7 @@ async def get_workspace_file_display_path(
 
 
 @router.post("/files/references", response_model=APIResponse[WorkspaceFileReferencesDTO])
+@http_operation("workspace", "read", reread=True)
 async def resolve_workspace_file_references(
     payload: WorkspaceFileReferencesRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -615,6 +642,7 @@ async def resolve_workspace_file_references(
 
 
 @router.get("/files/reference-target", response_model=APIResponse[WorkspaceFileReferenceTargetDTO])
+@http_operation("workspace", "read")
 async def get_workspace_file_reference_target(
     path: Annotated[str, Query(min_length=1, max_length=8192)],
     _: Annotated[str, Depends(verify_local_token)],
@@ -642,6 +670,7 @@ async def get_workspace_file_reference_target(
         },
     ),
 )
+@http_operation("workspace", "subscribe")
 async def stream_workspace_file_events(
     payload: WorkspaceFileWatchRequest,
     _: str = Depends(verify_local_token),
@@ -755,6 +784,7 @@ def _encode_file_event_source(source: AsyncIterator[WorkspaceFileChangeBatch]) -
 
 
 @router.get("", response_model=APIResponse[WorkspaceDTO], summary="获取当前工作区信息")
+@http_operation("workspace", "read")
 async def get_workspace(
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
@@ -769,6 +799,7 @@ async def get_workspace(
     response_model=APIResponse[WorkspaceContextDTO],
     summary="获取工作区上下文",
 )
+@http_operation("workspace", "read")
 async def get_workspace_context(
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
@@ -783,6 +814,7 @@ async def get_workspace_context(
     response_model=APIResponse[WorkspaceIndexStatusDTO],
     summary="获取工作区索引状态",
 )
+@http_operation("workspace", "read")
 async def get_workspace_index(
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
@@ -797,6 +829,7 @@ async def get_workspace_index(
     response_model=APIResponse[WorkspaceIndexRebuildDTO],
     summary="重建工作区索引",
 )
+@http_operation("workspace", "write")
 async def rebuild_workspace_index(
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
@@ -811,6 +844,7 @@ async def rebuild_workspace_index(
     response_model=APIResponse[WorkspaceFileListDTO],
     summary="获取工作区文件树目录",
 )
+@http_operation("workspace", "read")
 async def list_workspace_files(
     path: str = Query(default="", description="相对工作区根目录的目录路径"),
     scope: WorkspaceFileScope = Query(default="workspace"),
@@ -855,6 +889,7 @@ async def list_workspace_files(
 
 
 @router.get("/files/directory-revision", response_model=APIResponse[WorkspaceDirectoryRevisionDTO])
+@http_operation("workspace", "read")
 async def get_workspace_directory_revision(
     path: str, scope: WorkspaceFileScope,
     _: Annotated[str, Depends(verify_local_token)],
@@ -875,6 +910,7 @@ async def get_workspace_directory_revision(
     response_model=APIResponse[WorkspaceFileContentDTO],
     summary="获取工作区文件预览内容",
 )
+@http_operation("workspace", "read")
 async def get_workspace_file_content(
     path: str = Query(description="相对工作区根目录或绝对文件系统文件路径"),
     scope: WorkspaceFileScope = Query(default="workspace"),
@@ -907,6 +943,7 @@ async def get_workspace_file_content(
     description="完整 GET 允许私有缓存但每次复用前校验 ETag；未修改返回空正文304。Range及失败响应禁止缓存。",
     responses={304: {"description": "当前授权及目标校验通过，stat弱ETag未变，无响应正文"}},
 )
+@http_operation("workspace", "read")
 async def get_workspace_raw_file(
     request: Request,
     path: str = Query(description="相对工作区根目录或绝对文件系统文件路径"),
@@ -943,6 +980,7 @@ async def get_workspace_raw_file(
     response_class=FileResponse,
     summary="下载工作区文件或目录",
 )
+@http_operation("workspace", "read")
 async def download_workspace_file_entry(
     path: str = Query(description="需要下载的文件或目录路径"),
     scope: WorkspaceFileScope = Query(default="workspace"),
@@ -971,6 +1009,7 @@ async def download_workspace_file_entry(
     response_model=APIResponse[WorkspaceFileContentDTO],
     summary="保存工作区文本文件",
 )
+@http_operation("workspace", "write")
 async def update_workspace_file_content(
     payload: WorkspaceFileUpdateRequest,
     path: str = Query(description="相对工作区根目录或绝对文件系统文件路径"),
@@ -1005,6 +1044,7 @@ async def update_workspace_file_content(
     status_code=202,
     summary="在目录中创建文件或文件夹",
 )
+@http_operation("workspace", "write")
 async def create_workspace_file_entry(
     payload: WorkspaceFileCreateRequest,
     path: str = Query(default="", description="目标目录路径"),
@@ -1033,6 +1073,7 @@ async def create_workspace_file_entry(
     status_code=202,
     summary="把剪贴板路径对应的文件或目录复制到目标目录",
 )
+@http_operation("workspace", "write")
 async def paste_workspace_file_entries(
     payload: WorkspaceFilePasteRequest,
     path: str = Query(default="", description="目标目录路径"),
@@ -1060,6 +1101,7 @@ async def paste_workspace_file_entries(
     status_code=202,
     summary="在工作区主机内复制文件或目录",
 )
+@http_operation("workspace", "write")
 async def copy_workspace_file_entry(
     payload: WorkspaceFileCopyRequest,
     path: str = Query(default="", description="目标目录路径"),
@@ -1084,6 +1126,7 @@ async def copy_workspace_file_entry(
 
 @router.post("/files/relocations", response_model=APIResponse[WorkspaceFileOperationReceiptDTO],
              status_code=202, summary="移动、重命名或删除普通文件条目")
+@http_operation("workspace", "write")
 async def relocate_workspace_file_entry(
     payload: WorkspaceFileRelocationRequest,
     path: Annotated[WorkspaceFileURI, Query()],
@@ -1103,6 +1146,7 @@ async def relocate_workspace_file_entry(
 
 
 @router.get("/files/operations", response_model=APIResponse[WorkspaceFileOperationStatusDTO], summary="查询原文件操作的持久受理和逐项效果")
+@http_operation("workspace", "receipt")
 async def get_workspace_file_operations(
     operation_id: Annotated[list[str], Query(min_length=1, max_length=100)],
     expected_workspace_id: Annotated[str, Query(min_length=1)],
@@ -1124,6 +1168,7 @@ async def get_workspace_file_operations(
 
 
 @router.get("/files/shortcuts", response_model=APIResponse[list[FileTreeShortcutDTO]])
+@http_operation("workspace", "read")
 async def list_workspace_file_shortcuts(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -1134,6 +1179,7 @@ async def list_workspace_file_shortcuts(
 
 
 @router.post("/files/shortcuts", response_model=APIResponse[list[FileTreeShortcutDTO]])
+@http_operation("workspace", "write")
 async def add_workspace_file_shortcut(
     payload: FileTreeShortcutRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -1148,6 +1194,7 @@ async def add_workspace_file_shortcut(
 
 
 @router.delete("/files/shortcuts", response_model=APIResponse[list[FileTreeShortcutDTO]])
+@http_operation("workspace", "write")
 async def remove_workspace_file_shortcut(
     path: Annotated[str, Query(min_length=1, max_length=4096)],
     _: Annotated[str, Depends(verify_local_token)],
@@ -1166,6 +1213,7 @@ async def remove_workspace_file_shortcut(
     response_model=APIResponse[WorkspaceFileRevealDTO],
     summary="在工作区主机的系统文件管理器中显示路径",
 )
+@http_operation("workspace", "write")
 async def reveal_workspace_file_entry(
     path: str = Query(default="", description="需要显示的路径"),
     scope: WorkspaceFileScope = Query(default="workspace"),

@@ -21,6 +21,7 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.gateway.port_forwarding import (
     CreatePortForwardRequest,
     PortForwardHostsDTO,
@@ -55,6 +56,7 @@ def port_forward_http_error(
 
 
 @router.get("/api/gateway/port-forwards/hosts", response_model=APIResponse[PortForwardHostsDTO])
+@http_operation("gateway", "read")
 async def port_forward_hosts(
     registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
     request_id: str = Depends(get_request_id),
@@ -67,6 +69,7 @@ async def port_forward_hosts(
 
 
 @router.get("/api/gateway/port-forwards", response_model=APIResponse[PortForwardListDTO])
+@http_operation("gateway", "read")
 async def list_port_forwards(
     manager: Annotated[PortForwardManager, Depends(get_port_forward_manager)],
     request_id: str = Depends(get_request_id),
@@ -81,6 +84,7 @@ async def list_port_forwards(
     "端口转发状态与目标进程的完整快照",
     {"snapshot": PortForwardListDTO}, models={"PortForwardListDTO": PortForwardListDTO},
 ))
+@http_operation("gateway", "subscribe")
 async def watch_port_forwards(manager: Annotated[PortForwardManager, Depends(get_port_forward_manager)]):
     async def snapshots():
         async with aclosing(manager.observe()) as source:
@@ -93,6 +97,7 @@ async def watch_port_forwards(manager: Annotated[PortForwardManager, Depends(get
 
 
 @router.post("/api/gateway/port-forwards", response_model=APIResponse[PortForwardListDTO])
+@http_operation("gateway", "write")
 async def create_port_forward(
     payload: CreatePortForwardRequest,
     manager: Annotated[PortForwardManager, Depends(get_port_forward_manager)],
@@ -106,6 +111,7 @@ async def create_port_forward(
 
 
 @router.put("/api/gateway/port-forwards/{forward_id}", response_model=APIResponse[PortForwardListDTO])
+@http_operation("gateway", "write")
 async def update_port_forward(
     forward_id: str, payload: CreatePortForwardRequest,
     manager: Annotated[PortForwardManager, Depends(get_port_forward_manager)],
@@ -119,6 +125,7 @@ async def update_port_forward(
 
 
 @router.post("/api/gateway/port-forwards/{forward_id}/start", response_model=APIResponse[PortForwardListDTO])
+@http_operation("gateway", "write")
 async def start_port_forward(
     forward_id: str,
     manager: Annotated[PortForwardManager, Depends(get_port_forward_manager)],
@@ -132,6 +139,7 @@ async def start_port_forward(
 
 
 @router.post("/api/gateway/port-forwards/{forward_id}/stop", response_model=APIResponse[PortForwardListDTO])
+@http_operation("gateway", "write")
 async def stop_port_forward(
     forward_id: str,
     manager: Annotated[PortForwardManager, Depends(get_port_forward_manager)],
@@ -145,6 +153,7 @@ async def stop_port_forward(
 
 
 @router.delete("/api/gateway/port-forwards/{forward_id}", response_model=APIResponse[PortForwardListDTO])
+@http_operation("gateway", "write")
 async def delete_port_forward(
     forward_id: str,
     manager: Annotated[PortForwardManager, Depends(get_port_forward_manager)],

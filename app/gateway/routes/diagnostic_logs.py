@@ -1,6 +1,8 @@
 """原 Gateway 日志管理的具名正文查询与原行定位入口。"""
 
-from contextlib import aclosing
+import asyncio
+from contextlib import ExitStack, aclosing
+from time import time
 from typing import Annotated
 
 import httpx
@@ -9,6 +11,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from app.core.failures import failure_detail
+from app.core.search_deadline import bounded_seconds
 from app.gateway.auth import (
     GatewayAuthContext,
     verify_federation_token,
@@ -25,11 +28,13 @@ from app.gateway.control.diagnostic_logs import (
 from app.gateway.diagnostics import collect_gateway_log_catalog
 from app.gateway.proxy_upstream import parse_target_gateway_id
 from app.gateway.registry import GatewayWorkspaceRegistry
+from app.gateway.registry.remote import GatewayRouteConflict, RemoteGatewayUnavailable
 from app.gateway.routes._shared import get_registry
 from app.gateway.runtime.log_query import RuntimeLogQueryError
 from app.gateway.server.management_routes import (
     management_gateway_route,
     remote_management_stream,
+    wait_for_remote_read,
 )
 from app.protocol.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
@@ -38,6 +43,7 @@ from app.protocol.event_stream import (
     stream_events_with_heartbeat,
 )
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.http_operations import http_operation
 from app.schemas.gateway.diagnostics import (
     GatewayDiagnosticLogDTO,
     GatewayDiagnosticLogHistoryRequest,
@@ -55,6 +61,7 @@ HISTORY_RESPONSE_BYTES = 512 * 1024
 
 
 @router.get("/api/gateway/diagnostics/logs", response_model=APIResponse[list[GatewayDiagnosticLogDTO]])
+@http_operation("gateway", "read")
 async def list_logs(
     request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
@@ -64,11 +71,18 @@ async def list_logs(
     gateway_connection_id: str | None = None, workspace_id: str | None = None, log_id: str | None = None,
 ):
     try:
-        with management_gateway_route(request, gateway_id=parse_target_gateway_id(target_gateway_id) or registry.gateway_id,
-                                      gateway_connection_id=gateway_connection_id, auth=auth) as route:
+        with ExitStack() as references:
+            route = await management_gateway_route(
+                references,
+                request,
+                gateway_id=parse_target_gateway_id(target_gateway_id) or registry.gateway_id,
+                gateway_connection_id=gateway_connection_id,
+                auth=auth,
+            )
             if route is not None:
-                response = await request.app.state.http_client.get(route.base_url + request.url.path,
-                    params={key: value for key, value in request.query_params.items() if key != "gateway_connection_id"}, headers=route.headers)
+                async with route.response_budget():
+                    response = await request.app.state.http_client.get(route.base_url + request.url.path,
+                        params={key: value for key, value in request.query_params.items() if key != "gateway_connection_id"}, headers=route.headers)
                 if response.status_code in (401, 403):
                     raise HTTPException(response.status_code, "目标 Gateway 拒绝读取运行日志")
                 response.raise_for_status()
@@ -85,6 +99,7 @@ async def list_logs(
     "选中日志的有界快照与追加内容", {"snapshot": GatewayDiagnosticLogDTO, "append": GatewayDiagnosticLogDTO, "error": SseErrorDTO},
     models={model.__name__: model for model in (GatewayDiagnosticLogDTO, SseErrorDTO)},
 ))
+@http_operation("gateway", "subscribe")
 async def stream_log(
     request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
@@ -151,7 +166,44 @@ def diagnostic_log_http_error(error: RuntimeLogQueryError) -> HTTPException:
     return HTTPException(status, detail=detail)
 
 
+async def _read_log(
+    request: Request, registry: GatewayWorkspaceRegistry, request_id: str,
+    payload: GatewayDiagnosticLogQueryRequest | GatewayDiagnosticLogLocateRequest | GatewayDiagnosticLogHistoryRequest,
+    gateway_id: str, connection_id: str | None,
+):
+    # 联邦搜索已由范围调度器逐分支准入。只有具名管理请求在这里等候，不占用搜索名额。
+    try:
+        deadline = None
+        if gateway_id != registry.gateway_id:
+            limit = bounded_seconds(15, payload.deadline_at if isinstance(payload, GatewayDiagnosticLogQueryRequest) else None, utc_now=time())
+            deadline = await wait_for_remote_read(request, gateway_id=gateway_id, connection_id=connection_id, limit=limit)
+        bounded = isinstance(payload, GatewayDiagnosticLogHistoryRequest) or (
+            isinstance(payload, GatewayDiagnosticLogLocateRequest) and payload.include_context
+        )
+        async with asyncio.timeout_at(deadline):
+            result = await read_diagnostic_log_target(
+                registry, payload, gateway_id=gateway_id, request_id=request_id, gateway_connection_id=connection_id,
+                **({"max_bytes": HISTORY_RESPONSE_BYTES} if bounded else {}),
+            )
+        return APIResponse(data=result, request_id=request_id)
+    except RuntimeLogQueryError as error:
+        raise diagnostic_log_http_error(error) from error
+    except GatewayRouteConflict as error:
+        raise HTTPException(409, str(error)) from error
+    except RemoteGatewayUnavailable as error:
+        raise HTTPException(503, str(error)) from error
+    except (TimeoutError, httpx.TimeoutException) as error:
+        raise HTTPException(504, "目标 Gateway 日志读取超时") from error
+    except LookupError as error:
+        raise HTTPException(404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(400, detail=str(error)) from error
+    except (httpx.HTTPStatusError, httpx.RequestError) as error:
+        raise HTTPException(502, detail=failure_detail(error, stage="diagnostics_request", label="目标 Gateway 日志读取失败")) from error
+
+
 @router.post("/api/gateway/diagnostics/query", response_model=APIResponse[GatewayDiagnosticLogQueryResultDTO])
+@http_operation("gateway", "read")
 async def query_logs(
     payload: GatewayDiagnosticLogQueryRequest, request: Request,
     _: Annotated[str, Depends(verify_gateway_token)],
@@ -160,44 +212,25 @@ async def query_logs(
     target_gateway_id: Annotated[str | None, Header(alias=TARGET_GATEWAY_ID_HEADER)] = None,
     gateway_connection_id: Annotated[str | None, Query()] = None,
 ):
-    try:
-        result = await read_diagnostic_log_target(registry, payload, gateway_id=parse_target_gateway_id(target_gateway_id) or request.app.state.gateway_id,
-                                                request_id=request_id, gateway_connection_id=gateway_connection_id)
-    except RuntimeLogQueryError as error:
-        raise diagnostic_log_http_error(error) from error
-    except LookupError as error:
-        raise HTTPException(404, detail=str(error)) from error
-    except ValueError as error:
-        raise HTTPException(400, detail=str(error)) from error
-    except (httpx.HTTPStatusError, httpx.RequestError) as error:
-        raise HTTPException(502, detail=failure_detail(error, stage="diagnostics_request", label="目标 Gateway 日志查询失败")) from error
-    return APIResponse(data=result, request_id=request_id)
+    return await _read_log(request, registry, request_id, payload,
+                           parse_target_gateway_id(target_gateway_id) or registry.gateway_id, gateway_connection_id)
 
 
 @router.post("/api/gateway/diagnostics/locate", response_model=APIResponse[GatewayDiagnosticLogLocationDTO])
+@http_operation("gateway", "read")
 async def locate_log(
-    payload: GatewayDiagnosticLogLocateRequest,
+    payload: GatewayDiagnosticLogLocateRequest, request: Request,
     _: Annotated[str, Depends(verify_gateway_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
     gateway_connection_id: Annotated[str | None, Query()] = None,
 ):
-    try:
-        result = await read_diagnostic_log_target(registry, payload, gateway_id=payload.reference.gateway_id,
-                                                 request_id=request_id, gateway_connection_id=gateway_connection_id,
-                                                 **({"max_bytes": HISTORY_RESPONSE_BYTES} if payload.include_context else {}))
-    except RuntimeLogQueryError as error:
-        raise diagnostic_log_http_error(error) from error
-    except LookupError as error:
-        raise HTTPException(404, detail=str(error)) from error
-    except ValueError as error:
-        raise HTTPException(400, detail=str(error)) from error
-    except (httpx.HTTPStatusError, httpx.RequestError) as error:
-        raise HTTPException(502, detail=failure_detail(error, stage="diagnostics_request", label="目标 Gateway 日志定位失败")) from error
-    return APIResponse(data=result, request_id=request_id)
+    return await _read_log(request, registry, request_id, payload,
+                           payload.reference.gateway_id, gateway_connection_id)
 
 
 @router.post("/api/gateway/diagnostics/logs/history", response_model=APIResponse[GatewayDiagnosticLogWindowDTO])
+@http_operation("gateway", "read")
 async def history_log(
     payload: GatewayDiagnosticLogHistoryRequest, request: Request,
     _: Annotated[str, Depends(verify_gateway_token)],
@@ -206,24 +239,12 @@ async def history_log(
     target_gateway_id: Annotated[str | None, Header(alias=TARGET_GATEWAY_ID_HEADER)] = None,
     gateway_connection_id: Annotated[str | None, Query()] = None,
 ):
-    try:
-        gateway_id = parse_target_gateway_id(target_gateway_id) or request.app.state.gateway_id
-        result = await read_diagnostic_log_target(
-            registry, payload, gateway_id=gateway_id, request_id=request_id,
-            gateway_connection_id=gateway_connection_id, max_bytes=HISTORY_RESPONSE_BYTES,
-        )
-    except RuntimeLogQueryError as error:
-        raise diagnostic_log_http_error(error) from error
-    except LookupError as error:
-        raise HTTPException(404, detail=str(error)) from error
-    except ValueError as error:
-        raise HTTPException(400, detail=str(error)) from error
-    except (httpx.HTTPStatusError, httpx.RequestError) as error:
-        raise HTTPException(502, detail=failure_detail(error, stage="diagnostics_request", label="目标 Gateway 日志翻页失败")) from error
-    return APIResponse(data=result, request_id=request_id)
+    return await _read_log(request, registry, request_id, payload,
+                           parse_target_gateway_id(target_gateway_id) or registry.gateway_id, gateway_connection_id)
 
 
 @router.post("/api/gateway/federation/diagnostics/query", response_model=APIResponse[GatewayDiagnosticLogQueryResultDTO])
+@http_operation("local", "read")
 async def federation_query_logs(
     payload: GatewayDiagnosticLogQueryRequest, request: Request,
     _: Annotated[object, Depends(verify_federation_token)],
@@ -240,6 +261,7 @@ async def federation_query_logs(
 
 
 @router.post("/api/gateway/federation/diagnostics/locate", response_model=APIResponse[GatewayDiagnosticLogLocationDTO])
+@http_operation("local", "read")
 async def federation_locate_log(
     payload: GatewayDiagnosticLogLocateRequest, request: Request,
     _: Annotated[object, Depends(verify_federation_token)],
@@ -256,6 +278,7 @@ async def federation_locate_log(
 
 
 @router.post("/api/gateway/federation/diagnostics/logs/history", response_model=APIResponse[GatewayDiagnosticLogWindowDTO])
+@http_operation("local", "read")
 async def federation_history_log(
     payload: GatewayDiagnosticLogHistoryRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_federation_token)],

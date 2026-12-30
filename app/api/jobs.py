@@ -27,6 +27,7 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.artifact import ArtifactDTO
 from app.schemas.internal_v2.common import APIResponse, ControlAction
@@ -58,6 +59,7 @@ router = APIRouter(prefix="/jobs", tags=["jobs"])
     "Thread 执行控制与队列快照", {"control": ThreadExecutionControlDTO, "pending": PendingRequestListDTO},
     models={model.__name__: model for model in (ThreadExecutionControlDTO, PendingRequestListDTO)},
 ))
+@http_operation("workspace", "subscribe")
 async def execution_events(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -125,6 +127,7 @@ def _job_control_http_error(
     "/tool-approvals", response_model=APIResponse[list[ToolApprovalDTO]],
     summary="读取当前会话线程的活动工具审批",
 )
+@http_operation("workspace", "read")
 async def list_thread_tool_approvals(
     session_id: CanonicalSessionId,
     thread_id: CanonicalThreadId,
@@ -136,6 +139,7 @@ async def list_thread_tool_approvals(
 
 
 @router.get("/control", response_model=APIResponse[ThreadExecutionControlDTO], summary="读取线程执行控制状态")
+@http_operation("workspace", "read")
 async def get_execution_control(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -146,6 +150,7 @@ async def get_execution_control(
 
 
 @router.post("/control", response_model=APIResponse[ThreadExecutionControlDTO], summary="控制线程执行与推进")
+@http_operation("workspace", "write")
 async def control_execution(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
     payload: Annotated[ThreadControlRequest, Body(discriminator="action")],
@@ -163,6 +168,7 @@ async def control_execution(
 
 
 @router.get("/{job_id}", response_model=APIResponse[JobDTO], summary="获取任务详情")
+@http_operation("workspace", "read")
 async def get_job(
     job_id: str,
     _: Annotated[str, Depends(verify_local_token)],
@@ -181,6 +187,7 @@ async def get_job(
 @router.get(
     "/{job_id}/steps", response_model=APIResponse[list[StepDTO]], summary="获取任务步骤"
 )
+@http_operation("workspace", "read")
 async def list_job_steps(
     job_id: str,
     _: Annotated[str, Depends(verify_local_token)],
@@ -200,6 +207,7 @@ async def list_job_steps(
     "/{job_id}/approvals", response_model=APIResponse[list[ToolApprovalDTO]],
     summary="读取当前任务的工具审批",
 )
+@http_operation("workspace", "read")
 async def list_tool_approvals(
     job_id: str,
     _: Annotated[str, Depends(verify_local_token)],
@@ -220,6 +228,7 @@ async def list_tool_approvals(
     "/{job_id}/approvals", response_model=APIResponse[ToolApprovalCommandDTO],
     summary="向原检查点提交工具审批决定",
 )
+@http_operation("workspace", "write")
 async def submit_tool_approvals(
     job_id: str,
     payload: ToolApprovalSubmitRequest,
@@ -248,6 +257,7 @@ async def submit_tool_approvals(
     response_model=APIResponse[JobControlResponseDTO],
     summary="控制任务",
 )
+@http_operation("workspace", "write")
 async def control_job(
     job_id: str,
     payload: JobControlRequest,
@@ -271,6 +281,7 @@ async def control_job(
     response_model=APIResponse[list[ArtifactDTO]],
     summary="获取任务产物列表",
 )
+@http_operation("workspace", "read")
 async def list_job_artifacts(
     job_id: str,
     _: Annotated[str, Depends(verify_local_token)],

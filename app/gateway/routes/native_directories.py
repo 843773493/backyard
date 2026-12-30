@@ -9,6 +9,7 @@ from app.core.resource_uri import resource_display_uri
 from app.gateway.auth import verify_gateway_token
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes._shared import get_registry
+from app.protocol.http_operations import http_operation
 from app.schemas.gateway.native_directories import (
     NativeDirectoryBindingDTO,
     NativeDirectoryBindRequest,
@@ -35,6 +36,7 @@ def _require_local_workspace_file_owner(
 
 
 @router.post("/api/gateway/native-directories/workspaces/{workspace_id}", response_model=APIResponse[NativeDirectoryBindingDTO])
+@http_operation("gateway", "write")
 def bind_native_directory(
     workspace_id: str, body: NativeDirectoryBindRequest, request: Request,
     registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
@@ -48,6 +50,7 @@ def bind_native_directory(
 
 
 @router.get("/api/gateway/native-directories/workspaces/{workspace_id}/{gateway_id}/{directory_id}", response_model=APIResponse[NativeDirectoryResolveDTO])
+@http_operation("gateway", "read")
 def resolve_native_directory(
     workspace_id: str, gateway_id: str, directory_id: str, request: Request,
     registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],

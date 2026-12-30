@@ -19,6 +19,7 @@ from app.protocol.gateway_http import (
     TARGET_GATEWAY_ID_HEADER,
     WORKSPACE_COPY_SOURCE_PATH,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalWorkspaceId
 from app.schemas.gateway.workspaces import (
     GatewayWorkspaceCopyConfirmation,
@@ -175,6 +176,7 @@ CopyTransport = Annotated[WorkspaceMigrationTransport, Depends(get_transport)]
 
 
 @router.get(WORKSPACE + "/migration-preview", response_model=APIResponse[GatewayWorkspaceCopyPreviewDTO])
+@http_operation("gateway", "read")
 async def preview_workspace_session_copy(
     workspace_id: CanonicalWorkspaceId, target_workspace_id: CanonicalWorkspaceId,
     transport: CopyTransport,
@@ -195,6 +197,7 @@ async def preview_workspace_session_copy(
 
 
 @router.get(WORKSPACE + "/migrations/{operation_id}", response_model=APIResponse[WorkspaceCopyStatus])
+@http_operation("gateway", "read")
 async def get_workspace_session_copy(
     workspace_id: CanonicalWorkspaceId, target_workspace_id: CanonicalWorkspaceId,
     operation_id: CopyOperationId, transport: CopyTransport,
@@ -207,6 +210,7 @@ async def get_workspace_session_copy(
 
 
 @router.delete(WORKSPACE + "/migrations/{operation_id}", response_model=APIResponse[WorkspaceCopyStatus])
+@http_operation("gateway", "write")
 async def cancel_workspace_session_copy(
     workspace_id: CanonicalWorkspaceId, target_workspace_id: CanonicalWorkspaceId,
     operation_id: CopyOperationId, transport: CopyTransport,
@@ -219,6 +223,7 @@ async def cancel_workspace_session_copy(
 
 
 @router.put(WORKSPACE + "/migrations/{operation_id}", response_model=APIResponse[WorkspaceCopyStatus])
+@http_operation("gateway", "write")
 async def run_workspace_session_copy(
     workspace_id: CanonicalWorkspaceId, target_workspace_id: CanonicalWorkspaceId,
     operation_id: CopyOperationId, transport: CopyTransport,
@@ -233,6 +238,7 @@ async def run_workspace_session_copy(
 
 
 @router.post(WORKSPACE_COPY_SOURCE_PATH + "/bind", include_in_schema=False, dependencies=[Depends(verify_local_control_request)])
+@http_operation("local", "write")
 async def bind_workspace_copy_source(
     command: RunWorkspaceCopy, transport: CopyTransport,
 ) -> APIResponse[WorkspaceCopySourceBinding]:
@@ -257,6 +263,7 @@ async def bind_workspace_copy_source(
 
 
 @router.post(WORKSPACE_COPY_SOURCE_PATH + "/check", include_in_schema=False, dependencies=[Depends(verify_local_control_request)])
+@http_operation("local", "read")
 async def check_workspace_copy_source(
     binding: WorkspaceCopyRoutes, transport: CopyTransport,
 ) -> APIResponse[bool]:
@@ -265,6 +272,7 @@ async def check_workspace_copy_source(
 
 
 @router.post(WORKSPACE_COPY_SOURCE_PATH + "/capture/{session_id}", include_in_schema=False, dependencies=[Depends(verify_local_control_request)])
+@http_operation("local", "write")
 async def capture_workspace_copy_source(
     session_id: CanonicalSessionId, expected_node_revision: Annotated[int, Query(ge=1)],
     binding: WorkspaceCopyRoutes, transport: CopyTransport,

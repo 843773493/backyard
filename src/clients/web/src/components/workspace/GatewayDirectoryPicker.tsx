@@ -6,7 +6,7 @@ import TooltipButton from "../overlays/TooltipButton";
 import { t } from "../../../../shared/core/i18n/index.js";
 
 import { browseGatewayLocalDirectories } from "../../gatewayApi";
-import type { GatewayDirectoryList } from "../../types/backend";
+import type { GatewayDirectoryList, WorkspaceDirectoryTarget } from "../../types/backend";
 import { errorDiagnostic, errorSummary } from "../../utils/errorMessage";
 
 export interface GatewayDirectorySelection {
@@ -21,11 +21,11 @@ interface DirectoryDraft {
 }
 
 export default function GatewayDirectoryPicker({
-  apiPort, connectionId, title, locationLabel, onClose, onBack, onSelect, selectLabel,
+  apiPort, target, title, locationLabel, onClose, onBack, onSelect, selectLabel,
   confirmMissingLabel,
 }: {
   apiPort: number;
-  connectionId: string | null;
+  target?: WorkspaceDirectoryTarget;
   title: string;
   locationLabel?: string;
   onClose: () => void;
@@ -34,6 +34,7 @@ export default function GatewayDirectoryPicker({
   selectLabel: string;
   confirmMissingLabel: string;
 }) {
+  const connectionId = target?.gateway_connection_id;
   const [listing, setListing] = useState<GatewayDirectoryList | null>(null);
   const [draft, setDraft] = useState<DirectoryDraft | null>(null);
   const [showHidden, setShowHidden] = useState(false);
@@ -83,7 +84,7 @@ export default function GatewayDirectoryPicker({
     setBrowseError(null);
     setSubmitError(null);
     try {
-      const next = await browseGatewayLocalDirectories(apiPort, options?.draft?.text ?? path, connectionId,
+      const next = await browseGatewayLocalDirectories(apiPort, options?.draft?.text ?? path, target,
         options?.draft?.basePath ?? options?.basePath, {
           filesystemRoot: options?.filesystemRoot,
           showHidden: hidden,
@@ -104,7 +105,7 @@ export default function GatewayDirectoryPicker({
     } finally {
       if (!request.signal.aborted) setLoading(false);
     }
-  }, [apiPort, cancelBrowse, connectionId]);
+  }, [apiPort, cancelBrowse, target]);
 
   useEffect(() => {
     void loadDirectory();

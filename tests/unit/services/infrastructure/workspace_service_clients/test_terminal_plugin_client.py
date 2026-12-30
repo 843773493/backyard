@@ -266,10 +266,10 @@ async def test_current_config_binding_routes_through_gateway_without_rediscovery
         )
         client = TerminalPluginClient(config_service=config_service, workspace_id=WORKSPACE_ID)
         try:
-            await client._json_request(GatewayCall.READ, "/api/terminals")
-            await client._json_request(GatewayCall.READ, "/api/terminals")
+            await client._json_request(GatewayCall.GET, "/api/terminals")
+            await client._json_request(GatewayCall.GET, "/api/terminals")
             with pytest.raises(ValueError, match="已关闭"):
-                await client._json_request(GatewayCall.READ, "/api/terminals")
+                await client._json_request(GatewayCall.GET, "/api/terminals")
         finally:
             await client.aclose()
         assert not pool.is_closed
@@ -369,10 +369,10 @@ async def test_write_reports_not_dispatched_only_with_explicit_proof(
         await terminal_plugin_client.write_terminal(terminal_id=TERMINAL_ID, data="test", source="agent")
 
 
-@pytest.mark.parametrize("observe, contract", [(False, GatewayCall.QUERY), (True, GatewayCall.WRITE)])
-async def test_read_terminal_completion_ack_is_a_write(terminal_plugin_client, monkeypatch, observe, contract):
+@pytest.mark.parametrize("observe", [False, True])
+async def test_terminal_read_preserves_completion_ack_for_owner(terminal_plugin_client, monkeypatch, observe):
     async def read(call, path, payload):
-        assert call is contract
+        assert call is GatewayCall.POST
         assert path == f"/api/terminals/{TERMINAL_ID}/read"
         assert payload.get("observe_completion", False) is observe
         return {"data": {"terminal": _terminal_record()}}

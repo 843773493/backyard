@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
+from itertools import count
 from urllib.parse import urlsplit
 
 import httpx
@@ -22,6 +24,11 @@ from app.gateway.auth import verify_gateway_token
 from app.gateway.protocol.proxy import (
     is_plugin_observation_stream,
     is_realtime_subscription_path,
+)
+from app.protocol.gateway_http import (
+    ENTRY_GATEWAY_ID_HEADER,
+    GATEWAY_READ_DEADLINE_HEADER,
+    GATEWAY_REGISTRATION_ID_HEADER,
 )
 from app.protocol.realtime import (
     PLUGIN_REALTIME_MAX_LINE_BYTES,
@@ -39,7 +46,10 @@ from app.schemas.gateway.realtime import RealtimeRequest
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-_ROUTING_HEADERS = {"x-backyard-target-gateway-id", "x-backyard-workspace-id", "x-backyard-gateway-connection-id", "last-event-id"}
+_ROUTING_HEADERS = {
+    "x-backyard-target-gateway-id", "x-backyard-workspace-id", "x-backyard-gateway-connection-id", "last-event-id",
+    ENTRY_GATEWAY_ID_HEADER.lower(), GATEWAY_REGISTRATION_ID_HEADER.lower(), GATEWAY_READ_DEADLINE_HEADER.lower(),
+}
 _WINDOW_BYTES = 1024 * 1024
 
 
@@ -62,6 +72,8 @@ class _Subscription:
     task: asyncio.Future[object] | None = None
     occupied: int = 0
     in_flight: int = 0
+    handshake_id: int | None = None
+    admitted: asyncio.Event = field(default_factory=asyncio.Event)
     changed: asyncio.Event = field(default_factory=asyncio.Event)
 
     def charge(self, size: int) -> None:
@@ -121,6 +133,7 @@ async def realtime(websocket: WebSocket) -> None:
     subscription_scope: LifetimeScope = websocket.app.state.realtime_subscriptions
     subscriptions: dict[int, _Subscription] = {}
     budget = _ConnectionBudget()
+    handshakes = count(1)
     send_lock = asyncio.Lock()
     connection = asyncio.current_task()
     assert connection is not None
@@ -177,6 +190,23 @@ async def realtime(websocket: WebSocket) -> None:
             scope = _request_scope(websocket, command, token)
             sent_body = False
 
+            @asynccontextmanager
+            async def suspend_handshake():
+                # 逻辑订阅一直保留。恢复后等客户端重新分配握手名额，才允许申请上游租约。
+                generation = next(handshakes)
+                frame = {"subscription_id": identity, "handshake_id": generation}
+                await send({"type": "waiting", **frame})
+                yield
+                state.admitted.clear()
+                state.handshake_id = generation
+                try:
+                    await send({"type": "resume", **frame})
+                    await state.admitted.wait()
+                finally:
+                    state.handshake_id = None
+
+            scope["suspend_handshake"] = suspend_handshake
+
             async def receive() -> Message:
                 nonlocal sent_body
                 if not sent_body:
@@ -195,6 +225,7 @@ async def realtime(websocket: WebSocket) -> None:
             async def forward(message: Message) -> None:
                 nonlocal request_id, response_headers, status
                 if message["type"] == "http.response.start":
+                    scope.pop("suspend_handshake", None)
                     headers = {key.decode(): value.decode("latin-1") for key, value in message.get("headers", [])}
                     request_id = headers.get("x-request-id")
                     status = message["status"]
@@ -297,6 +328,10 @@ async def realtime(websocket: WebSocket) -> None:
                     state.release(state.occupied)
                     subscriptions.pop(identity, None)
                 state.task.add_done_callback(retired)
+            elif command.type == "resume":
+                state = subscriptions.get(identity)
+                if state and command.handshake_id is not None and command.handshake_id == state.handshake_id:
+                    state.admitted.set()
             elif command.type == "unsubscribe":
                 state = subscriptions.get(identity)
                 if state is not None and state.task is not None:

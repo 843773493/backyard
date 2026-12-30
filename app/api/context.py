@@ -22,6 +22,7 @@ from app.api.errors import (
 )
 from app.core.exceptions import ForbiddenError, NotFoundError
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
+from app.protocol.http_operations import http_operation
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,
@@ -44,6 +45,7 @@ router = APIRouter(prefix="/context", tags=["context"])
     response_model=APIResponse[SessionContextReadResultDTO],
     summary="读取当前工作区的结构化上下文资源",
 )
+@http_operation("workspace", "read", reread=True)
 async def read_context(
     payload: SessionContextReadRequest,
     request_id: Annotated[str, Depends(get_request_id)],
@@ -90,6 +92,7 @@ async def read_context(
     response_model=APIResponse[SessionContextSearchResultDTO],
     summary="搜索当前工作区的结构化上下文资源",
 )
+@http_operation("workspace", "read")
 async def search_context(
     payload: SessionContextSearchRequest,
     request_id: Annotated[str, Depends(get_request_id)],

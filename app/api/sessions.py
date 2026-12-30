@@ -63,6 +63,7 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse, CursorPage
 from app.schemas.internal_v2.goal import (
@@ -195,6 +196,7 @@ router = APIRouter(prefix="/sessions", tags=["sessions"])
 
 
 @router.get("/{session_id}/name-suggestion", response_model=APIResponse[SessionNameSuggestionPolicyDTO])
+@http_operation("workspace", "read")
 async def get_session_name_suggestion_policy(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -209,6 +211,7 @@ async def get_session_name_suggestion_policy(
 
 
 @router.post("/{session_id}/name-suggestion", response_model=APIResponse[SessionNameSuggestionDTO])
+@http_operation("workspace", "write")
 async def suggest_session_name(
     session_id: CanonicalSessionId,
     payload: SessionNameSuggestionRequest,
@@ -239,6 +242,7 @@ def _not_found_or_invalid_input_http_error(error: Exception) -> HTTPException:
     response_model=APIResponse[SessionGoalSnapshotDTO],
     summary="获取会话 Goal",
 )
+@http_operation("workspace", "read")
 async def get_session_goal(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -262,6 +266,7 @@ async def get_session_goal(
     response_model=APIResponse[SessionGoalOperationResultDTO],
     summary="设置会话 Goal",
 )
+@http_operation("workspace", "write")
 async def set_session_goal(
     session_id: CanonicalSessionId,
     payload: SessionGoalSetRequest,
@@ -285,6 +290,7 @@ async def set_session_goal(
     response_model=APIResponse[SessionGoalOperationResultDTO],
     summary="清除会话 Goal",
 )
+@http_operation("workspace", "write")
 async def clear_session_goal(
     session_id: CanonicalSessionId,
     payload: SessionGoalClearRequest,
@@ -311,6 +317,7 @@ async def clear_session_goal(
     response_model=APIResponse[SessionGoalOperationResultDTO],
     summary="查询 Goal 原操作回执",
 )
+@http_operation("workspace", "receipt")
 async def get_session_goal_operation(
     session_id: CanonicalSessionId,
     operation_id: str,
@@ -326,6 +333,7 @@ async def get_session_goal_operation(
 
 
 @router.post("/fork-transfer", response_model=APIResponse[SessionForkTransferResultDTO], summary="执行精确 fork 来源导出或目标创建")
+@http_operation("workspace", "write")
 async def transfer_session_fork(
     payload: SessionForkTransferRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -353,6 +361,7 @@ async def transfer_session_fork(
 
 
 @router.post("", response_model=APIResponse[SessionCreatedDTO], summary="创建会话")
+@http_operation("workspace", "write")
 async def create_session(
     payload: SessionCreateRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -375,6 +384,7 @@ async def create_session(
 @router.get(
     "", response_model=APIResponse[CursorPage[SessionDTO]], summary="获取会话列表"
 )
+@http_operation("workspace", "read")
 async def list_sessions(
     limit: int = Query(default=20, ge=1, le=200),
     cursor: str | None = None,
@@ -397,6 +407,7 @@ async def list_sessions(
 @router.get(
     "/{session_id}", response_model=APIResponse[SessionDTO], summary="获取会话详情"
 )
+@http_operation("workspace", "read", reread=True)
 async def get_session(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -414,6 +425,7 @@ async def get_session(
 
 
 @router.get("/{session_id}/threads/{thread_id}/selection", response_model=APIResponse[ThreadSelectionDTO])
+@http_operation("workspace", "read")
 async def get_thread_selection(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -436,6 +448,7 @@ async def get_thread_selection(
     include_in_schema=False,
     summary="确认精确 Thread 归属及读取准入",
 )
+@http_operation("workspace", "read")
 async def check_session_thread(
     session_id: CanonicalSessionId,
     thread_id: CanonicalThreadId,
@@ -453,6 +466,7 @@ async def check_session_thread(
 
 
 @router.get("/{session_id}/thread-directory", response_model=APIResponse[SessionThreadDirectoryDTO])
+@http_operation("workspace", "read")
 async def get_session_thread_directory(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -480,6 +494,7 @@ async def get_session_thread_directory(
 
 
 @router.put("/{session_id}/threads/{thread_id}/archival", response_model=APIResponse[ThreadArchiveResultDTO])
+@http_operation("workspace", "write")
 async def update_thread_archival(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, payload: ThreadArchiveRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -506,6 +521,7 @@ async def update_thread_archival(
 
 
 @router.get("/{session_id}/threads/{thread_id}/deletion", response_model=APIResponse[ThreadDeleteResultDTO | None])
+@http_operation("workspace", "receipt")
 async def read_session_thread_deletion(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
     operation_id: Annotated[str, Query(pattern=r"^op_[0-9a-f]{32}$")],
@@ -523,6 +539,7 @@ async def read_session_thread_deletion(
 
 
 @router.put("/{session_id}/threads/{thread_id}/deletion", response_model=APIResponse[ThreadDeleteResultDTO])
+@http_operation("workspace", "write")
 async def delete_session_thread(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, payload: ThreadDeleteRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -544,6 +561,7 @@ async def delete_session_thread(
 
 
 @router.patch("/{session_id}/threads/{thread_id}/selection", response_model=APIResponse[ThreadSelectionDTO])
+@http_operation("workspace", "write")
 async def update_thread_selection(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, payload: ThreadSelectionUpdateRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -567,6 +585,7 @@ async def update_thread_selection(
     "会话控制库变更和精确线程选择事件",
     {"session_changed": SessionDirectoryChangeDTO, "thread_selection": ThreadSelectionDTO},
 ))
+@http_operation("workspace", "subscribe")
 async def session_control_events(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -603,6 +622,7 @@ async def session_control_events(
     response_model=APIResponse[ChildThreadListDTO],
     summary="获取会话的 child thread 列表",
 )
+@http_operation("workspace", "read")
 async def list_session_child_threads(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -634,6 +654,7 @@ async def list_session_child_threads(
 
 
 @router.get("/{session_id}/teams", response_model=APIResponse[SessionTeamDirectoryDTO])
+@http_operation("workspace", "read")
 async def list_session_teams(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -658,6 +679,7 @@ async def list_session_teams(
 
 
 @router.post("/{session_id}/teams", response_model=APIResponse[TeamBoardDTO], status_code=201)
+@http_operation("workspace", "write")
 async def create_session_team(
     session_id: CanonicalSessionId,
     payload: TeamCreateRequest,
@@ -683,6 +705,7 @@ async def create_session_team(
 
 
 @router.get("/{session_id}/teams/{team_id}", response_model=APIResponse[TeamBoardDTO])
+@http_operation("workspace", "read")
 async def get_session_team_board(
     session_id: CanonicalSessionId,
     team_id: Annotated[str, Path(pattern=r"^team_[0-9a-f]{32}$")],
@@ -703,6 +726,7 @@ async def get_session_team_board(
 
 
 @router.get("/{session_id}/teams/{team_id}/membership-events", response_model=APIResponse[list[TeamEventDTO]])
+@http_operation("workspace", "read")
 async def list_session_team_membership_events(
     session_id: CanonicalSessionId,
     team_id: Annotated[str, Path(pattern=r"^team_[0-9a-f]{32}$")],
@@ -725,6 +749,7 @@ async def list_session_team_membership_events(
     "/{session_id}/teams/{team_id}/members/{thread_id}/{action}",
     response_model=APIResponse[TeamBoardDTO],
 )
+@http_operation("workspace", "write")
 async def change_session_team_membership(
     session_id: CanonicalSessionId,
     team_id: Annotated[str, Path(pattern=r"^team_[0-9a-f]{32}$")],
@@ -748,6 +773,7 @@ async def change_session_team_membership(
 
 
 @router.post("/{session_id}/teams/{team_id}/tasks/{task_id}/control/{action}", response_model=APIResponse[TeamTaskDTO])
+@http_operation("workspace", "write")
 async def control_session_team_task(
     session_id: CanonicalSessionId,
     team_id: Annotated[str, Path(pattern=r"^team_[0-9a-f]{32}$")],
@@ -779,6 +805,7 @@ async def control_session_team_task(
     response_model=APIResponse[SessionMainThreadDTO],
     summary="解析会话的权威 main thread",
 )
+@http_operation("workspace", "read")
 async def resolve_session_main_thread(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -804,6 +831,7 @@ async def resolve_session_main_thread(
     response_model=APIResponse[SessionSkillUntrackResultDTO],
     summary="受信停止跟踪会话 Skill",
 )
+@http_operation("workspace", "write")
 async def untrack_session_skill(
     session_id: CanonicalSessionId,
     thread_id: str,
@@ -835,6 +863,7 @@ async def untrack_session_skill(
     response_model=APIResponse[SessionInformationSnapshotDTO],
     summary="获取通用会话信息",
 )
+@http_operation("workspace", "read")
 async def get_session_information(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -853,6 +882,7 @@ async def get_session_information(
     response_model=APIResponse[SessionForkSourcePointDTO],
     summary="从真实 Thread 历史索引冻结点击 item",
 )
+@http_operation("workspace", "write")
 async def get_fork_source_point(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -893,6 +923,7 @@ async def get_fork_source_point(
 
 
 @router.get("/{session_id}/threads/{thread_id}/fork-origin", response_model=APIResponse[SessionForkOriginDTO | None])
+@http_operation("workspace", "read")
 async def get_fork_origin(
     session_id: CanonicalSessionId,
     thread_id: CanonicalThreadId,
@@ -910,6 +941,7 @@ async def get_fork_origin(
 
 
 @router.post("/{session_id}/threads/{thread_id}/fork-task-retry", response_model=APIResponse[dict[str, str]])
+@http_operation("workspace", "write")
 async def retry_fork_tasks(
     session_id: CanonicalSessionId,
     thread_id: CanonicalThreadId,
@@ -931,6 +963,7 @@ async def retry_fork_tasks(
     response_model=APIResponse[SessionForkResultDTO],
     summary="按冻结来源范围创建新 Session main 或 child Thread",
 )
+@http_operation("workspace", "write")
 async def fork_session_context(
     session_id: CanonicalSessionId,
     payload: SessionForkRequest,
@@ -965,6 +998,7 @@ async def fork_session_context(
     response_model=APIResponse[CursorPage[TraceEventDTO]],
     summary="分页获取会话执行轨迹",
 )
+@http_operation("workspace", "read")
 async def list_session_traces(
     session_id: CanonicalSessionId,
     thread_id: CanonicalThreadId | None = None,
@@ -992,6 +1026,7 @@ async def list_session_traces(
 
 
 @router.post("/{session_id}/traces/locate", response_model=APIResponse[TraceLocationDTO])
+@http_operation("workspace", "read")
 async def locate_session_trace(
     session_id: CanonicalSessionId,
     reference: TraceReferenceDTO,
@@ -1019,6 +1054,7 @@ async def locate_session_trace(
     response_model=APIResponse[LLMRequestLogSummaryPageDTO],
     summary="获取会话 LLM 请求响应日志目录摘要",
 )
+@http_operation("workspace", "read")
 async def list_session_llm_request_logs(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -1047,6 +1083,7 @@ async def list_session_llm_request_logs(
 
 
 @router.get("/{session_id}/llm-request-logs/{file_name}", response_model=APIResponse[LLMRequestLogRecordDTO])
+@http_operation("workspace", "read")
 async def read_session_llm_request_log(
     session_id: CanonicalSessionId,
     file_name: Annotated[str, Path(pattern=r"^[0-9]+\.json$")],
@@ -1074,6 +1111,7 @@ async def read_session_llm_request_log(
     "/{session_id}/threads/{thread_id}/llm-request-logs/by-model-call/{model_call_id}",
     response_model=APIResponse[LLMRequestLogMatchDTO],
 )
+@http_operation("workspace", "read")
 async def find_thread_model_request_log(
     session_id: CanonicalSessionId,
     thread_id: CanonicalThreadId,
@@ -1103,6 +1141,7 @@ async def find_thread_model_request_log(
 
 
 @router.post("/{session_id}/llm-request-logs/locate", response_model=APIResponse[LLMRequestLogLocationDTO])
+@http_operation("workspace", "read")
 async def locate_session_llm_request_log(
     session_id: CanonicalSessionId,
     reference: LLMRequestLogReferenceDTO,
@@ -1131,6 +1170,7 @@ async def locate_session_llm_request_log(
 @router.get("/{session_id}/resources/events", response_class=StreamingResponse, responses=event_responses(
     "会话后台资源失效通知", {"resources_changed": WorkspaceResourceChangesDTO},
 ))
+@http_operation("workspace", "subscribe")
 async def session_resource_events(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -1154,6 +1194,7 @@ async def session_resource_events(
     response_model=APIResponse[SessionResourceListDTO],
     summary="获取会话后台连接列表",
 )
+@http_operation("workspace", "read")
 async def list_session_resources(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -1176,6 +1217,7 @@ async def list_session_resources(
 
 
 @router.get("/{session_id}/resources/{kind}/{resource_id}", response_model=APIResponse[SessionResourceDTO])
+@http_operation("workspace", "read")
 async def get_session_resource(
     session_id: CanonicalSessionId,
     kind: SessionResourceKind,
@@ -1198,6 +1240,7 @@ async def get_session_resource(
     response_model=APIResponse[SessionResourceControlResultDTO],
     summary="控制会话后台连接",
 )
+@http_operation("workspace", "write")
 async def control_session_resource(
     session_id: CanonicalSessionId,
     kind: SessionResourceKind,
@@ -1229,6 +1272,7 @@ async def control_session_resource(
     summary="订阅会话执行轨迹流",
     responses=event_responses("Trace 事件流", {"trace": TraceEventDTO}),
 )
+@http_operation("workspace", "subscribe")
 async def stream_session_traces(
     session_id: CanonicalSessionId,
     thread_id: CanonicalThreadId | None = None,
@@ -1325,6 +1369,7 @@ def _trace_cursor_gone_http_error(exc: TraceCursorGoneError) -> HTTPException:
     response_model=APIResponse[SessionFileTreeSettingsDTO],
     summary="获取会话文件树快捷路径配置",
 )
+@http_operation("workspace", "read")
 async def get_session_file_tree_settings(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -1343,6 +1388,7 @@ async def get_session_file_tree_settings(
     response_model=APIResponse[SessionFileTreeSettingsDTO],
     summary="添加会话级文件树快捷路径",
 )
+@http_operation("workspace", "write")
 async def add_session_file_tree_shortcut(
     session_id: CanonicalSessionId,
     payload: FileTreeShortcutRequest,
@@ -1368,6 +1414,7 @@ async def add_session_file_tree_shortcut(
     response_model=APIResponse[SessionFileTreeSettingsDTO],
     summary="删除会话级文件树快捷路径",
 )
+@http_operation("workspace", "write")
 async def remove_session_file_tree_shortcut(
     session_id: CanonicalSessionId,
     path: str = Query(min_length=1, max_length=4096),
@@ -1390,6 +1437,7 @@ async def remove_session_file_tree_shortcut(
     response_class=StreamingResponse,
     responses=event_responses("Thread 上下文压缩状态", {"compaction_status": ThreadCompactionStatusDTO}),
 )
+@http_operation("workspace", "subscribe")
 async def thread_compaction_events(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -1417,6 +1465,7 @@ async def thread_compaction_events(
     response_model=APIResponse[SessionCompactResultDTO],
     summary="压缩会话上下文",
 )
+@http_operation("workspace", "write")
 async def compact_session_context(
     session_id: CanonicalSessionId,
     *,
@@ -1439,6 +1488,7 @@ async def compact_session_context(
     response_model=APIResponse[SessionControlResultDTO],
     summary="按停止策略排空会话资源，保留会话数据",
 )
+@http_operation("workspace", "write")
 async def stop_session(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -1459,6 +1509,7 @@ async def stop_session(
     response_model=APIResponse[SessionInterruptResultDTO],
     summary="打断会话正在执行的任务",
 )
+@http_operation("workspace", "write")
 async def interrupt_session(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],

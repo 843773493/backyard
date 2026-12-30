@@ -17,7 +17,11 @@ export interface RealtimeRequest {
   method?: string | undefined;
   headers: { [key: string]: string };
   body?: string | undefined;
-  consumed_bytes?: number | undefined;
+  consumed_bytes?:
+    | number
+    | undefined;
+  /** 就绪后沿同一订阅归还握手许可，旧代许可无效。 */
+  handshake_id?: number | undefined;
 }
 
 export interface RealtimeRequest_HeadersEntry {
@@ -38,7 +42,11 @@ export interface RealtimeResponse {
   data: any | undefined;
   error_body?: string | undefined;
   detail: any | undefined;
-  path?: string | undefined;
+  path?:
+    | string
+    | undefined;
+  /** waiting 释放名额，resume 请求重新取得名额。 */
+  handshake_id?: number | undefined;
 }
 
 export interface RealtimeResponse_HeadersEntry {
@@ -56,6 +64,7 @@ function createBaseRealtimeRequest(): RealtimeRequest {
     headers: {},
     body: undefined,
     consumed_bytes: undefined,
+    handshake_id: undefined,
   };
 }
 
@@ -83,6 +92,7 @@ export const RealtimeRequest: MessageFns<RealtimeRequest> = {
         : {},
       body: isSet(object.body) ? globalThis.String(object.body) : undefined,
       consumed_bytes: isSet(object.consumed_bytes) ? globalThis.Number(object.consumed_bytes) : undefined,
+      handshake_id: isSet(object.handshake_id) ? globalThis.Number(object.handshake_id) : undefined,
     };
   },
 
@@ -118,6 +128,9 @@ export const RealtimeRequest: MessageFns<RealtimeRequest> = {
     if (message.consumed_bytes !== undefined) {
       obj.consumed_bytes = Math.round(message.consumed_bytes);
     }
+    if (message.handshake_id !== undefined) {
+      obj.handshake_id = Math.round(message.handshake_id);
+    }
     return obj;
   },
 
@@ -142,6 +155,7 @@ export const RealtimeRequest: MessageFns<RealtimeRequest> = {
     );
     message.body = object.body ?? undefined;
     message.consumed_bytes = object.consumed_bytes ?? undefined;
+    message.handshake_id = object.handshake_id ?? undefined;
     return message;
   },
 };
@@ -194,6 +208,7 @@ function createBaseRealtimeResponse(): RealtimeResponse {
     error_body: undefined,
     detail: undefined,
     path: undefined,
+    handshake_id: undefined,
   };
 }
 
@@ -225,6 +240,7 @@ export const RealtimeResponse: MessageFns<RealtimeResponse> = {
       error_body: isSet(object.error_body) ? globalThis.String(object.error_body) : undefined,
       detail: isSet(object?.detail) ? object.detail : undefined,
       path: isSet(object.path) ? globalThis.String(object.path) : undefined,
+      handshake_id: isSet(object.handshake_id) ? globalThis.Number(object.handshake_id) : undefined,
     };
   },
 
@@ -272,6 +288,9 @@ export const RealtimeResponse: MessageFns<RealtimeResponse> = {
     if (message.path !== undefined) {
       obj.path = message.path;
     }
+    if (message.handshake_id !== undefined) {
+      obj.handshake_id = Math.round(message.handshake_id);
+    }
     return obj;
   },
 
@@ -300,6 +319,7 @@ export const RealtimeResponse: MessageFns<RealtimeResponse> = {
     message.error_body = object.error_body ?? undefined;
     message.detail = object.detail ?? undefined;
     message.path = object.path ?? undefined;
+    message.handshake_id = object.handshake_id ?? undefined;
     return message;
   },
 };

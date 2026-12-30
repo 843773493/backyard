@@ -289,15 +289,17 @@ async def relay_gateway_skill_sources(
     port = service.gateway_skill_sources
     if port is None or not port.accepts_workspace(workspace_id):
         raise FederationError(FEDERATION_CAPABILITY_DENIED, "源 Workspace 不属于可信入口 Gateway 的本机 audience")
-    channel = _registered_owner_channel(service, gateway_id)
-    # 这是独立的 Gateway 来源读取协议；不把 Skill 伪装成 Session read grant。
-    service._check_channel(channel)
     deadline = time.time() + FEDERATION_DEADLINE_SECONDS
     if request.get("kind") == "navigation":
         navigation = ResourceNavigationRequest.model_validate(request.get("navigation"))
         deadline = min(deadline, time.time() + navigation.timeout_ms / 1000)
     if deadline_at is not None:
         deadline = min(deadline, deadline_at)
+    if service.admit_rpc is not None:
+        await service.admit_rpc(gateway_id, None, deadline, True)
+    channel = _registered_owner_channel(service, gateway_id)
+    # 这是独立的 Gateway 来源读取协议；不把 Skill 伪装成 Session read grant。
+    service._check_channel(channel)
     result = await channel.request(
         method=METHOD_SKILL_SOURCES,
         request={**request, "origin_gateway_id": service.gateway_id, "nonce": new_origin_nonce()},

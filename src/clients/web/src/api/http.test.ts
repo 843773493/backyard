@@ -940,7 +940,7 @@ test.each(["text", "wrong-id", "wrong-request", "stream", "logout"])("写入遇�
     return Response.json({ detail: "invalid local token" }, { status: 401, headers });
   }, { preconnect: originalFetch.preconnect });
   try {
-    await expect(requestJson(port, "/api/v1/actions", {
+    await expect(requestJson(port, "/api/v1/sessions/session/threads/thread/messages", {
       method: "POST", headers: { "X-Request-ID": mode === "wrong-request" ? "sent" : "received" },
       body: mode === "stream" ? new ReadableStream() : "{}",
     })).rejects.toMatchObject({ status: 401, requestId: "received" });
@@ -1068,7 +1068,7 @@ test.each(["恢复", "再次失败", "无断线证据", "业务拒绝", "后端�
     } });
   });
   try {
-    const result = mode === "写入" ? requestJson(port, "/api/v1/actions", { target: selected, method: "POST", body: "{}" })
+    const result = mode === "写入" ? requestJson(port, "/api/v1/sessions/session/threads/thread/messages", { target: selected, method: "POST", body: "{}" })
       : loadSessionHistory(port, "session", { direction: "tail" }, selectedKey, undefined, "thread");
     if (mode === "恢复") await expect(result).resolves.toEqual({ items: [] });
     else await expect(result).rejects.toThrow();
@@ -1096,7 +1096,7 @@ test.each(["持续失败", "后端拒绝", "普通读取", "写入", "撤销", "
   try {
     const pending = requestJson(port, "/api/v1/config/sources/test", {
       target: selected, signal: caller.signal, method: mode === "写入" ? "PUT" : "GET",
-      operation: mode === "普通读取" ? "read" : "refresh",
+      operation: mode === "普通读取" ? undefined : "refresh",
     });
     if (mode === "持续失败") await expect(pending).rejects.toMatchObject({ requestId: "failure-2" });
     else await expect(pending).rejects.toThrow();
@@ -1116,8 +1116,8 @@ test.each(["取消", "同名重建", "撤权", "身份变更", "到期"])("凭�
     return Response.json({ ok: true });
   });
   try {
-    const read = (timeoutMs: number, signal?: AbortSignal) => requestJson(port, "/api/v1/example", {
-      target: selected, method: "POST", operation: "read", body: "{}", timeoutMs, signal,
+    const read = (timeoutMs: number, signal?: AbortSignal) => requestJson(port, "/api/v1/session-catalog/refresh", {
+      target: selected, method: "POST", body: "{}", timeoutMs, signal,
     });
     const original = read(mode === "到期" ? 25 : 2000, caller.signal);
     const survivor = mode === "到期" ? read(2000) : undefined;
@@ -1166,7 +1166,7 @@ test.each(["原水位", "断线恢复", "重建"])("凭据刷新后远端读取�
   try {
     mirror.refresh();
     mirror.interrupt();
-    const read = requestJson(port, "/api/v1/resource", { target: selected, timeoutMs: 2000 });
+    const read = requestJson(port, "/api/v1/sessions", { target: selected, timeoutMs: 2000 });
     await Bun.sleep(0);
     expect(sends).toBe(0);
     if (mode === "重建") {
@@ -1201,7 +1201,7 @@ test("凭据刷新期间同 ID 路由换代，原写入不得移交新连接", a
     return new Response(null, { status: 401, headers: { "X-Request-ID": "id", "X-Backyard-Local-Auth-Rejected": "id" } });
   });
   try {
-    await expect(requestJson(port, "/api/v1/actions", {
+    await expect(requestJson(port, "/api/v1/sessions/session/threads/thread/messages", {
       method: "POST", target: { gateway_id: "target", gateway_connection_id: "route" }, body: "{}",
     })).rejects.toThrow("连接已变化");
     expect([credentials, sends]).toEqual([2, 1]);
@@ -1220,7 +1220,7 @@ test("恢复中的读请求各用自己的剩余期限，写入即拒绝，有�
     return new Response("ready", { headers: { "X-Request-ID": "body" } });
   });
   try {
-    const path = "/api/v1/resource";
+    const path = "/api/v1/sessions";
     const long = requestGatewayContent(port, path, { target, timeoutMs: 2000 }, response => response.text());
     await expect(requestGatewayContent(port, path, { target, timeoutMs: 25 }, response => response.text())).rejects.toThrow("请求超时");
     await expect(requestJson(port, path, { target, method: "POST" })).rejects.toThrow();
@@ -1251,7 +1251,7 @@ test("两项写入共享一次凭据刷新，短期限到期只补发仍有效�
     received.push(id);
     return Response.json({ ok: true });
   });
-  const send = (id: string, timeoutMs: number) => requestJson(port, "/api/v1/actions", {
+  const send = (id: string, timeoutMs: number) => requestJson(port, "/api/v1/sessions/session/threads/thread/messages", {
     method: "POST", body: "{}", timeoutMs, headers: { "X-Request-ID": id },
   });
   try {

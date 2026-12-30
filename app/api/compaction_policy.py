@@ -10,6 +10,7 @@ from app.api.deps import (
     get_compaction_policy_catalog_service,
     verify_local_token,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.compaction_policy import (
     CompactionCatalogAdoptRequest,
@@ -35,6 +36,7 @@ router = APIRouter(prefix="/config/compaction/catalog", tags=["config"])
     response_model=APIResponse[CompactionCatalogStatusDTO],
     summary="读取压缩策略目录状态",
 )
+@http_operation("workspace", "read")
 async def get_compaction_catalog_status(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -54,6 +56,7 @@ async def get_compaction_catalog_status(
     response_model=APIResponse[CompactionCatalogFetchDTO],
     summary="主动获取受信压缩策略目录",
 )
+@http_operation("workspace", "write")
 async def fetch_compaction_catalog(
     payload: CompactionCatalogFetchRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -81,6 +84,7 @@ async def fetch_compaction_catalog(
     response_model=APIResponse[CompactionCatalogPreviewDTO],
     summary="预览压缩策略目录匹配",
 )
+@http_operation("workspace", "write")
 async def preview_compaction_catalog(
     payload: CompactionCatalogPreviewRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -104,6 +108,7 @@ async def preview_compaction_catalog(
     response_model=APIResponse[CompactionCatalogMutationDTO],
     summary="采用已确认的压缩策略目录匹配",
 )
+@http_operation("workspace", "write")
 async def adopt_compaction_catalog(
     payload: CompactionCatalogAdoptRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -127,6 +132,7 @@ async def adopt_compaction_catalog(
     response_model=APIResponse[CompactionCatalogMutationDTO],
     summary="恢复内置压缩策略目录",
 )
+@http_operation("workspace", "write")
 async def restore_builtin_compaction_catalog(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],

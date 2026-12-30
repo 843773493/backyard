@@ -18,6 +18,7 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.sse import event_responses
@@ -34,6 +35,7 @@ router = APIRouter(prefix="/sessions/{session_id}/threads/{thread_id}/status-not
 
 
 @router.get("/activities", response_model=APIResponse[ThreadActivityNoticePage])
+@http_operation("workspace", "read")
 async def list_activity_notices(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
     request_id: Annotated[str, Depends(get_request_id)],
@@ -55,6 +57,7 @@ async def list_activity_notices(
 
 
 @router.post("/state", response_model=APIResponse[ThreadNoticeState])
+@http_operation("workspace", "read", reread=True)
 async def read_thread_notice_state(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, body: ThreadNoticeScope,
     request_id: Annotated[str, Depends(get_request_id)],
@@ -70,6 +73,7 @@ async def read_thread_notice_state(
 
 
 @router.put("/acknowledged", response_model=APIResponse[ThreadNoticeState])
+@http_operation("workspace", "write")
 async def acknowledge_thread_notices(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, body: ThreadNoticeScope,
     request_id: Annotated[str, Depends(get_request_id)],
@@ -86,6 +90,7 @@ async def acknowledge_thread_notices(
 
 @router.post("/events", response_class=StreamingResponse,
              responses=event_responses("仅覆盖请求中的提醒身份", {"notice_state": ThreadNoticeState}))
+@http_operation("workspace", "subscribe")
 async def observe_thread_notice_state(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, body: ThreadNoticeScope,
     service: Annotated[ThreadNoticeService, Depends(get_thread_notice_service)],

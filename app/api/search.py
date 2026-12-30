@@ -30,6 +30,7 @@ from app.core.session_control_thread_catalog.search import (
 )
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.protocol.federation import FederationError
+from app.protocol.http_operations import http_operation
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.search import (
     WorkspaceSearchCapabilitiesDTO,
@@ -69,6 +70,7 @@ router = APIRouter(prefix="/search", tags=["search"])
 
 
 @router.get("/capabilities", response_model=APIResponse[WorkspaceSearchCapabilitiesDTO])
+@http_operation("workspace", "read")
 async def search_capabilities(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -78,6 +80,7 @@ async def search_capabilities(
 
 
 @router.post("", response_model=APIResponse[WorkspaceSearchResultDTO])
+@http_operation("workspace", "read")
 async def search_workspace(
     payload: WorkspaceSearchRequest,
     request: Request,

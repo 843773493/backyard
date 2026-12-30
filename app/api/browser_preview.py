@@ -14,6 +14,7 @@ from app.api.workspace_file_response import (
     file_operation_http_error,
 )
 from app.core.exceptions import ForbiddenError
+from app.protocol.http_operations import http_operation
 from app.services.business.browser_resources.html_preview import (
     prepare_preview_file,
     verify_preview_grant,
@@ -33,6 +34,7 @@ def preview_callback(request: Request, workspace_id: str) -> str:
 
 
 @router.get("/browser-preview")
+@http_operation("local", "read")
 async def read_preview_file(
     workspace: Annotated[WorkspaceService, Depends(get_workspace_service)],
     owner: Annotated[BrowserResourceOwner, Depends(get_browser_resource_owner)],

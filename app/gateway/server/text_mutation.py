@@ -9,6 +9,7 @@ from app.gateway.auth import GatewayAuthContext, verify_gateway_access
 from app.gateway.server.workspace_proxy import (
     _proxy_workspace_request,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.text_mutation import (
     TextMutationRequest,
@@ -20,6 +21,7 @@ router = APIRouter()
 
 @router.post("/api/v1/resources/text-mutations", response_model=APIResponse[TextMutationTransferDTO])
 @router.post("/api/v1/workspaces/{workspace_id}/resources/text-mutations", response_model=APIResponse[TextMutationTransferDTO])
+@http_operation("workspace", "write")
 async def mutate_workspace_text(
     payload: TextMutationRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],

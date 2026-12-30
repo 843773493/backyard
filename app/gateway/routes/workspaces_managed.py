@@ -23,11 +23,9 @@ from app.core.logging_layout import get_runtime_log_root
 from app.core.workspace_identity import WorkspaceIdentityAccessDenied
 from app.gateway.auth import verify_gateway_token
 from app.gateway.credentials import (
-    FederationCredential,
     FederationCredentialStore,
     load_or_create_gateway_id,
 )
-from app.gateway.federation import request_remote_gateway_management
 from app.gateway.managed_workspaces import (
     create_direct_managed_workspace,
     remove_direct_managed_workspace,
@@ -51,10 +49,12 @@ from app.gateway.routes._shared import (
 )
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.gateway.runtime.port_forwarding import PortForwardManager
+from app.gateway.server.management_routes import request_selected_gateway
 from app.gateway.server.port_forwarding import (
     get_port_forward_manager,
     port_forward_http_error,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.gateway.federation import (
     GatewayInboundAccessListDTO,
     GatewayInboundPeerDTO,
@@ -72,12 +72,6 @@ from app.schemas.gateway.workspaces import (
 from app.schemas.internal_v2.common import APIResponse
 
 router = APIRouter()
-
-
-def _remote_gateway_credential(connection_id: str) -> FederationCredential:
-    return FederationCredentialStore(
-        storage_path=_gateway_root() / "credentials" / "federation.json"
-    ).get(connection_id)
 
 
 def _remote_managed_workspace_list(
@@ -134,7 +128,9 @@ async def _inbound_gateway_access_list(
     "/api/gateway/managed-workspaces",
     response_model=APIResponse[GatewayManagedWorkspaceListDTO],
 )
+@http_operation("gateway", "read")
 async def gateway_managed_workspaces(
+    request: Request,
     gateway_connection_id: str | None = Query(default=None),
     _: str = Depends(verify_gateway_token),
     request_id: str = Depends(get_request_id),
@@ -142,9 +138,8 @@ async def gateway_managed_workspaces(
 ):
     if gateway_connection_id is not None:
         try:
-            remote_data = await request_remote_gateway_management(
-                gateway_url=registry.remote_gateway_url(gateway_connection_id),
-                credential=_remote_gateway_credential(gateway_connection_id),
+            remote_data = await request_selected_gateway(
+                request, connection_id=gateway_connection_id,
                 method="GET",
                 path="/api/gateway/federation/managed-workspaces",
                 request_id=request_id,
@@ -181,6 +176,7 @@ async def gateway_managed_workspaces(
     "/api/gateway/inbound-access",
     response_model=APIResponse[GatewayInboundAccessListDTO],
 )
+@http_operation("gateway", "read")
 async def gateway_inbound_access(
     _: str = Depends(verify_gateway_token),
     request_id: str = Depends(get_request_id),
@@ -196,6 +192,7 @@ async def gateway_inbound_access(
     "/api/gateway/managed-workspaces",
     response_model=APIResponse[GatewayManagedWorkspaceListDTO],
 )
+@http_operation("gateway", "write")
 async def create_gateway_managed_workspace(
     payload: CreateGatewayManagedWorkspaceRequest,
     request: Request,
@@ -227,9 +224,8 @@ async def create_gateway_managed_workspace(
             )
         else:
             remote_gateway_id = registry.remote_gateway_connection(connection_id).remote_gateway_id
-            remote_data = await request_remote_gateway_management(
-                gateway_url=registry.remote_gateway_url(connection_id),
-                credential=_remote_gateway_credential(connection_id),
+            remote_data = await request_selected_gateway(
+                request, connection_id=connection_id,
                 method="POST",
                 path="/api/gateway/federation/managed-workspaces",
                 request_id=request_id,
@@ -288,7 +284,9 @@ async def create_gateway_managed_workspace(
     "/api/gateway/managed-workspaces/{workspace_id}",
     response_model=APIResponse[GatewayManagedWorkspaceListDTO],
 )
+@http_operation("gateway", "write")
 async def remove_gateway_managed_workspace(
+    request: Request,
     workspace_id: str,
     payload: Annotated[GatewayRuntimeGroupRequest | None, Body()] = None,
     force: bool = False,
@@ -308,9 +306,8 @@ async def remove_gateway_managed_workspace(
             if result.status == "blocked":
                 raise HTTPException(status_code=409, detail=result.model_dump(mode="json"))
         else:
-            remote_data = await request_remote_gateway_management(
-                gateway_url=registry.remote_gateway_url(gateway_connection_id),
-                credential=_remote_gateway_credential(gateway_connection_id),
+            remote_data = await request_selected_gateway(
+                request, connection_id=gateway_connection_id,
                 method="DELETE",
                 path=(
                     "/api/gateway/federation/managed-workspaces/"
@@ -361,6 +358,7 @@ async def remove_gateway_managed_workspace(
 
 
 @router.post("/api/gateway/remote-gateways/{connection_id}/reconnect", response_model=APIResponse[GatewayWorkspaceListDTO])
+@http_operation("local", "write")
 async def reconnect_gateway_connection(
     connection_id: str,
     request: Request,
@@ -387,6 +385,7 @@ async def reconnect_gateway_connection(
 
 
 @router.delete("/api/gateway/remote-gateways/{connection_id}", response_model=APIResponse[GatewayWorkspaceListDTO])
+@http_operation("local", "write")
 async def remove_gateway_connection(
     connection_id: str,
     request: Request,

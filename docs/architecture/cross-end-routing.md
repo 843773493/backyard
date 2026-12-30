@@ -32,7 +32,7 @@
 
 ## Workspace 发起的 Gateway 请求
 
-[工作区容器](../../app/container.py)装配 [GatewayRequests](../../app/services/infrastructure/gateway_client_common.py)，普通调用由领域方法选择读取、只读 POST、写入或仅查回执。保留本次 `request_id`，单次调用的认证、排队、发送和读取共用截止时间。未声明业务期限时采用 Gateway 连接配置。恢复由实际选路的 Gateway 处理，已派发的写入丢失回执后由原业务按操作身份核实。原连接重启可复核登记，同名重建不能继承原操作。见[连接恢复合同](../../openspec/changes/unify-gateway-connection-recovery/design.md)。
+[工作区容器](../../app/container.py)装配 [GatewayRequests](../../app/services/infrastructure/gateway_client_common.py)，领域客户端选择目标、方法和正文。派发语义由[原路由声明](../../app/protocol/http_operations.py)，通过 `bun run gen:openapi` 从实际挂载的路由生成前后端索引。隐藏操作和工作区别名也参加 `bun run check:protocol:application`。纯查询、回执和观察可在派发前等待原连接。写入、计费、执行和冻结不能排队重放。联邦 Relay 与插件专用协议由协议 owner 核验具体分支。保留本次 `request_id`，单次调用的认证、排队、发送和读取共用截止时间。未声明业务期限时采用 Gateway 连接配置。恢复由实际选路的 Gateway 处理，已派发的写入丢失回执后由原业务按操作身份核实。原连接重启可复核登记，同名重建不能继承原操作。见[连接恢复合同](../../openspec/changes/unify-gateway-connection-recovery/design.md)。
 
 | 领域入口 | 目标和语义 | 期限、回执或专用协议 |
 | --- | --- | --- |

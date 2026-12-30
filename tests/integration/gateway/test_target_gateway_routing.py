@@ -657,17 +657,35 @@ def test_real_gateways_recover_original_owner_after_connection_update_and_offlin
 
         # 模拟更新后工作台恢复标签与目录。B 仍未启动，此时 A 不应返回临时 503。
         workspace_headers = {**target_headers, "X-Backyard-Workspace-Id": network.workspace_id}
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        history_path = f"/api/v1/sessions/{remote_session_id}/history"
+        snapshot_path = "/api/v1/session-catalog/snapshot/events"
+
+        def observe_directory() -> dict:
+            with local.stream("GET", snapshot_path, headers={**workspace_headers, "X-Request-ID": "restore-observation"}) as response:
+                response.raise_for_status()
+                assert response.headers["X-Request-ID"] == "restore-observation"
+                return json.loads(next(response.iter_lines()))
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            observation = pool.submit(observe_directory)
+            history = pool.submit(exchange, local, "POST", history_path, "restore-history",
+                                  headers=workspace_headers, body={"direction": "tail"})
             session = pool.submit(exchange, local, "GET", f"/api/v1/sessions/{remote_session_id}", "restore-tab",
                                   headers=workspace_headers)
             children = pool.submit(exchange, local, "GET", "/api/v1/session-catalog/children?minimum_catalog_revision=0&limit=100",
                                    "restore-catalog", headers={**workspace_headers, "X-Backyard-Gateway-Connection-Id": connection_id})
-            assert not wait([session, children], timeout=0.25).done
+            assert not wait([session, children, history, observation], timeout=0.25).done
             native = network.restart_gateway(1, updated_port, {})
             resumed = exchange(local, "POST", f"/api/gateway/remote-gateways/{connection_id}/reconnect", "recovery-final-reconnect")
             assert session.result().raise_for_status().json()["data"]["session_id"] == remote_session_id
             assert remote_session_id in children.result().raise_for_status().text
-        for request_id, endpoint in (("restore-tab", f"/api/v1/sessions/{remote_session_id}"),
+            assert history.result().raise_for_status().json()["data"]["items"] == []
+            frame = observation.result()
+            assert frame["event"] == "session_navigation"
+            evidence.append({"request_id": "restore-observation", "path": snapshot_path, "first": frame})
+        for request_id, endpoint in (("restore-history", history_path),
+                                     ("restore-observation", snapshot_path),
+                                     ("restore-tab", f"/api/v1/sessions/{remote_session_id}"),
                                      ("restore-catalog", "/api/v1/session-catalog/children")):
             for role in ("gateway-a", "gateway-b", "backend-b"):
                 # 目录镜像校验与同步也沿用原请求 ID，按实际业务路径区分转发和内部读取。

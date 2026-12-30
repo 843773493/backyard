@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator
-from contextlib import ExitStack, contextmanager
+from collections.abc import AsyncIterator
+from contextlib import ExitStack
 from dataclasses import replace
 from typing import Annotated
 
@@ -45,6 +45,7 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.gateway.plugin_commands import (
     PluginCommandCallRequest,
     PluginCommandCancelRequest,
@@ -60,35 +61,31 @@ router = APIRouter()
 Auth = Annotated[GatewayAuthContext, Depends(verify_gateway_access)]
 
 
-@contextmanager
-def command_target(
+async def command_target(references: ExitStack,
     request: Request, payload: PluginCommandInstanceRequest, auth: GatewayAuthContext,
-) -> Iterator[_ServiceRoute | PluginBinding]:
-    with plugin_gateway_route(request, payload, auth) as remote:
-        if remote is not None:
-            yield replace(remote, instance_id=payload.instance_id)
-            return
-        if payload.workspace_id is not None:
-            target = request.app.state.registry.resolve((payload.gateway_id, payload.workspace_id))
-            if target.connection_kind != "local":
-                raise LookupError("插件命令不属于原生工作区")
-        yield PluginBinding(package_id=payload.package_id, package_version=payload.package_version,
-            plugin_id=payload.plugin_id, workspace_id=payload.workspace_id, enabled=True)
+) -> _ServiceRoute | PluginBinding:
+    remote = await plugin_gateway_route(references, request, payload, auth)
+    if remote is not None:
+        return replace(remote, instance_id=payload.instance_id)
+    if payload.workspace_id is not None:
+        target = request.app.state.registry.resolve((payload.gateway_id, payload.workspace_id))
+        if target.connection_kind != "local":
+            raise LookupError("插件命令不属于原生工作区")
+    return PluginBinding(package_id=payload.package_id, package_version=payload.package_version,
+        plugin_id=payload.plugin_id, workspace_id=payload.workspace_id, enabled=True)
 
 
-@contextmanager
-def command_route(request: Request, payload: PluginCommandCancelRequest, auth: GatewayAuthContext,
-                  *, cancel: bool) -> Iterator[tuple[_ServiceRoute, PluginCommandEndpoint | None]]:
-    with command_target(request, payload, auth) as target:
-        if isinstance(target, _ServiceRoute):
-            yield target, None
-            return
-        endpoint = request.app.state.service_plugins.command_endpoint(
-            target, instance_id=payload.instance_id, command_id=payload.command_id,
-            registration_id=payload.registration_id, request_id=get_request_id(request), cancel=cancel,
-        )
-        yield _ServiceRoute(endpoint.url, endpoint.headers, endpoint.stopped,
-            payload.instance_id, payload.gateway_id), endpoint
+async def command_route(references: ExitStack, request: Request, payload: PluginCommandCancelRequest, auth: GatewayAuthContext,
+                  *, cancel: bool) -> tuple[_ServiceRoute, PluginCommandEndpoint | None]:
+    target = await command_target(references, request, payload, auth)
+    if isinstance(target, _ServiceRoute):
+        return target, None
+    endpoint = request.app.state.service_plugins.command_endpoint(
+        target, instance_id=payload.instance_id, command_id=payload.command_id,
+        registration_id=payload.registration_id, request_id=get_request_id(request), cancel=cancel,
+    )
+    return _ServiceRoute(endpoint.url, endpoint.headers, endpoint.stopped,
+        payload.instance_id, payload.gateway_id), endpoint
 
 
 def _contribution_access(request: Request, payload: PluginContributionTarget) -> None:
@@ -99,10 +96,12 @@ def _contribution_access(request: Request, payload: PluginContributionTarget) ->
 
 
 @router.post("/api/gateway/service-plugins/commands/publications")
+@http_operation("gateway", "read")
 async def publications(payload: PluginContributionTarget, request: Request,
                        auth: Auth) -> APIResponse[PluginCommandSnapshotDTO]:
     try:
-        with plugin_gateway_route(request, payload, auth) as remote:
+        with ExitStack() as references:
+            remote = await plugin_gateway_route(references, request, payload, auth)
             if remote is None:
                 _contribution_access(request, payload)
                 snapshot = request.app.state.service_plugins.command_snapshot(payload.workspace_id)
@@ -127,12 +126,13 @@ async def publications(payload: PluginContributionTarget, request: Request,
         raise HTTPException(error.response.status_code, error.response.json().get("detail")) from error
 @router.post("/api/gateway/service-plugins/commands/events", response_class=StreamingResponse,
     responses=event_responses("原绑定的完整命令贡献快照", {"snapshot": PluginCommandSnapshotDTO}))
+@http_operation("gateway", "subscribe")
 async def publication_events(payload: PluginContributionTarget, request: Request, auth: Auth) -> StreamingResponse:
     references = ExitStack()
     body: UpstreamResponseBody | None = None
     handed_off = False
     try:
-        remote = references.enter_context(plugin_gateway_route(request, payload, auth))
+        remote = await plugin_gateway_route(references, request, payload, auth)
         if remote is None:
             _contribution_access(request, payload)
             owner = request.app.state.service_plugins
@@ -220,10 +220,12 @@ class _CommandBody(UpstreamResponseBody):
 
 
 @router.post("/api/gateway/service-plugins/commands/registrations")
+@http_operation("gateway", "write")
 async def registrations(payload: PluginCommandInstanceRequest, request: Request,
                         auth: Auth) -> APIResponse[PluginCommandRegistrationsDTO]:
     try:
-        with command_target(request, payload, auth) as target:
+        with ExitStack() as references:
+            target = await command_target(references, request, payload, auth)
             owner = request.app.state.service_plugins
             if isinstance(target, PluginBinding):
                 data = owner.command_registrations(target, payload.instance_id)
@@ -253,10 +255,12 @@ async def registrations(payload: PluginCommandInstanceRequest, request: Request,
 
 
 @router.post("/api/gateway/service-plugins/commands/cancel")
+@http_operation("gateway", "write")
 async def cancel(payload: PluginCommandCancelRequest, request: Request,
                  auth: Auth) -> APIResponse[PluginCommandCancelDTO]:
     try:
-        with command_route(request, payload, auth, cancel=True) as (route, _):
+        with ExitStack() as references:
+            (route, _) = await command_route(references, request, payload, auth, cancel=True)
             body = payload.model_dump(mode="json", exclude={"gateway_connection_id"})
             response = await request.app.state.service_plugins.client.post(route.url, json=body, headers=route.headers)
             response.raise_for_status()
@@ -289,13 +293,14 @@ async def cancel(payload: PluginCommandCancelRequest, request: Request,
     responses={200: {"description": "具名插件命令的有序 JSON Lines 执行事件",
         "content": {"application/x-ndjson": {"schema": {"type": "string"},
             "x-ndjson-item": {"$ref": "#/components/schemas/PluginCommandEventDTO"}}}}})
+@http_operation("gateway", "write")
 async def call(payload: PluginCommandCallRequest, request: Request, auth: Auth) -> _ServiceResponse:
     deadline = asyncio.get_running_loop().time() + payload.remaining_ms / 1000
-    routes = command_route(request, payload, auth, cancel=False)
+    routes = ExitStack()
     body: _CommandBody | None = None
     handed_off = False
     try:
-        route, endpoint = routes.__enter__()
+        route, endpoint = await command_route(routes, request, payload, auth, cancel=False)
         validator = None
         if endpoint is not None:
             endpoint.arguments_validator.validate(payload.arguments)
@@ -310,7 +315,7 @@ async def call(payload: PluginCommandCallRequest, request: Request, auth: Auth) 
         response: httpx.Response | None = None
 
         def release_route() -> None:
-            routes.__exit__(None, None, None)
+            routes.close()
 
         async def open_response() -> None:
             nonlocal response, body
@@ -341,4 +346,4 @@ async def call(payload: PluginCommandCallRequest, request: Request, auth: Auth) 
             if body is not None:
                 await body.aclose()
             else:
-                routes.__exit__(None, None, None)
+                routes.close()

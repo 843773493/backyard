@@ -139,7 +139,7 @@ class WorkspacePluginHooks:
         }
         path = plugin_http_path(binding, "/api/hooks/v1", service_id=hook.service_id)
         response, _ = await self._config.gateway_requests.request(
-            GatewayCall.WRITE, path, json_body={k: v for k, v in data.items() if v is not None},
+            GatewayCall.POST, path, json_body={k: v for k, v in data.items() if v is not None},
             target_headers={**plugin_headers(binding), "X-Backyard-Plugin-Package-Digest": grant.package_digest},
             request_id=plugin_request_id(), max_response_bytes=4096,
         )

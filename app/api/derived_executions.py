@@ -10,6 +10,7 @@ from fastapi.routing import APIRoute
 
 from app.api.deps import get_derived_execution_service, verify_local_token
 from app.api.errors import client_error_message
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.derived_execution import (
@@ -47,6 +48,7 @@ router = APIRouter(prefix="/derived-executions", tags=["derived-executions"], ro
 
 
 @router.post("", response_model=APIResponse[DerivedExecutionDTO])
+@http_operation("workspace", "write")
 async def submit_derived_execution(
     payload: DerivedExecutionSubmitRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -65,6 +67,7 @@ async def submit_derived_execution(
 
 
 @router.get("/{task_id}", response_model=APIResponse[DerivedExecutionDTO])
+@http_operation("workspace", "read")
 async def get_derived_execution(
     task_id: str,
     session_id: CanonicalSessionId,
@@ -84,6 +87,7 @@ async def get_derived_execution(
 
 
 @router.post("/{task_id}/cancel", response_model=APIResponse[DerivedExecutionDTO])
+@http_operation("workspace", "write")
 async def cancel_derived_execution(
     task_id: str,
     payload: DerivedExecutionScopeRequest,

@@ -14,7 +14,7 @@ export function userDataRequests(target: GatewayRequestTarget, owner: string, co
     if (target.gateway_connection_id) query.set('gateway_connection_id', target.gateway_connection_id);
     return unwrapApiData(await requestJson<APIResponse<T>>(0,
       '/api/gateway/config/user-data/' + path + (query.size ? '?' + query : ''), {
-        signal, cache: 'no-store', headers: { 'X-Backyard-Target-Gateway-Id': target.gateway_id },
+        target, signal, cache: 'no-store', headers: { 'X-Backyard-Target-Gateway-Id': target.gateway_id },
         ...(payload && { method: 'POST', body: JSON.stringify(payload) }),
       }));
   }

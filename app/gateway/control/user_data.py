@@ -1,6 +1,7 @@
 """本机用户数据管理、逐项预览与交接。差异只存在于当前请求。"""
 
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import asdict, replace
 
 import httpx
@@ -133,14 +134,21 @@ class UserDataRequest:
         gateway_id = route.gateway_id if isinstance(route, UserDataBinding) else route.target_gateway_id
         if isinstance(route, UserDataWrite) and route.connection_id is not None:
             self.registry.require_connection_access(route.connection_id, expected_registration_id=route.registration_id)
-        with management_gateway_route(self.request, gateway_id=gateway_id,
-                                      gateway_connection_id=route.connection_id, auth=self.auth) as remote:
+        with ExitStack() as references:
+            remote = await management_gateway_route(
+                references,
+                self.request,
+                gateway_id=gateway_id,
+                gateway_connection_id=route.connection_id,
+                auth=self.auth,
+            )
             if remote is None:
                 raise LookupError("原登记已失效")
-            response = await self.request.app.state.http_client.request(
-                "GET" if payload is None else "POST", remote.base_url + path, headers=remote.headers,
-                params=params, json=payload, timeout=15,
-            )
+            async with remote.response_budget():
+                response = await self.request.app.state.http_client.request(
+                    "GET" if payload is None else "POST", remote.base_url + path, headers=remote.headers,
+                    params=params, json=payload, timeout=15,
+                )
             check_management_route(self.request, remote)
             self.authorize()
             if response.status_code in (401, 403):

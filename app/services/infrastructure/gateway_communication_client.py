@@ -71,7 +71,7 @@ class GatewayCommunicationClient:
                     raise RuntimeError(detail) from last_failure
                 try:
                     response, _ = await self._requests.request(
-                        GatewayCall.READ, path, target_headers=target_headers, deadline=deadline, request_id=request_id,
+                        GatewayCall.GET, path, target_headers=target_headers, deadline=deadline, request_id=request_id,
                     )
                 except TimeoutError as error:
                     raise RuntimeError(f"通信 startup 恢复等待超时: {context}, stage=connection") from error
@@ -117,7 +117,7 @@ class GatewayCommunicationClient:
                 break
 
     async def _request(
-        self, call: GatewayCall, path: str, body: dict[str, object], *, wait_budget_seconds: float | None = None,
+        self, path: str, body: dict[str, object], *, wait_budget_seconds: float | None = None,
     ) -> dict[str, object]:
         request_id = require_current_request_id("GatewayCommunicationClient")
         headers = {}
@@ -129,7 +129,7 @@ class GatewayCommunicationClient:
             timeout = relay_seconds + 5
         try:
             response, _ = await self._requests.request(
-                call, path, json_body=body, target_headers=headers, read_timeout=timeout,
+                GatewayCall.POST, path, json_body=body, target_headers=headers, read_timeout=timeout,
             )
         except (httpx.RequestError, TimeoutError) as error:
             detail = (
@@ -187,7 +187,7 @@ class GatewayCommunicationClient:
     async def resolve_main(
         self, *, source: GlobalThreadAddress, gateway_id: str, workspace_id: str, session_id: str,
     ) -> ResolvedMainTargetBinding:
-        data = await self._request(GatewayCall.QUERY, "/api/gateway/federation/discovery", {
+        data = await self._request("/api/gateway/federation/discovery", {
             "source": asdict(source), "session_id": session_id, "workspace_id": workspace_id,
             "gateway_id": gateway_id,
         })
@@ -211,20 +211,16 @@ class GatewayCommunicationClient:
         self, *, operation: str, target: GlobalThreadAddress,
         body: dict[str, object], wait_budget_seconds: float | None = None,
     ) -> dict[str, object]:
-        if operation in {"send", "reply", "thread_start_or_steer_turn", "thread_withdraw"}:
-            call = GatewayCall.WRITE
-        elif operation in {"read", "wait", "thread_activity"}:
-            call = GatewayCall.QUERY
-        else:
+        if operation not in {"send", "reply", "thread_start_or_steer_turn", "thread_withdraw", "read", "wait", "thread_activity"}:
             raise ValueError(f"未登记的 Gateway 通信操作: {operation}")
         if wait_budget_seconds is not None and operation != "wait":
             raise ValueError("仅 wait 可指定通信等待期限")
         try:
-            return await self._request(call, "/api/gateway/federation/relay", {
+            return await self._request("/api/gateway/federation/relay", {
                 "operation": operation, "target": asdict(target), "body": body,
             }, wait_budget_seconds=wait_budget_seconds)
         except (httpx.RequestError, TimeoutError) as error:
-            if call is not GatewayCall.WRITE:
+            if operation in {"read", "wait", "thread_activity"}:
                 raise
             raise CommunicationRelayRefused(
                 "gateway_transport_failure", str(error), unconfirmed=not isinstance(error, GatewayDeadlineExpired),

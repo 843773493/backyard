@@ -21,6 +21,7 @@ from app.protocol.federation import (
     FEDERATION_GRANT_KIND_MISMATCH,
     FEDERATION_MALFORMED_FRAME,
     FEDERATION_TRANSIT_LIMIT_EXCEEDED,
+    OPERATIONS,
     FederationError,
 )
 from app.schemas.gateway.federation_targets import (
@@ -113,7 +114,7 @@ def require_int(payload: dict[str, object], field: str) -> int:
 
 def require_operation(request: dict[str, object]) -> OperationKind:
     value = request.get("operation")
-    if value not in ("send", "read", "wait", "reply", "fork_source", "fork_target", "file_write", "thread_activity", "thread_start_or_steer_turn", "thread_withdraw"):
+    if value not in OPERATIONS:
         raise FederationError(
             FEDERATION_GRANT_KIND_MISMATCH, f"未知 operation: {value!r}"
         )

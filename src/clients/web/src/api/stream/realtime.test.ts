@@ -1302,11 +1302,53 @@ test('用户数据目录只观察被配置端，同一路由共享状态且拒�
   expect(seen).toEqual([other, 'disabled']);
   expect(requests.map(url => url.pathname + url.search)).toEqual(['/api/gateway/config/user-data/events?gateway_connection_id=to-A']);
   const command = RealtimeTestSocket.sockets[0]!.commands.find(entry => entry.type === 'subscribe')!;
-  expect(command.headers).toEqual({ 'X-Backyard-Target-Gateway-Id': gateway });
+  const forwarded = new Headers(command.headers as Record<string, string>);
+  expect(forwarded.get("X-Backyard-Target-Gateway-Id")).toBe(gateway);
+  expect(Number(forwarded.get("X-Backyard-Gateway-Read-Deadline"))).toBeGreaterThan(Date.now() / 1000);
   first.abort();
   await a;
   data.directory.local_gateway_id = other;
   emit();
   await expect(b).rejects.toThrow(gateway);
   expect(seen).toEqual([other, 'disabled']);
+});
+
+test('入口确认等待后归还握手名额，恢复按原订阅身份重新准入', async () => {
+  const url = 'ws://127.0.0.1:49403/api/gateway/realtime';
+  const lifetime = new AbortController();
+  const first = new AbortController();
+  const paths: string[] = [];
+  backend((url, init) => {
+    paths.push(url.pathname);
+    if (!url.pathname.startsWith('/slow/')) return new Response(new ReadableStream());
+    return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason)));
+  });
+  const open = (path: string, signal = lifetime.signal) =>
+    openRealtimeSubscription(url, 'token', { path }, signal, 3000).catch(error => error);
+  const work = Array.from({ length: 8 }, (_, i) => open('/slow/' + i, i ? lifetime.signal : first.signal));
+  try {
+    await flushMicrotasks();
+    const socket = RealtimeTestSocket.sockets.at(-1)!;
+    const ids = socket.commands.filter(c => c.type === 'subscribe').map(c => c.subscription_id as number);
+    expect(ids).toHaveLength(8);
+    const other = ['/api/gateway/workspaces/events', '/local', '/b'].map(path => open(path));
+    await flushMicrotasks();
+    expect(paths).toHaveLength(8);
+    for (const id of ids) socket.event(id, { type: 'waiting', handshake_id: id });
+    await Promise.all(other);
+    expect(paths.slice(8)).toEqual(['/api/gateway/workspaces/events', '/local', '/b']);
+    first.abort();
+    for (const id of ids) {
+      socket.event(id, { type: 'resume', handshake_id: id + 1 });
+      socket.event(id, { type: 'resume', handshake_id: id });
+      socket.event(id, { type: 'resume', handshake_id: id });
+    }
+    expect(socket.commands.filter(c => c.type === 'resume').map(c => c.subscription_id)).toEqual(ids.slice(1));
+    expect(socket.commands.filter(c => c.type === 'unsubscribe').map(c => c.subscription_id)).toEqual([ids[0]]);
+    expect(paths).toHaveLength(11);
+  } finally {
+    lifetime.abort();
+    first.abort();
+    await Promise.all(work);
+  }
 });

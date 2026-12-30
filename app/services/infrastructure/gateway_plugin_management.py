@@ -84,14 +84,14 @@ class GatewayPluginManagementClient:
 
     async def inventory(self, target: PluginTarget, *, compatible_only: bool = False) -> PluginInventoryResultDTO:
         request = PluginInventoryRequest(**target.model_dump(), compatible_only=compatible_only)
-        result = await self._request(GatewayCall.QUERY, "/api/gateway/service-plugins/inventory",
+        result = await self._request(GatewayCall.POST, "/api/gateway/service-plugins/inventory",
                                      request, PluginInventoryResultDTO)
         if result.gateway_id != target.gateway_id:
             raise ValueError("插件库存快照不属于原 Gateway")
         return result
 
     async def status(self, target: PluginTarget) -> PluginRuntimeStatusDTO:
-        result = await self._request(GatewayCall.QUERY, "/api/gateway/service-plugins/status",
+        result = await self._request(GatewayCall.POST, "/api/gateway/service-plugins/status",
                                      target, PluginRuntimeStatusDTO)
         if any(plugin.gateway_id != target.gateway_id for plugin in result.plugins):
             raise ValueError("插件状态快照包含其它 Gateway 的实例")
@@ -101,7 +101,7 @@ class GatewayPluginManagementClient:
         self, target: PluginTarget, workspace_id: str | None = None,
     ) -> PluginConfigurationSchemasDTO:
         request = PluginConfigurationSchemasRequest(**target.model_dump(), workspace_id=workspace_id)
-        result = await self._request(GatewayCall.QUERY,
+        result = await self._request(GatewayCall.POST,
                                      "/api/gateway/service-plugins/configuration-schemas",
                                      request, PluginConfigurationSchemasDTO)
         if result.gateway_id != target.gateway_id or result.workspace_id != workspace_id:
@@ -114,14 +114,14 @@ class GatewayPluginManagementClient:
     ) -> PluginSourceCatalogDTO:
         request = PluginSourceCatalogRequest(**target.model_dump(), source_id=source_id, query=query,
                                              cursor=cursor, compatible_only=compatible_only)
-        result = await self._request(GatewayCall.QUERY, "/api/gateway/service-plugins/source-catalog",
+        result = await self._request(GatewayCall.POST, "/api/gateway/service-plugins/source-catalog",
                                      request, PluginSourceCatalogDTO)
         if result.gateway_id != target.gateway_id or result.source_id != source_id or not result.catalog_revision:
             raise ValueError("插件制品目录不属于原 Gateway 或来源")
         return result
 
     async def install(self, request: InstallPluginRequest) -> PluginInstallOperationDTO:
-        result = await self._request(GatewayCall.WRITE, "/api/gateway/service-plugins/install", request,
+        result = await self._request(GatewayCall.POST, "/api/gateway/service-plugins/install", request,
                                      PluginInstallOperationDTO, action="安装", operation_id=request.operation_id)
         try:
             self._require_install_receipt(request, result)
@@ -130,7 +130,7 @@ class GatewayPluginManagementClient:
         return result
 
     async def installation(self, request: PluginInstallOperationRequest) -> PluginInstallOperationDTO:
-        result = await self._request(GatewayCall.QUERY_RECEIPT,
+        result = await self._request(GatewayCall.POST,
                                      "/api/gateway/service-plugins/install-operation", request,
                                      PluginInstallOperationDTO)
         self._require_install_receipt(request, result)
@@ -139,7 +139,7 @@ class GatewayPluginManagementClient:
     async def restart(self, request: RestartPluginRequest) -> PluginSlotStatusDTO:
         if request.operation_id is None:
             raise ValueError("插件重启必须携带稳定 operation_id")
-        result = await self._request(GatewayCall.WRITE, "/api/gateway/service-plugins/restart", request,
+        result = await self._request(GatewayCall.POST, "/api/gateway/service-plugins/restart", request,
                                      PluginSlotStatusDTO, action="重启", operation_id=request.operation_id)
         if (result.gateway_id != request.gateway_id or result.binding.package_id != request.package_id
                 or result.binding.package_version != request.package_version or result.binding.plugin_id != request.plugin_id
@@ -149,7 +149,7 @@ class GatewayPluginManagementClient:
         return result
 
     async def uninstall(self, request: PluginUninstallRequest) -> PluginUninstallResultDTO:
-        result = await self._request(GatewayCall.WRITE, "/api/gateway/service-plugins/uninstall", request,
+        result = await self._request(GatewayCall.POST, "/api/gateway/service-plugins/uninstall", request,
                                      PluginUninstallResultDTO, action="卸载", operation_id=request.operation_id)
         if (result.gateway_id != request.gateway_id or result.operation_id != request.operation_id
                 or result.package_id != request.package_id or result.package_version != request.package_version):
@@ -160,7 +160,7 @@ class GatewayPluginManagementClient:
     async def preflight_uninstall(self, request: PluginUninstallRequest) -> None:
         request_id = get_current_request_id() or create_uuid_hex()
         response, sent_request_id = await self._requests.request(
-            GatewayCall.QUERY, "/api/gateway/service-plugins/uninstall/preflight",
+            GatewayCall.POST, "/api/gateway/service-plugins/uninstall/preflight",
             json_body=request.model_dump(mode="json", exclude_none=True), request_id=request_id,
         )
         response.raise_for_status()

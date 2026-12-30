@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -33,6 +34,11 @@ from app.gateway.server.resource_navigation import router as navigation_router
 from app.gateway.server.session_catalog import router as catalog_router
 from app.gateway.server.text_mutation import router as text_mutation_router
 from app.gateway.server.workspace_proxy import router
+from app.protocol.federation import (
+    FEDERATION_CHANNEL_CLOSED,
+    FEDERATION_DEADLINE_EXCEEDED,
+    FederationError,
+)
 from app.protocol.gateway_http import (
     GATEWAY_READ_DEADLINE_HEADER,
     TARGET_GATEWAY_ID_HEADER,
@@ -220,7 +226,7 @@ async def test_recovering_workspace_read_obeys_deadline_cancel_and_offline(
     path = "/api/v1/workspace"
     expired = await client.get(path, headers={**headers, GATEWAY_READ_DEADLINE_HEADER: "1"})
     assert expired.status_code == 504
-    pending = asyncio.create_task(client.head(path, headers=headers))
+    pending = asyncio.create_task(client.head("/api/v1/workspace/files/raw", headers=headers))
     async with asyncio.timeout(2):
         while not target_proxy.registry._directory_observers and not pending.done():
             await asyncio.sleep(0)
@@ -535,3 +541,190 @@ async def test_only_ingress_can_attest_rejection_before_forwarding(target_proxy:
     response = await target_proxy.client.get(path, headers={**headers, "X-Request-ID": "req_forged"})
     assert response.status_code == 401 and len(target_proxy.requests) == 1
     assert proof not in response.headers
+
+
+async def test_recovery_waits_before_read_post_and_preserves_body(target_proxy: Proxy, recovering_proxy) -> None:
+    thread = "/api/v1/sessions/ses_restore/threads/thr_restore"
+    paths = [
+        "/api/v1/sessions/ses_restore/history", thread + "/history", thread + "/history/search",
+        thread + "/items/inspect", thread + "/status-notices/state", "/api/v1/session-catalog/refresh",
+        "/api/v1/workspace/files/references", "/api/v1/config/sources/inline/model-options",
+        f"/api/v1/workspaces/{WORKSPACE_ID}/workspace/files/references",
+    ]
+    client, registry = target_proxy.client, target_proxy.registry
+    headers = {TARGET_GATEWAY_ID_HEADER: REMOTE_GATEWAY_IDS[0], "X-Backyard-Workspace-Id": WORKSPACE_ID}
+    body = b'{"cursor":"frozen"}'
+    async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+        reads = [group.create_task(client.post(path, headers={**headers, "X-Request-ID": f"read_{i}"}, content=body))
+                 for i, path in enumerate(paths)]
+        while len(registry._directory_observers) < len(reads):
+            assert not any(task.done() for task in reads)
+            await asyncio.sleep(0)
+        for path in ["/api/v1/sessions", thread + "/messages", "/api/v1/derived-executions"]:
+            response = await client.post(path, headers={**headers, GATEWAY_READ_DEADLINE_HEADER: "9999999999",
+                                                       "X-Backyard-Operation": "read"}, content=body)
+            assert response.status_code == 503
+        assert not target_proxy.requests
+        registry.assert_connection_requests_drained("rgw_0")
+        reads[-1].cancel()
+        await asyncio.sleep(0)
+        recovering_proxy("connected")
+    assert reads[-1].cancelled()
+    assert [task.result().status_code for task in reads[:-1]] == [200] * (len(paths) - 1)
+    assert sorted((req.headers["X-Request-ID"], req.content) for req in target_proxy.requests) == [
+        (f"read_{i}", body) for i in range(len(paths) - 1)
+    ]
+
+
+async def test_recovery_management_and_observations_share_unavailability(target_proxy: Proxy, recovering_proxy) -> None:
+    from app.gateway.control import router as control
+    from app.gateway.routes import (
+        channels,
+        diagnostic_logs,
+        health_config,
+        provider_usage,
+        secrets,
+        workspaces_lifecycle,
+        workspaces_managed,
+    )
+    from app.gateway.server import service_plugins
+
+    app = target_proxy.client._transport.app
+    for module in (health_config, provider_usage, channels, diagnostic_logs, secrets, service_plugins,
+                   control, workspaces_lifecycle, workspaces_managed):
+        app.include_router(module.router)
+    app.state.channel_service = Mock(spec=channels.ChannelService)
+    app.state.service_plugins = Mock()
+    app.state.secret_vault = Mock()
+    gateway = REMOTE_GATEWAY_IDS[0]
+    target = {"gateway_id": gateway, "gateway_connection_id": "rgw_0"}
+    headers = {TARGET_GATEWAY_ID_HEADER: gateway}
+    cases = [("GET", "/api/gateway/" + path, headers, None) for path in (
+        "diagnostics?gateway_connection_id=rgw_0", "local-directories?gateway_connection_id=rgw_0",
+        "managed-workspaces?gateway_connection_id=rgw_0", "diagnostics/logs", "diagnostics/logs/stream?log_id=log",
+        "config/sources", "config/events/stream", "provider-usage/events", "config/user-data/status?gateway_connection_id=rgw_0",
+        "provider-usage?start_day=2026-12-01&end_day=2026-12-31", "secrets",
+    )]
+    cases.append(("POST", "/api/gateway/diagnostics/query", headers, {"query": "probe", "scope": {"source": "gateway"}}))
+    cases.append(("POST", "/api/gateway/diagnostics/logs/history", headers, {
+        "log_id": "log", "cursor": "cursor", "direction": "before",
+    }))
+    cases.extend(("POST", "/api/gateway/channels/" + path, {}, {"target": target}) for path in ("snapshot", "events"))
+    cases.extend(("POST", "/api/gateway/service-plugins/" + path, {}, target) for path in (
+        "inventory", "status", "inventory/events", "status/events", "configuration-schemas/events",
+    ))
+    cases.append(("POST", "/api/v1/sessions/ses_restore/threads/thr_restore/status-notices/events",
+                  {**headers, "X-Backyard-Workspace-Id": WORKSPACE_ID}, {}))
+    async with asyncio.timeout(5), asyncio.TaskGroup() as group:
+        reads = [group.create_task(target_proxy.client.request(method, path, headers=h, json=body))
+                 for method, path, h, body in cases]
+        while len(target_proxy.registry._directory_observers) < len(reads):
+            for task, (_, path, _, _) in zip(reads, cases, strict=True):
+                assert not task.done(), (path, task.result().text)
+            await asyncio.sleep(0)
+        target_proxy.registry.assert_connection_requests_drained("rgw_0")
+        recovering_proxy("offline")
+    assert [(task.result().request.url.path, task.result().status_code) for task in reads
+            if task.result().status_code != 503] == []
+    assert not target_proxy.requests
+
+
+async def test_rpc_recovery_does_not_hold_http_or_queue_writes(target_proxy: Proxy, recovering_proxy) -> None:
+    registry = target_proxy.registry
+    gateway = REMOTE_GATEWAY_IDS[0]
+    registry.publish_connection_state("rgw_0", GatewayConnectionStateDTO(
+        generation=registry.connection_generation("rgw_0"), attempt=2, status="reconnecting",
+        failure_scope="rpc", actions=["reconnect"],
+    ))
+    async with asyncio.timeout(3), asyncio.TaskGroup() as group:
+        pending = group.create_task(registry.admit_rpc(gateway, None, time.time() + 2, True))
+        while not registry._directory_observers:
+            await asyncio.sleep(0)
+        response = await target_proxy.client.get("/api/v1/workspace", headers={
+            TARGET_GATEWAY_ID_HEADER: gateway, "X-Backyard-Workspace-Id": WORKSPACE_ID,
+        })
+        assert response.status_code == 200 and not pending.done()
+        with pytest.raises(FederationError) as write:
+            await registry.admit_rpc(gateway, "rgw_0", time.time() + 1, False)
+        assert write.value.code == FEDERATION_CHANNEL_CLOSED
+        with pytest.raises(FederationError) as expired:
+            await registry.admit_rpc(gateway, "rgw_0", time.time() - 1, True)
+        assert expired.value.code == FEDERATION_DEADLINE_EXCEEDED
+        recovering_proxy("connected")
+    assert pending.result() is None and len(target_proxy.requests) == 1
+
+
+async def test_management_rechecks_implicit_route_after_second_connection(target_proxy: Proxy, recovering_proxy) -> None:
+    from app.gateway.routes import secrets
+
+    app = target_proxy.client._transport.app
+    app.include_router(secrets.router)
+    app.state.secret_vault = Mock()
+    registry = target_proxy.registry
+    gateway = REMOTE_GATEWAY_IDS[0]
+    async with asyncio.timeout(3), asyncio.TaskGroup() as group:
+        read = group.create_task(target_proxy.client.get("/api/gateway/secrets", headers={TARGET_GATEWAY_ID_HEADER: gateway}))
+        while not registry._directory_observers:
+            assert not read.done()
+            await asyncio.sleep(0)
+        registry.apply_remote_projection_snapshot(
+            connection=RemoteGatewayConnection(
+                connection_id="rgw_new", name="新路径", host="other.test", port=22, username="unit",
+                private_key_path=None, ssh_config_host=None, remote_gateway_port=8014, remote_gateway_id=gateway,
+                protocol_version=FEDERATION_PROTOCOL_VERSION, source_owner="manual", remote_config_event_cursor=1,
+            ),
+            projections=(),
+            runtime=WorkspaceRuntime(service_urls={"workspace_api": "http://other.test"}),
+        )
+        recovering_proxy("connected")
+    assert read.result().status_code == 409
+    assert not target_proxy.requests
+
+
+async def test_management_deadline_includes_response_body(target_proxy: Proxy, recovering_proxy) -> None:
+    from app.gateway.routes import secrets
+
+    app = target_proxy.client._transport.app
+    app.include_router(secrets.router)
+    app.state.secret_vault = Mock()
+    recovering_proxy("connected")
+    closed = asyncio.Event()
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"{"
+            await asyncio.Event().wait()
+
+        async def aclose(self):
+            closed.set()
+
+    def receive(request: httpx.Request) -> httpx.Response:
+        target_proxy.requests.append(request)
+        return httpx.Response(200, stream=Body())
+
+    deadline = time.time() + 0.25
+    async with asyncio.timeout(3), httpx.AsyncClient(transport=httpx.MockTransport(receive)) as upstream:
+        app.state.http_client = upstream
+        response = await target_proxy.client.get("/api/gateway/secrets", headers={
+            TARGET_GATEWAY_ID_HEADER: REMOTE_GATEWAY_IDS[0], GATEWAY_READ_DEADLINE_HEADER: str(deadline),
+        })
+        assert response.status_code == 504
+        assert closed.is_set()
+    forwarded, = target_proxy.requests
+    assert float(forwarded.headers[GATEWAY_READ_DEADLINE_HEADER]) == pytest.approx(deadline, rel=0, abs=0.001)
+
+async def test_config_read_revoked_while_waiting_never_dispatches(target_proxy: Proxy, recovering_proxy) -> None:
+    from app.gateway.routes import health_config
+
+    target_proxy.client._transport.app.include_router(health_config.router)
+    async with asyncio.timeout(3), asyncio.TaskGroup() as group:
+        read = group.create_task(target_proxy.client.get(
+            "/api/gateway/config/sources", headers={TARGET_GATEWAY_ID_HEADER: REMOTE_GATEWAY_IDS[0]},
+        ))
+        while not target_proxy.registry._directory_observers:
+            assert not read.done()
+            await asyncio.sleep(0)
+        target_proxy.credentials.remove("rgw_0")
+        recovering_proxy("connected")
+    assert read.result().status_code == 404 and "缺少联邦凭据" in read.result().text
+    assert not target_proxy.requests

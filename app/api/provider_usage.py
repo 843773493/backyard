@@ -7,6 +7,7 @@ from backyard_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from app.api.deps import get_provider_usage, verify_local_token
+from app.protocol.http_operations import http_operation
 from app.schemas.internal_v2.common import APIResponse
 from app.services.infrastructure.provider_usage.models import ProviderUsageDetailsDTO
 from app.services.infrastructure.provider_usage.service import ProviderUsage
@@ -15,6 +16,7 @@ router = APIRouter(prefix="/provider-usage", tags=["provider-usage"])
 
 
 @router.get("/details", response_model=APIResponse[ProviderUsageDetailsDTO], summary="读取当前工作区近期模型请求")
+@http_operation("workspace", "read")
 def provider_usage_details(
     response: Response,
     start_day: date,

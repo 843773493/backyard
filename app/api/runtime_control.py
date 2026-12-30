@@ -23,6 +23,7 @@ from app.backend_lifecycle import (
 from app.core.failures import failure_detail
 from app.core.mounted_workspaces import MountedWorkspace
 from app.core.workspace_identity import validate_workspace_id
+from app.protocol.http_operations import http_operation
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.runtime_control import (
     RuntimeShutdownAccepted,
@@ -38,6 +39,7 @@ router = APIRouter(
 
 
 @router.post("/shutdown", response_model=APIResponse[RuntimeShutdownAccepted])
+@http_operation("local", "write")
 async def shutdown(
     payload: RuntimeShutdownRequest, request: Request, background: BackgroundTasks,
     request_id: str = Depends(get_request_id),
@@ -84,6 +86,7 @@ def _membership(
 
 
 @router.put("/mounts/{workspace_id}", response_model=APIResponse[RuntimeWorkspaceMembership])
+@http_operation("local", "write")
 async def mount_workspace(
     workspace_id: str, payload: RuntimeWorkspaceMountRequest, request: Request,
     request_id: str = Depends(get_request_id),
@@ -104,6 +107,7 @@ async def mount_workspace(
 
 
 @router.delete("/mounts/{workspace_id}", response_model=APIResponse[RuntimeWorkspaceMembership])
+@http_operation("local", "write")
 async def unmount_workspace(
     workspace_id: str, payload: RuntimeShutdownRequest, request: Request,
     request_id: str = Depends(get_request_id),

@@ -380,8 +380,10 @@ export type GatewayManagedWorkspaceList = Omit<
   gateway_connection_id?: string | null;
   items: GatewayManagedWorkspace[];
 };
-export type AddManagedGatewayWorkspaceRequest =
-  GeneratedCreateGatewayManagedWorkspaceRequest;
+export type WorkspaceDirectoryTarget = Pick<GatewayWorkspace["remote_gateways"][number], "gateway_id" | "gateway_connection_id">;
+export type AddManagedGatewayWorkspaceRequest = Omit<GeneratedCreateGatewayManagedWorkspaceRequest, "gateway_connection_id"> & {
+  target?: WorkspaceDirectoryTarget;
+};
 export type GatewayInboundPeer = Required<GatewayInboundPeerDTO>;
 export type GatewayInboundWorkspace = Required<GatewayInboundWorkspaceDTO>;
 export type GatewayInboundAccessList = Omit<

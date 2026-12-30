@@ -14,6 +14,7 @@ from app.api.deps import (
     verify_local_token,
 )
 from app.api.errors import state_conflict_http_error
+from app.protocol.http_operations import http_operation
 from app.protocol.sse_heartbeat import (
     SSE_HEARTBEAT_INTERVAL_SECONDS,
     SSE_NO_CACHE_HEADERS,
@@ -43,6 +44,7 @@ router = APIRouter(prefix="/tools", tags=["tools"])
 
 
 @router.get("", response_model=APIResponse[list[ToolDTO]], summary="获取 Tool 列表")
+@http_operation("workspace", "read")
 async def list_tools(
     agent_id: str | None = None,
     _: str = Depends(verify_local_token),
@@ -64,6 +66,7 @@ async def list_tools(
     response_model=APIResponse[list[ToolDTO]],
     summary="增量更新 Agent 工具开关",
 )
+@http_operation("workspace", "write")
 async def update_tool_selection(
     payload: ToolSelectionPatchRequest,
     _: str = Depends(verify_local_token),
@@ -82,6 +85,7 @@ async def update_tool_selection(
     response_model=APIResponse[ToolTestRunListDTO],
     summary="获取模型工具测试记录",
 )
+@http_operation("workspace", "read")
 async def list_tool_tests(
     tool_name: str | None = None,
     limit: int = Query(default=20, ge=1, le=200),
@@ -94,6 +98,7 @@ async def list_tool_tests(
 
 
 @router.get("/tests/history", response_model=APIResponse[ToolTestHistoryDTO], summary="查询工具最近五轮脱敏测试结果")
+@http_operation("workspace", "read")
 def tool_test_history(
     tool_name: str = Query(pattern=r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$"),
     _: str = Depends(verify_local_token),
@@ -108,6 +113,7 @@ def tool_test_history(
     response_model=APIResponse[ToolTestRunDTO],
     summary="获取模型工具测试进度",
 )
+@http_operation("workspace", "read")
 async def get_tool_test(
     run_id: str,
     _: str = Depends(verify_local_token),
@@ -129,6 +135,7 @@ async def get_tool_test(
         "ready": ToolTestRunDTO, "progress": ToolTestRunDTO, "unconfirmed": ToolTestUnconfirmedDTO,
     }),
 )
+@http_operation("workspace", "read")
 async def observe_tool_test(
     run_id: str = Path(pattern=r"^tooltest_[a-f0-9]{32}$"),
     _: str = Depends(verify_local_token),
@@ -168,6 +175,7 @@ async def observe_tool_test(
     response_model=APIResponse[ToolTestRunDTO],
     summary="启动模型工具调用测试",
 )
+@http_operation("workspace", "write")
 async def start_tool_test(
     tool_id: str,
     payload: ToolTestStartRequest,
@@ -189,6 +197,7 @@ async def start_tool_test(
 
 
 @router.get("/{tool_id}", response_model=APIResponse[ToolDTO], summary="获取 Tool 详情")
+@http_operation("workspace", "read")
 async def get_tool(
     tool_id: str,
     agent_id: str | None = None,

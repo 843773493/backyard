@@ -279,7 +279,7 @@ class McpRegistrations:
             if route.reverse_channel_id:
                 target_service["reverse_channel_id"] = route.reverse_channel_id
             response, request_id = await self._owner.registration_config.gateway_requests.request(
-                GatewayCall.QUERY, "/api/gateway/service-plugins/" + ("reverse-desktop" if route.reverse_channel_id else "status"),
+                GatewayCall.POST, "/api/gateway/service-plugins/" + ("reverse-desktop" if route.reverse_channel_id else "status"),
                 json_body=target_service,
                 target_headers={GATEWAY_REGISTRATION_ID_HEADER: route.registration_id},
             )

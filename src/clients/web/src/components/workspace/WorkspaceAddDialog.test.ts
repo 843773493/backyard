@@ -31,7 +31,6 @@ describe("工作区设备选项", () => {
 
     expect(local).toEqual({
       key: "local",
-      connectionId: null,
       kind: "local",
       name: "当前电脑",
       detail: "",
@@ -49,7 +48,7 @@ describe("工作区设备选项", () => {
 
     expect(choices[1]).toEqual({
       key: "connection-1",
-      connectionId: "connection-1",
+      target: { gateway_id: "gateway-1", gateway_connection_id: "connection-1" },
       kind: "remote",
       name: "backyard-gateway-e2e",
       detail: "backyard@127.0.0.1:22222",
@@ -68,7 +67,7 @@ describe("工作区设备选项", () => {
 
     expect(choices[1]).toEqual({
       key: "connection-2",
-      connectionId: "connection-2",
+      target: { gateway_id: "gateway-2", gateway_connection_id: "connection-2" },
       kind: "remote",
       name: "dev@10.0.0.8",
       detail: "dev@10.0.0.8:22",

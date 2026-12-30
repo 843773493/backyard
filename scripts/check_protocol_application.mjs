@@ -25,6 +25,8 @@ function run(command, args) {
 }
 try {
   run(process.execPath, ["test", "tests/contracts/test_realtime_transport.test.mjs"]);
+  run(python, ["-m", "pytest", "-q", "tests/contracts/api/test_http_operations.py",
+    "tests/unit/services/infrastructure/gateway_clients/test_gateway_request_boundary.py"]);
   const descriptor = path.join(stage, "protocol.binpb");
   const buf = createRequire(path.join(root, "package.json")).resolve("@bufbuild/buf/bin/buf");
   run(process.execPath, [buf, "build", "--as-file-descriptor-set", "--output", descriptor]);

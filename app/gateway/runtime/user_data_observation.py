@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import aclosing, contextmanager
+from contextlib import ExitStack, aclosing, contextmanager
 from pathlib import Path
 from typing import Generic, Literal, Protocol, TypeVar
 
@@ -20,8 +20,8 @@ from app.gateway.proxy_upstream import UpstreamResponseBody, send_upstream_reque
 from app.gateway.runtime.user_instructions import GatewayInstructionFile
 from app.gateway.server.management_routes import (
     GatewayManagementRoute,
+    acquire_management_route,
     check_management_route,
-    management_gateway_route,
 )
 from app.gateway.user_data import (
     GatewayUserData,
@@ -104,7 +104,7 @@ class GatewayUserDataObservation(Generic[View]):
         self._native = _Publication(gateway_id, event_type)
         self._native.target = PersonalTarget(gateway_id=gateway_id)
         self._selected = _Publication(gateway_id, event_type)
-        self._consumers: dict[Request, GatewayAuthContext] = {}
+        self._consumers: set[Request] = set()
         self._binding: UserDataBinding | None = None
         self._upstream: asyncio.Future[object] | None = None
         self.stopped = asyncio.Event()
@@ -172,12 +172,12 @@ class GatewayUserDataObservation(Generic[View]):
         if auth.kind != "local":
             yield
             return
-        self._consumers[request] = auth
+        self._consumers.add(request)
         try:
             self._subscribe_remote()
             yield
         finally:
-            del self._consumers[request]
+            self._consumers.remove(request)
             if not self._consumers and self._upstream is not None:
                 self._select()
 
@@ -212,13 +212,19 @@ class GatewayUserDataObservation(Generic[View]):
     async def _observe(self, binding: UserDataBinding) -> None:
         delay = 1
         while self._binding is binding and self._consumers:
-            request, auth = next(iter(self._consumers.items()))
+            request = next(iter(self._consumers))
+            registry = request.app.state.registry
             try:
-                with management_gateway_route(
-                    request, gateway_id=binding.gateway_id, gateway_connection_id=binding.connection_id,
-                    auth=auth, streaming=True,
-                ) as route:
-                    assert route is not None
+                connection = registry.connection_for_gateway(binding.gateway_id, connection_id=binding.connection_id)
+                deadline = asyncio.get_running_loop().time() + SOURCE_STALL_SECONDS
+                await registry.wait_for_connection_read(
+                    connection.connection_id, registration_id=connection.registration_id, deadline=deadline,
+                )
+                with ExitStack() as references:
+                    route = acquire_management_route(
+                        references, request, gateway_id=binding.gateway_id, gateway_connection_id=connection.connection_id,
+                        registration_id=connection.registration_id, streaming=True, deadline=deadline,
+                    )
                     await run_channel(self._receive(request, route, binding), route.stopped.wait())
                     raise LookupError("用户资源观察连接已关闭")
             except (httpx.HTTPError, TimeoutError, ValueError, LookupError, PermissionError, HTTPException) as error:

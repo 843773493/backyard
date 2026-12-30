@@ -36,6 +36,7 @@ from app.protocol.event_stream import (
     EVENT_NO_CACHE_HEADERS,
     encode_event,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.update_status import (
     MaintenancePauseRequest,
@@ -59,6 +60,7 @@ def _request_process_shutdown(request: Request) -> Callable[[], Awaitable[None]]
 
 @router.post("/api/gateway/internal/installation-update/stop-when-idle", include_in_schema=False,
              dependencies=[Depends(verify_local_control_request)])
+@http_operation("local", "write")
 async def stop_when_idle(
     controller: Annotated[GatewayWorkspaceRuntimeController, Depends(get_workspace_runtime_controller)],
     request_shutdown: Annotated[Callable[[], Awaitable[None]], Depends(_request_process_shutdown)],
@@ -107,6 +109,7 @@ async def _workbench_update(action: str, token: str, **options: str | None) -> W
 
 @router.get("/api/gateway/maintenance/installation-update", include_in_schema=False,
             dependencies=[Depends(require_installation_origin)])
+@http_operation("gateway", "read")
 async def workbench_update_status(
     response: Response,
     token: Annotated[str, Depends(verify_gateway_token)],
@@ -118,6 +121,7 @@ async def workbench_update_status(
 
 @router.post("/api/gateway/maintenance/installation-update", include_in_schema=False,
              dependencies=[Depends(require_installation_origin)])
+@http_operation("gateway", "write")
 async def start_workbench_update(
     action: InstallationAction, response: Response,
     token: Annotated[str, Depends(verify_gateway_token)],
@@ -134,6 +138,7 @@ async def start_workbench_update(
 
 @router.get("/api/gateway/maintenance/installation-update/events", include_in_schema=False,
             dependencies=[Depends(require_installation_origin)])
+@http_operation("gateway", "subscribe")
 async def workbench_update_events(token: Annotated[str, Depends(verify_gateway_token)]) -> StreamingResponse:
     initial = await _workbench_update("status", token)
 
@@ -223,6 +228,7 @@ def _coordinator(request: Request) -> MaintenanceCoordinator | None:
     "/api/gateway/maintenance/status",
     response_model=APIResponse[MaintenanceStatusDTO],
 )
+@http_operation("gateway", "read")
 async def maintenance_status(
     request: Request,
     registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
@@ -238,6 +244,7 @@ async def maintenance_status(
     "/api/gateway/maintenance/pause",
     response_model=APIResponse[MaintenancePauseResultDTO],
 )
+@http_operation("gateway", "write")
 async def pause_maintenance(
     body: MaintenancePauseRequest,
     coordinator: Annotated[MaintenanceCoordinator | None, Depends(_coordinator)],
@@ -252,6 +259,7 @@ async def pause_maintenance(
     "/api/gateway/maintenance/retry",
     response_model=APIResponse[MaintenanceUnitDTO],
 )
+@http_operation("gateway", "write")
 async def retry_maintenance(
     body: MaintenanceRetryRequest,
     coordinator: Annotated[MaintenanceCoordinator | None, Depends(_coordinator)],

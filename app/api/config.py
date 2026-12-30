@@ -28,6 +28,7 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.protocol.http_operations import http_operation
 from app.protocol.sse_heartbeat import (
     SSE_HEARTBEAT_INTERVAL_SECONDS,
     SSE_NO_CACHE_HEADERS,
@@ -108,6 +109,7 @@ managed_restart_router = APIRouter(
 
 
 @router.get("/llm/inspection", response_model=APIResponse[ConfigActiveOptionsInspectionDTO], summary="读取已发布模型选项及冻结来源")
+@http_operation("workspace", "read")
 async def get_active_llm_options_inspection(
     provider_id: Annotated[str, Query(min_length=1)],
     _: Annotated[str, Depends(verify_local_token)],
@@ -129,6 +131,7 @@ async def get_active_llm_options_inspection(
 
 
 @router.get("/llm/providers", response_model=APIResponse[LlmProvidersDTO], summary="读取 LiteLLM 完整 Provider 目录及现有连接模板")
+@http_operation("workspace", "read")
 async def get_llm_providers(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -138,6 +141,7 @@ async def get_llm_providers(
 
 
 @router.get("/llm/catalog", response_model=APIResponse[LlmModelCatalogDTO], summary="读取 LiteLLM 本地模型能力目录")
+@http_operation("workspace", "read")
 async def get_llm_catalog(
     provider: Annotated[str, Query(min_length=1, max_length=64)],
     _: Annotated[str, Depends(verify_local_token)],
@@ -148,6 +152,7 @@ async def get_llm_catalog(
 
 
 @router.post("/llm/discover", response_model=APIResponse[LlmDiscoverResultDTO], summary="发现当前模型连接的上游目录")
+@http_operation("workspace", "write")
 async def discover_llm_models(
     payload: LlmDiscoverRequest,
     request: Request,
@@ -185,6 +190,7 @@ async def discover_llm_models(
 
 
 @router.get("/llm/test/history", response_model=APIResponse[ModelTestHistoryDTO], summary="读取模型最近五次已派发测试")
+@http_operation("workspace", "read")
 def get_model_test_history(
     response: Response,
     model: Annotated[ModelReferenceDTO, Query()],
@@ -201,6 +207,7 @@ def get_model_test_history(
     responses=sse_responses("模型试运行的开始、内容和唯一终态", {
         "start": LlmTestStartDTO, "delta": LlmTestDeltaDTO, "result": LlmTestResultDTO,
     }))
+@http_operation("workspace", "write")
 async def test_llm_model(
     payload: LlmTestRequest,
     request: Request,
@@ -260,6 +267,7 @@ async def test_llm_model(
 
 
 @router.post("/plugin-private-inputs", response_model=APIResponse[PluginPrivateInputReference])
+@http_operation("workspace", "write")
 async def write_plugin_private_input(
     payload: PluginPrivateInputWriteRequest,
     response: Response,
@@ -292,6 +300,7 @@ async def write_plugin_private_input(
 
 
 @router.get("", response_model=APIResponse[ConfigDTO], summary="获取配置")
+@http_operation("workspace", "read")
 async def get_config(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -306,6 +315,7 @@ async def get_config(
     response_model=APIResponse[ConfigReloadStatusDTO],
     summary="获取配置热重载状态",
 )
+@http_operation("workspace", "read")
 async def get_config_reload_status(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -322,6 +332,7 @@ async def get_config_reload_status(
     response_model=APIResponse[ConfigSourcesDTO],
     summary="获取配置来源",
 )
+@http_operation("workspace", "read")
 async def get_config_sources(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -354,6 +365,7 @@ async def get_config_sources(
 
 
 @router.get("/sources/{source_key}", response_model=APIResponse[ConfigSourceDocumentDTO], summary="读取配置来源正文")
+@http_operation("workspace", "read", reread=True)
 async def get_config_source_document(
     source_key: str,
     config_service: Annotated[ConfigService, Depends(get_config_service)],
@@ -372,6 +384,7 @@ async def get_config_source_document(
 
 
 @router.post("/sources/{source_key}/preflight", response_model=APIResponse[ConfigSourcePreflightDTO], summary="预检配置来源修改")
+@http_operation("workspace", "write")
 async def preflight_config_source(
     source_key: str,
     payload: ConfigSourceEditRequest,
@@ -396,6 +409,7 @@ async def preflight_config_source(
 
 
 @router.post("/sources/{source_key}/definition-copy", response_model=APIResponse[ConfigDefinitionCopyDTO], summary="准备配置定义副本")
+@http_operation("workspace", "write")
 def prepare_config_definition_copy(
     source_key: str,
     payload: ConfigSourceEditRequest,
@@ -419,6 +433,7 @@ def prepare_config_definition_copy(
 
 
 @router.get("/definition-sync/sources", response_model=APIResponse[ConfigDefinitionSourcesDTO], summary="列出可导入配置的已保存来源")
+@http_operation("workspace", "read")
 def list_config_definition_sources(
     config_service: Annotated[ConfigService, Depends(get_config_service)],
     _: str = Depends(verify_local_token),
@@ -432,6 +447,7 @@ def list_config_definition_sources(
 
 
 @router.get("/sources/{source_key}/definition-sync", response_model=APIResponse[ConfigDefinitionSyncExportDTO], summary="读取可同步的已保存配置")
+@http_operation("workspace", "read")
 def read_config_definition_sync(
     source_key: str,
     config_service: Annotated[ConfigService, Depends(get_config_service)],
@@ -453,6 +469,7 @@ def read_config_definition_sync(
 
 
 @router.post("/sources/{source_key}/definition-sync", response_model=APIResponse[ConfigDefinitionSyncPreviewDTO], summary="预检所选配置在目标来源的导入")
+@http_operation("workspace", "write")
 async def preview_config_definition_sync(
     source_key: str,
     payload: ConfigDefinitionSyncRequest,
@@ -474,6 +491,7 @@ async def preview_config_definition_sync(
 
 
 @router.get("/sources/{source_key}/model-options", response_model=APIResponse[list[ConfigPlanModelOptionsDTO]], summary="读取已保存方案的成员模型参数")
+@http_operation("workspace", "read", reread=True)
 def get_source_plan_model_options(
     source_key: str,
     config_service: Annotated[ConfigService, Depends(get_config_service)],
@@ -485,6 +503,7 @@ def get_source_plan_model_options(
 
 
 @router.post("/sources/{source_key}/model-options", response_model=APIResponse[list[ConfigPlanModelOptionsDTO]], summary="预览草稿方案的成员模型参数")
+@http_operation("workspace", "read", reread=True)
 def preview_source_plan_model_options(
     source_key: str,
     payload: ConfigSourceEditRequest,
@@ -510,6 +529,7 @@ def _inspect_source_plan_models(
 
 
 @router.put("/sources/{source_key}", response_model=APIResponse[ConfigSourceDocumentDTO], summary="保存指定配置来源文件")
+@http_operation("workspace", "write")
 async def save_config_source(
     source_key: str,
     payload: ConfigSourceEditRequest,
@@ -531,6 +551,7 @@ async def save_config_source(
 
 
 @managed_restart_router.get("", response_model=APIResponse[ConfigRestartPreparationDTO])
+@http_operation("local", "write")
 async def prepare_managed_restart(
     config_service: Annotated[ConfigService, Depends(get_config_service)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -543,6 +564,7 @@ async def prepare_managed_restart(
 
 
 @managed_restart_router.post("", response_model=APIResponse[ConfigStartupContractDTO])
+@http_operation("local", "write")
 async def start_managed_restart(
     candidate: ConfigRestartCandidateDTO,
     config_service: Annotated[ConfigService, Depends(get_config_service)],
@@ -556,6 +578,7 @@ async def start_managed_restart(
 
 
 @managed_restart_router.post("/receipt", response_model=APIResponse[ConfigRestartReceiptDTO])
+@http_operation("local", "receipt")
 async def read_managed_restart_receipt(
     proof: ConfigPendingHealthProofRequest,
     candidate_ref: Annotated[str, Query(min_length=1)],
@@ -574,6 +597,7 @@ async def read_managed_restart_receipt(
     response_model=APIResponse[ConfigReloadStatusDTO],
     summary="记录 Workspace pending 重启失败",
 )
+@http_operation("workspace", "write")
 async def record_pending_restart_failure(
     payload: ConfigRestartFailureRequest,
     candidate_ref: Annotated[str, Query(min_length=1)],
@@ -597,6 +621,7 @@ async def record_pending_restart_failure(
     response_model=APIResponse[ConfigReloadStatusDTO],
     summary="重试 Workspace pending 重启",
 )
+@http_operation("workspace", "write")
 async def retry_pending_restart(
     candidate_ref: Annotated[str, Query(min_length=1)],
     _: Annotated[str, Depends(verify_local_token)],
@@ -615,6 +640,7 @@ async def retry_pending_restart(
     response_model=APIResponse[ConfigReloadStatusDTO],
     summary="用匹配的健康证明恢复 Workspace pending",
 )
+@http_operation("workspace", "write")
 async def resolve_pending_restart(
     payload: ConfigPendingHealthProofRequest,
     candidate_ref: Annotated[str, Query(min_length=1)],
@@ -638,6 +664,7 @@ async def resolve_pending_restart(
     response_model=APIResponse[ConfigReloadStatusDTO],
     summary="在安全基线下丢弃 Workspace pending",
 )
+@http_operation("workspace", "write")
 async def discard_pending_restart(
     payload: ConfigPendingDiscardRequest,
     candidate_ref: Annotated[str, Query(min_length=1)],
@@ -658,6 +685,7 @@ async def discard_pending_restart(
 
 
 @router.patch("", response_model=APIResponse[ConfigDTO], summary="更新配置")
+@http_operation("workspace", "write")
 async def update_config(
     payload: ConfigUpdateRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -697,6 +725,7 @@ async def update_config(
     response_model=APIResponse[ConfigEventsDTO],
     summary="重放配置变化事件",
 )
+@http_operation("workspace", "read")
 async def get_config_events(
     after: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=2000)] = 100,
@@ -754,6 +783,7 @@ async def get_config_events(
     summary="订阅配置变化事件",
     responses=event_responses("工作区配置事件与明确读取拒绝", {"config": ConfigEventDTO, "error": SseErrorDTO}),
 )
+@http_operation("workspace", "subscribe")
 async def stream_config_events(
     request: Request,
     after: Annotated[int, Query(ge=0)] = 0,

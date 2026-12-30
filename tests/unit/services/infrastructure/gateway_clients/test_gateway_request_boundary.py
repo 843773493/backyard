@@ -49,7 +49,7 @@ def _bypasses(path: Path, source: str) -> list[str]:
 
 
 @pytest.mark.parametrize("path, expression, rejected", [
-    ("ordinary.py", 'await owner.requests.request(GatewayCall.READ, "/api/gateway/list")', False),
+    ("ordinary.py", 'await owner.requests.request(GatewayCall.GET, "/api/gateway/list")', False),
     ("ordinary.py", 'await client.get("https://provider.invalid/models")', False),
     ("ordinary.py", 'await client.get("/api/gateway/list")', True),
     ("ordinary.py", 'await owner.requests.client.request("POST", "/api/gateway/write")', True),

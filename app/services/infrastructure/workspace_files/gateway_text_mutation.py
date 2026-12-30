@@ -51,7 +51,7 @@ class GatewayTextMutation:
         loop = asyncio.get_running_loop()
         end = loop.time() + (deadline - time.monotonic())
         response, request_id = await self._requests.request(
-            GatewayCall.WRITE, "/api/gateway/federation/relay",
+            GatewayCall.POST, "/api/gateway/federation/relay",
             json_body=payload.model_dump(mode="json", exclude_none=True), deadline=end,
             max_request_bytes=MAX_MUTATION_REQUEST_BYTES, max_response_bytes=request.max_response_bytes,
         )

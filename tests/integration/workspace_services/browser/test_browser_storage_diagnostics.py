@@ -93,7 +93,7 @@ async def test_real_screenshot_storage_failure_keeps_operation_and_retry(
         if fail_sink:
             (control / "fail-sink").touch()
         with pytest.raises(BrowserRequestError) as failure:
-            await client._json_request(GatewayCall.WRITE, f"/api/browsers/{browser_id}/screenshot", {})
+            await client._json_request(GatewayCall.POST, f"/api/browsers/{browser_id}/screenshot", {})
         assert failure.value.status == 500
         failed = failure.value.payload
         current = await client.get_resource(browser_id)

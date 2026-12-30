@@ -15,6 +15,7 @@ from app.api.deps import (
     verify_local_token,
 )
 from app.api.errors import state_conflict_error
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalSessionId
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.runtime import (
@@ -44,6 +45,7 @@ class UiSnapshotRequest(BaseModel):
 
 
 @router.get("/status", response_model=APIResponse[RuntimeStatusDTO], summary="获取运行时状态")
+@http_operation("workspace", "read")
 async def get_runtime_status(
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
@@ -58,6 +60,7 @@ async def get_runtime_status(
     response_model=APIResponse[RuntimeDrainResultDTO],
     summary="关闭新 Job 准入并开始排空运行时",
 )
+@http_operation("workspace", "write")
 async def begin_runtime_drain(
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
@@ -76,6 +79,7 @@ async def begin_runtime_drain(
     response_model=APIResponse[RuntimeDrainResultDTO],
     summary="取消运行时排空并恢复新 Job 准入",
 )
+@http_operation("workspace", "write")
 async def cancel_runtime_drain(
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
@@ -94,6 +98,7 @@ async def cancel_runtime_drain(
     response_model=APIResponse[RuntimeDrainResultDTO],
     summary="显式中断阻塞资源并准备强制重启",
 )
+@http_operation("workspace", "write")
 async def force_runtime_drain(
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
@@ -108,6 +113,7 @@ async def force_runtime_drain(
 
 
 @router.post("/log-snapshot", response_model=APIResponse[UiSnapshotResultDTO], summary="保存前端 HTML 快照")
+@http_operation("workspace", "write")
 async def save_log_snapshot(
     payload: UiSnapshotRequest,
     _: str = Depends(verify_local_token),
@@ -131,6 +137,7 @@ async def save_log_snapshot(
 
 
 @router.get("/log-snapshot/{snapshot_id}/html", response_class=HTMLResponse, summary="读取前端 HTML 快照")
+@http_operation("workspace", "read")
 async def read_log_snapshot_html(
     snapshot_id: str,
     session_id: CanonicalSessionId | None = None,
@@ -145,6 +152,7 @@ async def read_log_snapshot_html(
 
 
 @router.get("/log-snapshot/{snapshot_id}/metadata", summary="读取前端快照 metadata")
+@http_operation("workspace", "read")
 async def read_log_snapshot_metadata(
     snapshot_id: str,
     session_id: CanonicalSessionId | None = None,

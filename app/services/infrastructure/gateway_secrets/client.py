@@ -54,7 +54,7 @@ class GatewaySecretsClient:
     async def _resolve(self, uses: list[SecretUse], gateway_id: str) -> dict[str, ResolvedSecret]:
         request = ResolveSecretsRequest(gateway_id=gateway_id, uses=uses)
         ids = list(dict.fromkeys(use.id for use in uses))
-        data = await self._post(GatewayCall.QUERY, "resolve", gateway_id, request.model_dump(exclude_none=True), ids)
+        data = await self._post(GatewayCall.POST, "resolve", gateway_id, request.model_dump(exclude_none=True), ids)
         if set(data["items"]) != set(ids):
             raise RuntimeError("凭据解析回执与请求引用不匹配")
         resolved = {key: ResolvedSecret.model_validate(value) for key, value in data["items"].items()}
@@ -67,7 +67,7 @@ class GatewaySecretsClient:
 
     async def create_bound(self, use: SecretUse, *, gateway_id: str, name: str, value: SecretStr) -> SecretMetadataDTO:
         request = CreateSecretRequest(id=use.id, name=name, purpose=use.binding.purpose, bindings=(use.binding,), value=value)
-        data = await self._post(GatewayCall.WRITE, "create", gateway_id, {"gateway_id": gateway_id, **request.model_dump(exclude_none=True),
+        data = await self._post(GatewayCall.POST, "create", gateway_id, {"gateway_id": gateway_id, **request.model_dump(exclude_none=True),
                                                        "value": value.get_secret_value()}, [use.id])
         item = GatewaySecretDTO.model_validate(data).item
         if item.id != use.id or item.bindings != (use.binding,) or item.revision != 1:
@@ -108,7 +108,7 @@ class WorkspacePluginSecrets:
 
         async def submit() -> httpx.Response:
             response, _ = await self._requests.request(
-                GatewayCall.QUERY if action == "resolve" else GatewayCall.WRITE,
+                GatewayCall.POST,
                 "/api/gateway/internal/secrets/" + action, json_body={"gateway_id": self.gateway_id, **payload},
                 request_id=request_id, deadline=asyncio.get_running_loop().time() + (deadline - time.monotonic()),
             )

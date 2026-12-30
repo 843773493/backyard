@@ -7,6 +7,15 @@
 
 from __future__ import annotations
 
+from typing import Literal, get_args
+
+# 联邦入口、授权和通道解码共用闭集。Fork 来源还须按原协议区分冻结与纯读取。
+ReadOperation = Literal["read", "wait", "thread_activity"]
+WriteOperation = Literal["send", "reply", "fork_target", "file_write", "thread_start_or_steer_turn", "thread_withdraw"]
+OperationKind = Literal[ReadOperation, WriteOperation, "fork_source"]
+OPERATIONS = get_args(OperationKind)
+READ_OPERATIONS = get_args(ReadOperation)
+
 # Workspace 的 HTTP adapter 声明拒绝是否允许跨 Gateway 披露。
 WORKSPACE_ERROR_DISCLOSURE_HEADER = "X-Backyard-Workspace-Error-Disclosure"
 WAIT_RELAY_DEADLINE_HEADER = "X-Backyard-Wait-Relay-Deadline"

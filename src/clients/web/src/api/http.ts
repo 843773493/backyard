@@ -1,3 +1,4 @@
+import { lookupOperation } from "../../../../shared/httpOperations.js";
 import { admitConnection, onConnectionInvalidated, requestConnection, type ConnectionTarget } from "./gateway/connectionDirectory";
 import type { APIResponse, CursorPage } from "../types/backend";
 import { gatewayWorkspaceOwner, workspaceRequestTargetFromKey, type GatewayWorkspaceRequestTarget, type WorkspaceOwner, type WorkspaceRequestSelection } from "./workspaceIdentity";
@@ -56,7 +57,7 @@ type GatewayRequestInit = RequestInit & {
   timeoutMs?: number;
   target?: ConnectionTarget;
   /** refresh 仅用于已收到变更通知、需重新取得权威快照的 GET。 */
-  operation?: "read" | "refresh" | "write";
+  operation?: "refresh";
 };
 export type RequestJsonInit = GatewayRequestInit & {
   onResponse?: (requestId: string | null) => void;
@@ -445,8 +446,12 @@ async function runGatewayRequest<T>(
   const requestHeaders = new Headers(headers);
   const selected = requestConnection(requestHeaders, target);
   const method = fetchInit.method?.toUpperCase() ?? "GET";
-  if (operation === "refresh" && method !== "GET") throw new Error("变更通知补读必须使用 GET");
-  const read = operation ? operation !== "write" : ["GET", "HEAD"].includes(method);
+  const contract = lookupOperation(method, path);
+  if (!contract && selected) throw new Error(`跨端请求缺少操作合同: ${method} ${path}`);
+  const read = contract?.[1] === "read" || contract?.[1] === "receipt";
+  if (operation === "refresh" && (method !== "GET" || !contract?.[2])) throw new Error("变更通知补读必须使用已登记的快照 GET");
+  let deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
+  requestHeaders.delete("X-Backyard-Gateway-Read-Deadline");
   const replayable = !(fetchInit.body instanceof ReadableStream);
   const generation = identityGeneration.get(port);
   const invalidated = new AbortController();
@@ -467,6 +472,7 @@ async function runGatewayRequest<T>(
   let sends = 0;
   const send = async (): Promise<T> => {
     abortState.start();
+    deadline ??= Date.now() + defaultTimeoutMs;
     for (;;) {
       pending?.throwIfAborted();
       response = undefined;
@@ -480,6 +486,7 @@ async function runGatewayRequest<T>(
       // 凭据等待期间可能断线，唤醒后重新取得当前凭据并同步复核再发送。
       const wait = admitConnection(port, selected, read, pending, requestHeaders);
       if (wait) { await wait; continue; }
+      if (read && selected) requestHeaders.set("X-Backyard-Gateway-Read-Deadline", String(deadline / 1000));
       requestHeaders.set("X-Local-Token", token);
       interrupted = false;
       sends++;
@@ -515,7 +522,7 @@ async function runGatewayRequest<T>(
       // 收到变更后快照已失效，单次 502 可补读一次。共用原期限和次数，不推断整条连接离线。
       const refresh = operation === "refresh" && error instanceof HttpRequestError && error.status === 502;
       if (sends !== 1 || !replayable || pending?.aborted || isWorkspaceStartupRejection(error)
-        || !(refresh || interrupted && (operation === "read" || operation === "refresh"))) throw error;
+        || !(refresh || interrupted && contract?.[2])) throw error;
       if (error instanceof HttpRequestError
         ? ![502, 503, 504].includes(error.status) || error.context?.source.component === "workspace_backend"
         : !isTransientNetworkError(error)) throw error;

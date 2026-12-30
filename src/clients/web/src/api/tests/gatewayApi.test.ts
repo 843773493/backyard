@@ -301,6 +301,9 @@ describe("Gateway 本机目录浏览", () => {
     await expect(failure).rejects.toMatchObject({ status: 503, path: "/api/gateway/local-directories", message: "未提供错误原因" });
     // 重试严格有界：首次 503 + 一次重试，不允许无限放大流量。
     expect(businessRequests).toBe(2);
+    const remote = { gateway_id: "gateway-remote", gateway_connection_id: "rgw_remote" };
+    await expect(browseGatewayLocalDirectories(49_960, undefined, remote)).rejects.toMatchObject({ status: 503 });
+    expect(businessRequests).toBe(3);
   });
 
   test("非 503 失败不重试，且不吞成空结果", async () => {
@@ -349,7 +352,7 @@ describe("Gateway 本机目录浏览", () => {
     await browseGatewayLocalDirectories(
       49_903,
       "/srv/projects",
-      "rgw_remote",
+      { gateway_id: "gateway-remote", gateway_connection_id: "rgw_remote" },
       DIRECTORY_URI,
     );
 
@@ -385,7 +388,7 @@ describe("Gateway 工作区注册", () => {
     );
 
     await addManagedGatewayWorkspace(49_904, {
-      gateway_connection_id: "rgw_remote",
+      target: { gateway_id: "gateway-remote", gateway_connection_id: "rgw_remote" },
       root_path: "/srv/projects/alpha",
     });
 

@@ -226,7 +226,20 @@ class RealtimeChannel {
     try {
       if (typeof frame.type !== "string")
         throw new RealtimeProtocolError("实时控制帧缺少类型");
-      if (frame.type === "event" || frame.type === "heartbeat") {
+      if (frame.type === "waiting" || frame.type === "resume") {
+        if (!Number.isSafeInteger(frame.handshake_id) || frame.handshake_id < 1)
+          throw new RealtimeProtocolError("实时订阅缺少握手代次");
+        if (!pending.events) return;
+        if (frame.type === "waiting") {
+          if (!pending.handshaking || frame.handshake_id <= (pending.generation ?? 0)) return;
+          pending.generation = frame.handshake_id;
+          pending.waiting = true;
+          this.finishHandshake(pending);
+        } else if (pending.waiting && pending.generation === frame.handshake_id) {
+          pending.waiting = false;
+          this.enqueue(frame.subscription_id);
+        }
+      } else if (frame.type === "event" || frame.type === "heartbeat") {
         if (pending.events) throw new RealtimeProtocolError("实时事件早于响应头");
         if (frame.type === "event" && (typeof frame.event !== "string" || !("data" in frame)
           || (frame.id != null && typeof frame.id !== "string")))
@@ -265,13 +278,13 @@ class RealtimeChannel {
         this.rejectSubscription(frame.subscription_id, error);
       } else throw new RealtimeProtocolError(`未知实时控制帧: ${frame.type}`);
     } catch (error) {
-      this.send({ type: "unsubscribe", subscription_id: frame.subscription_id, headers: {} });
-      this.rejectSubscription(frame.subscription_id, error);
+      this.rejectSubscription(frame.subscription_id, error, true);
     }
   }
-  rejectSubscription(identity, error) {
+  rejectSubscription(identity, error, cancel = false) {
     const pending = this.pending.get(identity);
     if (!pending) return;
+    if (cancel || (pending.generation && pending.events)) this.send({ type: "unsubscribe", subscription_id: identity, headers: {} });
     pending.lifetime.abort(error);
     pending.reject(error);
     pending.controller.error(error);
@@ -313,6 +326,10 @@ class RealtimeChannel {
       if (!this.pending.has(id)) continue;
       pending.handshaking = true;
       this.handshakes++;
+      if (pending.generation) {
+        this.send({ type: "resume", subscription_id: id, handshake_id: pending.generation, headers: {} });
+        continue;
+      }
       const { request } = pending;
       this.send({
         type: "subscribe", subscription_id: id, ...request,
@@ -331,7 +348,7 @@ class RealtimeChannel {
           signal?.reason ?? new DOMException("实时订阅已取消", "AbortError"),
         );
         if (!readerCancelled) pending.controller.close();
-        if (pending.handshaking || !pending.events) this.send({
+        if (pending.handshaking || pending.generation || !pending.events) this.send({
           type: "unsubscribe",
           subscription_id: identity,
           headers: {},
@@ -380,7 +397,7 @@ class RealtimeChannel {
             `请求超时: ${request.path}；等待实时响应头超过 ${headerTimeoutMs}ms`,
             { subscriptionId: identity, path: request.path },
           );
-          if (pending.handshaking) this.send({
+          if (pending.handshaking && !pending.generation) this.send({
             type: "unsubscribe",
             subscription_id: identity,
             headers: {},

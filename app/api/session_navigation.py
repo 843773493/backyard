@@ -54,6 +54,7 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalWorkspaceId
 from app.schemas.gateway.workspaces import RunWorkspaceCopy
 from app.schemas.internal_v2.common import APIResponse
@@ -121,6 +122,7 @@ router = APIRouter(tags=["session-navigation"])
 
 
 @router.get("/session-threads/search", response_model=APIResponse[SessionThreadSearchResultsDTO])
+@http_operation("workspace", "read")
 async def search_workspace_threads(
     query: Annotated[str, Query(min_length=1, max_length=512)],
     _: Annotated[str, Depends(verify_local_token)],
@@ -161,6 +163,7 @@ def _navigation_scope(service: SessionCatalogService) -> NavigationAuthScope:
     status_code=202,
     response_model=APIResponse[NavigationMutationEnqueueResultDTO],
 )
+@http_operation("workspace", "write")
 async def enqueue_session_catalog_operations(
     payload: NavigationMutationEnqueueRequest,
     _: str = Depends(verify_local_token),
@@ -187,6 +190,7 @@ async def enqueue_session_catalog_operations(
     "/session-catalog/operations",
     response_model=APIResponse[NavigationMutationStatusPageDTO],
 )
+@http_operation("workspace", "read")
 async def get_session_catalog_operation_status(
     operation_id: list[str] = Query(min_length=1),
     _: str = Depends(verify_local_token),
@@ -209,6 +213,7 @@ async def get_session_catalog_operation_status(
     "/session-catalog/snapshot",
     response_model=APIResponse[NavigationSnapshotDTO],
 )
+@http_operation("workspace", "read")
 async def get_session_catalog_snapshot(
     minimum_catalog_revision: Annotated[int, Query(ge=0)] = 0,
     _: str = Depends(verify_local_token),
@@ -229,6 +234,7 @@ async def get_session_catalog_snapshot(
     "/session-catalog/navigation-events",
     response_model=APIResponse[NavigationEventsPageDTO],
 )
+@http_operation("workspace", "read")
 async def list_session_catalog_navigation_events(
     after: int = Query(default=0, ge=0),
     limit: int = Query(default=200, ge=1, le=1000),
@@ -259,6 +265,7 @@ def _catalog_sync(service: SessionCatalogService) -> SessionCatalogSyncDTO:
 
 
 @router.get("/session-catalog/archived", response_model=APIResponse[SessionCatalogPageDTO])
+@http_operation("workspace", "read")
 async def list_archived_sessions(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -281,6 +288,7 @@ workspace_copy_router = APIRouter(
 
 
 @workspace_copy_router.get("/session-catalog/copy-preview", response_model=APIResponse[SessionCopySummary])
+@http_operation("local", "read")
 async def preview_session_copy_scope(
     request_id: Annotated[str, Depends(get_request_id)],
     service: Annotated[SessionCatalogService, Depends(get_session_catalog_service)],
@@ -289,6 +297,7 @@ async def preview_session_copy_scope(
 
 
 @workspace_copy_router.get("/session-catalog/copy-scope", response_model=APIResponse[SessionCopyScope])
+@http_operation("local", "read")
 async def read_session_copy_scope(
     request_id: Annotated[str, Depends(get_request_id)],
     service: Annotated[SessionCatalogService, Depends(get_session_catalog_service)],
@@ -302,6 +311,7 @@ async def read_session_copy_scope(
 
 
 @workspace_copy_router.get("/session-catalog/copy-source/{session_id}", response_model=APIResponse[WorkspaceCopyCapture])
+@http_operation("local", "read")
 async def read_session_capture_plan(
     session_id: CanonicalSessionId,
     expected_node_revision: Annotated[int, Query(ge=1)],
@@ -326,6 +336,7 @@ CopyTraceId = Annotated[str, Depends(get_request_id)]
 
 
 @workspace_copy_router.put("/session-catalog/copies/{operation_id}", response_model=APIResponse[WorkspaceCopyStatus])
+@http_operation("local", "write")
 async def run_workspace_copy(
     workspace_id: CanonicalWorkspaceId, operation_id: str, payload: RunWorkspaceCopy, service: CopyService,
     source: Annotated[WorkspaceCopySourceProtocol, Depends(get_workspace_copy_source)], request_id: CopyTraceId,
@@ -352,6 +363,7 @@ async def run_workspace_copy(
 
 
 @workspace_copy_router.get("/session-catalog/copies/{operation_id}", response_model=APIResponse[WorkspaceCopyStatus])
+@http_operation("local", "read")
 async def get_workspace_copy(operation_id: str, source_workspace_id: CanonicalWorkspaceId, service: CopyService, request_id: CopyTraceId):
     try:
         status = await service.workspace_copy.status(operation_id, source_workspace_id=source_workspace_id)
@@ -363,6 +375,7 @@ async def get_workspace_copy(operation_id: str, source_workspace_id: CanonicalWo
 
 
 @workspace_copy_router.delete("/session-catalog/copies/{operation_id}", response_model=APIResponse[WorkspaceCopyStatus])
+@http_operation("local", "write")
 async def cancel_workspace_copy(
     operation_id: str, source_workspace_id: CanonicalWorkspaceId, expected_backend_generation: str,
     service: CopyService, request_id: CopyTraceId,
@@ -379,6 +392,7 @@ async def cancel_workspace_copy(
 
 
 @router.get("/session-catalog/version", response_model=APIResponse[SessionCatalogVersionDTO])
+@http_operation("workspace", "read")
 async def get_session_catalog_version(
     request_id: Annotated[str, Depends(get_request_id)],
     service: Annotated[SessionCatalogService, Depends(get_session_catalog_service)],
@@ -396,6 +410,7 @@ catalog_discovery_router = APIRouter(
 
 
 @catalog_discovery_router.get("/session-catalog/discovery/{session_id}")
+@http_operation("local", "read")
 async def discover_session_catalog_entry(
     session_id: CanonicalSessionId,
     request_id: Annotated[str, Depends(get_request_id)],
@@ -412,6 +427,7 @@ async def discover_session_catalog_entry(
     "/session-catalog/children",
     response_model=APIResponse[SessionCatalogPageDTO],
 )
+@http_operation("workspace", "read")
 async def list_session_catalog_children(
     parent_node_id: str | None = None,
     limit: int = Query(default=100, ge=1, le=500),
@@ -443,6 +459,7 @@ async def list_session_catalog_children(
     "/session-catalog/roots",
     response_model=APIResponse[SessionCatalogPageDTO],
 )
+@http_operation("workspace", "read")
 async def list_session_catalog_roots(
     limit: int = Query(default=100, ge=1, le=500),
     cursor: str | None = None,
@@ -471,6 +488,7 @@ async def list_session_catalog_roots(
     "/session-catalog/refresh",
     response_model=APIResponse[SessionCatalogPageDTO],
 )
+@http_operation("workspace", "read", reread=True)
 async def refresh_session_catalog(
     _: str = Depends(verify_local_token),
     minimum_catalog_revision: Annotated[int, Query(ge=0)] = 0,
@@ -489,6 +507,7 @@ async def refresh_session_catalog(
     "/session-catalog/breadcrumb/{node_id}",
     response_model=APIResponse[SessionCatalogBreadcrumbDTO],
 )
+@http_operation("workspace", "read")
 async def get_session_catalog_breadcrumb(
     node_id: str,
     minimum_catalog_revision: Annotated[int, Query(ge=0)] = 0,
@@ -509,6 +528,7 @@ async def get_session_catalog_breadcrumb(
     "/session-catalog/export",
     response_model=APIResponse[SessionCatalogExportDTO],
 )
+@http_operation("workspace", "read")
 async def export_session_catalog(
     node_id: Annotated[list[CanonicalSessionId] | None, Query()] = None,
     minimum_catalog_revision: Annotated[int, Query(ge=0)] = 0,
@@ -527,6 +547,7 @@ async def export_session_catalog(
     "/session-catalog/search",
     response_model=APIResponse[SessionCatalogSearchResultsDTO],
 )
+@http_operation("workspace", "read")
 async def search_session_catalog(
     service: Annotated[WorkspaceSearchService, Depends(get_workspace_search_service)],
     query: str = Query(min_length=1),
@@ -554,6 +575,7 @@ async def search_session_catalog(
 @router.get("/session-catalog/snapshot/events", response_class=StreamingResponse, responses=event_responses(
     "目录快照变更", {"session_navigation": NavigationSnapshotDTO, "workspace_copy_progress": WorkspaceCopyProgress},
 ))
+@http_operation("workspace", "subscribe")
 async def session_catalog_snapshot_events(
     _: Annotated[str, Depends(verify_local_token)],
     service: Annotated[SessionCatalogService, Depends(get_session_catalog_service)],

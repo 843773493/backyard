@@ -74,7 +74,7 @@ async def test_real_terminal_http_failures_keep_native_details_in_server_diagnos
             "cwd": cwd,
         }
         with pytest.raises(TerminalRequestError) as rejected:
-            await client._json_request(GatewayCall.WRITE, "/api/terminals", payload)
+            await client._json_request(GatewayCall.POST, "/api/terminals", payload)
         error = rejected.value
         assert isinstance(error.__cause__, httpx.HTTPStatusError)
         assert error.__cause__.response.status_code == 500

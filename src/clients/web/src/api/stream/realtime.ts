@@ -71,14 +71,19 @@ export async function consumeRealtimeSubscription(
             : undefined;
           response = await withWorkspaceStartup(port, subscription.path, true,
             subscription.headers, controller.signal, async () => {
-              const admission = admitConnection(port, target, true, controller.signal);
-              if (admission) await admission;
               controller.signal.throwIfAborted();
+              const headers = new Headers(subscription.headers);
+              const outgoing = { ...subscription };
+              const deadline = Date.now() + RAW_RESPONSE_HEADER_TIMEOUT_MS;
               const opened = await openRealtimeSubscription(
-                url.href, tokenPromise = getGatewayToken(port), subscription, controller.signal, RAW_RESPONSE_HEADER_TIMEOUT_MS, signal => {
+                url.href, tokenPromise = getGatewayToken(port), outgoing, controller.signal, RAW_RESPONSE_HEADER_TIMEOUT_MS, signal => {
                   controller.signal.throwIfAborted();
-                  const wait = admitConnection(port, target, true, signal);
+                  const wait = admitConnection(port, target, true, signal, headers);
                   if (wait) return wait;
+                  if (target) {
+                    headers.set("X-Backyard-Gateway-Read-Deadline", String(deadline / 1000));
+                    outgoing.headers = Object.fromEntries(headers);
+                  }
                   sent();
                 },
               );

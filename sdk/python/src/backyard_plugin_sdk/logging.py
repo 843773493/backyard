@@ -342,11 +342,11 @@ def runtime_logging_router(*, prefix: str, verify_token, request_identity=get_re
         dependencies=[Depends(verify_local_control_request), Depends(verify_token)],
     )
 
-    @router.get("")
+    @router.get("", openapi_extra={"x-backyard-operation": ["local", "read"]})
     async def status(request_id: str | None = Depends(request_identity)) -> dict[str, object]:
         return {"data": asdict(runtime_logging_state()), "request_id": request_id}
 
-    @router.post("")
+    @router.post("", openapi_extra={"x-backyard-operation": ["local", "write"]})
     async def apply(payload: RuntimeLoggingApply, request_id: str | None = Depends(request_identity)) -> dict[str, object]:
         try:
             state = apply_runtime_logging(**payload.model_dump())

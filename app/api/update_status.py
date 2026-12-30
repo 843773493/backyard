@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends
 
 from app.api.deps import workspace_control_scope
 from app.container import AppContainer
+from app.protocol.http_operations import http_operation
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.update_status import MaintenanceUnitDTO, WorkspaceUpdateStatusDTO
 from app.services.infrastructure.update_status import build_workspace_update_registry
@@ -26,6 +27,7 @@ router = APIRouter(
 
 
 @router.get("", response_model=APIResponse[WorkspaceUpdateStatusDTO])
+@http_operation("local", "read")
 def workspace_update_status(
     container: Annotated[AppContainer, Depends(workspace_control_scope)],
     request_id: Annotated[str, Depends(get_request_id)],

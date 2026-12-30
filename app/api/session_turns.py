@@ -37,6 +37,7 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.history_evidence import (
@@ -101,6 +102,7 @@ def _invalid_history_source(error: Exception) -> HTTPException:
 
 
 @router.get("/history/evidence/events", include_in_schema=False)
+@http_operation("workspace", "subscribe")
 async def observe_history_evidence_changes(
     _: Annotated[str, Depends(verify_local_token)], traces: Annotated[TraceEventStore, Depends(get_trace_event_store)],
 ) -> StreamingResponse:
@@ -122,6 +124,7 @@ async def observe_history_evidence_changes(
     response_model=APIResponse[HistorySourceDirectoryPage],
     summary="从原会话目录有界枚举工作区的历史来源",
 )
+@http_operation("workspace", "read")
 async def list_history_sources(
     payload: HistorySourceDirectoryRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -147,6 +150,7 @@ async def list_history_sources(
     "/history/search", response_model=APIResponse[WorkspaceMessageSearchResultsDTO],
     summary="有界查询当前工作区 main／child 的可见消息正文",
 )
+@http_operation("workspace", "read")
 async def search_workspace_history_messages(
     payload: TurnMessageSearchRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -177,6 +181,7 @@ async def search_workspace_history_messages(
 
 
 @router.post("/{session_id}/threads/{thread_id}/items/inspect", response_model=APIResponse[ThreadItemInspectionDTO])
+@http_operation("workspace", "read", reread=True)
 async def inspect_thread_item(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, payload: ThreadItemInspectionRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -199,6 +204,7 @@ async def inspect_thread_item(
 
 @router.get("/{session_id}/threads/{thread_id}/tool-results",
             response_model=APIResponse[ThreadToolResultListDTO], summary="列出精确 Thread 的工具结果元数据")
+@http_operation("workspace", "read")
 async def list_thread_tool_results(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -225,6 +231,7 @@ async def list_thread_tool_results(
     response_model=APIResponse[TurnMessageSearchResultsDTO],
     summary="有界查询精确 Thread 的可见消息正文（区分大小写字面量）",
 )
+@http_operation("workspace", "read", reread=True)
 async def search_thread_history_messages(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
     payload: TurnMessageSearchRequest,
@@ -246,6 +253,7 @@ async def search_thread_history_messages(
     response_model=APIResponse[HistoryEvidencePage],
     summary="按原始业务时间有界读取精确 Thread 的对话证据",
 )
+@http_operation("workspace", "read")
 async def read_thread_history_evidence(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, payload: HistoryEvidenceRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -268,6 +276,7 @@ async def read_thread_history_evidence(
     response_model=APIResponse[HistoryEvidenceBoundaryStatus],
     summary="核验精确 Thread 的冻结取材边界",
 )
+@http_operation("workspace", "read")
 async def validate_thread_history_evidence(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, payload: HistoryEvidenceBoundaryCheck,
     _: Annotated[str, Depends(verify_local_token)],
@@ -321,6 +330,7 @@ def _turn_history_http_error(
     response_model=APIResponse[SessionTurnBootstrapDTO],
     summary="获取有界会话 Turn 启动快照",
 )
+@http_operation("workspace", "read", reread=True)
 async def get_session_turn_bootstrap(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -349,6 +359,7 @@ async def get_session_turn_bootstrap(
     response_model=APIResponse[dict[str, bool]],
     summary="重试指定 Thread 的恢复对账",
 )
+@http_operation("workspace", "write")
 async def retry_thread_recovery(
     session_id: CanonicalSessionId,
     thread_id: CanonicalThreadId,
@@ -365,6 +376,7 @@ async def retry_thread_recovery(
     response_model=APIResponse[TurnHistoryPageDTO],
     summary="按语义方向读取有界会话历史",
 )
+@http_operation("workspace", "read", reread=True)
 async def load_session_history(
     session_id: CanonicalSessionId,
     payload: TurnHistoryLoadRequest,
@@ -389,6 +401,7 @@ async def load_session_history(
     response_model=APIResponse[TurnHistoryPageDTO],
     summary="读取精确 thread 的有界冷历史",
 )
+@http_operation("workspace", "read", reread=True)
 async def load_thread_history(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
     payload: TurnHistoryLoadRequest,

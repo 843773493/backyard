@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test';
+import { lookupOperation } from '../../src/shared/httpOperations.js';
+import { routes } from '../../src/shared/httpRouteIndex.js';
 import ts from '../../src/clients/web/node_modules/typescript/lib/typescript.js';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -34,19 +36,31 @@ async function sources(root) {
   return files.flat();
 }
 
+test("每个装配的操作在客户端命中同一派发合同", () => {
+  function walk(method, node, path) {
+    for (const [part, child] of Object.entries(node)) {
+      if (part === "" || part === "*") {
+        const url = path + (part ? "/sample/file" : "");
+        expect(lookupOperation(method, url + "?operation=read")).toEqual(child);
+      } else walk(method, child, path + "/" + (part === "{}" ? "sample" : part));
+    }
+  }
+  for (const [method, root] of Object.entries(routes)) walk(method, root, "");
+});
+
 function inspect(file, source) {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
   const failures = [];
   const aliases = new Map();
   const values = new Map();
   const initializer = node => node && ts.isIdentifier(node) ? values.get(node.text) ?? node : node;
-  const pluginPath = node => {
+  const explicitTarget = /['"`]\/api\/gateway\/(?:service-plugins|channels|config\/user-data|diagnostics\/locate|local-directories|managed-workspaces)(?:\/|\$|[\x22\x27\x60])/;
+  const needsTarget = node => {
     const expression = initializer(node);
     if (!expression) return false;
-    if (ts.isBinaryExpression(expression) && expression.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-      return /^['"` ]*\/api\/gateway\/service-plugins\//.test(initializer(expression.left).getText(tree));
-    }
-    return /^['"`]\/api\/gateway\/service-plugins\//.test(expression.getText(tree));
+    const path = ts.isBinaryExpression(expression) && expression.operatorToken.kind === ts.SyntaxKind.PlusToken
+      ? initializer(expression.left) : expression;
+    return explicitTarget.test(path.getText(tree));
   };
   const report = (node, reason) => failures.push(file + ':' + (tree.getLineAndCharacterOfPosition(node.getStart()).line + 1) + ' ' + reason);
   const name = node => {
@@ -84,11 +98,15 @@ function inspect(file, source) {
       const subscription = operation === 'consumeRealtimeSubscription';
       if (management || subscription || requests.has(operation)) {
         const endpoint = node.arguments[management ? 0 : 1];
-        const plugin = subscription ? /['"`]\/api\/gateway\/service-plugins\//.test(endpoint?.getText(tree) ?? '') : pluginPath(endpoint);
+        const targeted = subscription ? explicitTarget.test(endpoint?.getText(tree) ?? '') : needsTarget(endpoint);
         const init = initializer(node.arguments[management ? 1 : 2]);
-        if (plugin && (!init || !ts.isObjectLiteralExpression(init)
+        if (init && ts.isObjectLiteralExpression(init) && init.properties.some(property =>
+          property.name?.text === 'operation' && /['"`](?:read|write)['"`]/.test(property.getText(tree)))) {
+          report(node, '读取和写入资格来自服务端路由合同');
+        }
+        if (targeted && (!init || !ts.isObjectLiteralExpression(init)
           || !init.properties.some(property => property.name?.text === 'target'))) {
-          report(node, '插件请求须在发送前声明目标');
+          report(node, '管理请求须在发送前声明目标');
         }
       }
       if (requests.has(operation) && /^['"`]\/api\/v1\//.test(initializer(node.arguments[1])?.getText(tree) ?? '')) {
@@ -126,11 +144,15 @@ test('直接调用、底层导入别名、重导出与缺目标均有精确位�
     'consumeRealtimeSubscription(0, () => ({path: "/api/gateway/service-plugins/status/events", body}), { events })',
     'requestJson(port, "/api/v1/workspace", { signal })',
     'import { requestJson as read } from "./http"; read(0, "/api/v1/x")',
+    'requestJson(0, "/api/gateway/diagnostics/locate", { method: "POST", body: JSON.stringify(reference) })',
+    'requestJson(0, "/api/gateway/channels/snapshot", { method: "POST", body: JSON.stringify({ target }) })',
+    'requestJson(0, "/api/gateway/config/user-data/files?gateway_connection_id=c", { headers })',
+    'requestJson(0, "/api/v1/sessions", { headers, operation: "read", method: "POST" })',
     'const endpoint = "/api/v1/history"; const init = { method: "POST", operation: "read" }; requestJson(0, endpoint, init)',
   ]) expect(inspect('feature.ts', sample)[0]).toMatch(/^feature.ts:1 /);
   expect(inspect('feature.ts', 'gateway.request("/api/gateway/service-plugins/install", { target, body })')).toEqual([]);
   expect(inspect('feature.ts', 'requestJson(0, "/api/v1/example", { headers: workspaceHeader(target) })')).toEqual([]);
-  expect(inspect('feature.ts', 'const init = { method: "POST", operation: "read", headers: workspaceHeader(target) }; requestJson(0, "/api/v1/history", init)')).toEqual([]);
+  expect(inspect('feature.ts', 'const init = { method: "POST", headers: workspaceHeader(target) }; requestJson(0, "/api/v1/history", init)')).toEqual([]);
   expect(inspect(attach + '/browser/main.js', 'new WebSocket(url)')).toEqual([]);
   expect(inspect(attach + '/browser/other.js', 'new WebSocket(url)')).toHaveLength(1);
 });

@@ -56,6 +56,13 @@ export declare type RealtimeRequest = Message<"backyard.gateway.v2.RealtimeReque
    * @generated from field: optional uint32 consumed_bytes = 8;
    */
   consumedBytes?: number | undefined;
+
+  /**
+   * 就绪后沿同一订阅归还握手许可，旧代许可无效。
+   *
+   * @generated from field: optional uint32 handshake_id = 9;
+   */
+  handshakeId?: number | undefined;
 };
 
 /**
@@ -129,6 +136,13 @@ export declare type RealtimeResponse = Message<"backyard.gateway.v2.RealtimeResp
    * @generated from field: optional string path = 12;
    */
   path?: string | undefined;
+
+  /**
+   * waiting 释放名额，resume 请求重新取得名额。
+   *
+   * @generated from field: optional uint32 handshake_id = 13;
+   */
+  handshakeId?: number | undefined;
 };
 
 /**

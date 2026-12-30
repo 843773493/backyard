@@ -493,7 +493,7 @@ export async function resolveWorkspaceFileReferences(port: number, paths: string
   assertBatchWithinLimit(paths.length, "解析文件引用");
   const result = unwrapApiData(await requestJson<APIResponse<WorkspaceFileReferencesDTO>>(
     port, "/api/v1/workspace/files/references", {
-      method: "POST", operation: "read", headers: workspaceHeader(workspaceId), body: JSON.stringify({ paths }), signal,
+      method: "POST", headers: workspaceHeader(workspaceId), body: JSON.stringify({ paths }), signal,
     },
   ));
   if (result.uris.length !== paths.length || result.uris.some((uri) => !uri.startsWith("backyard://"))) {

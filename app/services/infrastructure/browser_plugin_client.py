@@ -36,10 +36,10 @@ DEFAULT_BROWSER_REQUEST_TIMEOUT_SECONDS = 30
 BROWSER_RUN_REQUEST_GRACE_SECONDS = 10
 logger = logging.getLogger(__name__)
 _ACTION_CALLS = {
-    "read": GatewayCall.READ, "navigate": GatewayCall.WRITE, "click": GatewayCall.WRITE, "hover": GatewayCall.WRITE, "type": GatewayCall.WRITE,
-    "drag": GatewayCall.WRITE, "dialog": GatewayCall.WRITE, "screenshot": GatewayCall.WRITE, "run": GatewayCall.WRITE,
-    "resource-policy": GatewayCall.PATCH, "freeze": GatewayCall.WRITE, "wake": GatewayCall.WRITE, "discard": GatewayCall.WRITE,
-    "device-profile": GatewayCall.PATCH, "agent-lock": GatewayCall.PATCH, "recording": GatewayCall.WRITE, "open-html": GatewayCall.WRITE, "start": GatewayCall.WRITE, "close": GatewayCall.WRITE,
+    "read": GatewayCall.GET, "navigate": GatewayCall.POST, "click": GatewayCall.POST, "hover": GatewayCall.POST, "type": GatewayCall.POST,
+    "drag": GatewayCall.POST, "dialog": GatewayCall.POST, "screenshot": GatewayCall.POST, "run": GatewayCall.POST,
+    "resource-policy": GatewayCall.PATCH, "freeze": GatewayCall.POST, "wake": GatewayCall.POST, "discard": GatewayCall.POST,
+    "device-profile": GatewayCall.PATCH, "agent-lock": GatewayCall.PATCH, "recording": GatewayCall.POST, "open-html": GatewayCall.POST, "start": GatewayCall.POST, "close": GatewayCall.POST,
 }
 
 
@@ -90,7 +90,7 @@ class BrowserPluginClient:
         device_orientation: str | None = None, persistent: bool = False,
     ) -> dict[str, object]:
         browser_record = await self._request_data(
-            GatewayCall.WRITE,
+            GatewayCall.POST,
             "/api/browsers",
             {
                 "workspace_id": self._workspace_id, "browser_id": browser_id,
@@ -102,12 +102,12 @@ class BrowserPluginClient:
         return self._normalize_browser_record(browser_record)
 
     async def cancel_creation(self, resource_id: str, *, owner_revision: int) -> dict[str, object]:
-        return await self._request_data(GatewayCall.WRITE, f"/api/browsers/{resource_id}/cancel-creation",
+        return await self._request_data(GatewayCall.POST, f"/api/browsers/{resource_id}/cancel-creation",
                                         {"owner_revision": owner_revision})
 
     async def get_resource(self, browser_id: str) -> dict[str, object]:
         browser_record = await self._request_data(
-            GatewayCall.READ, f"/api/browsers/{browser_id}"
+            GatewayCall.GET, f"/api/browsers/{browser_id}"
         )
         return self._normalize_browser_record(browser_record)
 
@@ -115,7 +115,7 @@ class BrowserPluginClient:
         if resource_ids == frozenset():
             return []
         query = None if resource_ids is None else [("resource_id", value) for value in sorted(resource_ids)]
-        response = await self._json_request(GatewayCall.READ, "/api/browsers", query=query)
+        response = await self._json_request(GatewayCall.GET, "/api/browsers", query=query)
         data = response.get("data")
         if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
             raise self._protocol_error("list.data", response)
@@ -167,7 +167,7 @@ class BrowserPluginClient:
         self, browser_id: str, *, reason: str | None = None
     ) -> dict[str, object]:
         close_receipt = await self._request_data(
-            GatewayCall.WRITE_WITHOUT_BODY, f"/api/browsers/{browser_id}/close"
+            GatewayCall.EMPTY_POST, f"/api/browsers/{browser_id}/close"
         )
         return self._normalize_browser_record_envelope(close_receipt)
 
@@ -181,7 +181,7 @@ class BrowserPluginClient:
         self, browser_id: str, owner_revision: int, *, for_stop: bool,
         retained_associations: list[str | None] | None = None,
     ) -> None:
-        data = await self._request_data(GatewayCall.WRITE, f"/api/browsers/{browser_id}/owner-revision",
+        data = await self._request_data(GatewayCall.POST, f"/api/browsers/{browser_id}/owner-revision",
                                         {"owner_revision": owner_revision, "for_stop": for_stop,
                                          "retained_associations": retained_associations})
         browser = self._normalize_browser_record(data)
@@ -197,7 +197,7 @@ class BrowserPluginClient:
         path = f"/api/browsers/{browser_id}/transport-grant"
         try:
             return await self._request_data(
-                GatewayCall.WRITE, path, {"owner_revision": owner_revision, "association": association},
+                GatewayCall.POST, path, {"owner_revision": owner_revision, "association": association},
                 include_transport_services=True,
             )
         except BrowserRequestError as error:

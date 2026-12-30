@@ -8,7 +8,6 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from functools import partial
 from typing import Annotated
-from urllib.parse import unquote
 
 import httpx
 from backyard_plugin_sdk.http import get_request_id
@@ -60,6 +59,7 @@ from app.gateway.proxy_upstream import (
     relay_websocket_client_to_upstream,
     relay_websocket_upstream_to_client,
     send_upstream_request,
+    validated_proxy_path,
 )
 from app.gateway.registry import (
     GatewayWorkspaceRegistry,
@@ -68,7 +68,7 @@ from app.gateway.registry import (
     WorkspaceTarget,
 )
 from app.gateway.registry.owners import workspace_owner
-from app.gateway.registry.remote import RemoteGatewayUnavailable
+from app.gateway.registry.remote import GatewayRouteConflict, RemoteGatewayUnavailable
 from app.gateway.registry.routes import WorkspaceQueryRoute
 from app.gateway.routes._shared import get_registry
 from app.gateway.routes.agent_memory import memory_actor
@@ -78,18 +78,20 @@ from app.gateway.server.file_transfer_proxy import (
     file_transfer_policy,
 )
 from app.gateway.server.file_transfer_proxy import router as file_transfer_router
-from app.gateway.server.management_routes import wait_for_remote_read
+from app.gateway.server.management_routes import read_deadline, wait_for_remote_read
 from app.protocol.event_stream import EVENT_MEDIA_TYPE, encode_event
 from app.protocol.federation import FederationError
 from app.protocol.gateway_http import (
     DISPATCH_STAGE_HEADER,
     ENTRY_GATEWAY_ID_HEADER,
+    GATEWAY_READ_DEADLINE_HEADER,
     GATEWAY_REGISTRATION_ID_HEADER,
     MEMORY_ACTOR_HEADER,
     MEMORY_WORKSPACE_HEADER,
     NAVIGATION_ACTOR_HEADER,
     TARGET_GATEWAY_ID_HEADER,
 )
+from app.protocol.http_operations import http_operation, lookup_operation
 from app.protocol.realtime import (
     REALTIME_ERROR_EVENT,
     REALTIME_STALL_SECONDS,
@@ -166,9 +168,10 @@ def _is_streaming_workspace_path(path: str) -> bool:
 
 def _workspace_path_segments(path: str) -> list[str]:
     """两种 mount 共用实际路径分类，编码不能绕过管理权限边界。"""
-    decoded = unquote(path)
-    while decoded != path:
-        path, decoded = decoded, unquote(decoded)
+    try:
+        decoded = validated_proxy_path(path)
+    except ValueError as error:
+        raise HTTPException(400, detail=str(error)) from error
     segments = [segment for segment in decoded.split("/") if segment and segment != "."]
     if len(segments) >= 3 and segments[0] == "workspaces":
         segments = segments[2:]
@@ -320,12 +323,15 @@ def _require_workspace_startup_settled(registry: GatewayWorkspaceRegistry, targe
 
 async def _wait_for_federated_read(
     request: Request, registry: GatewayWorkspaceRegistry, target: WorkspaceTarget, auth: GatewayAuthContext,
+    deadline: float,
 ) -> WorkspaceTarget:
     # 入口目录没有目标 Gateway 的启动游标。只在原生端等目录通知，不持有路由，也不重放请求。
     changed = asyncio.Event()
     registry.add_directory_observer(changed.set)
     try:
-        async with asyncio.timeout(UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS), cancel_on_client_disconnect(request):
+        async with asyncio.timeout_at(deadline):
+            await request.body()
+        async with asyncio.timeout_at(deadline), cancel_on_client_disconnect(request):
             while registry.workspace_is_starting(target):
                 changed.clear()
                 await changed.wait()
@@ -432,6 +438,8 @@ async def _proxy_workspace_request(
                 target.key, streaming=False, gateway_connection_id=connection_id,
                 expected_registration_id=request.headers.get(GATEWAY_REGISTRATION_ID_HEADER),
             )
+        except GatewayRouteConflict as error:
+            raise HTTPException(409, detail=str(error)) from error
         except RemoteGatewayUnavailable as error:
             raise HTTPException(503, detail=f"工作区连接不可用: workspace_id={target.workspace_id}, {error}") from error
         except LookupError as error:
@@ -440,17 +448,24 @@ async def _proxy_workspace_request(
     memory_request = segments[:1] == ["agent-memory"]
     if memory_request and (auth is None or requested_gateway_id is None or requested_workspace_id is None):
         raise HTTPException(400, "记忆代理需要明确的 Gateway 和工作区")
-    read_deadline = None
-    read_only = request.method in {"GET", "HEAD"} or history_evidence or (
-        request.method == "POST" and segments == ["agent-memory", "read"]
-    )
+    api_path = "/api/v1/" + path.lstrip("/")
+    operation = lookup_operation(request.method, api_path)
+    read_only = operation is not None and operation[1] in {"read", "receipt", "subscribe"}
+    deadline = None
+    if auth is not None and (auth.kind == "federation" or target.connection_kind == "remote_gateway"):
+        if not operation or operation[0] != "workspace":
+            raise HTTPException(404, "缺少跨端工作区操作合同")
+        if auth.kind == "federation" and read_only:
+            deadline = read_deadline(request, UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS)
     if (read_only and navigation_route is None and auth is not None and auth.kind == "local"
             and target.connection_kind == "remote_gateway"):
         try:
-            read_deadline = await wait_for_remote_read(
+            deadline = await wait_for_remote_read(
                 request, gateway_id=target.gateway_id, workspace_id=target.workspace_id, connection_id=connection_id,
             )
             target = registry.resolve(target.key)
+        except GatewayRouteConflict as error:
+            raise HTTPException(409, detail=str(error)) from error
         except RemoteGatewayUnavailable as error:
             raise HTTPException(503, detail=f"工作区连接不可用: workspace_id={target.workspace_id}, {error}") from error
         except LookupError as error:
@@ -473,7 +488,6 @@ async def _proxy_workspace_request(
         )
         or capture_route and request.method == "DELETE"
     )
-    api_path = "/api/v1/" + path.lstrip("/")
     event_stream_route = is_proxied_event_stream_path(request.method, api_path)
     upstream_timeout = transfer.timeout_seconds if transfer else UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS
     client = _http_client(
@@ -491,9 +505,9 @@ async def _proxy_workspace_request(
             and (segments[4], request.method) in {("archival", "PUT"), ("deletion", "PUT"), ("deletion", "GET")})
         else None
     )
-    if (auth is not None and auth.kind == "federation" and request.method in {"GET", "HEAD"}
+    if (auth is not None and auth.kind == "federation" and deadline is not None
             and registry.workspace_is_starting(target)):
-        target = await _wait_for_federated_read(request, registry, target, auth)
+        target = await _wait_for_federated_read(request, registry, target, auth, deadline)
     _require_workspace_startup_settled(registry, target)
     if read_projection is not None and connection_id is None:
         lease = acquire_route_reference()
@@ -601,6 +615,9 @@ async def _proxy_workspace_request(
                 NAVIGATION_DEADLINE_HEADER,
             )
             _set_authoritative_header(headers, NAVIGATION_DEADLINE_HEADER, str(navigation_deadline_at))
+        if deadline is not None and route_lease.remote is not None:
+            _set_authoritative_header(headers, GATEWAY_READ_DEADLINE_HEADER,
+                                      str(time.time() + deadline - asyncio.get_running_loop().time()))
         forwarded = client.build_request(
             request.method,
             target_url,
@@ -610,8 +627,8 @@ async def _proxy_workspace_request(
         )
         if navigation_route is not None:
             navigation_route.require_active()
-        if read_deadline is not None:
-            upstream_timeout = read_deadline - asyncio.get_running_loop().time()
+        if deadline is not None:
+            upstream_timeout = min(upstream_timeout, deadline - asyncio.get_running_loop().time())
             if upstream_timeout <= 0:
                 raise HTTPException(504, "等待原 Gateway 连接超时")
         try:
@@ -805,6 +822,7 @@ async def _proxy_context_request(
 
 
 @router.api_route("/api/v1/context/read", methods=["POST"])
+@http_operation("workspace", "read", reread=True)
 async def proxy_context_read(
     payload: SessionContextReadRequest,
     request: Request,
@@ -814,6 +832,7 @@ async def proxy_context_read(
 
 
 @router.api_route("/api/v1/context/search", methods=["POST"])
+@http_operation("workspace", "read")
 async def proxy_context_search(
     payload: SessionContextSearchRequest,
     request: Request,
@@ -826,6 +845,7 @@ router.include_router(file_transfer_router)
 
 
 @router.get("/api/gateway/files/download-binding")
+@http_operation("gateway", "write")
 async def bind_native_download(
     request: Request,
     _: Annotated[str, Depends(verify_gateway_token)],
@@ -895,6 +915,7 @@ async def bind_native_download(
 
 
 @router.get("/api/gateway/files/download/{binding_id}", include_in_schema=False)
+@http_operation("protocol", "dispatch")
 async def native_download(
     binding_id: str,
     request: Request,
@@ -916,6 +937,7 @@ async def native_download(
     methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     include_in_schema=False,
 )
+@http_operation("proxy", "dispatch")
 async def proxy_workspace_api(
     path: str,
     request: Request,
@@ -943,6 +965,7 @@ async def proxy_workspace_api(
 
 
 @router.post("/api/gateway/internal/agent-memory/route", include_in_schema=False)
+@http_operation("local", "read")
 def resolve_agent_memory_route(
     payload: MemoryTarget,
     request: Request,

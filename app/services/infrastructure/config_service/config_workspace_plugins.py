@@ -171,7 +171,7 @@ class ConfigWorkspacePluginsMixin:
             raise ConfigConflictError("插件参数声明缺少唯一工作区归属")
         request_id = get_current_request_id() or f"plugin-schemas-{create_uuid_hex()}"
         response, _ = await service.gateway_requests.request(
-            GatewayCall.QUERY, f"/api/internal/service-plugins/workspaces/{workspace_id}/schemas",
+            GatewayCall.POST, f"/api/internal/service-plugins/workspaces/{workspace_id}/schemas",
             json_body=[binding.model_dump(mode="json") for binding in bindings], request_id=request_id,
         )
         if response.status_code == 409:
@@ -240,7 +240,7 @@ class ConfigWorkspacePluginsMixin:
             resolved = await self._resolve_workspace_plugin_parameters(bindings, selected, gateway_id)
         request_id = get_current_request_id() or f"config-{candidate_id}"
         response, _ = await service.gateway_requests.request(
-            GatewayCall.QUERY, f"/api/internal/service-plugins/workspaces/{workspace_id}/validate",
+            GatewayCall.POST, f"/api/internal/service-plugins/workspaces/{workspace_id}/validate",
             json_body={"bindings": [binding.model_dump(mode="json") for binding in bindings],
                        "parameters": selected, "delivery": {"values": resolved}},
             request_id=request_id, deadline=deadline,
@@ -314,7 +314,7 @@ class ConfigWorkspacePluginsMixin:
         request_id: str, deadline: float | None = None,
     ) -> WorkspacePluginApplyReceipt | None:
         response, _ = await cast("ConfigService", self).gateway_requests.request(
-            GatewayCall.QUERY_RECEIPT,
+            GatewayCall.POST,
             f"/api/internal/service-plugins/workspaces/{operation.binding.workspace_id}/candidate-receipt",
             json_body=operation.model_dump(mode="json"), request_id=request_id, deadline=deadline,
         )
@@ -343,7 +343,7 @@ class ConfigWorkspacePluginsMixin:
         record({**identity, "action": "candidate-start-intent"})
         try:
             response, _ = await requests.request(
-                GatewayCall.WRITE, f"/api/internal/service-plugins/workspaces/{workspace_id}/apply-candidate",
+                GatewayCall.POST, f"/api/internal/service-plugins/workspaces/{workspace_id}/apply-candidate",
                 json_body={"operation": identity["operation"], "fencing_token": fencing_token,
                            "parameters": parameters, "delivery": {"values": resolved}},
                 request_id=request_id, deadline=deadline,
@@ -423,7 +423,7 @@ class ConfigWorkspacePluginsMixin:
 
         request_id = get_current_request_id() or f"workspace-plugins-{change_id}"
         response, _ = await service.gateway_requests.request(
-            GatewayCall.WRITE, f"/api/internal/service-plugins/workspaces/{workspace_id}/refresh",
+            GatewayCall.POST, f"/api/internal/service-plugins/workspaces/{workspace_id}/refresh",
             request_id=request_id,
             json_body={"bindings": [binding.model_dump(mode="json") for binding in service.get_workspace_plugin_binding_snapshot()[0]]},
         )

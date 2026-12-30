@@ -14,6 +14,7 @@ from app.gateway.auth import (
 from app.gateway.control.catalog_search import GatewaySessionCatalogSearchService
 from app.gateway.registry import WorkspaceTarget
 from app.gateway.server.workspace_proxy import _proxy_workspace_request
+from app.protocol.http_operations import http_operation
 from app.schemas.internal_v2.common import APIResponse
 from app.services.business.session_navigation.catalog_query import CatalogCursorError
 
@@ -22,6 +23,7 @@ router = APIRouter()
 
 @router.get("/api/v1/session-catalog/{catalog_path:path}", include_in_schema=False)
 @router.get("/api/v1/workspaces/{workspace_id}/session-catalog/{catalog_path:path}", include_in_schema=False)
+@http_operation("proxy", "dispatch")
 async def read_session_catalog(
     request: Request, catalog_path: str,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)], workspace_id: str | None = None,
@@ -64,6 +66,7 @@ async def read_session_catalog(
 
 
 @router.post("/api/v1/session-catalog/operations:enqueue", include_in_schema=False)
+@http_operation("workspace", "write")
 async def enqueue_session_catalog_operation(
     request: Request, auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
 ) -> Response:

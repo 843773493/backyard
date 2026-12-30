@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class RealtimeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["auth", "subscribe", "unsubscribe", "ack"]
+    type: Literal["auth", "subscribe", "unsubscribe", "ack", "resume"]
     token: str | None = None
     subscription_id: int | None = Field(default=None, ge=1, le=2**32 - 1)
     path: str | None = None
@@ -16,3 +16,4 @@ class RealtimeRequest(BaseModel):
     headers: dict[str, str] = Field(default_factory=dict)
     body: str | None = None
     consumed_bytes: int | None = Field(default=None, ge=1)
+    handshake_id: int | None = Field(default=None, ge=1, le=2**32 - 1)

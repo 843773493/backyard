@@ -263,13 +263,21 @@ def remote_diagnostics(monkeypatch: pytest.MonkeyPatch) -> Iterator[
     registry.remote_gateway_connection.return_value = SimpleNamespace(
         name="原远端", remote_gateway_id="gateway_00000000000040008000000000000002",
     )
-    registry.remote_gateway_url.return_value = "http://diagnostics.test"
+    registry.gateway_id = "gateway_00000000000040008000000000000001"
+    connection = registry.remote_gateway_connection.return_value
+    connection.connection_id = "rgw_diagnostics"
+    connection.registration_id = "registration"
+    registry.connection_for_gateway.return_value = connection
+    registry.connection_state.return_value.status = "connected"
+    registry.acquire_remote_gateway_reference.return_value = SimpleNamespace(
+        connection_id="rgw_diagnostics", base_url="http://diagnostics.test",
+    )
     credentials = Mock(spec=FederationCredentialStore)
     credentials.get.return_value = FederationCredential(
         connection_id="rgw_diagnostics", peer_gateway_id="gateway_peer", token="private-test-token",
         expires_at=datetime.now(UTC) + timedelta(hours=1),
     )
-    monkeypatch.setattr(control_router, "FederationCredentialStore", lambda **_: credentials)
+    monkeypatch.setattr("app.gateway.server.management_routes.FederationCredentialStore", lambda **_: credentials)
     responses: list[httpx.Response | httpx.RequestError] = []
     requests: list[httpx.Request] = []
 
@@ -288,8 +296,10 @@ def remote_diagnostics(monkeypatch: pytest.MonkeyPatch) -> Iterator[
 
 
 @pytest.fixture
-def diagnostics_request() -> Request:
+def diagnostics_request(remote_diagnostics) -> Request:
     return Request({
+        "app": SimpleNamespace(state=SimpleNamespace(registry=remote_diagnostics[0])),
+        "state": {"request_id": "req_diagnostics_boundary"},
         "type": "http",
         "http_version": "1.1",
         "method": "GET",
@@ -413,7 +423,7 @@ async def test_remote_diagnostics_rejects_conflicting_or_invalid_gateway_before_
             registry=registry, target_gateway_id=target_gateway_id,
         )
     assert caught.value.status_code == 400
-    registry.remote_gateway_url.assert_not_called()
+    registry.acquire_remote_gateway_reference.assert_not_called()
     assert not requests
 
 

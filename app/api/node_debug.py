@@ -30,6 +30,7 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import (
     CanonicalSessionId,
     CanonicalThreadId,
@@ -70,6 +71,7 @@ _CONFIGURATION_ERRORS = (FileNotFoundError, ForbiddenError, TypeError, ValueErro
 @router.get("/events", response_class=StreamingResponse, responses=event_responses(
     "Node 调试状态快照", {"state": NodeDebugStateDTO}, models={"NodeDebugStateDTO": NodeDebugStateDTO},
 ))
+@http_operation("workspace", "subscribe")
 async def node_debug_events(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -81,6 +83,7 @@ async def node_debug_events(
 @router.get("/summary-events", response_class=StreamingResponse, responses=event_responses(
     "Thread 调试摘要", {"state": NodeDebugThreadSummaryDTO}, models={"NodeDebugThreadSummaryDTO": NodeDebugThreadSummaryDTO},
 ))
+@http_operation("workspace", "subscribe")
 async def node_debug_summary_events(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -195,6 +198,7 @@ async def _pump_dap(websocket: WebSocket, dap: NodeDebugDAPSession) -> None:
     response_model=APIResponse[NodeDebugDebuggerContributionsDTO],
     summary="获取当前工作区已就绪的 Debug 插件声明",
 )
+@http_operation("workspace", "read")
 async def get_node_debugger_contributions(
     workspace_id: CanonicalWorkspaceId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -217,6 +221,7 @@ async def get_node_debugger_contributions(
     response_model=APIResponse[NodeDebugDebuggerContributionsDTO],
     summary="准备 Node Debug 并获取已就绪调试器",
 )
+@http_operation("workspace", "write")
 async def prepare_node_debugger_contributions(
     workspace_id: CanonicalWorkspaceId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -261,6 +266,7 @@ def _configuration_error(error: Exception) -> HTTPException:
     response_model=APIResponse[NodeDebugCapabilitiesDTO],
     summary="获取源码调试能力和启动配置",
 )
+@http_operation("workspace", "read")
 async def get_node_debug_capabilities(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -271,6 +277,7 @@ async def get_node_debug_capabilities(
 
 
 @router.get("", response_model=APIResponse[NodeDebugStateDTO], summary="获取 Node 源码调试状态")
+@http_operation("workspace", "read")
 async def get_node_debug_state(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -290,6 +297,7 @@ async def get_node_debug_state(
     response_model=APIResponse[list[NodeDebugConfigurationDTO]],
     summary="列出当前工作区直属的源码调试方案",
 )
+@http_operation("workspace", "read")
 async def list_workspace_debug_configurations(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -304,6 +312,7 @@ async def list_workspace_debug_configurations(
 
 
 @router.post("/workspace/configurations", response_model=APIResponse[NodeDebugConfigurationDTO])
+@http_operation("workspace", "write")
 async def create_workspace_debug_configuration(
     payload: NodeDebugConfigurationDraftRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -318,6 +327,7 @@ async def create_workspace_debug_configuration(
 
 
 @router.post("/workspace/configurations/import", response_model=APIResponse[NodeDebugConfigurationDTO])
+@http_operation("workspace", "write")
 async def import_workspace_debug_configuration(
     payload: NodeDebugConfigurationInput,
     _: Annotated[str, Depends(verify_local_token)],
@@ -333,6 +343,7 @@ async def import_workspace_debug_configuration(
 
 
 @router.get("/workspace/configurations/{configuration_id}", response_model=APIResponse[NodeDebugConfigurationDTO])
+@http_operation("workspace", "read")
 async def get_workspace_debug_configuration(
     configuration_id: str,
     _: Annotated[str, Depends(verify_local_token)],
@@ -347,6 +358,7 @@ async def get_workspace_debug_configuration(
 
 
 @router.put("/workspace/configurations/{configuration_id}", response_model=APIResponse[NodeDebugConfigurationDTO])
+@http_operation("workspace", "write")
 async def update_workspace_debug_configuration(
     configuration_id: str,
     payload: NodeDebugConfigurationDraftRequest,
@@ -363,6 +375,7 @@ async def update_workspace_debug_configuration(
 
 
 @router.post("/workspace/configurations/{configuration_id}/copy", response_model=APIResponse[NodeDebugConfigurationDTO])
+@http_operation("workspace", "write")
 async def copy_workspace_debug_configuration(
     configuration_id: str,
     name: Annotated[str, Query(min_length=1, max_length=80)],
@@ -378,6 +391,7 @@ async def copy_workspace_debug_configuration(
 
 
 @router.delete("/workspace/configurations/{configuration_id}", response_model=APIResponse[NodeDebugConfigurationDTO])
+@http_operation("workspace", "write")
 async def delete_workspace_debug_configuration(
     configuration_id: str,
     expected_revision: Annotated[int, Query(ge=1)],
@@ -396,6 +410,7 @@ async def delete_workspace_debug_configuration(
     "工作区调试配置快照和删除通知",
     {"configurations": NodeDebugConfigurationsSnapshotDTO, "configuration": NodeDebugConfigurationDTO, "removed": SseErrorDTO},
 ))
+@http_operation("workspace", "subscribe")
 async def node_debug_configuration_events(
     _: Annotated[str, Depends(verify_local_token)],
     service: Annotated[NodeDebugService, Depends(get_node_debug_service)],
@@ -427,6 +442,7 @@ async def node_debug_configuration_events(
 
 @router.patch("/workspace/configurations/{configuration_id}/breakpoints",
               response_model=APIResponse[NodeDebugConfigurationDTO])
+@http_operation("workspace", "write")
 async def patch_debug_configuration_breakpoints(
     configuration_id: str,
     payload: NodeDebugBreakpointPatchRequest,
@@ -443,6 +459,7 @@ async def patch_debug_configuration_breakpoints(
 
 @router.post("/workspace/configurations/{configuration_id}/start",
              response_model=APIResponse[NodeDebugRunReferenceDTO])
+@http_operation("workspace", "write")
 async def start_configured_debug_run(
     configuration_id: str,
     _: Annotated[str, Depends(verify_local_token)],
@@ -464,6 +481,7 @@ async def start_configured_debug_run(
 
 
 @router.get("/runs", response_model=APIResponse[list[NodeDebugRunReferenceDTO]])
+@http_operation("workspace", "read")
 async def list_workspace_debug_runs(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -475,6 +493,7 @@ async def list_workspace_debug_runs(
 
 
 @router.get("/runs/current", response_model=APIResponse[NodeDebugRunReferenceDTO | None])
+@http_operation("workspace", "read")
 async def get_current_debug_run(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -499,6 +518,7 @@ async def get_current_debug_run(
 
 
 @router.post("/runs/restart", response_model=APIResponse[NodeDebugStateDTO])
+@http_operation("workspace", "write")
 async def restart_temporary_debug_run(
     run_id: str,
     session_id: CanonicalSessionId,
@@ -518,6 +538,7 @@ async def restart_temporary_debug_run(
 
 
 @router.post("/start", response_model=APIResponse[NodeDebugStateDTO], summary="启动 Node 源码调试")
+@http_operation("workspace", "write")
 async def start_node_debug(
     payload: NodeDebugStartRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -544,6 +565,7 @@ async def start_node_debug(
 
 
 @router.post("/action", response_model=APIResponse[NodeDebugStateDTO], summary="控制 Node 源码调试")
+@http_operation("workspace", "write")
 async def apply_node_debug_action(
     payload: NodeDebugActionRequest,
     _: Annotated[str, Depends(verify_local_token)],

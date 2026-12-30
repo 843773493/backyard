@@ -63,6 +63,7 @@ app/api/
 
 # 规范
 
+- 在路由装饰器下用 [http_operation](../protocol/http_operations.py) 登记目标和操作。有限查询用 `read`，仅查询原操作结果用 `receipt`，常驻事件用 `subscribe`，可能执行、计费、冻结或写入用 `write`。只为允许断线补读的查询声明 `reread=True`。含隐藏路由在内，运行 `bun run gen:openapi` 和 `bun run check:protocol:application`，领域测试独立核对实际副作用次数。
 - 路由域文件名与 `APIRouter(prefix=..., tags=[...])` 的语义保持一致；新增路由域必须在 `app/main.py` 注册。
 - 统一使用 `APIResponse(data=..., request_id=request_id)` 封装响应；常驻事件统一走 `event_stream.encode_event` 与 `stream_events_with_heartbeat`，返回 application/x-ndjson；有限 SSE 保留 `sse_heartbeat`。
 - 事件端点是领域 owner，页面由 Gateway `/api/gateway/realtime` 复用传输；新增常驻事件须同步 Gateway 允许列表与共享客户端，不要求页面直接建立 HTTP 长连接。快照／游标／权限仍归本领域，不新增跨领域聚合器。

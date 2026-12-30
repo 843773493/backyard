@@ -321,7 +321,7 @@ async def test_multiple_connections_require_explicit_locator(relay_case: RelayCa
     assert explicit.status_code == 200 and len(case.reply.requests) == 1
 
 
-@pytest.mark.parametrize(("unavailable", "status"), [("offline", 404), ("exited", 409), ("credential", 404), ("expired", 409)])
+@pytest.mark.parametrize(("unavailable", "status"), [("offline", 503), ("exited", 409), ("credential", 404), ("expired", 409)])
 async def test_unavailable_connection_never_sends(relay_case: RelayCase, unavailable: str, status: int) -> None:
     case = relay_case
     if unavailable == "offline":
@@ -678,8 +678,8 @@ async def test_management_header_deadline_keeps_httpx_error_and_original_consume
     case.app.include_router(workspaces_lifecycle.router)
     case.app.dependency_overrides[verify_gateway_token] = lambda: "local-token"
     # 仅缩短原 helper 已有的预算参数，调用方与发送器仍走真实生产链。
-    monkeypatch.setattr(workspaces_lifecycle, "request_remote_gateway_management",
-                        partial(request_remote_gateway_management, timeout_seconds=0.02))
+    monkeypatch.setattr(workspaces_lifecycle, "request_selected_gateway",
+                        partial(workspaces_lifecycle.request_selected_gateway, timeout_seconds=0.02))
     response = await case.client.get("/api/gateway/local-directories", params={"gateway_connection_id": CONNECTION},
                                      headers={"X-Request-ID": "original-management-consumer"})
     assert response.status_code == 502 and "ReadTimeout" in response.text

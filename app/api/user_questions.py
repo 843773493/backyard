@@ -21,6 +21,7 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.sse import SseErrorDTO, event_responses
@@ -34,6 +35,7 @@ router = APIRouter(prefix="/sessions/{session_id}/threads/{thread_id}/questions"
 
 
 @router.get("", response_model=APIResponse[UserQuestionPageDTO])
+@http_operation("workspace", "read")
 async def list_questions(session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
                          request_id: Annotated[str, Depends(get_request_id)], service: Annotated[UserQuestionService, Depends(get_user_question_service)],
                          before: Annotated[int | None, Query(ge=1)] = None, limit: Annotated[int, Query(ge=1, le=50)] = 20):
@@ -47,6 +49,7 @@ async def list_questions(session_id: CanonicalSessionId, thread_id: CanonicalThr
 
 
 @router.delete("/{question_id}", response_model=APIResponse[UserQuestionSummaryDTO])
+@http_operation("workspace", "write")
 async def delete_question(session_id: CanonicalSessionId, thread_id: CanonicalThreadId, question_id: str,
                           request_id: Annotated[str, Depends(get_request_id)], service: Annotated[UserQuestionService, Depends(get_user_question_service)]):
     try:
@@ -59,6 +62,7 @@ async def delete_question(session_id: CanonicalSessionId, thread_id: CanonicalTh
 
 
 @router.delete("", response_model=APIResponse[UserQuestionSummaryDTO])
+@http_operation("workspace", "write")
 async def clear_questions(session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
                           request_id: Annotated[str, Depends(get_request_id)], service: Annotated[UserQuestionService, Depends(get_user_question_service)]):
     try:
@@ -71,6 +75,7 @@ async def clear_questions(session_id: CanonicalSessionId, thread_id: CanonicalTh
 
 
 @router.get("/events", response_class=StreamingResponse, responses=event_responses("留言数量与版本；正文按页读取", {"changed": UserQuestionSummaryDTO, "error": SseErrorDTO}))
+@http_operation("workspace", "subscribe")
 async def question_events(session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
                           service: Annotated[UserQuestionService, Depends(get_user_question_service)]):
     # 先确认目标存在；订阅先于初始读取，避免快照与订阅之间漏掉写入。

@@ -18,6 +18,7 @@ from app.gateway.credentials import (
     FederationCredential,
     FederationCredentialStore,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.internal_v2.common import APIResponse
 
 router = APIRouter(prefix="/api/gateway/device-connections", tags=["gateway-devices"])
@@ -120,6 +121,7 @@ def _route_selected_source_addresses() -> set[str]:
 
 
 @router.get("", response_model=APIResponse[DeviceConnectionListDTO])
+@http_operation("gateway", "read")
 async def list_device_connections(
     _: str = Depends(verify_gateway_token),
     request_id: str = Depends(get_request_id),
@@ -134,6 +136,7 @@ async def list_device_connections(
 
 
 @router.post("", response_model=APIResponse[CreatedDeviceConnectionDTO])
+@http_operation("gateway", "write")
 async def create_device_connection(
     payload: CreateDeviceConnectionRequest,
     _: str = Depends(verify_gateway_token),
@@ -168,6 +171,7 @@ async def create_device_connection(
     "/access-addresses",
     response_model=APIResponse[DeviceAccessAddressListDTO],
 )
+@http_operation("gateway", "read")
 async def list_device_access_addresses(
     request: Request,
     _: str = Depends(verify_gateway_token),
@@ -223,6 +227,7 @@ async def list_device_access_addresses(
 
 
 @router.delete("/{connection_id}", response_model=APIResponse[DeviceConnectionListDTO])
+@http_operation("gateway", "write")
 async def revoke_device_connection(
     connection_id: str,
     _: str = Depends(verify_gateway_token),

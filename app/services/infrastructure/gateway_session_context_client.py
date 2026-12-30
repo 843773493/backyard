@@ -126,13 +126,13 @@ logger = logging.getLogger(__name__)
 class MemoryOperation(Enum):
     """只读 POST 与写入分别登记，回执查询永远不能触发重新投递。"""
 
-    READ = (GatewayCall.QUERY, "read", MemoryRead, MemoryResult)
-    WRITE = (GatewayCall.WRITE, "writes/{operation_id}", MemoryMutation, MemoryWriteReceipt)
-    WRITE_RECEIPT = (GatewayCall.RECEIPT, "writes/{operation_id}", None, MemoryWriteReceipt)
-    PUBLISH = (GatewayCall.WRITE, "publications/{operation_id}", HistoryMemoryPublication, MemoryResult)
-    PUBLICATION_RECEIPT = (GatewayCall.RECEIPT, "publications/{operation_id}", None, MemoryResult)
-    WITHDRAW = (GatewayCall.WRITE, "publications/{operation_id}/withdraw", HistoryMemoryWithdrawal, MemoryResult)
-    WITHDRAWAL_RECEIPT = (GatewayCall.RECEIPT, "publications/{operation_id}/withdraw/{contribution_id}", None, MemoryResult)
+    READ = (GatewayCall.POST, "read", MemoryRead, MemoryResult)
+    WRITE = (GatewayCall.POST, "writes/{operation_id}", MemoryMutation, MemoryWriteReceipt)
+    WRITE_RECEIPT = (GatewayCall.GET, "writes/{operation_id}", None, MemoryWriteReceipt)
+    PUBLISH = (GatewayCall.POST, "publications/{operation_id}", HistoryMemoryPublication, MemoryResult)
+    PUBLICATION_RECEIPT = (GatewayCall.GET, "publications/{operation_id}", None, MemoryResult)
+    WITHDRAW = (GatewayCall.POST, "publications/{operation_id}/withdraw", HistoryMemoryWithdrawal, MemoryResult)
+    WITHDRAWAL_RECEIPT = (GatewayCall.GET, "publications/{operation_id}/withdraw/{contribution_id}", None, MemoryResult)
 
 
 class GatewayMemoryError(WorkspaceSessionContextAccessError):
@@ -182,7 +182,7 @@ class GatewaySessionContextClient:
 
     async def list_gateway_workspaces(self) -> GatewayWorkspaceListDTO:
         return await self._request(
-            GatewayCall.READ,
+            GatewayCall.GET,
             "/api/gateway/workspaces",
             response_type=GatewayWorkspaceListDTO,
         )
@@ -197,7 +197,7 @@ class GatewaySessionContextClient:
 
     async def default_memory_route(self, *, deadline: float | None = None) -> MemoryRoute | None:
         result = await self._memory_request(
-            GatewayCall.READ, "/api/gateway/agent-memory/default", response_type=DefaultMemoryRoute, deadline=deadline,
+            GatewayCall.GET, "/api/gateway/agent-memory/default", response_type=DefaultMemoryRoute, deadline=deadline,
         )
         if result.route is not None and result.route.entry_gateway_id != require_current_gateway_id("默认记忆来源"):
             raise GatewayMemoryError("invalid_route", "response_validation", require_current_request_id("默认记忆来源"))
@@ -205,7 +205,7 @@ class GatewaySessionContextClient:
 
     async def resolve_memory_route(self, target: MemoryTarget, *, deadline: float | None = None) -> MemoryRoute:
         route = await self._memory_request(
-            GatewayCall.QUERY, "/api/gateway/internal/agent-memory/route", response_type=MemoryRoute,
+            GatewayCall.POST, "/api/gateway/internal/agent-memory/route", response_type=MemoryRoute,
             json_body=target.model_dump(mode="json"), deadline=deadline,
         )
         if (route.entry_gateway_id != require_current_gateway_id("记忆选路")
@@ -309,7 +309,7 @@ class GatewaySessionContextClient:
         self, gateway_id: str, workspace_id: str, request: HistorySourceDirectoryRequest, connection_id: str | None,
     ) -> HistorySourceDirectoryPage:
         return await self._request(
-            GatewayCall.QUERY, "/api/v1/sessions/history/evidence/sources",
+            GatewayCall.POST, "/api/v1/sessions/history/evidence/sources",
             response_type=HistorySourceDirectoryPage, json_body=request.model_dump(mode="json"),
             target_headers=self._history_target_headers(gateway_id, workspace_id, connection_id),
         )
@@ -322,7 +322,7 @@ class GatewaySessionContextClient:
         if resource.gateway_authority is None or thread_id is None:
             raise ValueError("指定取材来源时需要带 Gateway 的精确 Thread URI")
         return await self._request(
-            GatewayCall.QUERY, f"/api/v1/sessions/{session_id}/threads/{thread_id}/history/evidence{suffix}",
+            GatewayCall.POST, f"/api/v1/sessions/{session_id}/threads/{thread_id}/history/evidence{suffix}",
             response_type=response_type, json_body=payload.model_dump(mode="json"),
             target_headers=self._history_target_headers(resource.gateway_authority, resource.scope_id, connection_id),
         )
@@ -347,7 +347,7 @@ class GatewaySessionContextClient:
         if request.source_gateway_id != require_current_gateway_id("Gateway 上下文搜索 relay"):
             raise ValueError("Gateway 上下文搜索 origin 与当前 Gateway 不一致")
         result = await self._request(
-            GatewayCall.QUERY, "/api/gateway/federation/relay", response_type=GatewayContextSearchResultDTO,
+            GatewayCall.POST, "/api/gateway/federation/relay", response_type=GatewayContextSearchResultDTO,
             json_body={"operation": "read", "resource_target": request.resource_target.to_payload(),
                        "body": request.model_dump(mode="json")},
         )
@@ -379,7 +379,7 @@ class GatewaySessionContextClient:
             search=request if isinstance(request, SessionContextSearchRequest) else None,
         )
         return await self._request(
-            GatewayCall.QUERY, "/api/gateway/federation/relay", response_type=response_type,
+            GatewayCall.POST, "/api/gateway/federation/relay", response_type=response_type,
             json_body={"operation":"read", "resource_target":target.to_payload(), "body":query.model_dump(mode="json")},
         )
 
@@ -391,7 +391,7 @@ class GatewaySessionContextClient:
             raise ValueError("fork transport origin 与当前 Gateway 不一致")
         path = "/api/gateway/federation/relay"
         response, request_id = await self._send_request(
-            GatewayCall.QUERY if request.action in {"intent", "files", "chunk"} else GatewayCall.WRITE, path,
+            GatewayCall.POST, path,
             json_body={"operation": "fork_" + request.fork_target.fork_role,
                        "fork_target": request.fork_target.to_payload(), "body": request.model_dump(mode="json")},
             read_timeout=FORK_OWNER_RESPONSE_TIMEOUT_SECONDS if request.waits_for_owner else None,
@@ -436,7 +436,7 @@ class GatewaySessionContextClient:
     ) -> T:
         try:
             response, request_id = await self._send_request(
-                GatewayCall.QUERY, f"{WORKSPACE_COPY_SOURCE_PATH}/{action}", json_body=payload.model_dump(mode="json"),
+                GatewayCall.POST, f"{WORKSPACE_COPY_SOURCE_PATH}/{action}", json_body=payload.model_dump(mode="json"),
             )
         except WorkspaceSessionContextAccessError as error:
             raise WorkspaceCopyTransportError(502, str(error)) from error
@@ -479,7 +479,7 @@ class GatewaySessionContextClient:
                 payload = response.json()
             except ValueError:
                 payload = None
-            self._raise_memory_error(response, payload, request_id, call)
+            self._raise_memory_error(response, payload, request_id, path, call)
         try:
             result = self._decode_response(response, path=path, request_id=request_id, response_type=response_type)
         except (KeyError, TypeError, ValueError, RuntimeError) as error:
@@ -489,7 +489,7 @@ class GatewaySessionContextClient:
         return result
 
     @staticmethod
-    def _raise_memory_error(response: httpx.Response, payload: object, request_id: str, call: GatewayCall) -> None:
+    def _raise_memory_error(response: httpx.Response, payload: object, request_id: str, path: str, call: GatewayCall) -> None:
         identity_valid = (isinstance(payload, dict) and payload.get("request_id") == request_id
                           and response.headers.get("X-Request-ID") == request_id)
         detail = payload.get("detail") if identity_valid else None
@@ -500,7 +500,11 @@ class GatewaySessionContextClient:
         rejected = (isinstance(detail, dict) and detail.get("owner") == "agent_memory"
                     and (response.status_code, detail.get("reason")) in ((409, "conflict"), (400, "invalid"), (404, "missing")))
         reason = detail["reason"] if rejected else ("http_error" if identity_valid else "invalid_receipt")
-        raise GatewayMemoryError(reason, "http_response", request_id, owner_rejected=rejected and call is GatewayCall.WRITE,
+        from app.protocol.http_operations import lookup_operation
+
+        contract = lookup_operation(call.method, path)
+        raise GatewayMemoryError(reason, "http_response", request_id,
+                                 owner_rejected=rejected and contract is not None and contract[1] == "write",
                                  status_code=response.status_code)
 
     async def _request(

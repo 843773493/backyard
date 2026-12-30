@@ -107,6 +107,9 @@ async def test_gateway_fork_protocol_error_keeps_raw_input_in_diagnostics(
     else:
         reply = await client.fork_transfer(request)
         assert reply.intent == payload["data"]["intent"]
+    # 两次独立调用各有自己的传输期限，业务身份、正文及其余请求头保持一致。
+    deadlines = [float(item["headers"].pop("X-Backyard-Gateway-Read-Deadline")) for item in wire_requests]
+    assert 0 < deadlines[0] <= deadlines[1]
     assert wire_requests[0] == wire_requests[1]
     assert request.model_dump(mode="json") == frozen_request
 

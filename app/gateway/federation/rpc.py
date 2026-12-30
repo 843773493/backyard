@@ -21,7 +21,7 @@ import hashlib
 import logging
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -109,6 +109,7 @@ from app.protocol.federation import (
     FEDERATION_TARGET_OWNER_REJECTED,
     FEDERATION_TRANSIT_LIMIT_EXCEEDED,
     FEDERATION_UNKNOWN_PEER,
+    READ_OPERATIONS,
     WAIT_RELAY_MARGIN_SECONDS,
     FederationError,
 )
@@ -160,6 +161,7 @@ class FederationRpcService:
     gateway_skill_sources: GatewaySkillSourcePort | None = None
     reverse_access: Callable[[str, str, str, bool], AbstractAsyncContextManager[Callable[[], None]]] | None = None
     desktop_handler: DesktopHandler | None = None
+    admit_rpc: Callable[[str, str | None, float, bool], Awaitable[None]] | None = None
     _channels: dict[tuple[str, str], FederationChannelSession] = field(default_factory=dict)
     _local_channels: dict[str, FederationChannelSession] = field(default_factory=dict)
     _hub_channels: dict[tuple[str, str], FederationChannelSession] = field(default_factory=dict)
@@ -433,6 +435,21 @@ class FederationRpcService:
             raise FederationError(FEDERATION_TARGET_NOT_RESOLVABLE, "目标工作区主 Thread 回执与请求不一致")
         return result
 
+    async def _admit_relay(
+        self, gateway_id: str, connection_id: str | None, deadline_at: float,
+        operation: OperationKind, body: dict[str, object],
+    ) -> float:
+        if self.admit_rpc is not None:
+            read = operation in READ_OPERATIONS
+            if operation == "fork_source":
+                from app.schemas.internal_v2.session_fork_transfer import (
+                    SessionForkTransferRequest,
+                )
+
+                read = SessionForkTransferRequest.model_validate(body).is_read
+            await self.admit_rpc(gateway_id, connection_id, deadline_at, read)
+        return _remaining_wait_relay(deadline_at) if operation == "wait" else remaining_deadline(deadline_at)
+
     async def relay_operation(
         self,
         *,
@@ -458,6 +475,7 @@ class FederationRpcService:
             return await self._execute_local(target=target, operation=operation, body=body, origin=self.gateway_id, remaining=remaining)
         if connection_id is not None or (self.local_role == "hub" and not any(peer == target.gateway_id for peer, _ in self._hub_channels)):
             assert_hop_budget((self.gateway_id, target.gateway_id))
+            remaining = await self._admit_relay(target.gateway_id, connection_id, deadline_at, operation, body)
             forwarded = {
                 "body": body, "request_id": require_current_request_id("联邦 relay"),
                 "operation": operation, "target": target.to_payload(), "visited": [self.gateway_id],
@@ -603,6 +621,11 @@ class FederationRpcService:
             if isinstance(result, FederationError):
                 raise result
             return result
+        remaining = await self._admit_relay(
+            target.gateway_id, None, deadline_at if deadline_at is not None else time.time() + remaining,
+            operation, request["body"],
+        )
+        self._check_channel(session)
         principal = principal_ref_for_gateway(origin)
         forwarded = {
             "body": request.get("body"), "request_id": require_current_request_id("联邦 relay"),
@@ -644,6 +667,10 @@ class FederationRpcService:
             raise FederationError(FEDERATION_TRANSIT_LIMIT_EXCEEDED, "discovery authority 指向已访问 Gateway")
         target_path = (*path, gateway_id)
         assert_hop_budget(target_path)
+        if deadline_at is None:
+            deadline_at = time.time() + FEDERATION_DEADLINE_SECONDS
+        if self.admit_rpc is not None:
+            await self.admit_rpc(gateway_id, None, deadline_at, True)
         remaining = remaining_deadline(deadline_at)
         channel = self.channel_to(gateway_id, qualified=True)
         forwarded = {

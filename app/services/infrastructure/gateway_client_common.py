@@ -16,6 +16,7 @@ from app.protocol.gateway_http import (
     GATEWAY_READ_DEADLINE_HEADER,
     TARGET_GATEWAY_ID_HEADER,
 )
+from app.protocol.http_operations import lookup_operation
 
 if TYPE_CHECKING:
     from app.services.infrastructure.config_service import ConfigService
@@ -76,17 +77,14 @@ class GatewayTransportConnection:
 
 
 class GatewayCall(Enum):
-    """读写资格由领域方法登记。只查回执不能补交原操作。"""
+    """只表达 HTTP 方法与正文形态，派发资格由装配路由和原协议确定。"""
 
-    READ = ("GET", "read")
-    QUERY = ("POST", "read")
-    WRITE = ("POST", "write")
-    PUT = ("PUT", "write")
-    WRITE_WITHOUT_BODY = ("POST", "write_without_body")
-    PATCH = ("PATCH", "write")
-    DELETE = ("DELETE", "write")
-    RECEIPT = ("GET", "receipt")
-    QUERY_RECEIPT = ("POST", "receipt")
+    GET = ("GET", False)
+    POST = ("POST", True)
+    EMPTY_POST = ("POST", False)
+    PUT = ("PUT", True)
+    PATCH = ("PATCH", True)
+    DELETE = ("DELETE", False)
 
     @property
     def method(self) -> str:
@@ -166,8 +164,7 @@ class GatewayRequests:
     ) -> tuple[httpx.Response, str]:
         if not isinstance(call, GatewayCall) or not path.startswith(("/api/gateway/", "/api/v1/", "/api/internal/service-plugins/workspaces/")):
             raise ValueError("Gateway 请求缺少操作合同或有效路径")
-        if (call in {GatewayCall.QUERY, GatewayCall.QUERY_RECEIPT, GatewayCall.WRITE,
-                     GatewayCall.PUT, GatewayCall.PATCH}) != (json_body is not None):
+        if call.value[1] != (json_body is not None):
             raise ValueError("Gateway 请求正文与操作合同不符")
         timeout = self.connection.resolve_timeout_seconds()
         end = self.deadline(deadline, seconds=timeout if read_timeout is None else read_timeout)
@@ -181,7 +178,13 @@ class GatewayRequests:
         remaining = end - loop.time()
         if remaining <= 0:
             raise GatewayDeadlineExpired
-        if call.value[1] in {"read", "receipt"} and TARGET_GATEWAY_ID_HEADER in headers:
+        contract = lookup_operation(call.method, path)
+        if not contract:
+            raise ValueError(f"Gateway 请求未登记派发合同: {call.method} {path.partition('?')[0]}")
+        # RPC 与插件服务沿原协议解码分支。期限只限制等待，不能授予读取资格。
+        if contract[0] == "rpc" or (TARGET_GATEWAY_ID_HEADER in headers and (
+            contract[1] in {"read", "receipt"} or contract[0] == "protocol"
+        )):
             headers[GATEWAY_READ_DEADLINE_HEADER] = str(time.time() + (end - loop.time()))
         if deadline is not None:
             timeout = min(timeout, remaining)

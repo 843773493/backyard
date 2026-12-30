@@ -11,6 +11,7 @@ import type { GatewayUserDataStatusDTO } from "@backyard/protocol/json/gateway/v
 import type { GatewayDiagnosticHistoryDTO, GatewayDiagnosticLogHistoryRequest, GatewayDiagnosticLogLocateRequest, GatewayDiagnosticLogLocationDTO, GatewayDiagnosticLogQueryRequest, GatewayDiagnosticLogQueryResultDTO, GatewayDiagnosticLogWindowDTO, GatewayManagementDirectoryDTO, UpdateRemoteGatewayRequest, UpdateReverseGatewayAccessRequest, RemoteGatewayTestRequest, RemoteGatewayTestResultDTO, SshConnectionOptionDTO } from "@backyard/protocol/json/gateway/v2/public";
 import type {
   AddManagedGatewayWorkspaceRequest,
+  WorkspaceDirectoryTarget,
   AddRemoteGatewayConnectionRequest,
   ActivateGatewayWorkspaceResultDTO,
   APIResponse,
@@ -333,10 +334,12 @@ export async function locateGatewayDiagnosticLog(
   port: number, reference: GatewayDiagnosticLogLocateRequest, options: { gatewayConnectionId?: string; signal?: AbortSignal } = {},
 ): Promise<GatewayDiagnosticLogLocationDTO> {
   const query = new URLSearchParams();
+  if (!reference.reference?.gateway_id) throw new Error("定位诊断日志缺少来源 Gateway");
   if (options.gatewayConnectionId) query.set("gateway_connection_id", options.gatewayConnectionId);
   const suffix = query.size ? `?${query}` : "";
   return unwrapApiData(await requestJson<APIResponse<GatewayDiagnosticLogLocationDTO>>(
     port, `/api/gateway/diagnostics/locate${suffix}`, {
+      target: { gateway_id: reference.reference.gateway_id, gateway_connection_id: options.gatewayConnectionId },
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(reference), signal: options.signal,
     },
   ));
@@ -587,17 +590,18 @@ export async function activateGatewayWorkspace(
 
 export async function addManagedGatewayWorkspace(
   port: number,
-  payload: AddManagedGatewayWorkspaceRequest,
+  { target, ...payload }: AddManagedGatewayWorkspaceRequest,
 ): Promise<GatewayManagedWorkspaceList> {
   return unwrapApiData(
     await requestJson<APIResponse<GatewayManagedWorkspaceList>>(
       port,
       "/api/gateway/managed-workspaces",
       {
-        method: "POST",
+        target, method: "POST",
         timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS,
         body: JSON.stringify({
           ...payload,
+          gateway_connection_id: target?.gateway_connection_id,
           create_directory: payload.create_directory ?? false,
         }),
       },
@@ -859,7 +863,7 @@ export async function deleteGatewayUiAsset(port: number, assetId: string): Promi
 export async function browseGatewayLocalDirectories(
   port: number,
   path?: string | null,
-  gatewayConnectionId?: string | null,
+  target?: WorkspaceDirectoryTarget,
   basePath?: string | null,
   options?: { filesystemRoot?: boolean; showHidden?: boolean; workspaceAdd?: boolean; signal?: AbortSignal },
 ): Promise<GatewayDirectoryList> {
@@ -867,9 +871,7 @@ export async function browseGatewayLocalDirectories(
   if (path?.trim()) {
     query.set("path", path.trim());
   }
-  if (gatewayConnectionId) {
-    query.set("gateway_connection_id", gatewayConnectionId);
-  }
+  if (target) query.set("gateway_connection_id", target.gateway_connection_id);
   if (basePath) query.set("base_path", basePath);
   if (options?.filesystemRoot) query.set("filesystem_root", "true");
   if (options?.showHidden === false) query.set("show_hidden", "false");
@@ -878,12 +880,12 @@ export async function browseGatewayLocalDirectories(
   const requestPath = `/api/gateway/local-directories${suffix ? `?${suffix}` : ""}`;
   const requestListing = async () =>
     unwrapApiData(
-      await requestJson<APIResponse<GatewayDirectoryList>>(port, requestPath, { signal: options?.signal }),
+      await requestJson<APIResponse<GatewayDirectoryList>>(port, requestPath, { target, signal: options?.signal }),
     );
   try {
     return await requestListing();
   } catch (error) {
-    if (!(error instanceof HttpRequestError) || error.status !== 503) throw error;
+    if (target || !(error instanceof HttpRequestError) || error.status !== 503) throw error;
     // Vite 开发代理偶发在 Gateway 可用时返回一次 503；只对幂等目录读取重试一次，
     // 第二次仍失败则原样抛出 HttpRequestError，绝不再放大流量或吞成空结果。
     return await requestListing();

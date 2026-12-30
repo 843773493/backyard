@@ -19,6 +19,7 @@ from app.gateway.runtime.skill_sources import (
     GatewaySkillSourceOwner,
 )
 from app.protocol.federation import FederationError
+from app.protocol.http_operations import http_operation
 from app.schemas.gateway.skill_sources import (
     GatewaySkillPublicationDTO,
     GatewaySkillPublicationRequest,
@@ -54,6 +55,7 @@ def _get_skill_source_owner(request: Request) -> GatewaySkillSourceOwner:
     "/api/gateway/skill-sources/refresh", response_model=APIResponse[GatewaySkillRefreshDTO],
     dependencies=[Depends(verify_gateway_token)],
 )
+@http_operation("gateway", "write")
 async def refresh_local_skill_sources(
     owner: Annotated[GatewaySkillSourceOwner, Depends(_get_skill_source_owner)],
     request_id: str = Depends(get_request_id),
@@ -148,6 +150,7 @@ async def _navigate_source(
     response_model=APIResponse[ResourceNavigationResultDTO],
     dependencies=[Depends(verify_gateway_token)],
 )
+@http_operation("gateway", "read")
 async def navigate_skill_source(
     gateway_id: str, workspace_id: str, body: ResourceNavigationRequest,
     port: Annotated[GatewaySkillSourcePort, Depends(_get_skill_source_port)],
@@ -165,6 +168,7 @@ async def navigate_skill_source(
     response_model=APIResponse[GatewaySkillSourcesDTO],
     dependencies=[Depends(verify_gateway_token)],
 )
+@http_operation("gateway", "read")
 async def skill_sources(
     gateway_id: str, workspace_id: str, response: Response,
     port: Annotated[GatewaySkillSourcePort, Depends(_get_skill_source_port)],
@@ -184,6 +188,7 @@ async def skill_sources(
     response_model=APIResponse[GatewaySkillSourcesMetadataDTO],
     dependencies=[Depends(verify_gateway_token)],
 )
+@http_operation("gateway", "read")
 async def connected_skill_metadata(
     gateway_id: str, workspace_id: str,
     port: Annotated[GatewaySkillSourcePort, Depends(_get_skill_source_port)],
@@ -202,6 +207,7 @@ async def connected_skill_metadata(
     response_model=APIResponse[GatewaySkillPublicationDTO],
     dependencies=[Depends(verify_gateway_token)],
 )
+@http_operation("gateway", "write")
 async def wait_for_connected_skill_publication(
     gateway_id: str, workspace_id: str, body: GatewaySkillPublicationRequest,
     port: Annotated[GatewaySkillSourcePort, Depends(_get_skill_source_port)],
@@ -221,6 +227,7 @@ async def wait_for_connected_skill_publication(
     response_model=APIResponse[ResourceNavigationResultDTO],
     dependencies=[Depends(verify_gateway_token)],
 )
+@http_operation("gateway", "read")
 async def navigate_connected_skill_source(
     gateway_id: str, workspace_id: str, body: ResourceNavigationRequest,
     port: Annotated[GatewaySkillSourcePort, Depends(_get_skill_source_port)],
@@ -239,6 +246,7 @@ async def navigate_connected_skill_source(
     response_model=APIResponse[GatewaySkillSourcesDTO],
     dependencies=[Depends(verify_gateway_token)],
 )
+@http_operation("gateway", "read")
 async def connected_skill_sources(
     gateway_id: str, workspace_id: str, response: Response,
     port: Annotated[GatewaySkillSourcePort, Depends(_get_skill_source_port)],

@@ -181,7 +181,7 @@ export async function inspectSourcePlanModels(target: GatewayWorkspaceRequestTar
   const query = new URLSearchParams({ plan_id: planId });
   return unwrapApiData(await requestJson<APIResponse<ConfigPlanModelOptionsDTO[]>>(0,
     `/api/v1/config/sources/${encodeURIComponent(sourceKey)}/model-options?${query}`, {
-      operation: "read", ...(intent ? { method: "POST", body: JSON.stringify(intent) } : {}),
+      ...(intent ? { method: "POST", body: JSON.stringify(intent) } : {}),
       headers: gatewayWorkspaceRequestHeaders(target), cache: "no-store", signal,
     }));
 }

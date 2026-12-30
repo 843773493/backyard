@@ -82,6 +82,9 @@ async def test_connection_failure_keeps_original_cause_and_request_without_publi
         assert "stage=connection" in public and "error_type=ConnectError" in public
         assert "path=/api/gateway/federation/relay" in public and "request_id=" in public
         assert caught.value.__cause__ is failure
+    # 两次独立调用各有自己的传输期限，业务身份、正文及其余请求头保持一致。
+    deadlines = [float(item["headers"].pop("X-Backyard-Gateway-Read-Deadline")) for item in requests]
+    assert 0 < deadlines[0] <= deadlines[1]
     assert requests[0] == requests[1]
     assert any(record.exc_info and record.exc_info[1] is failure for record in caplog.records)
 
@@ -282,12 +285,12 @@ async def test_gateway_reuses_recent_socket_but_retires_it_before_server_idle_cl
     monkeypatch.setattr("httpcore._async.http11.time", SimpleNamespace(monotonic=lambda: now))
     path = "/api/gateway/internal/channels/context"
     for now in (0.0, 1.0):
-        await client.requests.request(GatewayCall.QUERY, path, json_body={})
+        await client.requests.request(GatewayCall.POST, path, json_body={})
     assert len(connections) == 1
 
     # 服务端从发完响应开始计时，客户端稍后才归还连接，此时还可能没观察到断开。
     now += 4.999
     await connections[0].aclose()
-    response, _ = await client.requests.request(GatewayCall.QUERY, path, json_body={})
+    response, _ = await client.requests.request(GatewayCall.POST, path, json_body={})
     assert response.status_code == 204
     assert len(connections) == 2

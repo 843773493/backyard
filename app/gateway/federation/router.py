@@ -28,8 +28,17 @@ from app.gateway.federation.messages import FEDERATION_DEADLINE_SECONDS
 from app.gateway.federation.rpc import FederationRpcService
 from app.gateway.routes._shared import get_registry
 from app.gateway.routes.workspace_migration import get_transport
-from app.protocol.federation import WAIT_RELAY_DEADLINE_HEADER, FederationError
-from app.protocol.gateway_http import WORKSPACE_COPY_ROUTES_HEADER
+from app.protocol.federation import (
+    FEDERATION_CHANNEL_CLOSED,
+    FEDERATION_DEADLINE_EXCEEDED,
+    WAIT_RELAY_DEADLINE_HEADER,
+    FederationError,
+)
+from app.protocol.gateway_http import (
+    GATEWAY_READ_DEADLINE_HEADER,
+    WORKSPACE_COPY_ROUTES_HEADER,
+)
+from app.protocol.http_operations import http_operation
 from app.schemas.gateway.federation_targets import GrantTarget
 from app.schemas.gateway.workspaces import WorkspaceCopyRoutes
 from app.schemas.internal_v2.common import APIResponse
@@ -84,20 +93,36 @@ async def federation_channel(websocket: WebSocket) -> None:
 __all__ = ["router"]
 
 
+def _rpc_error(error: FederationError) -> HTTPException:
+    status = {FEDERATION_CHANNEL_CLOSED: 503, FEDERATION_DEADLINE_EXCEEDED: 504}.get(
+        error.code, 403 if "authorization" in error.code else 409,
+    )
+    return HTTPException(status, detail=error.to_wire())
+
+
 @router.post("/discovery")
-async def discover_communication_target(payload: CommunicationDiscoveryRequest, request: Request, _: Annotated[str, Depends(verify_gateway_token)]):
+@http_operation("rpc", "read")
+async def discover_communication_target(
+    payload: CommunicationDiscoveryRequest, request: Request, _: Annotated[str, Depends(verify_gateway_token)],
+    deadline: Annotated[FiniteFloat | None, Header(alias=GATEWAY_READ_DEADLINE_HEADER)] = None,
+):
     service = request.app.state.federation_rpc_service
     try:
         service.session_main.require_local_source(service.gateway_id, asdict(payload.source))
-        result = await service.resolve_session_target(session_id=payload.session_id, workspace_id=payload.workspace_id, gateway_id=payload.gateway_id)
+        result = await service.resolve_session_target(
+            session_id=payload.session_id, workspace_id=payload.workspace_id, gateway_id=payload.gateway_id,
+            deadline_at=min(time.time() + FEDERATION_DEADLINE_SECONDS, deadline) if deadline is not None else None,
+        )
     except FederationError as error:
-        raise HTTPException(status_code=409, detail=error.to_wire()) from error
+        raise _rpc_error(error) from error
     return APIResponse(data={"target": {key: result[key] for key in ("gateway_id", "workspace_id", "session_id", "thread_id")}, "main_thread_id": result["main_thread_id"]}, request_id=require_current_request_id("discovery response"))
 
 
 @router.post("/relay")
+@http_operation("rpc", "dispatch")
 async def relay_communication(
     payload: CommunicationGatewayRequest, request: Request, _: Annotated[str, Depends(verify_gateway_token)],
+    deadline: Annotated[FiniteFloat | None, Header(alias=GATEWAY_READ_DEADLINE_HEADER)] = None,
     wait_deadline_at: Annotated[FiniteFloat | None, Header(alias=WAIT_RELAY_DEADLINE_HEADER)] = None,
     connection_id: Annotated[str | None, Header(alias="X-Backyard-Gateway-Connection-Id")] = None,
 ):
@@ -148,15 +173,16 @@ async def relay_communication(
                     raise ValueError("Fork artifact 不属于本批冻结的来源工作区")
                 transport = get_transport(request, get_registry(request), require_current_request_id("会话复制传输"))
                 stack.enter_context(transport.bound_routes(binding))
+            end = wait_deadline_at if wait_deadline_at is not None else time.time() + timeout
             result = await service.relay_operation(
                 target=target, operation=payload.operation, body=payload.body,
-                deadline_at=wait_deadline_at if wait_deadline_at is not None else time.time() + timeout,
+                deadline_at=min(deadline, end) if deadline is not None else end,
                 connection_id=connection_id,
             )
         while isinstance(result.get("result"), dict) and "relayed_by" in result:
             result = result["result"]
     except FederationError as error:
-        raise HTTPException(status_code=403 if "authorization" in error.code else 409, detail=error.to_wire()) from error
+        raise _rpc_error(error) from error
     except (ValueError, TypeError, KeyError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     return APIResponse(data=result, request_id=require_current_request_id("relay response"))

@@ -340,7 +340,7 @@ class NodeDebugService(
         path = "/api/gateway/service-plugins/debugger-contributions?" + str(httpx.QueryParams(workspace_id=workspace_id))
         try:
             response, _ = await self._config_service.gateway_requests.request(
-                GatewayCall.READ, path, request_id=request_id, target_headers={
+                GatewayCall.GET, path, request_id=request_id, target_headers={
                     "X-Backyard-Workspace-Id": workspace_id,
                     "X-Backyard-Target-Gateway-Id": gateway_id,
                     GATEWAY_ID_HEADER: gateway_id,

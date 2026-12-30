@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import AsyncIterable, Callable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from collections.abc import AsyncIterable, Callable, Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from typing import Annotated
 from urllib.parse import unquote
@@ -68,6 +68,7 @@ from app.protocol.gateway_http import (
     REVERSE_DESKTOP_CHANNEL_HEADER,
     TARGET_GATEWAY_ID_HEADER,
 )
+from app.protocol.http_operations import http_operation
 from app.protocol.realtime import (
     PLUGIN_REALTIME_MAX_LINE_BYTES,
     REALTIME_ERROR_EVENT,
@@ -122,16 +123,19 @@ class _ServiceRoute:
     debug_ready: dict[str, object] | None = field(default=None, kw_only=True)
 
 
-@contextmanager
-def plugin_gateway_route(request: Request, payload: PluginTarget,
-                   auth: GatewayAuthContext) -> Iterator[_ServiceRoute | None]:
-    with management_gateway_route(request, gateway_id=payload.gateway_id,
-        gateway_connection_id=payload.gateway_connection_id, auth=auth) as remote:
-        if remote is not None:
-            yield _ServiceRoute(httpx.URL(remote.base_url + request.url.path), remote.headers,
-                remote.stopped, "", payload.gateway_id, True)
-            return
-        yield None
+async def plugin_gateway_route(references: ExitStack, request: Request, payload: PluginTarget,
+                   auth: GatewayAuthContext) -> _ServiceRoute | None:
+    remote = await management_gateway_route(
+        references,
+        request,
+        gateway_id=payload.gateway_id,
+        gateway_connection_id=payload.gateway_connection_id,
+        auth=auth,
+    )
+    if remote is not None:
+        return _ServiceRoute(httpx.URL(remote.base_url + request.url.path), remote.headers,
+            remote.stopped, "", payload.gateway_id, True)
+    return None
 
 
 async def _wait_for_resource_endpoint(request: Request, owner: GatewayPluginRuntime,
@@ -190,9 +194,15 @@ async def _route(references: ExitStack, connection: HTTPConnection, auth: Gatewa
         reverse = connection.app.state.federation_rpc_service.desktop_channel(ReverseDesktopChannelDTO(
             gateway_id=gateway_id, gateway_connection_id=connection_id, reverse_channel_id=channel_id))
     else:
-        remote = references.enter_context(management_gateway_route(
-            connection, gateway_id=gateway_id, gateway_connection_id=connection_id, auth=auth,
-            workspace_id=workspace_id, streaming=websocket or bounded_stream))
+        remote = await management_gateway_route(
+            references,
+            connection,
+            gateway_id=gateway_id,
+            gateway_connection_id=connection_id,
+            auth=auth,
+            workspace_id=workspace_id,
+            streaming=websocket or bounded_stream,
+        )
     query = [(key, value) for key, value in connection.query_params.multi_items() if key not in routing_params]
     headers = {key: value for key, value in connection.headers.items()
                if key.lower() in {"content-type", "content-encoding", "accept", "last-event-id", "mcp-session-id", "mcp-protocol-version", "x-backyard-plugin-instance-id", "x-backyard-workspace-id"}}
@@ -457,6 +467,7 @@ class _ServiceResponse(StreamingResponse):
     response_model=None, include_in_schema=False)
 @router.api_route(SERVICE_PATH, methods=["GET", "POST", "PUT", "DELETE", "PATCH"],
     response_model=None, include_in_schema=False)
+@http_operation("protocol", "dispatch")
 async def service_request(package_id: str, plugin_id: str, service_id: str,
     path: str, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],

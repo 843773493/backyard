@@ -16,6 +16,7 @@ from app.core.resource_uri import (
     thread_resource_uri,
 )
 from app.gateway.auth import verify_gateway_token
+from app.protocol.http_operations import http_operation
 from app.schemas.gateway.resource_address import (
     GatewayResourceAddressDTO,
     GatewayResourceAddressRequest,
@@ -48,6 +49,7 @@ def _project_address(parsed: ParsedResourceUri, resource_gateway_id: str) -> Gat
 
 
 @router.post("/api/gateway/resource-addresses/parse", response_model=APIResponse[GatewayResourceAddressDTO])
+@http_operation("gateway", "read")
 def parse_resource_address(
     body: GatewayResourceAddressRequest, request: Request,
     request_id: Annotated[str, Depends(get_request_id)],
@@ -66,6 +68,7 @@ def parse_resource_address(
 
 
 @router.post("/api/gateway/resource-addresses/thread", response_model=APIResponse[GatewayResourceAddressDTO])
+@http_operation("gateway", "read")
 def thread_resource_address(
     body: GatewayThreadAddressRequest, request: Request,
     request_id: Annotated[str, Depends(get_request_id)],

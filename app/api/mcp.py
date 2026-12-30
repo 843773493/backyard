@@ -20,6 +20,7 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.internal_v2.mcp import (
     McpAuthorizationCallbackDTO,
     McpAuthorizationResponseDTO,
@@ -50,6 +51,7 @@ def _target(service: McpConnectionService) -> McpWorkspaceTargetDTO:
 
 
 @router.post("/private-headers", response_model=McpPrivateHeaderWriteResponseDTO, summary="向精确工作区写入单个私有 HTTP header，返回不可变引用")
+@http_operation("workspace", "write")
 async def write_mcp_private_header(
     payload: McpPrivateHeaderWriteRequestDTO,
     _: Annotated[str, Depends(verify_local_token)],
@@ -76,6 +78,7 @@ async def write_mcp_private_header(
     response_model=McpServerListResponseDTO,
     summary="获取 MCP Server 与工具目录",
 )
+@http_operation("workspace", "read")
 async def list_mcp_servers(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -134,6 +137,7 @@ def _catalog_response(snapshot: McpManagementSnapshot, service: McpConnectionSer
     {"servers": McpServerListResponseDTO, "operations": McpConnectionOperationListResponseDTO,
      "operation": McpConnectionOperationResponseDTO},
 ))
+@http_operation("workspace", "subscribe")
 async def mcp_events(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -175,6 +179,7 @@ def _connection_errors():
 
 
 @router.post("/registrations/preview", response_model=McpRegistrationResponseDTO)
+@http_operation("workspace", "write")
 async def preview_registration(
     body: McpRegistrationRequestDTO,
     _: Annotated[str, Depends(verify_local_token)],
@@ -188,6 +193,7 @@ async def preview_registration(
 
 
 @router.post("/registrations", response_model=McpRegistrationResponseDTO)
+@http_operation("workspace", "write")
 async def submit_registration(
     body: McpRegistrationRequestDTO,
     _: Annotated[str, Depends(verify_local_token)],
@@ -201,6 +207,7 @@ async def submit_registration(
 
 
 @router.get("/registrations/{operation_id}", response_model=McpRegistrationResponseDTO)
+@http_operation("workspace", "receipt")
 async def registration_receipt(
     operation_id: str,
     _: Annotated[str, Depends(verify_local_token)],
@@ -214,6 +221,7 @@ async def registration_receipt(
 
 
 @router.get("/connection-operations", response_model=McpConnectionOperationListResponseDTO)
+@http_operation("workspace", "read")
 async def list_connection_operations(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -223,6 +231,7 @@ async def list_connection_operations(
 
 
 @router.post("/connection-operations", response_model=McpConnectionOperationResponseDTO)
+@http_operation("workspace", "write")
 async def create_connection_operation(
     body: McpConnectionRequestDTO,
     _: Annotated[str, Depends(verify_local_token)],
@@ -234,6 +243,7 @@ async def create_connection_operation(
 
 
 @router.get("/connection-operations/{operation_id}", response_model=McpConnectionOperationResponseDTO)
+@http_operation("workspace", "read")
 async def get_connection_operation(
     operation_id: str,
     _: Annotated[str, Depends(verify_local_token)],
@@ -248,6 +258,7 @@ async def get_connection_operation(
 
 
 @router.post("/connection-operations/{operation_id}/cancel", response_model=McpConnectionOperationResponseDTO)
+@http_operation("workspace", "write")
 async def cancel_connection_operation(
     operation_id: str,
     _: Annotated[str, Depends(verify_local_token)],
@@ -259,6 +270,7 @@ async def cancel_connection_operation(
 
 
 @router.get("/connection-operations/{operation_id}/authorization", response_model=McpAuthorizationResponseDTO)
+@http_operation("workspace", "read")
 async def get_connection_authorization(
     operation_id: str,
     response: Response,
@@ -272,6 +284,7 @@ async def get_connection_authorization(
 
 
 @router.post("/connection-operations/{operation_id}/callback", response_model=McpConnectionOperationResponseDTO)
+@http_operation("workspace", "write")
 async def complete_connection_authorization(
     operation_id: str,
     body: McpAuthorizationCallbackDTO,

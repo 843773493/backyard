@@ -21,6 +21,7 @@ from app.api.deps import (
 from app.container import AppContainer
 from app.core.execution_identity import require_current_gateway_id
 from app.core.shielded_cleanup import run_sync_shielded
+from app.protocol.http_operations import http_operation
 from app.schemas.gateway.plugin_hooks import (
     PluginHookAuthorization,
     PluginHookAuthorizations,
@@ -70,6 +71,7 @@ hooks_router = APIRouter(prefix="/plugin-hooks", dependencies=[Depends(verify_lo
 
 
 @hooks_router.get("")
+@http_operation("workspace", "read")
 async def plugin_hook_authorizations(
     container: Annotated[AppContainer, Depends(get_workspace_container)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -78,6 +80,7 @@ async def plugin_hook_authorizations(
 
 
 @hooks_router.post("")
+@http_operation("workspace", "write")
 async def update_plugin_hook_authorization(
     payload: PluginHookAuthorization,
     container: Annotated[AppContainer, Depends(get_workspace_container)],
@@ -103,6 +106,7 @@ def workspace_plugin_owner_identity(
 
 
 @router.post("/parameters", response_model=APIResponse[PluginParameterDelivery])
+@http_operation("local", "read")
 async def workspace_plugin_parameters(
     payload: PluginParameterDeliveryRequest,
     response: Response,
@@ -133,6 +137,7 @@ async def workspace_plugin_parameters(
 
 
 @router.get("/bindings", response_model=APIResponse[WorkspacePluginSnapshot])
+@http_operation("local", "read")
 async def workspace_plugin_bindings(
     request_id: Annotated[str, Depends(get_request_id)],
     container: Annotated[AppContainer, Depends(workspace_control_scope)],
@@ -170,6 +175,7 @@ async def workspace_plugin_bindings(
 
 
 @router.post("/recover", response_model=APIResponse[WorkspacePluginRecoveryReceipt])
+@http_operation("local", "write")
 async def recover_workspace_plugin(
     payload: RestartPluginRequest,
     request_id: Annotated[str, Depends(get_request_id)],
@@ -191,6 +197,7 @@ async def recover_workspace_plugin(
 
 
 @router.post("/authorize-preparation", response_model=APIResponse[WorkspacePluginPrepareApproval])
+@http_operation("local", "write")
 def authorize_workspace_plugin_preparation(
     payload: WorkspacePluginPrepareAuthorization,
     request_id: Annotated[str, Depends(get_request_id)],
@@ -208,6 +215,7 @@ def authorize_workspace_plugin_preparation(
 
 
 @router.post("/package-references", response_model=APIResponse[WorkspacePluginPackageReferences])
+@http_operation("local", "read")
 def workspace_plugin_package_references(
     versions: list[PluginCleanupVersion],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -220,6 +228,7 @@ def workspace_plugin_package_references(
 
 
 @router.post("/initialize", response_model=APIResponse[bool])
+@http_operation("local", "write")
 async def initialize_workspace_plugins(
     payload: WorkspacePluginCreation,
     request_id: Annotated[str, Depends(get_request_id)],

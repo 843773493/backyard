@@ -526,6 +526,7 @@ async def _lifespan_owned(
             spoke_directory=FederationSpokeDirectory(provider=lambda: registered_spokes(registry)),
             gateway_skill_sources=skill_port,
             reverse_access=registry.authorize_reverse_access,
+            admit_rpc=registry.admit_rpc,
             desktop_handler=partial(serve_reverse_desktop, app),
         )
         app.state.federation_channel_owner = FederationChannelOwner(

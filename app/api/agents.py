@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from app.api.deps import get_agent_service, get_config_service, verify_local_token
 from app.api.errors import state_conflict_http_error
+from app.protocol.http_operations import http_operation
 from app.schemas.internal_v2.agent import (
     AgentDTO,
     ModelPlansDTO,
@@ -23,6 +24,7 @@ model_plans_router = APIRouter(tags=["agents"])
 
 
 @model_plans_router.get("/model-plans", response_model=APIResponse[ModelPlansDTO])
+@http_operation("workspace", "read")
 def get_model_plans(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -33,6 +35,7 @@ def get_model_plans(
 
 
 @router.get("", response_model=APIResponse[list[AgentDTO]], summary="获取 Agent 列表")
+@http_operation("workspace", "read")
 async def list_agents(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -47,6 +50,7 @@ async def list_agents(
     response_model=APIResponse[list[AgentDTO]],
     summary="设置工作区默认 Agent",
 )
+@http_operation("workspace", "write")
 async def set_workspace_default_agent(
     payload: WorkspaceDefaultAgentUpdateRequest,
     _: Annotated[str, Depends(verify_local_token)],
@@ -61,6 +65,7 @@ async def set_workspace_default_agent(
     response_model=APIResponse[list[AgentDTO]],
     summary="清除工作区默认 Agent 覆盖",
 )
+@http_operation("workspace", "write")
 async def clear_workspace_default_agent(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -87,6 +92,7 @@ async def _save_workspace_default_agent(agent_service: AgentService, agent_id: s
     response_model=APIResponse[list[AgentDTO]],
     summary="设置 Agent 的工作区默认模型方案",
 )
+@http_operation("workspace", "write")
 async def set_workspace_default_model_plan(
     agent_id: str,
     payload: WorkspaceDefaultModelPlanUpdateRequest,
@@ -102,6 +108,7 @@ async def set_workspace_default_model_plan(
     response_model=APIResponse[list[AgentDTO]],
     summary="清除 Agent 的工作区默认模型方案",
 )
+@http_operation("workspace", "write")
 async def clear_workspace_default_model_plan(
     agent_id: str,
     _: Annotated[str, Depends(verify_local_token)],
@@ -124,6 +131,7 @@ async def _save_workspace_model_plan(agent_service: AgentService, agent_id: str,
 
 
 @router.get("/{agent_id}", response_model=APIResponse[AgentDTO], summary="获取 Agent 详情")
+@http_operation("workspace", "read")
 async def get_agent(
     agent_id: str,
     _: Annotated[str, Depends(verify_local_token)],

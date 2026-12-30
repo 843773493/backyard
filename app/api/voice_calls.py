@@ -6,6 +6,7 @@ from backyard_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Response
 
 from app.api.deps import get_voice_calls
+from app.protocol.http_operations import http_operation
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.voice_calls import VoiceAnswer, VoiceCallRequest, VoicePreview
 from app.services.orchestration.voice_calls import VoiceCalls
@@ -16,6 +17,7 @@ RequestId = Annotated[str, Depends(get_request_id)]
 
 
 @router.get("/voices")
+@http_operation("workspace", "read")
 async def list_voices(request_id: RequestId, calls: Calls) -> APIResponse[dict[str, list[str]]]:
     try:
         voices = calls.voices()
@@ -25,6 +27,7 @@ async def list_voices(request_id: RequestId, calls: Calls) -> APIResponse[dict[s
 
 
 @router.post("")
+@http_operation("workspace", "write")
 async def start_call(
     payload: VoiceCallRequest, response: Response, request_id: RequestId, calls: Calls,
 ) -> APIResponse[VoiceAnswer]:
@@ -32,6 +35,7 @@ async def start_call(
 
 
 @router.post("/preview")
+@http_operation("workspace", "write")
 async def preview_voice(
     payload: VoicePreview, response: Response, request_id: RequestId, calls: Calls,
 ) -> APIResponse[VoiceAnswer]:
@@ -52,6 +56,7 @@ async def _open(payload: VoicePreview, response: Response, request_id: str, call
 
 
 @router.delete("/{call_id}")
+@http_operation("workspace", "write")
 async def hang_up(call_id: str, request_id: RequestId, calls: Calls) -> APIResponse[dict[str, bool]]:
     await calls.hang_up(call_id)
     return APIResponse(data={"closed": True}, request_id=request_id)

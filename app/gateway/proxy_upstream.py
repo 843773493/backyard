@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import aclosing
 from urllib.parse import unquote, urlsplit, urlunsplit
@@ -27,6 +28,7 @@ from websockets.asyncio.client import ClientConnection
 from app.core.async_channel import close_channel
 from app.core.failures import HTTP_FAILURE_HEADER, mark_http_failure
 from app.core.identifier import validate_gateway_id
+from app.core.search_deadline import bounded_seconds
 from app.protocol.event_stream import encode_event
 from app.protocol.gateway_http import (
     DISPATCH_STAGE_HEADER,
@@ -185,12 +187,13 @@ async def send_upstream_request(
     连接池并关闭已建立的上游连接，因此挂起的上游不会随代理任务一起泄漏。
     """
 
+    timeout = UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS if response_headers_timeout_seconds is None else response_headers_timeout_seconds
+    if (deadline := request.headers.get(GATEWAY_READ_DEADLINE_HEADER)) is not None:
+        timeout = bounded_seconds(timeout, float(deadline), utc_now=time.time())
     try:
-        response = await asyncio.wait_for(
-            client.send(request, stream=True),
-            timeout=(UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS
-                     if response_headers_timeout_seconds is None else response_headers_timeout_seconds),
-        )
+        if timeout <= 0:
+            raise TimeoutError("上游请求派发前期限已耗尽")
+        response = await asyncio.wait_for(client.send(request, stream=True), timeout=timeout)
     except (httpx.RequestError, TimeoutError) as error:
         target = {
             field: value for field, header in (
@@ -293,6 +296,22 @@ async def forward_realtime_body(body: UpstreamResponseBody, *,
         yield encode_event(REALTIME_ERROR_EVENT, {"status": 504, "message": "实时订阅上游停止交付"}).encode()
 
 
+def validated_proxy_path(path: str) -> str:
+    """分类与实际转发共用路径边界，在查询路由表之前就拒绝越界。"""
+    decoded = path
+    while True:
+        next_decoded = unquote(decoded)
+        if next_decoded == decoded:
+            break
+        decoded = next_decoded
+    if ".." in decoded.split("/"):
+        raise ValueError(
+            "Gateway 代理路径归一后含 .. 点段: "
+            f"path={path!r}, 归一结果={decoded!r}"
+        )
+    return decoded
+
+
 def build_upstream_url(
     base_url: str,
     fixed_segments: tuple[str, ...],
@@ -323,18 +342,7 @@ def build_upstream_url(
     这类「编码斜杠」路径的分段语义不被改写。
     """
 
-    decoded = path
-    while True:
-        next_decoded = unquote(decoded)
-        if next_decoded == decoded:
-            break
-        decoded = next_decoded
-    if ".." in decoded.split("/"):
-        raise ValueError(
-            "Gateway 代理路径归一后含 .. 点段: "
-            f"path={path!r}, 归一结果={decoded!r}"
-        )
-
+    validated_proxy_path(path)
     base = httpx.URL(base_url)
     base_prefix = base.path.rstrip("/")
     namespace = "/".join(fixed_segments)

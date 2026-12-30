@@ -62,7 +62,7 @@ async def send_navigation_request(
     check_navigation_deadline(deadline)
     try:
         return await requests.request(
-            GatewayCall.QUERY, path, json_body=request.model_dump(),
+            GatewayCall.POST, path, json_body=request.model_dump(),
             target_headers={NAVIGATION_DEADLINE_HEADER: str(navigation_deadline_at(deadline))},
             deadline=asyncio.get_running_loop().time() + (deadline - time.monotonic()),
             max_response_bytes=request.max_response_bytes,

@@ -1,5 +1,6 @@
 """目标侧命名密钥管理；明文解析只提供给受信本机服务通道。"""
 
+from contextlib import ExitStack
 from typing import Annotated
 from urllib.parse import urlencode
 
@@ -19,6 +20,7 @@ from app.gateway.server.management_routes import (
     management_gateway_route,
 )
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.http_operations import http_operation
 from app.schemas.gateway.secrets import (
     CreateBoundSecretRequest,
     CreateSecretRequest,
@@ -41,13 +43,17 @@ def get_secret_vault(request: Request) -> SecretVault:
 async def _relay(request: Request, auth: GatewayAuthContext, connection_id: str | None) -> Response | None:
     gateway_id = parse_target_gateway_id(request.headers.get(TARGET_GATEWAY_ID_HEADER)) or request.app.state.gateway_id
     try:
-        with management_gateway_route(request, gateway_id=gateway_id, gateway_connection_id=connection_id, auth=auth) as route:
+        with ExitStack() as references:
+            route = await management_gateway_route(
+                references, request, gateway_id=gateway_id, gateway_connection_id=connection_id, auth=auth
+            )
             if route is None:
                 return None
             query = urlencode([(key, value) for key, value in request.query_params.multi_items() if key != "gateway_connection_id"])
-            response = await request.app.state.http_client.request(request.method,
-                route.base_url + request.url.path + ("?" + query if query else ""),
-                content=await request.body(), headers={**route.headers, "Content-Type": "application/json"}, timeout=15)
+            async with route.response_budget():
+                response = await request.app.state.http_client.request(request.method,
+                    route.base_url + request.url.path + ("?" + query if query else ""),
+                    content=await request.body(), headers={**route.headers, "Content-Type": "application/json"}, timeout=15)
             try:
                 # 已发出的远端写入可能生效；回执失效不能报告为写入前的拒绝。
                 check_management_route(request, route)
@@ -125,6 +131,7 @@ async def _manage(request: Request, auth: GatewayAuthContext, connection_id: str
 
 
 @router.get("/api/gateway/secrets", response_model=APIResponse[GatewaySecretsDTO])
+@http_operation("gateway", "read")
 async def list_secrets(request: Request, response: Response, auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
                        vault: Annotated[SecretVault, Depends(get_secret_vault)], gateway_connection_id: str | None = None):
     response.headers["Cache-Control"] = "no-store"
@@ -132,6 +139,7 @@ async def list_secrets(request: Request, response: Response, auth: Annotated[Gat
 
 
 @router.post("/api/gateway/secrets", response_model=APIResponse[GatewaySecretDTO])
+@http_operation("gateway", "write")
 async def create_secret(request: Request, response: Response, payload: CreateSecretRequest,
                         auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
                         vault: Annotated[SecretVault, Depends(get_secret_vault)], gateway_connection_id: str | None = None):
@@ -140,6 +148,7 @@ async def create_secret(request: Request, response: Response, payload: CreateSec
 
 
 @router.put("/api/gateway/secrets/{secret_id}", response_model=APIResponse[GatewaySecretsDTO])
+@http_operation("gateway", "write")
 async def update_secret(request: Request, response: Response, secret_id: SecretId, payload: UpdateSecretRequest,
                         auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
                         vault: Annotated[SecretVault, Depends(get_secret_vault)], gateway_connection_id: str | None = None):
@@ -148,6 +157,7 @@ async def update_secret(request: Request, response: Response, secret_id: SecretI
 
 
 @router.delete("/api/gateway/secrets/{secret_id}", response_model=APIResponse[GatewaySecretsDTO])
+@http_operation("gateway", "write")
 async def delete_secret(request: Request, response: Response, secret_id: SecretId,
                         auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
                         vault: Annotated[SecretVault, Depends(get_secret_vault)],
@@ -158,6 +168,7 @@ async def delete_secret(request: Request, response: Response, secret_id: SecretI
 
 @router.post("/api/gateway/internal/secrets/resolve", include_in_schema=False,
              dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+@http_operation("local", "read")
 async def resolve_secrets(request: Request, payload: ResolveSecretsRequest,
                           vault: Annotated[SecretVault, Depends(get_secret_vault)]):
     if (payload.gateway_id != vault.gateway_id or any(
@@ -182,6 +193,7 @@ async def resolve_secrets(request: Request, payload: ResolveSecretsRequest,
 
 @router.post("/api/gateway/internal/secrets/create", include_in_schema=False,
              dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+@http_operation("local", "write")
 async def create_bound_secret(request: Request, response: Response, payload: CreateBoundSecretRequest,
                               vault: Annotated[SecretVault, Depends(get_secret_vault)]) -> APIResponse[GatewaySecretDTO]:
     response.headers["Cache-Control"] = "no-store"
@@ -197,6 +209,7 @@ async def create_bound_secret(request: Request, response: Response, payload: Cre
 
 @router.post("/api/gateway/internal/secrets/release-plugin", include_in_schema=False,
              dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+@http_operation("local", "write")
 async def release_plugin_versions(request: Request, payload: ResolveSecretsRequest,
                                   vault: Annotated[SecretVault, Depends(get_secret_vault)]):
     if payload.gateway_id != vault.gateway_id or any(

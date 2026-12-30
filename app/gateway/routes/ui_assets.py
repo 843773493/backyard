@@ -44,6 +44,7 @@ from app.gateway.theme.wallpaper_library import (
     resolve_wallpaper_file,
     wallpaper_preview,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.gateway.ui_settings import (
     GatewayUIAssetDTO,
     GatewayUIAssetListDTO,
@@ -68,6 +69,7 @@ def _require_wallpaper_gateway(request: Request, gateway_id: str) -> None:
 
 
 @router.get(_WALLPAPER_LIBRARY + "/sources/{source}", response_model=APIResponse[WallpaperCatalog])
+@http_operation("gateway", "read")
 def get_wallpaper_catalog(
     gateway_id: str, source: WallpaperSource, request: Request,
     _: Annotated[str, Depends(verify_gateway_token)], request_id: Annotated[str, Depends(get_request_id)],
@@ -81,6 +83,7 @@ def get_wallpaper_catalog(
 
 
 @router.put(_WALLPAPER_LIBRARY + "/sources/manual", response_model=APIResponse[WallpaperCatalog])
+@http_operation("gateway", "write")
 def set_manual_wallpaper_directory(
     gateway_id: str, configuration: ManualWallpaperDirectory, request: Request,
     _: Annotated[str, Depends(verify_gateway_token)], request_id: Annotated[str, Depends(get_request_id)],
@@ -94,6 +97,7 @@ def set_manual_wallpaper_directory(
 
 
 @router.get(_WALLPAPER_LIBRARY + "/assets/{source}/{library_id}/{project_id}/{filename}")
+@http_operation("gateway", "read")
 def get_wallpaper_file(
     gateway_id: str, source: WallpaperSource, library_id: str, project_id: str, filename: str,
     request: Request, auth: Annotated[GatewayAuthContext, Depends(verify_gateway_content_access)],
@@ -141,6 +145,7 @@ def _installed_theme(request: Request, auth: GatewayAuthContext, gateway_id: str
             response_class=FileResponse)
 @router.get(_THEME_PACKAGE + "/texture/{texture_path:path}",
             response_class=FileResponse)
+@http_operation("gateway", "read")
 async def get_plugin_theme_image(
     gateway_id: str, package_id: str, version: str, plugin_id: str, theme_id: str,
     request: Request, auth: Annotated[GatewayAuthContext, Depends(verify_gateway_content_access)],
@@ -165,6 +170,7 @@ async def get_plugin_theme_image(
 
 
 @router.get(_THEME_PACKAGE + "/scene/{filename}", response_class=FileResponse)
+@http_operation("gateway", "read")
 async def get_plugin_theme_scene(
     gateway_id: str, package_id: str, version: str, plugin_id: str, theme_id: str, filename: str,
     request: Request, auth: Annotated[GatewayAuthContext, Depends(verify_gateway_content_access)],
@@ -181,6 +187,7 @@ async def get_plugin_theme_scene(
 
 
 @router.get("/api/gateway/ui-assets", response_model=APIResponse[GatewayUIAssetListDTO])
+@http_operation("gateway", "read")
 async def get_gateway_ui_assets(
     _: str = Depends(verify_gateway_token),
     request_id: str = Depends(get_request_id),
@@ -196,6 +203,7 @@ async def get_gateway_ui_assets(
 
 
 @router.post("/api/gateway/ui-assets", response_model=APIResponse[GatewayUIAssetDTO])
+@http_operation("gateway", "write")
 async def upload_gateway_ui_asset(
     file: Annotated[UploadFile, File()],
     _: str = Depends(verify_gateway_token),
@@ -225,6 +233,7 @@ def _ui_asset_thumbnail(asset_id: str, gateway_root: Path) -> Response:
 
 @router.get("/api/gateway/ui-assets/{asset_id}", response_class=FileResponse,
             responses={200: {"content": {"image/webp": {}}}})
+@http_operation("gateway", "read")
 async def get_gateway_ui_asset(
     asset_id: str,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_content_access)],
@@ -260,6 +269,7 @@ async def get_gateway_ui_asset(
     "/api/gateway/ui-assets/{asset_id}",
     response_model=APIResponse[GatewayUIAssetListDTO],
 )
+@http_operation("gateway", "write")
 async def remove_gateway_ui_asset(
     asset_id: str,
     _: str = Depends(verify_gateway_token),

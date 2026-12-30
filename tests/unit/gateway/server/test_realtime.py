@@ -35,6 +35,9 @@ def realtime_client(monkeypatch):
     @app.get('/api/v1/session-catalog/events/stream')
     async def events(request: Request, after: int = 0, x_backyard_workspace_id: str | None = Header(default=None)):
         calls.append((after, x_backyard_workspace_id, request.state.request_id))
+        if after == 98:
+            async with request.scope["suspend_handshake"]():
+                await asyncio.sleep(0)
         if after == 410:
             raise HTTPException(410, detail={"code": "cursor_gone"})
         if after == 413:
@@ -426,3 +429,22 @@ def test_invalid_source_id_fails_only_its_subscription(realtime_client):
         subscribe(socket, 3, 8)
         assert socket.receive_json()["subscription_id"] == 3
         assert socket.receive_json()["subscription_id"] == 3
+
+
+def test_suspended_subscription_requires_its_own_handshake_generation(realtime_client):
+    client, calls, _ = realtime_client
+    with authenticate(client) as socket:
+        socket.send_json({"type": "auth", "token": "test-token"})
+        assert socket.receive_json()["type"] == "ready"
+        subscribe(socket, 1, 98)
+        wait = socket.receive_json()
+        assert wait["type"] == "waiting"
+        assert socket.receive_json() == {**wait, "type": "resume"}
+        socket.send_json({**wait, "type": "resume", "handshake_id": wait["handshake_id"] + 1})
+        subscribe(socket, 2, 7)
+        assert socket.receive_json()["subscription_id"] == 2
+        assert socket.receive_json()["subscription_id"] == 2
+        socket.send_json({**wait, "type": "resume"})
+        assert socket.receive_json()["type"] == "headers"
+        assert socket.receive_json()["id"] == "99"
+        assert [call[0] for call in calls] == [98, 7]

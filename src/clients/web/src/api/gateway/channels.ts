@@ -30,7 +30,7 @@ function snapshot(value: unknown, target: ChannelGatewayTarget): ChannelSnapshot
 async function post(path: string, body: { target?: ChannelGatewayTarget }, signal?: AbortSignal): Promise<ChannelSnapshotDTO> {
   if (!body.target) throw new Error('通道操作缺少目标 Gateway');
   const response = await requestJson<APIResponse<unknown>>(0, base + path, {
-    method: 'POST', body: JSON.stringify(body), signal,
+    method: 'POST', target: body.target, body: JSON.stringify(body), signal,
   });
   return snapshot(unwrapApiData(response), body.target);
 }
@@ -39,7 +39,7 @@ export const getChannelSnapshot = (target: ChannelGatewayTarget, signal?: AbortS
 export async function changeChannelRegistration(body: ChannelRegistrationFlowRequest, signal?: AbortSignal): Promise<ChannelRegistrationReceiptDTO & { snapshot: ChannelSnapshotDTO }> {
   if (!body.target) throw new Error('通道注册缺少目标 Gateway');
   const response = await requestJson<APIResponse<unknown>>(0, base + '/registration-flows', {
-    method: 'POST', body: JSON.stringify(body), signal,
+    method: 'POST', target: body.target, body: JSON.stringify(body), signal,
   });
   const receipt = unwrapApiData(response);
   if (!receipt || typeof receipt !== 'object' || !('flow_id' in receipt) || !('snapshot' in receipt)
@@ -63,7 +63,7 @@ export function watchChannelSnapshot(target: ChannelGatewayTarget, signal: Abort
   return observeChannels(gatewayRequestKey(target), { accept, disconnected }, signal,
     (sourceSignal, state, notify) => consumeRealtimeSubscription(0,
       () => ({ path: base + '/events', method: 'POST', body: JSON.stringify({ target }) }), {
-        signal: sourceSignal, onDisconnected: error => { state.current = undefined; notify(listener => listener.disconnected?.(error)); },
+        target, signal: sourceSignal, onDisconnected: error => { state.current = undefined; notify(listener => listener.disconnected?.(error)); },
         events: { snapshot: defineRealtimeEvent(data => snapshot(data, target), value => {
           state.current = value;
           notify(listener => listener.accept(value));

@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends
 
 from app.api.deps import get_artifact_service, verify_local_token
 from app.api.errors import unimplemented_http_error
+from app.protocol.http_operations import http_operation
 from app.schemas.internal_v2.artifact import ArtifactDTO
 from app.schemas.internal_v2.common import APIResponse
 from app.services.infrastructure.artifact_service import ArtifactService
@@ -17,6 +18,7 @@ router = APIRouter(prefix="/artifacts", tags=["artifacts"])
     response_model=APIResponse[ArtifactDTO],
     summary="获取任务产物",
 )
+@http_operation("workspace", "read")
 async def get_artifact(
     artifact_id: str,
     _: str = Depends(verify_local_token),

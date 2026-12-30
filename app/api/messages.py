@@ -62,6 +62,7 @@ from app.protocol.event_stream import (
     stream_events_with_heartbeat,
 )
 from app.protocol.gateway_http import MESSAGE_SUBMISSION_OUTCOME_HEADER
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse, CursorPage
 from app.schemas.internal_v2.communication import (
@@ -117,6 +118,7 @@ logger = logging.getLogger(__name__)
     "/client-actions/events", response_class=StreamingResponse,
     responses=event_responses("当前窗口的定向动作", {"ready": ClientActionReadyDTO, "action": ClientActionRequestDTO}),
 )
+@http_operation("workspace", "subscribe")
 async def stream_client_actions(
     _: Annotated[str, Depends(verify_local_token)],
     orchestrator: Annotated[SessionMessageOrchestrator, Depends(get_session_orchestrator)],
@@ -131,6 +133,7 @@ async def stream_client_actions(
 
 
 @router.post("/client-actions/reply", response_model=APIResponse[None])
+@http_operation("workspace", "write")
 async def reply_client_action(
     payload: ClientActionReplyDTO,
     _: Annotated[str, Depends(verify_local_token)],
@@ -145,6 +148,7 @@ async def reply_client_action(
 
 
 @router.put("/{session_id}/threads/{thread_id}/pending-requests/order", response_model=APIResponse[PendingRequestListDTO])
+@http_operation("workspace", "write")
 async def reorder_pending_requests(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, payload: PendingRequestReorderRequest,
     _: Annotated[str, Depends(verify_local_token)], request_id: Annotated[str, Depends(get_request_id)],
@@ -168,6 +172,7 @@ async def reorder_pending_requests(
     response_model=APIResponse[PendingRequestListDTO],
     summary="获取会话待处理消息",
 )
+@http_operation("workspace", "read")
 async def list_pending_requests(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -199,6 +204,7 @@ async def list_pending_requests(
     response_model=APIResponse[PendingRequestListDTO],
     summary="获取主 thread 待处理消息",
 )
+@http_operation("workspace", "read")
 async def list_main_thread_pending_requests(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -222,6 +228,7 @@ async def list_main_thread_pending_requests(
     response_model=APIResponse[PendingRequestListDTO],
     summary="从队列撤回消息",
 )
+@http_operation("workspace", "write")
 async def remove_pending_request(
     session_id: CanonicalSessionId,
     message_id: str,
@@ -245,6 +252,7 @@ async def remove_pending_request(
     response_model=APIResponse[PendingRequestWithdrawalDTO],
     summary="撤回指定的排队消息",
 )
+@http_operation("workspace", "write")
 async def withdraw_pending_requests(
     session_id: CanonicalSessionId,
     thread_id: CanonicalThreadId,
@@ -277,6 +285,7 @@ async def withdraw_pending_requests(
     response_model=APIResponse[ComposerInputAccepted],
     summary="将原待发输入转为 Thread 引导",
 )
+@http_operation("workspace", "write")
 async def steer_queued_input(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, message_id: str,
     payload: PendingInputSteerRequest,
@@ -344,6 +353,7 @@ async def _submit_composer_message(
     response_model=APIResponse[ComposerInputAccepted],
     summary="按原操作身份接收 Composer 消息",
 )
+@http_operation("workspace", "write")
 async def submit_session_composer_input(
     session_id: CanonicalSessionId,
     payload: MessageRunRequest,
@@ -361,6 +371,7 @@ async def submit_session_composer_input(
     response_model=APIResponse[ComposerInputAccepted],
     summary="接收发往精确 Thread 的 Composer 消息",
 )
+@http_operation("workspace", "write")
 async def submit_thread_composer_input(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, payload: MessageRunRequest,
     _: Annotated[str, Depends(verify_local_token)], request_id: Annotated[str, Depends(get_request_id)],
@@ -376,6 +387,7 @@ async def submit_thread_composer_input(
     response_model=APIResponse[MessageSubmissionResultDTO],
     summary="按原操作身份查询消息接收事实",
 )
+@http_operation("workspace", "read")
 async def get_message_submission(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId, operation_id: str,
     _: Annotated[str, Depends(verify_local_token)], request_id: Annotated[str, Depends(get_request_id)],
@@ -394,6 +406,7 @@ async def get_message_submission(
     "/{session_id}/inter-agent-messages", response_model=APIResponse[CommunicationReceipt],
     summary="持久接收来自受认证 Gateway origin 的通信",
 )
+@http_operation("workspace", "write")
 async def dispatch_inter_agent_message(
     session_id: CanonicalSessionId, payload: CommunicationAcceptanceRequest,
     origin: Annotated[str, Header(alias="X-Backyard-Communication-Origin")],
@@ -418,6 +431,7 @@ async def dispatch_inter_agent_message(
     response_model=APIResponse[None],
     summary="显式轮换会话冷观察分页认证密钥",
 )
+@http_operation("workspace", "write")
 async def rotate_communication_cursor_key(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -434,6 +448,7 @@ async def rotate_communication_cursor_key(
 
 
 @router.post("/{session_id}/communication-withdrawals")
+@http_operation("workspace", "write")
 async def withdraw_communication(
     session_id: CanonicalSessionId, payload: CommunicationWithdrawRequest,
     origin: Annotated[str, Header(alias="X-Backyard-Communication-Origin")],
@@ -452,6 +467,7 @@ async def withdraw_communication(
 
 
 @router.post("/{session_id}/thread-activity")
+@http_operation("workspace", "read")
 async def inspect_thread_activity(
     session_id: CanonicalSessionId, payload: ThreadActivityRequest,
     origin: Annotated[str, Header(alias="X-Backyard-Communication-Origin")],
@@ -470,6 +486,7 @@ async def inspect_thread_activity(
 
 
 @router.post("/{session_id}/communication-observations")
+@http_operation("workspace", "read")
 async def observe_communication(
     session_id: CanonicalSessionId, payload: CommunicationObservationRequest,
     origin: Annotated[str, Header(alias="X-Backyard-Communication-Origin")],
@@ -505,6 +522,7 @@ async def observe_communication(
     response_model=APIResponse[CursorPage[MessageDTO]],
     summary="获取消息列表",
 )
+@http_operation("workspace", "read")
 async def list_messages(
     session_id: CanonicalSessionId,
     session_service: Annotated[SessionThreadReaderProtocol, Depends(get_session_service)],
@@ -535,6 +553,7 @@ async def list_messages(
 
 @router.post("/{session_id}/threads/{thread_id}/attachments", response_model=APIResponse[AttachmentRef],
              summary="预上传附件；完整接收后返回引用，不创建用户消息")
+@http_operation("workspace", "write")
 async def upload_thread_attachment(
     session_id: CanonicalSessionId,
     thread_id: CanonicalThreadId,
@@ -559,6 +578,7 @@ async def upload_thread_attachment(
 
 @router.delete("/{session_id}/threads/{thread_id}/attachments", response_model=APIResponse[None],
                summary="移除未发送的预上传；已接受消息的附件不受影响")
+@http_operation("workspace", "write")
 async def discard_thread_attachment(
     session_id: CanonicalSessionId,
     thread_id: CanonicalThreadId,
@@ -580,6 +600,7 @@ async def discard_thread_attachment(
 
 @router.get("/{session_id}/threads/{thread_id}/attachments", response_model=APIResponse[ThreadAttachmentListDTO],
             summary="列出精确 Thread 的受管附件元数据")
+@http_operation("workspace", "read")
 async def list_thread_attachments(
     session_id: CanonicalSessionId,
     thread_id: CanonicalThreadId,
@@ -602,6 +623,7 @@ async def list_thread_attachments(
 
 
 @router.get("/{session_id}/attachments/content", summary="读取会话附件")
+@http_operation("workspace", "read")
 async def get_session_attachment_content(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -633,6 +655,7 @@ async def get_session_attachment_content(
 
 
 @router.get("/{session_id}/attachments/download", include_in_schema=False)
+@http_operation("workspace", "read")
 async def download_session_attachment(
     session_id: CanonicalSessionId,
     _: Annotated[str, Depends(verify_local_token)],
@@ -667,6 +690,7 @@ async def download_session_attachment(
     response_model=APIResponse[AgentStateMessagesDTO],
     summary="获取 Agent State messages 快照",
 )
+@http_operation("workspace", "read")
 async def get_agent_state_messages(
     session_id: CanonicalSessionId,
     session_service: Annotated[SessionThreadReaderProtocol, Depends(get_session_service)],
@@ -689,6 +713,7 @@ async def get_agent_state_messages(
     response_model=APIResponse[MessageDTO],
     summary="获取单条消息",
 )
+@http_operation("workspace", "read")
 async def get_message(
     session_id: CanonicalSessionId,
     message_id: str,
@@ -719,6 +744,7 @@ async def get_message(
     response_model=APIResponse[MessageReplayAccepted],
     summary="重试、重新生成或编辑指定用户轮次",
 )
+@http_operation("workspace", "write")
 async def replay_message_turn(
     session_id: CanonicalSessionId,
     message_id: str,
@@ -735,6 +761,7 @@ async def replay_message_turn(
     response_model=APIResponse[MessageReplayAccepted],
     summary="重试、重新生成或编辑指定 Turn",
 )
+@http_operation("workspace", "write")
 async def replay_turn(
     session_id: CanonicalSessionId,
     turn_id: str,
@@ -751,6 +778,7 @@ async def replay_turn(
     response_model=APIResponse[MessageReplayAccepted],
     summary="回退精确 Thread 中的 Turn 并接收替换输入",
 )
+@http_operation("workspace", "write")
 async def replay_thread_turn(
     session_id: CanonicalSessionId,
     thread_id: CanonicalThreadId,

@@ -16,12 +16,14 @@ from app.gateway.proxy_upstream import (
     filter_hop_by_hop_headers,
     send_upstream_request,
 )
+from app.protocol.http_operations import http_operation
 
 router = APIRouter(dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
 MCP_ENDPOINT_HEADER = "X-Backyard-MCP-Endpoint"
 
 
 @router.api_route("/api/gateway/mcp/upstream", methods=["GET", "POST", "DELETE"], include_in_schema=False)
+@http_operation("protocol", "dispatch")
 async def proxy_mcp_upstream(
     request: Request,
 ) -> StreamingResponse:

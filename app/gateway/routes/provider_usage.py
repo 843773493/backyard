@@ -1,7 +1,7 @@
 """历史计量按所选 Gateway 读取，内部交接仅接受当前托管 Backend。"""
 from __future__ import annotations
 
-from contextlib import aclosing
+from contextlib import ExitStack, aclosing
 from typing import Annotated
 
 import httpx
@@ -36,6 +36,7 @@ from app.protocol.event_stream import (
     stream_events_with_heartbeat,
 )
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalGatewayId, CanonicalWorkspaceId
 from app.schemas.internal_v2.common import APIResponse
 
@@ -44,6 +45,7 @@ router = APIRouter()
 
 @router.post("/api/internal/provider-usage/workspaces/{workspace_id}/sync", include_in_schema=False,
              dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+@http_operation("local", "write")
 async def sync_usage(
     workspace_id: CanonicalWorkspaceId,
     page: UsageSync,
@@ -63,6 +65,7 @@ async def sync_usage(
 
 
 @router.get("/api/gateway/provider-usage")
+@http_operation("gateway", "read")
 async def query_usage(
     request: Request,
     query: Annotated[UsageQuery, Query()],
@@ -72,13 +75,20 @@ async def query_usage(
     gateway_id: Annotated[CanonicalGatewayId, Header(alias=TARGET_GATEWAY_ID_HEADER)],
 ) -> APIResponse[UsageReport]:
     try:
-        with management_gateway_route(request, gateway_id=gateway_id,
-                                      gateway_connection_id=query.gateway_connection_id, auth=auth) as route:
+        with ExitStack() as references:
+            route = await management_gateway_route(
+                references,
+                request,
+                gateway_id=gateway_id,
+                gateway_connection_id=query.gateway_connection_id,
+                auth=auth,
+            )
             if route is not None:
                 params = query.model_dump(mode="json", exclude={"gateway_connection_id"}, exclude_none=True)
-                response = await request.app.state.http_client.get(
-                    route.base_url + request.url.path, params=params, headers=route.headers,
-                )
+                async with route.response_budget():
+                    response = await request.app.state.http_client.get(
+                        route.base_url + request.url.path, params=params, headers=route.headers,
+                    )
                 check_management_route(request, route)
                 if response.status_code in (401, 403):
                     raise HTTPException(response.status_code, "目标 Gateway 拒绝读取用量")
@@ -101,6 +111,7 @@ async def query_usage(
 
 
 @router.get("/api/gateway/provider-usage/events", response_class=StreamingResponse)
+@http_operation("gateway", "subscribe")
 async def usage_events(
     request: Request,
     registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],

@@ -66,16 +66,16 @@ class GatewayChannelClient:
         return result.data
 
     async def context(self, payload: ChannelThreadContextRequest) -> ChannelThreadContextDTO:
-        result = await self._request(GatewayCall.QUERY, "context", payload, ChannelThreadContextDTO)
+        result = await self._request(GatewayCall.POST, "context", payload, ChannelThreadContextDTO)
         if result.owner != payload.owner:
             raise ValueError("通道绑定投影不属于当前 Thread")
         return result
 
     async def send(self, payload: ChannelMessageSendRequest) -> ChannelMessageSendResult:
-        result = await self._request(GatewayCall.WRITE, "send", payload, ChannelMessageSendResult)
+        result = await self._request(GatewayCall.POST, "send", payload, ChannelMessageSendResult)
         if result.binding.target != payload.owner or result.delivery.operation_id != payload.operation_id:
             raise ValueError("通道发送回执不属于原 Thread 或 operation")
         return result
 
     async def release_source(self, payload: ChannelThreadContextRequest) -> None:
-        await self._request(GatewayCall.WRITE, "release-source", payload, ChannelThreadContextDTO)
+        await self._request(GatewayCall.POST, "release-source", payload, ChannelThreadContextDTO)

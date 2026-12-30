@@ -1,6 +1,6 @@
 """读取显式目标的运行历史。实时连接只订阅当前页，翻页固定原时间窗。"""
 
-from contextlib import aclosing
+from contextlib import ExitStack, aclosing
 from time import time_ns
 from typing import Annotated
 
@@ -25,6 +25,7 @@ from app.protocol.event_stream import (
     stream_events_with_heartbeat,
 )
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalGatewayId
 from app.schemas.gateway.diagnostics import (
     GatewayDiagnosticHistoryDTO,
@@ -51,6 +52,7 @@ async def _page(request: Request, query: GatewayDiagnosticHistoryQuery) -> Gatew
 
 
 @router.get("/history", response_model=APIResponse[GatewayDiagnosticHistoryDTO])
+@http_operation("gateway", "read")
 async def diagnostic_history(
     request: Request,
     query: Annotated[GatewayDiagnosticHistoryQuery, Query()],
@@ -59,15 +61,21 @@ async def diagnostic_history(
     request_id: Annotated[str, Depends(get_request_id)],
 ):
     try:
-        with management_gateway_route(
-            request, gateway_id=gateway_id, gateway_connection_id=query.gateway_connection_id, auth=auth,
-        ) as route:
+        with ExitStack() as references:
+            route = await management_gateway_route(
+                references,
+                request,
+                gateway_id=gateway_id,
+                gateway_connection_id=query.gateway_connection_id,
+                auth=auth,
+            )
             if route is None:
                 return APIResponse(data=await _page(request, query), request_id=request_id)
-            response = await request.app.state.http_client.get(
-                route.base_url + request.url.path, headers=route.headers,
-                params=query.model_dump(exclude_none=True, exclude={"gateway_connection_id"}),
-            )
+            async with route.response_budget():
+                response = await request.app.state.http_client.get(
+                    route.base_url + request.url.path, headers=route.headers,
+                    params=query.model_dump(exclude_none=True, exclude={"gateway_connection_id"}),
+                )
             check_management_route(request, route)
             if response.status_code in (401, 403):
                 raise HTTPException(response.status_code, "目标 Gateway 拒绝读取运行历史")
@@ -95,6 +103,7 @@ async def diagnostic_history(
     "目标 Gateway 运行历史当前页", {"snapshot": GatewayDiagnosticHistoryDTO},
     models={"GatewayDiagnosticHistoryDTO": GatewayDiagnosticHistoryDTO},
 ))
+@http_operation("gateway", "subscribe")
 async def stream_diagnostic_history(
     request: Request,
     query: Annotated[GatewayDiagnosticHistoryQuery, Query()],

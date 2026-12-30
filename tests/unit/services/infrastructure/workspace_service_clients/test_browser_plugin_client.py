@@ -36,7 +36,7 @@ async def test_owner_client_sends_workspace_owner_and_per_call_actor_headers(
         return httpx.Response(200, json={"data": {"summary": "ok"}})
 
     resource_http(respond)
-    assert await browser_plugin_client._json_request(GatewayCall.READ, "/api/browsers/browser_1/read", actor="agent") == {
+    assert await browser_plugin_client._json_request(GatewayCall.GET, "/api/browsers/browser_1/read", actor="agent") == {
         "data": {"summary": "ok"},
     }
     request, = requests
@@ -54,7 +54,7 @@ async def test_locked_error_is_reported_as_clean_tool_message(
         "error": "用户锁定了浏览器，你暂时不能操作这个页面: browser_id=browser_1",
     }))
     with pytest.raises(RuntimeError, match="用户锁定了浏览器"):
-        await browser_plugin_client._json_request(GatewayCall.READ, "/api/browsers/browser_1/read")
+        await browser_plugin_client._json_request(GatewayCall.GET, "/api/browsers/browser_1/read")
 
 
 @pytest.mark.asyncio
@@ -67,7 +67,7 @@ async def test_timeout_error_preserves_retry_metadata(
         "retryable": True, "recovery": "page_reset", "timeout_ms": 20_000,
     }))
     with pytest.raises(BrowserRequestError, match="可重试") as error_info:
-        await browser_plugin_client._json_request(GatewayCall.WRITE, "/api/browsers/browser_1/run", {})
+        await browser_plugin_client._json_request(GatewayCall.POST, "/api/browsers/browser_1/run", {})
     error = error_info.value
     assert error.status == 408 and error.code == "browser_tool_timeout"
     assert error.retryable is True and error.recovery == "page_reset"
@@ -87,7 +87,7 @@ async def test_request_timeout_covers_declared_browser_budget(
         return httpx.Response(200, json={"data": {"result": "ok"}})
 
     resource_http(respond)
-    result = await browser_plugin_client._json_request(GatewayCall.READ if payload is None else GatewayCall.WRITE, path, payload)
+    result = await browser_plugin_client._json_request(GatewayCall.GET if payload is None else GatewayCall.POST, path, payload)
     assert result == {"data": {"result": "ok"}}
 
 
@@ -100,7 +100,7 @@ async def test_browser_client_routes_through_the_exact_workspace_plugin(resource
         return httpx.Response(200, json={"data": {"summary": "ok"}})
 
     resource_http(respond)
-    await browser_plugin_client._json_request(GatewayCall.READ, "/api/browsers")
+    await browser_plugin_client._json_request(GatewayCall.GET, "/api/browsers")
     request, = requests
     assert request.url == "http://gateway.test/api/gateway/service-plugins/backyard.developer-tools/browser/services/http/api/browsers?package_version=0.1.0&workspace_id=" + WORKSPACE_ID
     assert request.headers["X-Local-Token"] == "gateway-token"

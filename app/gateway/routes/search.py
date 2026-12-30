@@ -15,6 +15,7 @@ from app.gateway.search.service import GatewaySearchService
 from app.gateway.server.workspace_proxy import (
     _http_client,
 )
+from app.protocol.http_operations import http_operation
 from app.protocol.sse_heartbeat import (
     SSE_HEARTBEAT_INTERVAL_SECONDS,
     SSE_NO_CACHE_HEADERS,
@@ -35,6 +36,7 @@ router = APIRouter(prefix="/api/gateway/search", tags=["gateway-search"])
 
 
 @router.post("/resolve", response_model=APIResponse[GatewaySearchScopeResolutionDTO])
+@http_operation("gateway", "read")
 async def resolve_scope(
     payload: GatewaySearchScopeRequest,
     request: Request,
@@ -72,6 +74,7 @@ _SEARCH_RESPONSES = sse_responses("请求级联邦搜索流", {"search": Federat
     description="本机 Agent／脚本只读搜索；本机私有凭据授权，不创建浏览器访问租约。与浏览器入口共用同一查询及调度。",
     responses=_SEARCH_RESPONSES,
 )
+@http_operation("gateway", "read")
 async def search(
     payload: FederatedSearchRequest,
     request: Request,

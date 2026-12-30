@@ -20,6 +20,7 @@ from app.protocol.event_stream import (
     EVENT_NO_CACHE_HEADERS,
     encode_event,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse, CursorPage
 from app.schemas.internal_v2.session import SessionDTO
@@ -63,6 +64,7 @@ def _dto(record: WorkspaceActivityRecord) -> SessionActivityDTO:
 
 
 @router.get("", response_model=APIResponse[CursorPage[SessionActivityDTO]])
+@http_operation("workspace", "read")
 async def list_session_activity(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -87,6 +89,7 @@ async def list_session_activity(
 
 
 @router.get("/stream")
+@http_operation("workspace", "subscribe")
 async def stream_session_activity(
     _: Annotated[str, Depends(verify_local_token)],
     service: Annotated[WorkspaceActivityService, Depends(get_workspace_activity_service)],

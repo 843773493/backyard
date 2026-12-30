@@ -35,7 +35,7 @@ async function requestThreadNotices(owner: ThreadNoticeOwner, ids: readonly stri
   const write = operation === "acknowledge";
   const value = unwrapApiData(await requestJson<APIResponse<ThreadNoticeState>>(owner.port,
     `${path(owner)}/${write ? "acknowledged" : "state"}`, {
-      method: write ? "PUT" : "POST", operation: write ? "write" : "read", headers: headers(owner), body: JSON.stringify({ notice_ids: ids }),
+      method: write ? "PUT" : "POST", headers: headers(owner), body: JSON.stringify({ notice_ids: ids }),
     }));
   if (!write && value.rejected_ids.length) throw new RealtimeProtocolError("提示确认读取返回了写入拒绝");
   return scopedState(owner, ids, value);

@@ -60,6 +60,7 @@ from app.protocol.event_stream import (
     stream_events_with_heartbeat,
 )
 from app.protocol.federation import FederationError
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.gateway.skill_sources import (
     GatewaySkillSourcesMetadataDTO,
@@ -152,6 +153,7 @@ def _capture_errors() -> Iterator[None]:
 
 
 @router.get("/browser-captures", response_model=APIResponse[BrowserCapturePageDTO])
+@http_operation("workspace", "read")
 async def browser_capture_page(
     _: Annotated[str, Depends(verify_local_token)],
     owner: Annotated[BrowserResourceOwner, Depends(get_browser_resource_owner)],
@@ -165,6 +167,7 @@ async def browser_capture_page(
 
 
 @router.get("/browser-captures/download", response_class=Response)
+@http_operation("workspace", "read")
 async def browser_capture_download(
     uri: Annotated[str, Query(min_length=1)],
     _: Annotated[str, Depends(verify_local_token)],
@@ -177,6 +180,7 @@ async def browser_capture_download(
 
 
 @router.delete("/browser-captures", status_code=204)
+@http_operation("workspace", "write")
 async def delete_browser_capture(
     uri: Annotated[str, Query(min_length=1)],
     _: Annotated[str, Depends(verify_local_token)],
@@ -188,6 +192,7 @@ async def delete_browser_capture(
 
 
 @router.get("/events", response_class=StreamingResponse, responses=event_responses("工作区资源变更", {"resources_changed": WorkspaceResourceChangesDTO}))
+@http_operation("workspace", "subscribe")
 async def workspace_resource_events(
     _: Annotated[str, Depends(verify_local_token)],
     terminal: Annotated[TerminalResourceOwner, Depends(get_terminal_resource_owner)],
@@ -229,6 +234,7 @@ def _navigation_errors() -> Iterator[None]:
 
 
 @router.get("/composer-skills", response_model=APIResponse[list[ComposerSkillDTO]], summary="选择仅随本条消息发送的 Skill")
+@http_operation("workspace", "read")
 async def list_composer_skills(
     service: Annotated[MessageService, Depends(get_message_service)],
     query: Annotated[str, Query(max_length=256)] = "",
@@ -238,6 +244,7 @@ async def list_composer_skills(
 
 
 @router.get("/composer-plugins", response_model=APIResponse[list[ComposerSkillDTO]], summary="选择本条消息的插件来源")
+@http_operation("workspace", "read")
 async def list_composer_plugins(
     service: Annotated[MessageService, Depends(get_message_service)],
     query: Annotated[str, Query(max_length=256)] = "",
@@ -247,6 +254,7 @@ async def list_composer_plugins(
 
 
 @router.post("/composer-skills/setup", response_model=APIResponse[ComposerSkillDTO], summary="定位插件声明的配置 Skill")
+@http_operation("workspace", "read", reread=True)
 async def resolve_setup_skill(
     body: PluginSkillSourceDTO, service: Annotated[MessageService, Depends(get_message_service)],
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
@@ -258,6 +266,7 @@ async def resolve_setup_skill(
 
 
 @router.get("/local-skills", response_model=APIResponse[LocalSkillsMetadataDTO], summary="发现工作区本地 Skill 文件")
+@http_operation("workspace", "read")
 async def list_local_skills(
     request: Request, budget: Annotated[ResourceNavigationBudget, Query()],
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
@@ -274,6 +283,7 @@ async def list_local_skills(
 
 
 @router.get("/skill-sources", response_model=APIResponse[SkillSourcesMetadataDTO], summary="发现工作区配置的 Skill 来源")
+@http_operation("workspace", "read")
 async def list_skill_sources(
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
     *, owner: Annotated[ConfiguredSkillSources, Depends(get_configured_skill_sources)],
@@ -286,6 +296,7 @@ async def list_skill_sources(
 
 
 @router.get("/gateway-skills", response_model=APIResponse[GatewaySkillSourcesMetadataDTO], summary="发现所属 Gateway 发布的 Skill 来源")
+@http_operation("workspace", "read")
 async def list_gateway_skills(
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
     *, owner: Annotated[GatewaySkillSources, Depends(get_gateway_skill_sources)],
@@ -301,6 +312,7 @@ async def list_gateway_skills(
 
 
 @router.post("/skill-sources/refresh", response_model=APIResponse[SkillSourcesRefreshDTO])
+@http_operation("workspace", "write")
 async def refresh_skill_sources(
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
     *, owner: Annotated[ConfiguredSkillSources, Depends(get_configured_skill_sources)],
@@ -311,6 +323,7 @@ async def refresh_skill_sources(
 
 
 @router.post("/navigation", response_model=APIResponse[ResourceNavigationResultDTO])
+@http_operation("workspace", "read", reread=True)
 async def navigate_resource(
     body: ResourceNavigationRequest, request: Request,
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
@@ -338,6 +351,7 @@ async def navigate_resource(
 
 
 @router.get("/agent-spec", response_model=APIResponse[ResourceNavigationResultDTO], summary="发现工作区根 AGENTS 来源")
+@http_operation("workspace", "read")
 async def describe_agent_spec(
     request: Request,
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
@@ -351,6 +365,7 @@ async def describe_agent_spec(
 
 
 @router.post("/text-mutations", response_model=APIResponse[TextMutationTransferDTO])
+@http_operation("workspace", "write")
 async def mutate_text(
     body: TextMutationRequest,
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
@@ -421,6 +436,7 @@ def _owner_errors(*, creating: bool = False) -> Iterator[None]:
 
 
 @router.get("", response_model=APIResponse[WorkspaceResourceListDTO])
+@http_operation("workspace", "read")
 async def list_resources(
     *,
     kind: Literal["terminal", "browser"] | None = None,
@@ -452,6 +468,7 @@ async def list_resources(
 
 
 @router.post("/terminals", response_model=APIResponse[WorkspaceResourceDTO])
+@http_operation("workspace", "write")
 async def create_terminal(
     *,
     body: TerminalResourceCreateRequest,
@@ -469,6 +486,7 @@ async def create_terminal(
 
 
 @router.post("/browsers", response_model=APIResponse[WorkspaceResourceDTO])
+@http_operation("workspace", "write")
 async def create_browser(
     *, body: BrowserResourceCreateRequest,
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
@@ -482,6 +500,7 @@ async def create_browser(
 
 
 @router.post("/browsers/persistent/open", response_model=APIResponse[WorkspaceResourceDTO])
+@http_operation("workspace", "write")
 async def open_persistent_browser(
     *, request_id: Annotated[str, Depends(get_request_id)],
     _: Annotated[str, Depends(verify_local_token)],
@@ -493,6 +512,7 @@ async def open_persistent_browser(
 
 
 @router.post("/{resource_id}/browser-operation", response_model=APIResponse[dict[str, object]])
+@http_operation("workspace", "write")
 async def browser_operation(
     *, resource_id: str, body: BrowserResourceOperationRequest, request: Request,
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
@@ -523,6 +543,7 @@ async def browser_operation(
 
 
 @router.patch("/{resource_id}/terminal-appearance", response_model=APIResponse[WorkspaceResourceDTO])
+@http_operation("workspace", "write")
 async def change_terminal_appearance(
     *, resource_id: str, body: TerminalAppearanceRequest,
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
@@ -536,6 +557,7 @@ async def change_terminal_appearance(
 
 
 @router.get("/{resource_id}", response_model=APIResponse[WorkspaceResourceDTO])
+@http_operation("workspace", "read")
 async def get_resource(
     *,
     resource_id: str, include_output: bool = Query(True),
@@ -548,6 +570,7 @@ async def get_resource(
 
 
 @router.post("/{resource_id}/transport-grant", response_model=APIResponse[ResourceTransportGrantDTO])
+@http_operation("workspace", "write")
 async def resource_transport_grant(
     *,
     resource_id: str, body: WorkspaceResourceCommandRequest,
@@ -565,6 +588,7 @@ async def resource_transport_grant(
 
 
 @router.post("/{resource_id}/{action}", response_model=APIResponse[WorkspaceResourceDTO])
+@http_operation("workspace", "write")
 async def control_resource(
     *,
     resource_id: str, action: Literal["promote", "attach", "detach", "stop", "delete"],

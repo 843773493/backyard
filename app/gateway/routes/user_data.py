@@ -20,6 +20,7 @@ from app.gateway.runtime.user_files import UserFileConflict
 from app.gateway.user_data import UserDataDisabled
 from app.protocol.event_stream import EVENT_MEDIA_TYPE, EVENT_NO_CACHE_HEADERS
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.http_operations import http_operation
 from app.schemas.canonical_params import CanonicalGatewayId
 from app.schemas.gateway.user_data import (
     GatewayUserDataFileSaveRequest,
@@ -41,6 +42,7 @@ router = APIRouter()
 
 @router.get(InstructionEvent.path, include_in_schema=False)
 @router.get(MemoryEvent.path, include_in_schema=False)
+@http_operation("gateway", "read")
 async def personal_data_events(
     request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
@@ -67,6 +69,7 @@ def _owned_access(
 
 
 @router.get(OWN_FILES, include_in_schema=False)
+@http_operation("gateway", "read")
 async def owned_files(
     request: Request, kind: Resource, _: Annotated[str, Depends(_owned_access)],
     request_id: Annotated[str, Depends(get_request_id)], name: str | None = None,
@@ -77,6 +80,7 @@ async def owned_files(
 
 
 @router.post(OWN_FILES, include_in_schema=False)
+@http_operation("gateway", "write")
 async def save_owned_file(
     request: Request, payload: GatewayUserDataFileSaveRequest, actor: Annotated[str, Depends(_owned_access)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -89,6 +93,7 @@ async def save_owned_file(
 
 
 @router.get(OWN_FILES + "/{operation_id}", include_in_schema=False)
+@http_operation("gateway", "receipt")
 async def owned_file_receipt(
     request: Request, operation_id: OperationId, actor: Annotated[str, Depends(_owned_access)],
     request_id: Annotated[str, Depends(get_request_id)],
@@ -140,6 +145,7 @@ _PREFIX = "/api/gateway/config/user-data"
 
 
 @router.get(_PREFIX + "/files", response_model=APIResponse[GatewayUserDataFilesDTO])
+@http_operation("gateway", "read")
 async def user_files(kind: Resource, owner: _Management, request_id: _RequestId):
     if isinstance(owner, Response):
         return owner
@@ -148,6 +154,7 @@ async def user_files(kind: Resource, owner: _Management, request_id: _RequestId)
 
 
 @router.post(_PREFIX + "/files", response_model=APIResponse[GatewayUserDataImportResultDTO])
+@http_operation("gateway", "write")
 async def save_user_file(payload: GatewayUserDataFileSaveRequest, owner: _Management, request_id: _RequestId):
     if isinstance(owner, Response):
         return owner
@@ -156,6 +163,7 @@ async def save_user_file(payload: GatewayUserDataFileSaveRequest, owner: _Manage
 
 
 @router.get(_PREFIX + "/import/preview", response_model=APIResponse[GatewayUserDataImportPreviewDTO])
+@http_operation("gateway", "read")
 async def preview_user_import(owner: _Management, request_id: _RequestId):
     if isinstance(owner, Response):
         return owner
@@ -164,6 +172,7 @@ async def preview_user_import(owner: _Management, request_id: _RequestId):
 
 
 @router.post(_PREFIX + "/import/confirm", response_model=APIResponse[GatewayUserDataImportResultDTO])
+@http_operation("gateway", "write")
 async def confirm_user_import(payload: GatewayUserDataImportConfirmRequest, owner: _Management, request_id: _RequestId):
     if isinstance(owner, Response):
         return owner
@@ -172,6 +181,7 @@ async def confirm_user_import(payload: GatewayUserDataImportConfirmRequest, owne
 
 
 @router.get(_PREFIX + "/import/receipts/{operation_id}", response_model=APIResponse[GatewayUserDataImportResultDTO])
+@http_operation("gateway", "receipt")
 async def user_import_receipt(operation_id: OperationId, owner: _Management, request_id: _RequestId):
     if isinstance(owner, Response):
         return owner

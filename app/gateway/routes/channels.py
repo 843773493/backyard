@@ -36,6 +36,7 @@ from app.protocol.event_stream import (
     encode_event,
     stream_events_with_heartbeat,
 )
+from app.protocol.http_operations import http_operation
 from app.schemas.gateway.channels import (
     ChannelAccountMutationRequest,
     ChannelBindingMutationRequest,
@@ -67,12 +68,14 @@ async def _relay(
     auth: GatewayAuthContext,
 ) -> httpx.Response | None:
     try:
-        with management_gateway_route(
-            request,
-            gateway_id=target.gateway_id,
-            gateway_connection_id=target.gateway_connection_id,
-            auth=auth,
-        ) as route:
+        with ExitStack() as references:
+            route = await management_gateway_route(
+                references,
+                request,
+                gateway_id=target.gateway_id,
+                gateway_connection_id=target.gateway_connection_id,
+                auth=auth,
+            )
             if route is None:
                 return None
             body = await request.json()
@@ -80,11 +83,12 @@ async def _relay(
             if not isinstance(nested, dict):
                 raise HTTPException(422, "通道请求缺少目标 Gateway")
             nested.pop("gateway_connection_id", None)
-            response = await request.app.state.http_client.post(
-                route.base_url + request.url.path,
-                json=body,
-                headers=route.headers,
-            )
+            async with route.response_budget():
+                response = await request.app.state.http_client.post(
+                    route.base_url + request.url.path,
+                    json=body,
+                    headers=route.headers,
+                )
             check_management_route(request, route)
             return response
     except LookupError as error:
@@ -128,6 +132,7 @@ def _channel_error(error: Exception) -> HTTPException:
     "/api/gateway/channels/snapshot",
     response_model=APIResponse[ChannelSnapshotDTO],
 )
+@http_operation("gateway", "read")
 async def snapshot(
     payload: ChannelSnapshotRequest,
     request: Request,
@@ -149,6 +154,7 @@ async def snapshot(
     "/api/gateway/channels/registration-flows",
     response_model=APIResponse[ChannelRegistrationReceiptDTO],
 )
+@http_operation("gateway", "write")
 async def registration_flows(
     payload: ChannelRegistrationFlowRequest,
     request: Request,
@@ -179,6 +185,7 @@ async def registration_flows(
     "/api/gateway/channels/accounts",
     response_model=APIResponse[ChannelSnapshotDTO],
 )
+@http_operation("gateway", "write")
 async def accounts(
     payload: ChannelAccountMutationRequest,
     request: Request,
@@ -204,6 +211,7 @@ async def accounts(
     "/api/gateway/channels/bindings",
     response_model=APIResponse[ChannelSnapshotDTO],
 )
+@http_operation("gateway", "write")
 async def bindings(
     payload: ChannelBindingMutationRequest,
     request: Request,
@@ -230,6 +238,7 @@ async def bindings(
     response_class=StreamingResponse,
     responses=event_responses("目标 Gateway 的完整通道快照", {"snapshot": ChannelSnapshotDTO}),
 )
+@http_operation("gateway", "subscribe")
 async def events(
     payload: ChannelSnapshotRequest,
     request: Request,
@@ -240,12 +249,13 @@ async def events(
     body: UpstreamResponseBody | None = None
     handed_off = False
     try:
-        route = references.enter_context(management_gateway_route(
+        route = await management_gateway_route(
+            references,
             request,
             gateway_id=payload.target.gateway_id,
             gateway_connection_id=payload.target.gateway_connection_id,
             auth=auth,
-        ))
+        )
         if route is None:
             stopped = asyncio.Event()
 
@@ -319,6 +329,7 @@ __all__ = ["router"]
 
 @router.post("/api/gateway/internal/channels/context", include_in_schema=False,
              dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+@http_operation("local", "read")
 async def thread_context(payload: ChannelThreadContextRequest, request: Request,
                          service: Annotated[ChannelService, Depends(channel_service)]):
     try:
@@ -330,6 +341,7 @@ async def thread_context(payload: ChannelThreadContextRequest, request: Request,
 
 @router.post("/api/gateway/internal/channels/send", include_in_schema=False,
              dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+@http_operation("local", "write")
 async def send_message(payload: ChannelMessageSendRequest, request: Request,
                        service: Annotated[ChannelService, Depends(channel_service)]):
     operation = asyncio.create_task(service.send_message(payload))
@@ -351,6 +363,7 @@ async def send_message(payload: ChannelMessageSendRequest, request: Request,
 
 @router.post("/api/gateway/internal/channels/release-source", include_in_schema=False,
              dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+@http_operation("local", "write")
 async def release_source(payload: ChannelThreadContextRequest, request: Request,
                          service: Annotated[ChannelService, Depends(channel_service)]):
     result = service.thread_context(payload)

@@ -13,6 +13,31 @@ let page;
 let browser;
 let failure;
 
+async function checkThemes(page, label, selector) {
+  await page.waitForFunction(() => performance.getEntriesByName("code/didHandleExtensionPoint/themes", "mark").length > 0);
+  for (const [name, scheme] of [["Light Modern", "light"], ["Dark Modern", "dark"]]) {
+    const selection = page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.selectTheme"));
+    const picker = page.locator(".quick-input-widget");
+    await picker.locator("input").fill(name);
+    await picker.locator(".quick-input-list .monaco-list-row").filter({ hasText: name }).first().click();
+    await selection;
+    await page.mouse.move(0, 0);
+    await page.locator(selector).first().evaluate(node => node.scrollIntoView({ block: 'start' }));
+    const contrast = Bun.spawn([
+      "timeout", "35", "bash", "-c", 'ulimit -d 4194304; exec "$@"', "bash",
+      "bun", "run", "check:theme-contrast", "--", page.url(),
+      "--cdp", `http://127.0.0.1:${process.env.BACKYARD_BROWSER_CDP_PORT}`, "--selector", selector,
+    ], { stdout: "pipe", stderr: "pipe" });
+    const [stdout, stderr, exit] = await Promise.all([
+      new Response(contrast.stdout).text(), new Response(contrast.stderr).text(), contrast.exited,
+    ]);
+    await writeFile(artifact(`${label}-contrast-${scheme}.log`), stdout + stderr);
+    expect(exit, stderr).toBe(0);
+    await page.locator(selector).first().scrollIntoViewIfNeeded();
+    await page.screenshot({ path: artifact(`${label}-${scheme}.png`) });
+  }
+}
+
 try {
   browser = await chromium.launch({
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
@@ -104,7 +129,7 @@ try {
   // 两条路径都改同两个字段，计时到浏览器显示最终回答，另记来源回读。
   evidence.phase = 'ordinary';
   const before = firstRead.data;
-  const ordinaryChange = { model_plans: { default: { name: '日常方案' }, naming: { name: '普通命名验收' } } };
+  const ordinaryChange = { fields: { '/llm/model_plans/default/name': '日常方案', '/llm/model_plans/naming/name': '普通命名验收' } };
   const ordinaryPreview = 'ordinary-preview';
   const ordinaryApply = 'ordinary-apply';
   const ordinaryPreviewId = await testControl({ action: 'next_uuid', namespace: 'settings_preview' });
@@ -149,11 +174,11 @@ settings_target = ${JSON.stringify(settingsTarget)}
 target = await call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "model_plan", "identity": "default", "target": settings_target}})
 if target["result"]["items"][0]["id"] != "default":
     raise ValueError("unexpected target read")
-first = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_change": {"model_plans": {"default": {"name": "编排方案"}}}}})
+first = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_change": {"fields": {"/llm/model_plans/default/name": "编排方案"}}}})
 draft_id = first["result"]["draft_id"]
 revision = first["result"]["revision"]
 second = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_id": draft_id, "draft_revision": revision,
-    "draft_change": {"model_plans": {"naming": {"name": "SSE 编排验收"}}}}})
+    "draft_change": {"fields": {"/llm/model_plans/naming/name": "SSE 编排验收"}}}})
 revision = second["result"]["revision"]
 page_one = await call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "draft", "identity": draft_id, "draft_revision": revision, "offset": 0, "limit": 1}})
 page_two = await call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "draft", "identity": draft_id, "draft_revision": revision, "offset": page_one["result"]["next_offset"], "limit": 1}})
@@ -194,6 +219,35 @@ committed = await call("invoke_extension_tool", {"tool_name": "apply_settings", 
     { label: 'programmatic-finish', text: '程序设置链路已完成。' },
   ], { sessionId: prepared.sessionId, threadId: prepared.threadId, thread: prepared.thread });
   await testControl({ action: 'acknowledged_match', ...barrier });
+  const expandProgram = async thread => {
+    const activity = thread.locator('.chat-turn-activity').first();
+    const toggle = activity.locator(':scope > .chat-process-header > .chat-thinking-toggle');
+    await expect(toggle).toBeVisible({ timeout: 15000 });
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+    await expect(activity.locator('.chat-activity-group').first()).toBeVisible();
+    for (const group of await activity.locator('.chat-activity-group > button').all()) {
+      if (await group.getAttribute('aria-expanded') === 'false') await group.click({ force: true });
+    }
+    const parent = activity.locator('.chat-tool-row').first();
+    await expect(parent).toBeVisible();
+    return parent;
+  };
+  const liveRow = await expandProgram(programThread);
+  const progress = /已登记 7 · 已完成 6 · 执行中 1|7 registered · 6 completed · 1 running/;
+  await expect(liveRow.locator('.chat-tool-preview').first()).toHaveText(progress);
+  const observer = await browser.newPage();
+  await observer.goto(page.url(), { waitUntil: 'domcontentloaded' });
+  await expect(observer.locator('.native-session-navigation')).toBeVisible({ timeout: 30000 });
+  const resource = `backyard://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${prepared.sessionId}/threads/${prepared.threadId}`;
+  await observer.evaluate(uri => globalThis.workbench.commands.executeCommand('_workbench.open', uri), resource);
+  const secondThread = observer.locator(`.backyard-thread[data-thread-id="${prepared.threadId}"]`);
+  const snapshot = await expandProgram(secondThread);
+  await expect(snapshot.locator('.chat-tool-preview').first()).toHaveText(progress);
+  evidence.progress = await snapshot.innerText();
+  const observerNetwork = await observer.context().newCDPSession(observer);
+  await observerNetwork.send('Network.enable');
+  await observerNetwork.send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  await expect.poll(() => observer.evaluate(() => navigator.onLine)).toBe(false);
   const held = await sourceRead();
   expect(held.data.jsonc).toBe(changed.jsonc);
   expect(held.data.layer_revision).toBe(changed.layer_revision);
@@ -202,11 +256,15 @@ committed = await call("invoke_extension_tool", {"tool_name": "apply_settings", 
   await testControl({ action: 'release_match', ...barrier });
   await expect(programThread.getByText('程序设置链路已完成。', { exact: true })).toBeVisible({ timeout: 90_000 });
   const programElapsed = performance.now() - programAt;
+  await observerNetwork.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  await expect(secondThread.getByText('程序设置链路已完成。', { exact: true })).toBeVisible({ timeout: 30_000 });
+  await observer.close();
   const afterRead = await sourceRead();
   const after = afterRead.data;
   expect(after.effective.llm.model_plans.default.name).toBe('编排方案');
   expect(after.effective.llm.model_plans.naming.name).toBe('SSE 编排验收');
   evidence.programmatic = {
+    thread_id: prepared.threadId,
     elapsed_ms: programElapsed,
     before_commit: evidence.programmatic.before_commit,
     source_edits: after.layer_revision - changed.layer_revision,
@@ -215,6 +273,114 @@ committed = await call("invoke_extension_tool", {"tool_name": "apply_settings", 
     after_revision: after.active_revision,
     source_request_id: afterRead.requestId, source_bytes: afterRead.bytes,
   };
+  const evidencePath = `/api/v1/sessions/${prepared.sessionId}/threads/${prepared.threadId}/history/evidence`;
+  const requests = [];
+  page.on('response', async response => {
+    if (new URL(response.url()).pathname !== evidencePath) return;
+    const record = { request: response.request().postDataJSON(), status: response.status() };
+    requests.push(record);
+    // 只采集首次列表和选读正文。撤权后的 401 会由凭据入口主动取消响应体。
+    if (requests.length > 2) return;
+    record.bytes = (await response.body()).length;
+    if (!response.ok()) record.error = await response.text();
+    else record.identities = (await response.json()).data.program_calls?.map(call => call.operation_id);
+  });
+  evidence.phase = 'program-details';
+  const parent = await expandProgram(programThread);
+  evidence.detail_reads = requests;
+  expect(requests).toHaveLength(0);
+  const summary = parent.locator(':scope > .chat-tool-actions > .chat-tool-summary').first();
+  await summary.click();
+  const childRows = parent.locator('[data-program-sequence]');
+  await expect(childRows).toHaveCount(7);
+  const child = childRows.last();
+  await expect(child.locator('button').first()).toBeEnabled({ timeout: 10000 });
+  expect(requests).toHaveLength(1);
+  expect(await childRows.evaluateAll(nodes => nodes.map(node => node.dataset.programSequence))).toEqual(['0','1','2','3','4','5','6']);
+  await child.locator('button').first().click();
+  await expect(child.locator('pre')).toContainText('active');
+  if (process.env.BACKYARD_PROGRAM_CONTRAST === '1') {
+    await page.setViewportSize({ width: 900, height: 850 });
+    await child.evaluate(row => { row.getRootNode().host.dataset.programContrastScope = ''; });
+    await checkThemes(page, 'program', '[data-program-contrast-scope] >> .chat-program-calls');
+    await page.setViewportSize({ width: 1280, height: 860 });
+  }
+  expect(requests).toHaveLength(2);
+  await child.locator('button').first().click();
+  await expect(child.locator('pre')).toHaveCount(0);
+  await summary.click();
+  await expect(childRows).toHaveCount(0);
+  expect(requests).toHaveLength(2);
+  evidence.detail_reads = requests.slice();
+
+  await page.setViewportSize({ width: 850, height: 820 });
+  await summary.evaluate(node => node.scrollIntoView({ block: 'center' }));
+  // 仅切断选读请求的网络，不伪造 Gateway 响应。核对临时故障不触发整份明细重读。
+  await summary.click();
+  await expect(childRows).toHaveCount(7);
+  const transient = childRows.first();
+  const unretained = childRows.nth(1).locator('.chat-tool-detail-state');
+  await expect(unretained).toContainText('未保留');
+  await expect(unretained.locator('button')).toHaveCount(0);
+  await unretained.locator('[tabindex]').focus();
+  await expect(unretained.locator('[tabindex]')).toBeFocused();
+  const networkCut = route => route.abort('connectionreset');
+  await page.route('**' + evidencePath, networkCut);
+  await transient.locator('button').first().click();
+  const failedRead = transient.locator('.chat-tool-detail-state');
+  await expect(failedRead).toContainText('加载失败');
+  await page.unroute('**' + evidencePath, networkCut);
+  const retries = requests.length;
+  await failedRead.evaluate(node => node.scrollIntoView({ block: 'center' }));
+  const rowMetrics = await failedRead.evaluate(node => {
+    const actions = node.parentElement;
+    return { width: actions.clientWidth, scroll: actions.scrollWidth, height: actions.clientHeight,
+      line: node.getBoundingClientRect().height };
+  });
+  expect(rowMetrics.scroll).toBeLessThanOrEqual(rowMetrics.width + 1);
+  await page.screenshot({ path: artifact('program-narrow-retry.png') });
+  await failedRead.getByRole('button', { name: '重试' }).click();
+  await expect(transient.locator('pre')).toContainText('read_settings');
+  await expect(failedRead).toHaveCount(0);
+  expect(requests.slice(retries).map(row => row.request.sequence)).toEqual([0]);
+  await expect(child).toBeAttached();
+
+  // 让真实 Gateway 拒绝已失效凭据，包含公共入口的一次凭据刷新。
+  const deny = route => route.continue({ headers: { ...route.request().headers(), 'x-local-token': 'expired-test-token' } });
+  await page.route('**' + evidencePath, deny);
+  await child.locator('button').first().click();
+  await expect(childRows).toHaveCount(0);
+  await expect(parent.locator('.chat-tool-detail-state')).toContainText('详情不可用');
+  expect([401, 403]).toContain(requests.at(-1).status);
+  await page.unroute('**' + evidencePath, deny);
+  evidence.detail_faults = { rowMetrics, statuses: requests.slice(retries).map(row => row.status) };
+  await summary.click();
+  await summary.click();
+  await expect(childRows).toHaveCount(7);
+  expect(requests.at(-1).request.sequence).toBeUndefined();
+  await summary.click();
+  await page.setViewportSize({ width: 1280, height: 860 });
+  const discovery = await api(evidencePath, { mode: 'recent', include_tool_results: true }, headers);
+  const original = discovery.data.items.filter(item => item.role === 'tool');
+  expect(original).toHaveLength(1);
+  const itemUri = original[0].item_uri;
+  // 实时行与按时间检索可分别采用图消息和真实执行结果，二者必须落在同一个 Thread。
+  const seenUri = evidence.detail_reads[0].request.item_uri;
+  expect(seenUri.slice(0, seenUri.lastIndexOf('/'))).toBe(itemUri.slice(0, itemUri.lastIndexOf('/')));
+  expect(seenUri.split('/').at(-1)).not.toContain(':');
+  expect(itemUri).toContain(`backyard://${owner.gateway_id}/workspace/${owner.workspace_id}/`);
+  const lookup = { mode: 'program_calls', item_uri: itemUri };
+  const firstCalls = await api(evidencePath, { ...lookup, limit: 4 }, headers);
+  expect(firstCalls.data.detail_state).toBe('available');
+  const nextCalls = await api(evidencePath, { ...lookup, cursor: firstCalls.data.next_cursor, limit: 4 }, headers);
+  const rows = [...firstCalls.data.program_calls, ...nextCalls.data.program_calls];
+  expect(rows.map(row => row.sequence)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+  expect(rows.every(row => !('arguments' in row || 'result' in row))).toBe(true);
+  const selected = await api(evidencePath, { ...lookup, sequence: 6, expected_version: firstCalls.data.version }, headers);
+  expect(evidence.detail_reads[0].identities).toEqual(rows.map(call => call.operation_id));
+  expect(evidence.detail_reads[1].identities).toEqual([selected.data.program_calls[0].operation_id]);
+  expect(selected.data.program_calls[0].receipt.state).toBe('active');
+  evidence.historyReads = [discovery, firstCalls, nextCalls, selected].map(({ requestId, bytes }) => ({ requestId, bytes }));
   evidence.phase = 'terminal';
   const terminal = await openSession('检查当前 Thread 的终端列表。');
   const assignment = 'item = await call("invoke_extension_tool", {"tool_name": "list_terminal_sessions", "arguments": {}})';
@@ -257,6 +423,42 @@ committed = await call("invoke_extension_tool", {"tool_name": "apply_settings", 
     { sessionId: terminal.sessionId, threadId: fork.thread_id, thread: forkThread });
   await expect(forkThread.getByText('分支已保留原结果。', { exact: true })).toBeVisible({ timeout: 30000 });
   expect((await sourceRead()).data.layer_revision).toBe(after.layer_revision);
+  evidence.phase = 'reverse-and-interrupt';
+  const parallel = await openSession('并发查找工具，复核登记顺序。');
+  const hold = { barrier_id: 'ptc-reverse' };
+  await testControl({ action: 'arm_match', ...hold, phase: 'programmatic.before_dispatch',
+    details: { session_id: parallel.sessionId, thread_id: parallel.threadId, sequence: 0, tool_name: 'search_tools' } });
+  const code = `import asyncio
+await asyncio.gather(
+    call("search_tools", {"tool_ids":["read_settings"]}),
+    call("search_tools", {"tool_ids":["preview_settings"]}),
+    call("read_file", {"path":"absent-ptc-file.txt"})
+)`;
+  await send('并发查找工具，复核登记顺序。', [codeCall('reverse', code)], parallel);
+  await testControl({ action: 'acknowledged_match', ...hold });
+  const control = '/api/v1/jobs/control?session_id=' + parallel.sessionId + '&thread_id=' + parallel.threadId;
+  const running = (await api(control, undefined, headers)).data;
+  let stop;
+  try {
+    const parent = await expandProgram(parallel.thread);
+    await expect(parent.locator('.chat-tool-preview').first()).toHaveText(/已登记 3 · 已完成 2 · 执行中 1 · 异常 1/);
+    await parent.locator(':scope > .chat-tool-actions > .chat-tool-summary').first().click();
+    const children = parent.locator('[data-program-sequence]');
+    await expect(children).toHaveCount(3);
+    expect(await children.evaluateAll(nodes => nodes.map(node => node.dataset.programSequence))).toEqual(['0','1','2']);
+    await expect(children.nth(0).locator('.codicon-loading')).toHaveCount(1);
+    await expect(children.nth(1).locator('.codicon-check')).toHaveCount(1);
+    await expect(children.nth(2).locator('.codicon-warning')).toHaveCount(1);
+    evidence.reversed = await children.allInnerTexts();
+    stop = api(control, { action: 'interrupt', operation_id: crypto.randomUUID().replaceAll('-', '') }, headers);
+    await expect.poll(async () => (await api('/api/v1/jobs/' + running.job_id, undefined, headers)).data.status)
+      .toMatch(/cancelling|cancelled/);
+  } finally {
+    await testControl({ action: 'release_match', ...hold });
+    await stop;
+  }
+  await expect.poll(async () => (await api('/api/v1/jobs/' + running.job_id, undefined, headers)).data.status).toBe('cancelled');
+  await expect(parallel.thread.locator('[data-program-sequence] .codicon-loading')).toHaveCount(0);
   const heapBeforeClose = await sampleHeap();
   processSamples.push(await sampleBrowserProcesses());
   evidence.resources = { sampled_js_heap_before_close_bytes: heapBeforeClose,

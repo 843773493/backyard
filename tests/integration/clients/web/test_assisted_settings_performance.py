@@ -93,10 +93,12 @@ def _measure(replay, evidence, workspace, *, probe):
                 data = json.loads(output)["result"]
                 assert data["workspace_id"] == evidence["owner"]["workspace_id"]
                 assert data["gateway_id"] == evidence["owner"]["gateway_id"] and data["agent_id"] == "default"
-                item, = data["items"]
-                assert item["id"] == "automatic" and item["domain"] == "task" and item["scope"] == "workspace"
+                item = data["items"][0]
+                assert item["scope"] == "workspace"
                 if operation == "read":
-                    assert item["effective"] == {"enabled": False}
+                    assert item["id"] == "automatic" and item["effective"] == {"enabled": False}
+                else:
+                    assert item["id"].endswith("/automatic") and item["domain"] == "field"
             sample = measure_tool_batch(replay.control.events, call, following, [operation])
             tool, = sample["tools"]
             assert (tool["session_id"], tool["thread_id"], tool["job_id"]) == (case["session"], case["thread"], case["job_id"])

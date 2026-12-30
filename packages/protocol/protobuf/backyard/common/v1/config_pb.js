@@ -8,7 +8,7 @@ import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
  * Describes the file backyard/common/v1/config.proto.
  */
 export const file_backyard_common_v1_config = /*@__PURE__*/
-  fileDesc("Ch9iYWNreWFyZC9jb21tb24vdjEvY29uZmlnLnByb3RvEhJiYWNreWFyZC5jb21tb24udjEiuAEKF0NvbmZpZ05vZGVJbnNwZWN0aW9uRFRPEg8KB25vZGVfaWQYASABKAkSFgoJcGFyZW50X2lkGAIgASgJSACIAQESEgoKc291cmNlX2tleRgDIAEoCRIXCgpzb3VyY2VfdXJpGAQgASgJSAGIAQESFwoPZGVmaW5pdGlvbl9wYXRoGAUgASgJEhEKCXJlZmVyZW5jZRgGIAEoCUIMCgpfcGFyZW50X2lkQg0KC19zb3VyY2VfdXJpYgZwcm90bzM");
+  fileDesc("Ch9iYWNreWFyZC9jb21tb24vdjEvY29uZmlnLnByb3RvEhJiYWNreWFyZC5jb21tb24udjEiuAEKF0NvbmZpZ05vZGVJbnNwZWN0aW9uRFRPEg8KB25vZGVfaWQYASABKAkSFgoJcGFyZW50X2lkGAIgASgJSACIAQESEgoKc291cmNlX2tleRgDIAEoCRIXCgpzb3VyY2VfdXJpGAQgASgJSAGIAQESFwoPZGVmaW5pdGlvbl9wYXRoGAUgASgJEhEKCXJlZmVyZW5jZRgGIAEoCUIMCgpfcGFyZW50X2lkQg0KC19zb3VyY2VfdXJpIpQBChNDb25maWdGaWVsZE1hdGNoRFRPEgoKAmlkGAEgASgJEgwKBG5hbWUYAiABKAkSDQoFbWF0Y2gYAyABKAkSEAoIZXZpZGVuY2UYBCABKAkSEAoId3JpdGFibGUYBSABKAgSHAoPZGVmaW5pdGlvbl9wYXRoGAYgASgJSACIAQFCEgoQX2RlZmluaXRpb25fcGF0aCLKAQoSQ29uZmlnRmllbGRQYWdlRFRPEhIKCmdhdGV3YXlfaWQYASABKAkSGQoMd29ya3NwYWNlX2lkGAIgASgJSACIAQESEgoKc291cmNlX2tleRgDIAEoCRI2CgVpdGVtcxgEIAMoCzInLmJhY2t5YXJkLmNvbW1vbi52MS5Db25maWdGaWVsZE1hdGNoRFRPEhgKC25leHRfb2Zmc2V0GAUgASgFSAGIAQFCDwoNX3dvcmtzcGFjZV9pZEIOCgxfbmV4dF9vZmZzZXRiBnByb3RvMw");
 
 /**
  * Describes the message backyard.common.v1.ConfigNodeInspectionDTO.
@@ -16,4 +16,18 @@ export const file_backyard_common_v1_config = /*@__PURE__*/
  */
 export const ConfigNodeInspectionDTOSchema = /*@__PURE__*/
   messageDesc(file_backyard_common_v1_config, 0);
+
+/**
+ * Describes the message backyard.common.v1.ConfigFieldMatchDTO.
+ * Use `create(ConfigFieldMatchDTOSchema)` to create a new message.
+ */
+export const ConfigFieldMatchDTOSchema = /*@__PURE__*/
+  messageDesc(file_backyard_common_v1_config, 1);
+
+/**
+ * Describes the message backyard.common.v1.ConfigFieldPageDTO.
+ * Use `create(ConfigFieldPageDTOSchema)` to create a new message.
+ */
+export const ConfigFieldPageDTOSchema = /*@__PURE__*/
+  messageDesc(file_backyard_common_v1_config, 2);
 

@@ -28,6 +28,7 @@
           "additionalProperties": false,
           "properties": {
             "allow_foreground_control": {
+              "x-backyard-user-action": true,
               "type": "boolean",
               "default": false,
               "title": "允许控制系统鼠标及前台窗口",

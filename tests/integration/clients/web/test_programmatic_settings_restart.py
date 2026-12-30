@@ -17,6 +17,7 @@ from backyard_process_runtime import bounded_command_args
 from app.core.process_exit import wait_process_exit
 from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
+from app.services.infrastructure.tool_output_store import read_program_calls
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_backend as chat_backend,  # noqa: PLC0414
@@ -206,8 +207,11 @@ def test_programmatic_settings_crash_reconciles_without_replay(
                                 if message.get("role") == "tool")
                     assert message["tool_call_id"] == "crash-parent-call"
                     assert json.loads(message["content"]) == parent_payload
-                assert len(parent_payload["calls"]) == 7
-                settings_calls = [call for call in parent_payload["calls"]
+                assert "calls" not in parent_payload
+                details = read_program_calls(storage.root(identity["session_id"], thread_id=identity["thread_id"]),
+                                             parent_result.payload["artifact"]["calls"])
+                assert len(details) == 7
+                settings_calls = [call for call in details
                                   if call["target"] == "apply_settings"]
                 (settings_call,) = settings_calls
                 receipt = settings_call["receipt"]

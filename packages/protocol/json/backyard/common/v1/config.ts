@@ -18,6 +18,24 @@ export interface ConfigNodeInspectionDTO {
   reference: string;
 }
 
+/** 只含允许展示的字段元数据。值与编辑基线由选中后的来源读取提供。 */
+export interface ConfigFieldMatchDTO {
+  id: string;
+  name: string;
+  match: string;
+  evidence: string;
+  writable: boolean;
+  definition_path?: string | undefined;
+}
+
+export interface ConfigFieldPageDTO {
+  gateway_id: string;
+  workspace_id?: string | undefined;
+  source_key: string;
+  items: ConfigFieldMatchDTO[];
+  next_offset?: number | undefined;
+}
+
 function createBaseConfigNodeInspectionDTO(): ConfigNodeInspectionDTO {
   return {
     node_id: "",
@@ -75,6 +93,111 @@ export const ConfigNodeInspectionDTO: MessageFns<ConfigNodeInspectionDTO> = {
     message.source_uri = object.source_uri ?? undefined;
     message.definition_path = object.definition_path ?? "";
     message.reference = object.reference ?? "";
+    return message;
+  },
+};
+
+function createBaseConfigFieldMatchDTO(): ConfigFieldMatchDTO {
+  return { id: "", name: "", match: "", evidence: "", writable: false, definition_path: undefined };
+}
+
+export const ConfigFieldMatchDTO: MessageFns<ConfigFieldMatchDTO> = {
+  fromJSON(object: any): ConfigFieldMatchDTO {
+    return {
+      id: isSet(object.id) ? globalThis.String(object.id) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      match: isSet(object.match) ? globalThis.String(object.match) : "",
+      evidence: isSet(object.evidence) ? globalThis.String(object.evidence) : "",
+      writable: isSet(object.writable) ? globalThis.Boolean(object.writable) : false,
+      definition_path: isSet(object.definition_path) ? globalThis.String(object.definition_path) : undefined,
+    };
+  },
+
+  toJSON(message: ConfigFieldMatchDTO): unknown {
+    const obj: any = {};
+    if (message.id !== "") {
+      obj.id = message.id;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.match !== "") {
+      obj.match = message.match;
+    }
+    if (message.evidence !== "") {
+      obj.evidence = message.evidence;
+    }
+    if (message.writable !== false) {
+      obj.writable = message.writable;
+    }
+    if (message.definition_path !== undefined) {
+      obj.definition_path = message.definition_path;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigFieldMatchDTO>, I>>(base?: I): ConfigFieldMatchDTO {
+    return ConfigFieldMatchDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigFieldMatchDTO>, I>>(object: I): ConfigFieldMatchDTO {
+    const message = createBaseConfigFieldMatchDTO();
+    message.id = object.id ?? "";
+    message.name = object.name ?? "";
+    message.match = object.match ?? "";
+    message.evidence = object.evidence ?? "";
+    message.writable = object.writable ?? false;
+    message.definition_path = object.definition_path ?? undefined;
+    return message;
+  },
+};
+
+function createBaseConfigFieldPageDTO(): ConfigFieldPageDTO {
+  return { gateway_id: "", workspace_id: undefined, source_key: "", items: [], next_offset: undefined };
+}
+
+export const ConfigFieldPageDTO: MessageFns<ConfigFieldPageDTO> = {
+  fromJSON(object: any): ConfigFieldPageDTO {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : undefined,
+      source_key: isSet(object.source_key) ? globalThis.String(object.source_key) : "",
+      items: globalThis.Array.isArray(object?.items)
+        ? object.items.map((e: any) => ConfigFieldMatchDTO.fromJSON(e))
+        : [],
+      next_offset: isSet(object.next_offset) ? globalThis.Number(object.next_offset) : undefined,
+    };
+  },
+
+  toJSON(message: ConfigFieldPageDTO): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.workspace_id !== undefined) {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.source_key !== "") {
+      obj.source_key = message.source_key;
+    }
+    if (message.items?.length) {
+      obj.items = message.items.map((e) => ConfigFieldMatchDTO.toJSON(e));
+    }
+    if (message.next_offset !== undefined) {
+      obj.next_offset = Math.round(message.next_offset);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigFieldPageDTO>, I>>(base?: I): ConfigFieldPageDTO {
+    return ConfigFieldPageDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigFieldPageDTO>, I>>(object: I): ConfigFieldPageDTO {
+    const message = createBaseConfigFieldPageDTO();
+    message.gateway_id = object.gateway_id ?? "";
+    message.workspace_id = object.workspace_id ?? undefined;
+    message.source_key = object.source_key ?? "";
+    message.items = object.items?.map((e) => ConfigFieldMatchDTO.fromPartial(e)) || [];
+    message.next_offset = object.next_offset ?? undefined;
     return message;
   },
 };

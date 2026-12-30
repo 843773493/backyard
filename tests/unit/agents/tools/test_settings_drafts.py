@@ -15,40 +15,28 @@ from app.services.infrastructure.config.assisted_settings_drafts import (
 
 
 def test_draft_fields_show_null_and_redact_prompt_without_inventing_missing_fields() -> None:
-    draft = SettingsDraft("a" * 32, ("s", "t", "a", "g", "w"), "baseline", 1, {
-        "agents": {"writer": {"system_prompt": "private prompt marker", "name": None}},
-    })
-
+    draft = SettingsDraft("draft", (), "baseline", 1, {"fields": {
+        "/agents/writer/name": None, "/agents/writer/instructions/system_prompt": "private prompt marker",
+    }})
     fields = {item["path"]: item["value"] for item in draft.fields()}
-    assert fields["agents/writer/name"] is None
-    assert fields["agents/writer/system_prompt"]["length"] == len("private prompt marker")
-    assert len(fields["agents/writer/system_prompt"]["digest"]) == 64
-    assert "agents/writer/model_plan_id" not in fields
+    assert fields["/agents/writer/name"] is None
+    assert fields["/agents/writer/instructions/system_prompt"]["length"] == len("private prompt marker")
+    assert "/agents/writer/model_plan_id" not in fields
     assert "private prompt marker" not in repr(fields)
 
 
-def test_draft_model_and_fallback_undo_use_stable_identities() -> None:
-    change = {
-        "models": [
-            {"provider_id": "primary", "model_id": "one", "model": "model-one"},
-            {"provider_id": "primary", "model_id": "two", "model": "model-two"},
-        ],
-        "model_plans": {"default": {"fallbacks": [
-            {"provider_id": "primary", "model_id": "one"},
-            {"provider_id": "primary", "model_id": "two"},
-        ]}},
-    }
-    draft = SettingsDraft("b" * 32, ("s", "t", "a", "g", "w"), "baseline", 1, change)
-    paths = {item["path"] for item in draft.fields()}
-    assert "models/primary/one/model" in paths and "models/primary/two/model" in paths
-    assert "model_plans/default/fallbacks/primary/one/reference" in paths
+def test_draft_undo_keeps_sibling_fields_and_never_uses_array_indices() -> None:
+    from app.services.infrastructure.config.assisted_settings_drafts import (
+        merge_settings_change,
+    )
 
-    without_model = remove_settings_field(change, "models/primary/one/model")
-    assert [(item["provider_id"], item["model_id"]) for item in without_model["models"]] == [("primary", "two")]
-    without_fallback = remove_settings_field(change, "model_plans/default/fallbacks/primary/one/reference")
-    assert without_fallback["model_plans"]["default"]["fallbacks"] == [{"provider_id": "primary", "model_id": "two"}]
+    key = "/llm/providers/primary/models/one/model"
+    other = "/llm/model_plans/default/fallbacks"
+    change = merge_settings_change({"fields": {key: "one"}}, {"remove": [key], "fields": {other: []}})
+    assert change == {"fields": {other: []}, "remove": [key]}
+    assert remove_settings_field(change, key) == {"fields": {other: []}, "remove": []}
     with pytest.raises(ValueError, match="草稿字段不存在"):
-        remove_settings_field(change, "models/primary/not-present/model")
+        remove_settings_field(change, other + "/0")
 
 
 def test_source_and_effective_projection_keep_inheritance_and_masking_distinct() -> None:
@@ -60,8 +48,8 @@ def test_source_and_effective_projection_keep_inheritance_and_masking_distinct()
     effective = {"agents": {"writer": {
         "instructions": {"system_prompt": "replacement prompt marker"}, "model_plan_id": "default",
     }}}
-    source_projection = _projection(source, paths, source=True)
-    effective_projection = _projection(effective, paths, source=False)
+    source_projection = _projection(source, paths)
+    effective_projection = _projection(effective, paths)
     assert source_projection["agents/writer/instructions/system_prompt"]["length"] == len("replacement prompt marker")
     assert "agents/writer/model_plan_id" not in source_projection
     assert effective_projection["agents/writer/model_plan_id"] == "default"
@@ -76,8 +64,8 @@ def test_preview_projection_keeps_explicit_null_distinct_from_removed_override()
     source = {"agents": {"writer": {"model_plan_id": None}}}
     effective = {"agents": {"writer": {"model_plan_id": None, "name": "Writer"}}}
 
-    source_projection = _projection(source, paths, source=True)
-    effective_projection = _projection(effective, paths, source=False)
+    source_projection = _projection(source, paths)
+    effective_projection = _projection(effective, paths)
 
     assert source_projection == {"agents/writer/model_plan_id": None}
     assert effective_projection == {"agents/writer/model_plan_id": None, "agents/writer/name": "Writer"}
@@ -129,7 +117,7 @@ async def test_finalize_rejects_draft_when_source_baseline_changed() -> None:
     from app.services.infrastructure.config.assisted_settings import WORKSPACE_SOURCE
 
     session = SettingsSession(SimpleNamespace(), "writer", SimpleNamespace())
-    binding = ("session", "thread", "writer", "gateway", "workspace")
+    binding = ("session", "thread", "writer", "gateway", "workspace", WORKSPACE_SOURCE)
     session.draft = SettingsDraft("d" * 32, binding, "old-baseline", 1,
                                   {"model_plans": {"default": {"name": "candidate"}}})
     document = SimpleNamespace(source_baseline={}, active_revision="new-revision", active_digest="new-digest",

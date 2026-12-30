@@ -105,16 +105,16 @@ async def test_programmatic_settings_fault_branches(
     assert len(replies) == 9
     abandoned, stale, expired, preview, cross, conflict, revoked, response_lost, delayed = replies
     assert abandoned["result"]["state"] == "abandoned"
-    assert not any(call.get("target") == "apply_settings" for call in abandoned["calls"])
+    assert all("calls" not in result for result in replies)
     assert stale["result"]["result"]["reason"] == "draft_revision_conflict"
     assert preview["status"] == "success" and preview["result"]
     for result in (expired, cross, conflict, revoked):
         assert result["status"] == ("error" if result is cross else "partial")
-        assert result["calls"][-1]["target"] == "apply_settings"
-        assert result["calls"][-1]["status"] != "success"
+        assert result["error"]["affected"][-1]["target"] == "apply_settings"
+        assert result["error"]["affected"][-1]["operation_id"]
     assert conflict["result"]["result"]["reason"] == "source_baseline_conflict"
-    assert revoked["calls"][-1]["error"]["code"] == "permission_denied"
-    assert all(row["status"] == "success" for row in revoked["calls"][:-1])
+    assert revoked["error"]["affected"][-1]["error"]["code"] == "permission_denied"
+    assert revoked["error"]["succeeded"] > 0
     assert expired["result"]["result"]["reason"] == "preview_invalid"
     assert cross["result"]["result"]["reason"] == "preview_invalid"
     assert delayed["status"] == "success"

@@ -54,6 +54,7 @@ from app.services.infrastructure.config.definition_sync import (
     export_definition_sync,
     plan_definition_sync,
 )
+from app.services.infrastructure.config.llm_catalog import CHATGPT_TEMPLATE
 from app.services.infrastructure.config.policy import workspace_config_policy
 from app.services.infrastructure.config.source_document import (
     copy_model_profile,
@@ -211,6 +212,15 @@ class ConfigSourceEditMixin:
         return {"operation_id": operation_id, "state": edit.state, "saved": edit.source_saved,
                 "imported": edit.layer_imported, "restart_required": document.status.restart_required}
 
+    def setting_schema(self) -> dict:
+        """设置页和只读字段查找共用实际约束，查找不组装编辑文档。"""
+        service = cast("ConfigService", self)
+        schema = service._load_schema()
+        definitions = schema["$defs"]
+        parameter_schema = {**definitions["modelRequestParameters"],
+                            "x-protocol-key-aliases": REQUEST_PARAMETER_PROTOCOL_ALIASES}
+        return {**schema, "$defs": {**definitions, "modelRequestParameters": parameter_schema}}
+
     @overload
     def get_source_document(
         self, *, source_key: str, gateway_id: str, values_only: Literal[True],
@@ -321,10 +331,6 @@ class ConfigSourceEditMixin:
                         inherited_origins.append(ConfigSourceOriginDTO(
                             path=json_pointer(field_path), source_key=graph.source_keys[origin.source_uri], shadowed_sources=[],
                         ))
-        schema = service._load_schema()
-        definitions = schema["$defs"]
-        parameter_schema = {**definitions["modelRequestParameters"],
-                            "x-protocol-key-aliases": REQUEST_PARAMETER_PROTOCOL_ALIASES}
         return ConfigSourceDocumentDTO(
             **values, layer=layer,
             jsonc=redact_source_text(text, payload=source_payloads[source_key] if file is not None else None),
@@ -334,7 +340,7 @@ class ConfigSourceEditMixin:
             layer_digest=record.layer_digest if record is not None else None,
             source_generation=record.source_generation if record is not None else None,
             active_revision=status.active_revision,
-            json_schema={**schema, "$defs": {**definitions, "modelRequestParameters": parameter_schema}},
+            json_schema=self.setting_schema(),
             source_inherited_origins=inherited_origins,
             voice_models=service._llm_resolution.list_configured_voice_models(graph.at_scope(selected) if selected else graph),
             nodes=inspect_config_nodes(graph, graph.nodes),
@@ -404,6 +410,16 @@ class ConfigSourceEditMixin:
             import_sources=False)
         if not any(source.source_key == source_key for source in candidate.source_details):
             raise ConfigConflictError("编辑后来源已不在实际父链中，拒绝写入退役来源")
+        # 按实际生效的连接核对目的地。未变更的绑定不阻塞其他设置，模型覆盖和间接引用同样核对。
+        active = service.get_active_snapshot()
+        previous = service.resolve_configured_models(active.graph, active.read_only)
+        for identity, node in service.resolve_configured_models(candidate.graph, candidate.read_only).items():
+            options = node.settings["model_options"]
+            if not options.get("auth") or options["endpoint"].rstrip("/") == CHATGPT_TEMPLATE[0]:
+                continue
+            prior = previous[identity].settings["model_options"] if identity in previous else {}
+            if any(prior.get(key) != options.get(key) for key in ("endpoint", "auth", "custom_llm_provider")):
+                raise ValueError("Codex 登录凭据只可用于官方服务地址")
         groups = candidate.read_only["resources"]["skill_sources"]["bundled_groups"]
         added = set(groups).difference(service.get_bundled_skill_groups())
         if added:

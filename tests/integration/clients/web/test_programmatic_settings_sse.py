@@ -13,6 +13,8 @@ import httpx
 import pytest
 from backyard_process_runtime import bounded_command_args
 
+from app.services.infrastructure.rollout_context.store import RolloutContextStore
+from app.services.infrastructure.tool_output_store import read_program_calls
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_backend as chat_backend,  # noqa: PLC0414
@@ -118,7 +120,7 @@ async def test_manual_sse_programmatic_settings_through_workbench(
         for record in captures if record["identity"]["session_id"] in evidence["sessions"]
     }
     assert set(records) == set(evidence["planned"])
-    assert len(evidence["planned"]) == 12
+    assert len(evidence["planned"]) == 13 and len(evidence["reversed"]) == 3
     terminal = [
         (msg["tool_call_id"], json.loads(msg["content"]))
         for msg in records[evidence["planned"][9]]["messages"] if msg["role"] == "tool"
@@ -128,8 +130,8 @@ async def test_manual_sse_programmatic_settings_through_workbench(
     assert plain == {"status": "success", "result": {"sessions": []}}
     assert assigned["status"] == summary["status"] == "success"
     assert assigned["result"] is None and summary["result"] == {"count": 0, "sessions": []}
-    assert assigned["calls"][0]["operation_id"] != summary["calls"][0]["operation_id"]
-    for model_call in evidence["planned"][10:]:
+    assert set(assigned) == set(summary) == {"status", "result"}
+    for model_call in evidence["planned"][10:12]:
         assert [(msg["tool_call_id"], json.loads(msg["content"])) for msg in records[model_call]["messages"]
                 if msg["role"] == "tool"] == terminal
     assert evidence["ordinary_tool_rows"] == 3
@@ -172,20 +174,32 @@ async def test_manual_sse_programmatic_settings_through_workbench(
     assert len(parent_results) == 1
     parent_result = json.loads(parent_results[0]["content"])
     assert parent_result["status"] == "success"
-    assert len(parent_result["calls"]) == 7
-    assert all({"operation_id", "sequence", "tool_name", "status"}.issubset(call) for call in parent_result["calls"])
-    assert all("result" not in call and "error" not in call for call in parent_result["calls"])
-    assert sum(call["target"] == "apply_settings" for call in parent_result["calls"]) == 1
-    assert sum(call["target"] == "read_settings" for call in parent_result["calls"]) == 3
-    assert sum(call["target"] == "preview_settings" for call in parent_result["calls"]) == 3
-    assert all(call["status"] == "success" for call in parent_result["calls"])
+    assert set(parent_result) == {"status", "result"}
+    storage = RolloutContextStore(workspace / ".bkyd" / "sessions").storage
+    session_id = evidence["sessions"][1]
+    thread_id = evidence["programmatic"]["thread_id"]
+    items = storage.read_items(session_id, thread_id)
+    actual, = [item for item in items if item.semantic_kind == "tool_result" and item.producer_ref["producer_kind"] == "tool"]
+    details = actual.payload["artifact"]["calls"]
+    child_records = read_program_calls(storage.root(session_id, thread_id=thread_id), details)
+    assert len(child_records) == 7
+    assert all({"operation_id", "sequence", "tool_name", "status"}.issubset(call) for call in child_records)
+    assert [call["sequence"] for call in child_records] == list(range(7))
+    assert all(call["elapsed_ms"] >= 0 and "error" not in call for call in child_records)
+    assert all("result" not in call and "arguments" not in call for call in child_records[1:6])
+    assert not any(key in json.dumps(child_records) for key in ("draft_id", "preview_id"))
+    assert child_records[0]["result"]["items"][0]["id"] == "default"
+    assert sum(call["target"] == "apply_settings" for call in child_records) == 1
+    assert sum(call["target"] == "read_settings" for call in child_records) == 3
+    assert sum(call["target"] == "preview_settings" for call in child_records) == 3
+    assert all(call["status"] == "success" for call in child_records)
     assert all(record["model"] == "browser-chat-tool-loop-stub" for record in records.values())
     assert evidence["mode"] == "handwritten-sse"
     assert len([message for message in next_request["messages"] if message.get("role") == "tool"]) == 1
-    receipt, = [call["receipt"] for call in parent_result["calls"] if call["target"] == "apply_settings"]
+    receipt, = [call["receipt"] for call in child_records if call["target"] == "apply_settings"]
     assert receipt["state"] == "active" and receipt["saved"] and receipt["operation_id"] != applied["operation_id"]
     assert parent_result["result"]["draft_revision"] == 2
-    assert len({call["operation_id"] for call in parent_result["calls"]}) == len(parent_result["calls"])
+    assert len({call["operation_id"] for call in child_records}) == len(child_records)
     events = replay.control.events
     comparison = {}
     for name, session, expected in zip(("ordinary", "programmatic"), evidence["sessions"][:2], (4, 2), strict=True):
@@ -194,7 +208,7 @@ async def test_manual_sse_programmatic_settings_through_workbench(
         assert len(received) == len(calls) == expected
         dispatches = [event for event in events if event["phase"] == "programmatic.before_dispatch"
                       and event["details"]["session_id"] == session]
-        assert len(dispatches) == (0 if name == "ordinary" else len(parent_result["calls"]))
+        assert len(dispatches) == (0 if name == "ordinary" else len(child_records))
         comparison[name] = {
             **evidence[name], "model_calls": len(received), "model_requests": [
                 {"id": event["operation_id"], "at": event["at"], "bytes": event["details"]["requestBytes"]}

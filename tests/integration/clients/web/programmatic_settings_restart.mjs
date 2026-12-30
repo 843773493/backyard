@@ -64,11 +64,11 @@ settings_target = ${JSON.stringify(target)}
 target_result = await call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "model_plan", "identity": "default", "target": settings_target}})
 if target_result["result"]["items"][0]["id"] != "default":
     raise ValueError("unexpected target read")
-first = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_change": {"model_plans": {"default": {"name": ${JSON.stringify(finalName)}}}}}})
+first = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_change": {"fields": {"/llm/model_plans/default/name": ${JSON.stringify(finalName)}}}}})
 draft_id = first["result"]["draft_id"]
 revision = first["result"]["revision"]
 second = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_id": draft_id, "draft_revision": revision,
-    "draft_change": {"model_plans": {"naming": {"name": ${JSON.stringify(secondName)}}}}}})
+    "draft_change": {"fields": {"/llm/model_plans/naming/name": ${JSON.stringify(secondName)}}}}})
 revision = second["result"]["revision"]
 page_one = await call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "draft", "identity": draft_id, "draft_revision": revision, "offset": 0, "limit": 1}})
 page_two = await call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "draft", "identity": draft_id, "draft_revision": revision, "offset": page_one["result"]["next_offset"], "limit": 1}})
@@ -95,8 +95,8 @@ committed = await call("invoke_extension_tool", {"tool_name": "apply_settings", 
   const direct = process.env.BACKYARD_PTC_VICTIM === 'direct';
   const planned = await planChatCalls(sessionId, threadId, direct ? [
     { label: 'direct-preview', calls: [{ id: 'direct-preview-call', name: 'invoke_extension_tool',
-      arguments: { tool_name: 'preview_settings', arguments: { model_plans: {
-        default: { name: finalName }, naming: { name: secondName },
+      arguments: { tool_name: 'preview_settings', arguments: { fields: {
+        '/llm/model_plans/default/name': finalName, '/llm/model_plans/naming/name': secondName,
       } } } }] },
     { label: 'direct-apply', calls: [{ id: 'crash-parent-call', name: 'invoke_extension_tool',
       arguments: { tool_name: 'apply_settings', arguments: {

@@ -623,13 +623,14 @@ async def test_desktop_setting_failure_revokes_old_endpoint_until_explicit_resta
 def test_desktop_setting_is_not_an_agent_or_template_permission(blocked_plugin, desktop_binding):
     from app.agents.tools.workbench_settings import WorkbenchSettings
     from app.schemas.gateway.plugin_templates import PluginTemplateContribution
-    from app.services.infrastructure.config.assisted_plugins import _fields
+    from app.services.infrastructure.config.assisted_plugins import declared_fields, describe_plugin_fields
 
     owner, _, _ = blocked_plugin
     declaration = owner.declaration(desktop_binding)
     schema = declaration.contributes.configuration
     assert schema["properties"]["allow_foreground_control"]["default"] is False
-    assert "allow_foreground_control" not in _fields(schema)
+    field = describe_plugin_fields(declared_fields(schema), writable=True)["allow_foreground_control"]
+    assert not field["writable"] and field["reason"] == "user_action_required"
     with pytest.raises(ValueError, match="setting"):
         WorkbenchSettings(action="set", setting="allow_foreground_control", value=True)
     with pytest.raises(ValueError, match="只接受已安装的 workspace 插件"):

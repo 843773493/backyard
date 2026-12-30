@@ -12,3 +12,20 @@ class ConfigNodeInspectionDTO(BaseModel):
     source_uri: ConfigSourceURI
     definition_path: str
     reference: str
+
+
+class ConfigFieldMatchDTO(BaseModel):
+    id: str
+    name: str
+    match: str
+    evidence: str
+    writable: bool
+    definition_path: str | None = None
+
+
+class ConfigFieldPageDTO(BaseModel):
+    gateway_id: str
+    workspace_id: str | None = None
+    source_key: str
+    items: list[ConfigFieldMatchDTO]
+    next_offset: int | None = None

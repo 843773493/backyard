@@ -11,3 +11,21 @@ message ConfigNodeInspectionDTO {
   string definition_path = 5;
   string reference = 6;
 }
+
+// 只含允许展示的字段元数据。值与编辑基线由选中后的来源读取提供。
+message ConfigFieldMatchDTO {
+  string id = 1;
+  string name = 2;
+  string match = 3;
+  string evidence = 4;
+  bool writable = 5;
+  optional string definition_path = 6;
+}
+
+message ConfigFieldPageDTO {
+  string gateway_id = 1;
+  optional string workspace_id = 2;
+  string source_key = 3;
+  repeated ConfigFieldMatchDTO items = 4;
+  optional int32 next_offset = 5;
+}

@@ -787,7 +787,7 @@ async def test_workspace_broken_bundled_disable_does_not_start_or_discover_packa
     assert actual == [{**binding, "enabled": False}]
     document.status = SimpleNamespace(state="pending_restart", pending_revision=6, restart_required=True)
     with pytest.raises(ConfigConflictError, match="待生效"):
-        await session._apply_config_plugin_action(preview)
+        await session._apply_source_action(preview)
     assert calls == [preview.request]
 
 

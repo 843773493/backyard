@@ -29,6 +29,7 @@ from pydantic import BaseModel
 from app.core.failures import failure_detail
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.logging_layout import get_runtime_log_root
+from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.auth import (
     LOCAL_TOKEN_COOKIE_NAME,
     GatewayAuthContext,
@@ -71,6 +72,7 @@ from app.protocol.gateway_http import (
     TARGET_GATEWAY_ID_HEADER,
 )
 from app.protocol.http_operations import http_operation
+from app.schemas.config_nodes import ConfigFieldPageDTO
 from app.schemas.gateway.config import (
     GatewayConfigEventDTO,
     GatewayConfigEventsDTO,
@@ -96,6 +98,7 @@ from app.schemas.gateway.user_data import (
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.sse import SseErrorDTO, event_responses
 from app.services.infrastructure.config.policy import gateway_config_policy
+from app.services.infrastructure.config.setting_fields import search_source_fields
 from app.services.infrastructure.config.source_document import (
     source_validation_error_detail,
 )
@@ -216,7 +219,7 @@ async def _relay_gateway_config(
                 if isinstance(data, (GatewayUserDataFilesDTO, GatewayUserDataImportPreviewDTO)) and data.gateway_id != target.gateway_id:
                     raise ValueError("远端用户数据响应不属于配置目标")
                 document = data.document if isinstance(data, GatewayConfigSourcePreflightDTO) else data
-                if isinstance(document, GatewayConfigSourceDocumentDTO) and (
+                if isinstance(document, (GatewayConfigSourceDocumentDTO, ConfigFieldPageDTO)) and (
                     document.gateway_id, document.source_key
                 ) != (target.gateway_id, source_key):
                     raise ValueError("远端来源响应归属不匹配")
@@ -496,6 +499,33 @@ def gateway_auxiliary_windows(
         ),
         request_id=request_id,
     )
+
+
+@router.get("/api/gateway/config/sources/{source_key}/fields", response_model=APIResponse[ConfigFieldPageDTO])
+@http_operation("gateway", "read", reread=True)
+async def gateway_config_fields(
+    request: Request, source_key: str, auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
+    service: Annotated[GatewayConfigReloadService, Depends(get_gateway_config_reload_service)],
+    target: Annotated[_GatewayConfigTarget | None, Depends(_gateway_config_target)],
+    query: str = Query(max_length=128), offset: int = Query(default=0, ge=0), limit: int = Query(default=20, ge=1, le=50),
+    request_id: str = Depends(get_request_id),
+):
+    relayed = await _relay_gateway_config(
+        request, auth=auth, target=target, method="GET", endpoint=f"sources/{quote(source_key, safe='')}/fields",
+        request_id=request_id, source_key=source_key, response_model=ConfigFieldPageDTO,
+    )
+    if relayed is not None:
+        return relayed
+
+    def find() -> ConfigFieldPageDTO:
+        return search_source_fields(service.get_source_document(source_key=source_key), query, offset=offset, limit=limit)
+
+    try:
+        return APIResponse(data=await run_sync_shielded(find), request_id=request_id)
+    except (ConfigConflictError, FileNotFoundError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (TypeError, ValueError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @router.get(

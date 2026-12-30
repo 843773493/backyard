@@ -4040,6 +4040,45 @@ def test_settings_read_reuses_only_unchanged_validated_files(assisted_settings_w
 
 
 @pytest.mark.asyncio
+async def test_derived_task_preview_inherits_without_pinning_or_accepting_stale_defaults(assisted_settings_workspace):
+    from app.services.infrastructure.config.assisted_settings import (
+        WORKSPACE_SOURCE,
+        SettingsChange,
+        apply_settings,
+        preview_settings,
+        query_settings,
+    )
+
+    service, source = assisted_settings_workspace
+    service.set_workspace_default_model_plan("default", "other")
+    doc = service.get_source_document(source_key=WORKSPACE_SOURCE, gateway_id="gateway-test")
+    idle_fields = query_settings(doc, "default", domain="task", identity="idle")["items"][0]["fields"]
+    assert set(idle_fields) == {"enabled", "model_plan_id", "quiet_after", "trigger"}
+    tasks = ("session_naming/suggestion", "session_naming/automatic", "composer_predictions", "context_compaction/idle")
+    change = SettingsChange(fields={f"/agents/default/derived_tasks/{path}/enabled": True for path in tasks})
+    original = source.read_bytes()
+    preview = await preview_settings(service, doc, "default", change, "inherit")
+    # automatic 在父层指定了 default，其余三项才应跟随工作区覆盖。
+    assert {item["task"]: item["model_plan_id"] for item in preview.details["outbound_impacts"]} == {
+        "automatic": "default", "suggestion": "other", "composer_predictions": "other", "idle": "other",
+    }
+    service.set_workspace_default_model_plan("default", None)
+    with pytest.raises(ConfigConflictError, match="工作区默认方案"):
+        await apply_settings(service, doc, "default", preview, "inherit")
+    assert source.read_bytes() == original
+    change = SettingsChange(fields={**change.fields, "/agents/default/model_plan_id": "other"})
+    preview = await preview_settings(service, doc, "default", change, "new-default")
+    idle = next(item for item in preview.details["outbound_impacts"] if item.get("task") == "idle")
+    assert idle["model_plan_id"] == "other"
+    await apply_settings(service, doc, "default", preview, "new-default")
+    saved = parse_source_text(source.read_text())["settings"]["workspace"]["agents"]["default"]["derived_tasks"]
+    assert saved["context_compaction"]["idle"] == {"enabled": True}
+    policy = service.get_agent_derived_tasks("default").idle_compaction
+    assert policy.model.enabled and policy.model.model_plan_id is None
+    assert service.freeze_model_plan("default", policy.model.model_plan_id)["model_plan_id"] == "other"
+
+
+@pytest.mark.asyncio
 async def test_assisted_settings_source_edit_and_restore(assisted_settings_workspace) -> None:
     from app.services.infrastructure.config.assisted_settings import (
         WORKSPACE_SOURCE,
@@ -4062,11 +4101,11 @@ async def test_assisted_settings_source_edit_and_restore(assisted_settings_works
     assert "do-not-expose" not in json.dumps(query_settings(doc, "default", domain="provider", identity="primary"))
     with pytest.raises(ValueError, match="稳定 ID"):
         query_settings(doc, "default", domain="model", identity="missing/default")
-    change = SettingsChange(task="automatic", enabled=True, model_plan_id="default")
+    change = SettingsChange(fields={"/agents/default/derived_tasks/session_naming/automatic/enabled": True, "/agents/default/derived_tasks/session_naming/automatic/model_plan_id": "default"})
     with pytest.raises(ValueError, match="不可写"):
         await preview_settings(service, doc.model_copy(update={"writable": False}), "default", change, "read-only")
     with pytest.raises(ValueError):
-        await preview_settings(service, doc, "default", SettingsChange(task="automatic", model_plan_id="missing"), "invalid")
+        await preview_settings(service, doc, "default", SettingsChange(fields={"/agents/default/derived_tasks/session_naming/automatic/model_plan_id": "missing"}), "invalid")
     preview = await preview_settings(service, doc, "default", change, "preview")
     assert "https://example.com/v1" in preview.details["outbound"]
     assert source.read_bytes() == original and "do-not-expose" not in repr(preview)
@@ -4084,7 +4123,7 @@ async def test_assisted_settings_source_edit_and_restore(assisted_settings_works
     assert source.read_text().startswith("// 保留注释")
     naming = service.get_agent_derived_tasks("default").session_naming
     assert naming.automatic.enabled and naming.suggestion.enabled
-    clear = SettingsChange(task="automatic", clear_override=True)
+    clear = SettingsChange(remove=["/agents/default/derived_tasks/session_naming/automatic/enabled"])
     preview = await preview_settings(service, read(), "default", clear, "clear")
     assert '/enabled": false' in preview.details["effective_diff"]
     enabled_path = "agents/default/derived_tasks/session_naming/automatic/enabled"
@@ -4164,21 +4203,23 @@ async def test_assisted_settings_read_ignores_draft_revision_for_regular_query(s
     assert result["items"][0]["id"] == "automatic"
 
 
-def test_assisted_settings_skill_schemas_match_runtime() -> None:
+def test_assisted_settings_skill_fields_resolve_in_current_schema() -> None:
     import re
-    from pathlib import Path
 
-    from app.agents.tools.settings import ReadSettings
-    from app.services.infrastructure.config.assisted_settings import SettingsChange
+    from app.services.infrastructure.config.assisted_settings import SettingsChange, field_edits
+    from app.services.infrastructure.config.setting_fields import field_root, field_schema, parts
+    from configs.runtime import read_jsonc_object
 
-    expected = {"read_settings": ReadSettings.model_json_schema(),
-                "preview_settings": SettingsChange.model_json_schema()}
-    for relative in ("resources/skills/backyard-settings/SKILL.md",
-                     "resources/skills/model-management/SKILL.md"):
-        text = (Path.cwd() / relative).read_text(encoding="utf-8")
-        documented = {item["tool_name"]: item["arguments_schema"] for item in
-                      (json.loads(block) for block in re.findall(r"```json\n(.*?)\n```", text, re.DOTALL))}
-        assert all(documented[name] == schema for name, schema in expected.items())
+    schema = read_jsonc_object(Path.cwd() / "configs/workspace_schema.jsonc")
+    for name in ("backyard-settings", "agent-management", "model-management"):
+        text = (Path.cwd() / "resources/skills" / name / "SKILL.md").read_text(encoding="utf-8")
+        for block in re.findall(r"```json\n(.*?)\n```", text, re.DOTALL):
+            example = json.loads(block)
+            args = example["arguments"]
+            if example["tool_name"] == "preview_settings":
+                assert field_edits(SettingsChange.model_validate(args), schema, "workspace")
+            if args.get("domain") == "field":
+                field_schema(field_root(schema, "workspace"), parts(args["identity"]))
 
 
 @pytest.mark.asyncio
@@ -4208,9 +4249,10 @@ async def test_assisted_settings_preview_is_bound_and_consumed(settings_call_con
     async def invoke(name: str, **arguments):
         return await envelope.ainvoke({"tool_name": name, "arguments": arguments})
 
-    intent = {"task": "automatic", "enabled": True, "model_plan_id": "default"}
-    assert (await invoke("search_settings", query="自动命名"))["items"][0]["id"] == "automatic"
-    assert (await invoke("search_settings", query="automatic"))["items"][0]["id"] == "automatic"
+    intent = {"fields": {"/agents/default/derived_tasks/session_naming/automatic/enabled": True, "/agents/default/derived_tasks/session_naming/automatic/model_plan_id": "default"}}
+    result = await invoke("search_settings", query="自动命名")
+    assert result["items"][0]["id"].endswith("/automatic"), result
+    assert (await invoke("search_settings", query="automatic"))["items"][0]["id"].endswith("/automatic")
     current = await invoke("read_settings", domain="task", identity="automatic")
     assert current["items"][0]["effective"] == {"enabled": False, "model_plan_id": "default"}
     result = await invoke("preview_settings", **intent)
@@ -4241,7 +4283,7 @@ async def test_assisted_settings_preview_is_bound_and_consumed(settings_call_con
 
     monkeypatch.setattr(service, "save_source_edit", lose_response)
     disabled.add("apply_settings")
-    assert "禁用" in await invoke("apply_settings", **arguments)
+    assert "禁用" in (await invoke("apply_settings", **arguments)).content
     assert not calls
     disabled.clear()
     receipt = await invoke("apply_settings", **arguments)
@@ -4262,7 +4304,7 @@ async def test_assisted_settings_explicit_review_shows_bound_preview(settings_ca
 
     _, source, context, _ = settings_call_context
     original = source.read_bytes()
-    preview = await settings.create_preview_settings_tool(context).ainvoke({"task": "automatic", "enabled": True})
+    preview = await settings.create_preview_settings_tool(context).ainvoke({"fields": {"/agents/default/derived_tasks/session_naming/automatic/enabled": True}})
     arguments = {"preview_id": preview["preview_id"]}
     state = {"messages": [AIMessage(content="", response_metadata={"model_call_id": "settings-review"}, tool_calls=[{
         "name": "invoke_extension_tool", "args": {"tool_name": "apply_settings", "arguments": arguments},
@@ -4300,17 +4342,19 @@ async def test_assisted_settings_related_definitions_are_atomic(assisted_setting
     service, source = assisted_settings_workspace
     doc = service.get_source_document(source_key=WORKSPACE_SOURCE, gateway_id="gateway-test")
     before = source.read_bytes()
-    payload = {
-        "providers": {"second": {"name": "本地", "connection": {
-            "endpoint": "https://example.test/v1", "custom_llm_provider": "openai", "protocol": "chat_completions",
+    payload = {"fields": {
+        "/profiles/secondary": {"extends": "context:workspace", "settings": {"model_options": {
+            "api_key": "", "endpoint": "https://example.test/v1", "custom_llm_provider": "openai", "api_mode": {"protocol": "chat_completions"},
         }}},
-        "models": [{"provider_id": "second", "model_id": "small", "model": "gpt-4o-mini"}],
-        "model_plans": {"routine": {"name": "日常", "primary": {"provider_id": "second", "model_id": "small"}},
-                        "complex": {"name": "推理", "primary": PRIMARY_MODEL.model_dump()}},
-        "agents": {"writer": {"name": "写作", "system_prompt": "按用户指定的语种写作", "model_plan_id": "complex",
-                              "tasks": {task: {"enabled": True, "model_plan_id": "routine"}
-                                        for task in ("automatic", "idle", "composer_predictions")}}},
-    }
+        "/llm/providers/second": {"name": "本地", "config_ref": "#/profiles/secondary", "models": {
+            "small": {"model": "gpt-4o-mini", "config_ref": "context:provider/second"}}},
+        "/llm/model_plans/routine": {"name": "日常", "primary": {"provider_id": "second", "model_id": "small"}},
+        "/llm/model_plans/complex": {"name": "推理", "primary": PRIMARY_MODEL.model_dump()},
+        "/agents/writer/name": "写作", "/agents/writer/instructions/system_prompt": "按用户指定的语种写作",
+        "/agents/writer/model_plan_id": "complex",
+        **{f"/agents/writer/derived_tasks/{task}": {"enabled": True, "model_plan_id": "routine"}
+           for task in ("session_naming/automatic", "context_compaction/idle", "composer_predictions")},
+    }}
     change = SettingsChange.model_validate(payload)
     preview = await preview_settings(service, doc, "default", change, "together")
     assert "https://example.test/v1" in preview.details["outbound"]
@@ -4348,11 +4392,10 @@ async def test_assisted_settings_related_definitions_are_atomic(assisted_setting
     with pytest.raises(ValueError, match="不可写"):
         await preview_settings(service, shared, "default", change, "other-source")
     local = service.get_source_document(source_key=WORKSPACE_SOURCE, gateway_id="gateway-test")
-    edit = SettingsChange.model_validate({
-        "providers": {"second": {"name": "工作区服务"}},
-        "models": [{"provider_id": "second", "model_id": "small", "name": "工作区模型"}],
-        "model_plans": {"routine": {"name": "工作区方案"}},
-        "agents": {"writer": {"system_prompt": "简短回答", "model_plan_id": "routine"}},
+    edit = SettingsChange(fields={
+        "/llm/providers/second/name": "工作区服务", "/llm/providers/second/models/small/name": "工作区模型",
+        "/llm/model_plans/routine/name": "工作区方案", "/agents/writer/instructions/system_prompt": "简短回答",
+        "/agents/writer/model_plan_id": "routine",
     })
     preview = await preview_settings(service, local, "default", edit, "edit")
     updated = await apply_settings(service, local, "default", preview, "edit")
@@ -4381,17 +4424,17 @@ async def test_assisted_settings_draft_batches_page_undo_and_finalize(settings_c
     context.invocation_context.thread_binding = SimpleNamespace(session_id="session", thread_id="thread")
     tool = create_preview_settings_tool(context)
     first = await tool.ainvoke({"draft_action": "stage", "draft_change": {
-        "model_plans": {"default": {"name": "草稿日常"}},
+        "fields": {"/llm/model_plans/default/name": "草稿日常"},
     }})
     assert first["revision"] == 1 and source.read_text().find("草稿日常") < 0
     appended = await tool.ainvoke({"draft_action": "stage", "draft_id": first["draft_id"],
         "draft_revision": first["revision"], "draft_change": {
-            "model_plans": {"other": {"name": "草稿备用"}},
+            "fields": {"/llm/model_plans/other/name": "草稿备用"},
         }})
     assert appended["revision"] == 2 and appended["field_count"] == 2
     replaced = await tool.ainvoke({"draft_action": "replace", "draft_id": appended["draft_id"],
         "draft_revision": appended["revision"], "draft_change": {
-            "model_plans": {"other": {"name": "覆盖后的方案"}},
+            "fields": {"/llm/model_plans/other/name": "覆盖后的方案"},
         }})
     assert replaced["revision"] == 3 and replaced["field_count"] == 2
     page = await create_read_settings_tool(context).ainvoke({"domain": "draft", "identity": appended["draft_id"],
@@ -4401,15 +4444,13 @@ async def test_assisted_settings_draft_batches_page_undo_and_finalize(settings_c
         "draft_revision": replaced["revision"], "offset": 1, "limit": 1})
     assert page["items"][0]["value"] == "覆盖后的方案"
     rejected = await tool.ainvoke({"draft_action": "undo", "draft_id": appended["draft_id"],
-        "draft_revision": 1, "field_path": "model_plans/default/name"})
+        "draft_revision": 1, "field_path": "/llm/model_plans/default/name"})
     assert rejected["reason"] == "draft_revision_conflict"
     oversized_batch = await tool.ainvoke({"draft_action": "replace", "draft_id": appended["draft_id"],
-        "draft_revision": replaced["revision"], "draft_change": {"models": [
-            {"provider_id": "primary", "model_id": f"too-many-{index}", "model": "candidate"}
-            for index in range(13)]}})
+        "draft_revision": replaced["revision"], "draft_change": {"fields": {f"/llm/providers/primary/models/too-many-{index}/model": "candidate" for index in range(13)}}})
     assert oversized_batch["reason"] == "draft_batch_limit"
     undone = await tool.ainvoke({"draft_action": "undo", "draft_id": appended["draft_id"],
-        "draft_revision": replaced["revision"], "field_path": "model_plans/default/name"})
+        "draft_revision": replaced["revision"], "field_path": "/llm/model_plans/default/name"})
     assert undone["revision"] == 4 and undone["field_count"] == 1
     admission = ExecutionAdmission("session", "thread", "next-execution", "job", "id", "turn", "turn-next")
     with session_thread_owner_scope(MutationIntentOwner("session", "thread"), langgraph_thread_id="thread"), \
@@ -4420,7 +4461,7 @@ async def test_assisted_settings_draft_batches_page_undo_and_finalize(settings_c
     assert preview["preview_id"] and "effective_diff" in preview and result["saved"]
     assert source.read_text().find("覆盖后的方案") >= 0
     fresh = await tool.ainvoke({"draft_action": "stage", "draft_change": {
-        "model_plans": {"default": {"name": "待丢弃"}},
+        "fields": {"/llm/model_plans/default/name": "待丢弃"},
     }})
     discarded = await tool.ainvoke({"draft_action": "discard", "draft_id": fresh["draft_id"],
         "draft_revision": fresh["revision"]})
@@ -4441,7 +4482,7 @@ async def test_assisted_settings_draft_isolated_from_fork_and_new_runtime(settin
     _, _, context, _ = settings_call_context
     context.invocation_context.thread_binding = SimpleNamespace(session_id="session", thread_id="thread")
     staged = await create_preview_settings_tool(context).ainvoke({
-        "draft_action": "stage", "draft_change": {"model_plans": {"default": {"name": "仅当前运行时"}}},
+        "draft_action": "stage", "draft_change": {"fields": {"/llm/model_plans/default/name": "仅当前运行时"}},
     })
     fork_context = copy(context)
     fork_context.invocation_context = copy(context.invocation_context)
@@ -4478,22 +4519,20 @@ async def test_assisted_settings_draft_previews_and_commits_fifty_models_once(se
     context.invocation_context.thread_binding = SimpleNamespace(session_id="session", thread_id="thread")
     preview_tool = create_preview_settings_tool(context)
     read_tool = create_read_settings_tool(context)
-    oversized = await preview_tool.ainvoke({"draft_action": "stage", "draft_change": {"models": [
-        {"provider_id": "primary", "model_id": f"oversized-{index}", "model": "candidate"}
-        for index in range(50)]}})
+    oversized = await preview_tool.ainvoke({"draft_action": "stage", "draft_change": {"fields": {f"/llm/providers/primary/models/oversized-{index}/model": "candidate" for index in range(50)}}})
     assert oversized["reason"] == "draft_batch_limit" and context.settings_session.draft is None
     original = source.read_bytes()
-    first = await preview_tool.ainvoke({"draft_action": "stage", "draft_change": {"model_plans": {
-        "default": {"primary": {"provider_id": "primary", "model_id": "draft-49"}},
+    first = await preview_tool.ainvoke({"draft_action": "stage", "draft_change": {"fields": {
+        "/llm/model_plans/default/primary": {"provider_id": "primary", "model_id": "draft-49"},
     }}})
     draft_id, revision = first["draft_id"], first["revision"]
     assert first["missing_references"] == ["model/primary/draft-49"]
     missing = await preview_tool.ainvoke({"draft_action": "finalize", "draft_id": draft_id, "draft_revision": revision})
     assert missing["reason"] == "missing_reference" and "preview_id" not in missing
     for batch in range(5):
-        change = {"models": [{"provider_id": "primary", "model_id": f"draft-{index:02}",
-                              "model": f"model-{index:02}"}
-                             for index in range(batch * 12, min(50, (batch + 1) * 12))]}
+        change = {"fields": {f"/llm/providers/primary/models/draft-{index:02}": {
+            "model": f"model-{index:02}", "config_ref": "context:provider/primary"}
+            for index in range(batch * 12, min(50, (batch + 1) * 12))}}
         staged = await preview_tool.ainvoke({"draft_action": "stage", "draft_change": change,
             "draft_id": draft_id, "draft_revision": revision})
         assert staged["missing_references"] == (["model/primary/draft-49"] if batch < 4 else [])
@@ -4507,7 +4546,7 @@ async def test_assisted_settings_draft_previews_and_commits_fifty_models_once(se
         if page["next_offset"] is None:
             break
         offset = page["next_offset"]
-    assert len([item for item in pages if item["path"].endswith("/model")]) == 50
+    assert len([item for item in pages if "/models/draft-" in item["path"]]) == 50
     assert source.read_bytes() == original
     preview = await preview_tool.ainvoke({"draft_action": "finalize", "draft_id": draft_id,
         "draft_revision": revision})
@@ -4528,10 +4567,9 @@ async def test_assisted_settings_rejects_structured_preview_over_32k(settings_ca
     document = service.get_source_document(source_key="workspace_root_mutable_override",
                                            gateway_id="gateway_" + "a" * 32)
     before = source.read_bytes()
-    change = SettingsChange(models=[
-        {"provider_id": "primary", "model_id": f"large-{index:02}", "model": "x" * 200}
-        for index in range(100)
-    ])
+    change = SettingsChange(fields={f"/llm/providers/primary/models/large-{index:02}": {
+        "model": "x" * 200, "config_ref": "context:provider/primary"}
+        for index in range(100)})
     with pytest.raises(ValueError, match="展示范围"):
         await preview_settings(service, document, "default", change, "large-structured-preview")
     assert source.read_bytes() == before
@@ -4558,7 +4596,7 @@ async def test_assisted_settings_unconfirmed_commit_is_never_replayed(settings_c
         monkeypatch.setattr(service, "save_source_edit", lost)
     else:
         monkeypatch.setattr(service, "_candidate_applier", require_restart)
-    result = await settings.create_preview_settings_tool(context).ainvoke({"task": "automatic", "enabled": True})
+    result = await settings.create_preview_settings_tool(context).ainvoke({"fields": {"/agents/default/derived_tasks/session_naming/automatic/enabled": True}})
     arguments = {"preview_id": result["preview_id"]}
     tool = settings.create_apply_settings_tool(context)
     receipt = await tool.ainvoke(arguments)
@@ -4585,7 +4623,7 @@ async def test_assisted_settings_connection_loss_after_commit_keeps_original_rec
         raise httpx.ReadError("写入已完成后丢失应答")
 
     monkeypatch.setattr(service, "save_source_edit", lost)
-    preview = await settings.create_preview_settings_tool(context).ainvoke({"task": "automatic", "enabled": True})
+    preview = await settings.create_preview_settings_tool(context).ainvoke({"fields": {"/agents/default/derived_tasks/session_naming/automatic/enabled": True}})
     args = {"preview_id": preview["preview_id"]}
     tool = settings.create_apply_settings_tool(context)
     receipt = await tool.ainvoke(args)
@@ -4621,7 +4659,7 @@ async def test_assisted_settings_draft_returns_pending_restart_receipt(settings_
     with session_thread_owner_scope(owner, langgraph_thread_id="thread"), \
             execution_admission_scope(admission, langgraph_thread_id="thread"):
         draft = await preview_tool.ainvoke({"draft_action": "stage", "draft_change": {
-            "task": "automatic", "enabled": True,
+            "fields": {"/agents/default/derived_tasks/session_naming/automatic/enabled": True},
         }})
         preview = await preview_tool.ainvoke({"draft_action": "finalize", "draft_id": draft["draft_id"],
                                               "draft_revision": draft["revision"]})
@@ -4646,9 +4684,9 @@ async def test_assisted_draft_preview_matches_source_page_preflight_candidate(se
     service, _, _, _ = settings_call_context
     target = {"source_key": "workspace_root_mutable_override", "gateway_id": "gateway-test"}
     document = service.get_source_document(**target)
-    change = SettingsChange(task="automatic", enabled=True)
+    change = SettingsChange(fields={"/agents/default/derived_tasks/session_naming/automatic/enabled": True})
     preview = await preview_settings(service, document, "default", change, "draft-preflight-parity")
-    request, _, _, _ = _draft(document, "default", change, "draft-preflight-parity", None)
+    request, _, _, _ = _draft(document, change, "draft-preflight-parity", None)
 
     page_preflight = await service.preflight_source_edit(**target, request=request)
 
@@ -4769,11 +4807,11 @@ async def test_assisted_settings_bound_plugin_fields(settings_call_context, monk
     service, source, context, _ = settings_call_context
     original = source.read_bytes()
     schema = {"type": "object", "additionalProperties": False, "properties": {
-        "count": {"type": "integer", "minimum": 1, "x-backyard-agent": "read-write"},
-        "quiet": {"type": "boolean", "x-backyard-agent": "read"},
-        "hidden": {"type": "integer", "writeOnly": True, "x-backyard-agent": "read-write"},
-        "command": {"type": "string", "x-backyard-agent": "read-write"},
-        "env": {"type": "object", "x-backyard-agent": "read-write"},
+        "count": {"type": "integer", "minimum": 1},
+        "quiet": {"type": "boolean", "readOnly": True},
+        "hidden": {"type": "integer", "writeOnly": True},
+        "command": {"type": "string"},
+        "env": {"type": "object"},
         "unset": {"type": "boolean"},
     }}
     calls = []
@@ -4818,19 +4856,18 @@ async def test_assisted_settings_bound_plugin_fields(settings_call_context, monk
     identity = "proof/1.0.0/probe"
     found = await search.ainvoke({"domain": "plugin", "query": "count"})
     item, = found["items"]
-    assert item["id"] == identity and set(item["settings"]["fields"]) == {"count", "quiet"}
+    assert item["id"] == identity and set(item["settings"]["fields"]) == {"count", "quiet", "unset"}
     assert not item["settings"]["fields"]["quiet"]["writable"]
     current = await read.ainvoke({"domain": "plugin", "identity": identity})
     assert current["items"][0]["settings"]["effective"] == {"count": 2, "quiet": True}
     assert "4321" not in json.dumps(current) and "do-not-expose" not in json.dumps(current)
     assert calls == ["schemas", "schemas"]
     change = {"identity": identity, "field": "count", "value": 3}
-    for field in ("quiet", "hidden", "command", "env", "unset"):
+    for field in ("quiet", "hidden", "command", "env", "absent"):
         assert (await preview.ainvoke({"plugin": {**change, "field": field}}))["reason"] == "source_baseline_conflict"
+    assert (await preview.ainvoke({"plugin": {**change, "value": {"hidden": 42}}}))["reason"] == "invalid_setting"
     with pytest.raises(ValueError):
-        SettingsChange(plugin={**change, "value": {"hidden": 42}})
-    with pytest.raises(ValueError):
-        SettingsChange(plugin=change, task="automatic", enabled=True)
+        SettingsChange(plugin=change, fields={"/agents/default/derived_tasks/session_naming/automatic/enabled": True})
     with monkeypatch.context() as patch:
         granted = {"read_settings", "search_settings", "preview_settings"}
         patch.setattr(service, "resolve_agent_tool_policy", lambda _: SimpleNamespace(enabled_extension_names=granted))
@@ -4844,10 +4881,10 @@ async def test_assisted_settings_bound_plugin_fields(settings_call_context, monk
         assert identity in result["scope"] and "4321" not in json.dumps(result)
         arguments = {"preview_id": result["preview_id"]}
         if revoked:
-            schema["properties"]["count"]["x-backyard-agent"] = "read"
+            schema["properties"]["count"]["readOnly"] = True
             assert (await apply.ainvoke(arguments))["reason"] == "source_baseline_conflict"
             assert source.read_bytes() == original
-            schema["properties"]["count"]["x-backyard-agent"] = "read-write"
+            del schema["properties"]["count"]["readOnly"]
         else:
             assert (await apply.ainvoke(arguments))["saved"]
     assert "do-not-expose" in source.read_text() and "4321" in source.read_text()
@@ -5078,7 +5115,7 @@ async def test_assisted_plugin_binding_action_uses_one_config_preview(settings_c
     prepared = await admission._config_plugin_preview(action, "gateway_" + "a" * 32, operation)
     assert prepared.details["candidate_digest"] == "candidate-proof"
     with pytest.raises(ValueError, match="插件管理动作由插件设置入口预检"):
-        _draft(document, "default", SettingsChange(plugin_action=action), operation, None)
+        _draft(document, SettingsChange(plugin_action=action), operation, None)
     assert source.read_text().count('"enabled": true') == 1
 
 
@@ -5141,13 +5178,20 @@ async def test_assisted_settings_credential_requires_owner(settings_call_context
     _, source, context, admission = settings_call_context
     apply = settings.create_apply_settings_tool(context)
     preview = settings.create_preview_settings_tool(context)
-    connection = {"endpoint": "https://example.test/v1", "custom_llm_provider": "openai", "protocol": "chat_completions"}
-    change = {"providers": {"second": {"name": "模型测试", "connection": connection}}}
+    connection = {"endpoint": "https://example.test/v1", "custom_llm_provider": "openai",
+                  "api_mode": {"protocol": "chat_completions"}}
+    change = {"fields": {
+        "/profiles/secondary": {"extends": "context:workspace", "settings": {"model_options": connection}},
+        "/llm/providers/second": {"name": "模型测试", "config_ref": "#/profiles/secondary", "models": {}},
+    }}
     if oauth:
         endpoint, protocol = CHATGPT_TEMPLATE
-        connection.update(custom_llm_provider="chatgpt", protocol=protocol)
+        connection.update(custom_llm_provider="chatgpt", api_mode={"protocol": protocol, "streaming": True},
+                          auth={"type": "oauth", "method": "chatgpt"})
         assert (await preview.ainvoke(change))["reason"] == "invalid_setting"
         connection["endpoint"] = endpoint
+    else:
+        connection["api_key"] = ""
     created = await preview.ainvoke(change)
     assert (await apply.ainvoke({"preview_id": created["preview_id"]}))["saved"]
     before = source.read_bytes()

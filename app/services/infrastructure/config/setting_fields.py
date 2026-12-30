@@ -1,0 +1,277 @@
+"""来源字段目录。只用当前来源的定义、实际键和显式 JSON Pointer。"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator, Mapping
+from urllib.parse import urlsplit
+
+from jsonpointer import JsonPointer, JsonPointerException, resolve_pointer
+from jsonschema import Draft202012Validator
+from referencing import Registry
+
+from app.core.config_sources import config_revision
+from app.core.fuzzy import is_subsequence, normalize_query, query_terms
+from app.core.secret_values import looks_like_secret_value
+from app.schemas.config_nodes import ConfigFieldMatchDTO, ConfigFieldPageDTO
+from app.services.infrastructure.config.source_document import (
+    is_source_placeholder,
+    parse_source_text,
+    redact_source_payload,
+)
+from configs.inheritance.values import json_pointer
+
+_PRIVATE = re.compile(r"(?:^|[_-])(?:password|passwd|secret|token|api[_-]?key|authorization|cookie|private_key|headers|env)$", re.IGNORECASE)
+_MANAGED = (("plugins", "runtime"), ("plugins", "configuration"), ("mcp", "servers"))
+REMOVE = object()
+
+
+def parts(pointer: str) -> tuple[str, ...]:
+    try:
+        path = tuple(JsonPointer(pointer).parts)
+    except JsonPointerException as error:
+        raise ValueError("需要以 / 开头的 JSON Pointer") from error
+    if not path or not all(path) or len(path) > 32:
+        raise ValueError("请指定完整设置路径")
+    return path
+
+
+def source_path(path: tuple[str, ...], scope: str) -> tuple[str, ...]:
+    if path[0] == "profiles":
+        return path
+    if path[0] in {"model_options", "network"}:
+        return ("settings", *path)
+    return ("settings", scope, *path)
+
+
+def source_values(payload: Mapping, scope: str) -> dict:
+    settings = payload.get("settings", {})
+    return {**settings.get(scope, {}), **{k: v for k, v in settings.items() if k != scope},
+            "profiles": payload.get("profiles", {})}
+
+
+def field_root(schema: dict, scope: str) -> dict:
+    defs = schema["$defs"]
+    fields = dict(defs["scopeSettings"]["properties"])
+    del fields[scope]
+    fields.update(defs[scope + "Settings"]["properties"])
+    fields["profiles"] = schema["properties"]["profiles"]
+    return {"type": "object", "properties": fields, "$defs": defs, "additionalProperties": False}
+
+
+def _resolve(root: dict, node: dict, seen: frozenset[str] = frozenset(), *, current: object = REMOVE) -> dict:
+    """解析当前层。候选字段以原 Schema 为准，分支条件仅匹配已有实例。"""
+    if not isinstance(node, dict):
+        return {} if node else {"readOnly": True, "writeOnly": True}
+    ref = node.get("$ref")
+    if ref:
+        if not ref.startswith("#/") or ref in seen:
+            raise ValueError("配置定义包含外部或循环引用")
+        seen = seen | {ref}
+        branches = [resolve_pointer(root, ref[1:])]
+        node = {key: value for key, value in node.items() if key != "$ref"}
+    else:
+        branches = []
+    branches.extend(node.get("allOf", ()))
+    validator = None
+    if current is not REMOVE and any(k in node for k in ("oneOf", "anyOf", "if")):
+        validator = Draft202012Validator(root, registry=Registry())
+    if validator is not None and "if" in node:
+        applied = "then" if validator.evolve(schema=node["if"]).is_valid(current) else "else"
+        branches.append(node.get(applied, {}))
+    for keyword in ("anyOf", "oneOf"):
+        choices = node.get(keyword, ())
+        active = [child for child in choices if validator is not None and validator.evolve(schema=child).is_valid(current)]
+        branches.extend(active or choices)
+    for child in branches:
+        resolved = _resolve(root, child, seen, current=current)
+        combined = {**resolved, **node}
+        for keyword in ("properties", "patternProperties"):
+            children = {**resolved.get(keyword, {}), **node.get(keyword, {})}
+            for key in resolved.get(keyword, {}).keys() & node.get(keyword, {}).keys():
+                children[key] = {"allOf": [node[keyword][key], resolved[keyword][key]]}
+            if children:
+                combined[keyword] = children
+        for flag in ("readOnly", "writeOnly", "x-backyard-user-action"):
+            if resolved.get(flag):
+                combined[flag] = True
+        if resolved.get("format") == "password":
+            combined["writeOnly"] = True
+        node = combined
+    return node
+
+
+def _child(root: dict, node: dict, key: str, current: object = REMOVE) -> dict:
+    # 显式字段和所有匹配的模式同时生效，任何一处限制都不能被另一处放宽。
+    matches = [s for pattern, s in node.get("patternProperties", {}).items() if re.search(pattern, key)]
+    if key in node.get("properties", {}):
+        matches.insert(0, node["properties"][key])
+    child = matches[0] if matches else node.get("additionalProperties", True)
+    if len(matches) > 1:
+        child = {"allOf": matches}
+    if child is False or (node.get("type") not in (None, "object") and not node.get("properties")):
+        raise ValueError("字段路径不属于当前配置定义，数组须整体编辑")
+    resolved = _resolve(root, child, current=current)
+    if node.get("x-backyard-user-action") or resolved.get("x-backyard-user-action"):
+        resolved = {**resolved, "readOnly": True, "x-backyard-user-action": True}
+    elif node.get("readOnly"):
+        resolved = {**resolved, "readOnly": True}
+    return resolved
+
+
+def protected(key: str, node: dict) -> bool:
+    normalized = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key)
+    return bool(node.get("writeOnly") or node.get("format") == "password" or _PRIVATE.search(normalize_query(normalized)))
+
+
+def field_schema(root: dict, path: tuple[str, ...], values: object = REMOVE) -> dict:
+    node = _resolve(root, root, current=values)
+    for key in path:
+        values = values.get(key, REMOVE) if isinstance(values, Mapping) else REMOVE
+        node = _child(root, node, key, values)
+        if protected(key, node):
+            raise ValueError("凭据及只写字段请通过原凭据入口办理")
+    return node
+
+
+def validate_edit(root: dict, path: tuple[str, ...], value: object, *, plugin: bool = False, layers: tuple[Mapping, ...] = ()) -> None:
+    """同样审查整体替换和移除，不能经父对象清除受保护字段。"""
+    for layer in layers:
+        previous = resolve_pointer(layer, json_pointer(path), REMOVE)
+        if previous is REMOVE:
+            continue
+        existing = field_schema(root, path, layer)
+        if existing.get("readOnly") or (isinstance(previous, Mapping) and layer is layers[0]):
+            raise ValueError("不能替换只读字段或已有对象，请按可写叶字段编辑")
+        if isinstance(previous, (list, tuple)):
+            # 删除或重排数组同样会替换其中已有的受保护字段。
+            validate_edit(root, path, list(previous), plugin=plugin)
+    # 新建无认证连接时，原 Schema 要求显式空串。禁止借此清除已有凭据。
+    if not plugin and path[-2:] == ("model_options", "api_key") and value == "":
+        parent = field_schema(root, path[:-1])
+        if not _child(root, parent, "api_key").get("readOnly"):
+            return
+    node = field_schema(root, path, layers[-1] if layers else REMOVE)
+    if not plugin and any(path[:min(len(path), len(prefix))] == prefix[:len(path)] for prefix in _MANAGED):
+        raise ValueError("该设置须通过原插件或 MCP 管理入口修改")
+    if node.get("readOnly") or plugin and any(key in {"command", "args", "cwd"} for key in path):
+        raise ValueError("字段只读或需要通过专用操作修改")
+    if value is REMOVE:
+        if node.get("properties") or node.get("additionalProperties"):
+            raise ValueError("请按叶字段恢复继承，避免清除无关子项")
+        return
+    if isinstance(value, Mapping):
+        for key, child in value.items():
+            validate_edit(root, (*path, key), child, plugin=plugin, layers=layers)
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            prefix = node.get("prefixItems", [])
+            items = _resolve(root, prefix[index] if index < len(prefix) else node.get("items", {}), current=child)
+            validate_edit({"properties": {"item": items}, "$defs": root.get("$defs", {})}, ("item",), child, plugin=plugin)
+    elif isinstance(value, str):
+        if is_source_placeholder(value) or looks_like_secret_value(value) or redact_source_payload(value, path) != value:
+            raise ValueError("不能在字段操作中传递凭据或脱敏占位符")
+        if path[-1] == "endpoint":
+            url = urlsplit(value)
+            if url.scheme not in {"http", "https"} or not url.hostname or url.username is not None or url.query or url.fragment or "\\" in value:
+                raise ValueError("服务地址需要不含凭据、查询或片段的 HTTP(S) URL")
+
+
+def public_value(path: tuple[str, ...], value: object, *, schema: dict | None = None, node: dict | None = None) -> object:
+    if isinstance(value, Mapping):
+        result = {}
+        for key, child in value.items():
+            definition = _child(schema, node, key, child) if schema is not None and node is not None else {}
+            if not protected(key, definition):
+                result[key] = public_value((*path, key), child, schema=schema, node=definition)
+        return result
+    if isinstance(value, (list, tuple)):
+        items = (node or {}).get("items", {})
+        prefix = (node or {}).get("prefixItems", [])
+        entries = []
+        for index, child in enumerate(value):
+            definition = _resolve(schema or {}, prefix[index] if index < len(prefix) else items, current=child)
+            if protected(str(index), definition):
+                return "[已隐藏]"
+            entries.append(public_value((*path, str(index)), child, schema=schema, node=definition))
+        return entries
+    if isinstance(value, str):
+        if path[-1] == "system_prompt":
+            return {"length": len(value), "digest": config_revision({"text": value})}
+        if is_source_placeholder(value) or looks_like_secret_value(value):
+            return "[已隐藏]"
+    return value
+
+
+def walk_fields(root: dict, values: Mapping, *, declared_only: bool = False) -> Iterator[tuple[tuple[str, ...], dict]]:
+    def visit(node: dict, current: object, path: tuple[str, ...]):
+        if len(path) >= 32 or node.get("writeOnly"):
+            return
+        actual = current if isinstance(current, Mapping) else {}
+        keys = node.get("properties", {}).keys()
+        for key in sorted(keys if declared_only else keys | actual.keys()):
+            if key not in node.get("properties", {}) and node.get("additionalProperties") is False and not any(
+                re.search(pattern, key) for pattern in node.get("patternProperties", {})
+            ):
+                # 运行时派生值没有来源定义，不可通过搜索获得编辑权。
+                continue
+            child = _child(root, node, key, actual.get(key, REMOVE))
+            if protected(key, child):
+                continue
+            location = (*path, key)
+            yield location, child
+            if child.get("properties") or isinstance(actual.get(key), Mapping):
+                yield from visit(child, actual.get(key), location)
+
+    yield from visit(_resolve(root, root, current=values), values, ())
+
+
+def search_fields(root: dict, values: Mapping, query: str, *, offset: int, limit: int,
+                  writable: bool) -> dict:
+    phrase = normalize_query(query)
+    terms = query_terms(phrase)
+    hits = []
+    for path, node in walk_fields(root, values):
+        pointer = json_pointer(path)
+        if any(path[:len(prefix)] == prefix for prefix in _MANAGED):
+            continue
+        # 路径查询仅匹配路径本身，避免单个分词占满另一来源的首屏。
+        if phrase.startswith("/") and not normalize_query(pointer).startswith(phrase):
+            continue
+        label = node.get("title") or path[-1]
+        evidence = {"path": pointer, "title": label, "description": node.get("description", ""),
+                    "alias": " ".join(node.get("x-aliases", ()))}
+        rank, match = 0, "path"
+        for name, value in evidence.items():
+            text = normalize_query(value)
+            weight = {"path": 4, "title": 5, "description": 2, "alias": 3}[name]
+            score = (1000 if name == "path" and text == phrase else
+                     500 if name == "title" and text == phrase else
+                     weight * (20 * int(phrase in text) + sum(len(term) for term in terms if term in text)))
+            if not score and name in {"path", "title"} and is_subsequence(phrase, text):
+                score = 1
+            if score > rank:
+                rank, match = score, name
+        if rank:
+            hits.append((-rank, len(path), pointer, label, match, evidence[match], node.get("readOnly")))
+    hits.sort()
+    items = [{"id": key, "name": title, "match": matched, "evidence": reason[:180], "writable": writable and not readonly}
+             for _, _, key, title, matched, reason, readonly in hits[offset:offset + limit]]
+    return {"items": items, "next_offset": offset + limit if offset + limit < len(hits) else None}
+
+
+def search_source_fields(document, query: str, *, offset: int, limit: int) -> ConfigFieldPageDTO:
+    """只在选定来源内定位真实定义；未声明的继承字段不伪造跳转坐标。"""
+    workspace = getattr(document, "workspace_id", None)
+    scope = "workspace" if workspace else "gateway"
+    local = source_values(parse_source_text(document.jsonc), scope)
+    root = field_root(document.json_schema, scope)
+    values = {**document.effective, "profiles": local["profiles"]}
+    page = search_fields(root, values, query, offset=offset, limit=limit, writable=document.writable)
+    items = []
+    for item in page["items"]:
+        path = parts(item["id"])
+        defined = resolve_pointer(local, item["id"], REMOVE) is not REMOVE
+        items.append(ConfigFieldMatchDTO(**item, definition_path=json_pointer(source_path(path, scope)) if defined else None))
+    return ConfigFieldPageDTO(gateway_id=document.gateway_id, workspace_id=workspace, source_key=document.source_key,
+                              items=items, next_offset=page["next_offset"])

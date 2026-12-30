@@ -1,3 +1,4 @@
+import type { ConfigFieldPageDTO } from "@backyard/protocol/json/common/v1/config";
 import { sharedObservation } from "./stream/sharedObservation";
 import { defineRealtimeEvent, RealtimeProtocolError } from "../../../../shared/realtime.js";
 import { HttpRequestError } from "./http";
@@ -31,6 +32,12 @@ function assertDocumentTarget(document: Pick<ConfigSourceDocumentDTO, 'gateway_i
       || (idempotencyKey !== undefined && document.edit && document.edit.idempotency_key !== idempotencyKey)) {
     throw new Error("配置来源回执不属于原 Gateway／工作区、来源或提交");
   }
+}
+
+export async function searchConfigFields(target: GatewayWorkspaceRequestTarget, key: string, params: URLSearchParams, signal: AbortSignal) {
+  return unwrapApiData(await requestJson<APIResponse<ConfigFieldPageDTO>>(0, `/api/v1/config/sources/${encodeURIComponent(key)}/fields?${params}`, {
+    headers: gatewayWorkspaceRequestHeaders(target), cache: "no-store", signal,
+  }));
 }
 
 export async function listConfigSources(port: number, target: GatewayWorkspaceRequestTarget, signal?: AbortSignal): Promise<ConfigSourcesDTO> {

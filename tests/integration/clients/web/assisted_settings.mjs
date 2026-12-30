@@ -102,11 +102,16 @@ try {
     const preview = 'preview-' + step;
     const reply = binding ? '请本人在服务商设置中选择凭据。' : step === 'reject' ? '已取消设置变更。' : '设置提交已结算。';
     const change = binding ? { model_action: { action: 'credential', provider_id: 'secondary' } } : creating ? {
-      providers: { secondary: { name: '第二服务', connection: { endpoint: url.replace('/chat/completions', ''),
-        custom_llm_provider: 'openai', protocol: 'chat_completions' } } },
-      models: [{ provider_id: 'secondary', model_id: 'small', model: 'secondary-naming' }],
-      model_plans: { daily: { name: '日常方案', primary: { provider_id: 'secondary', model_id: 'small' } } },
-    } : { task: 'automatic', enabled: true, model_plan_id: plan };
+      fields: {
+        '/profiles/secondary': { extends: 'context:workspace', settings: { model_options: {
+          endpoint: url.replace('/chat/completions', ''), api_key: '', custom_llm_provider: 'openai', api_mode: { protocol: 'chat_completions' },
+        } } },
+        '/llm/providers/secondary': { name: '第二服务', config_ref: '#/profiles/secondary',
+          models: { small: { model: 'secondary-naming', config_ref: 'context:provider/secondary' } } },
+        '/llm/model_plans/daily': { name: '日常方案', primary: { provider_id: 'secondary', model_id: 'small' } },
+      },
+    } : { fields: { '/agents/default/derived_tasks/session_naming/automatic/enabled': true,
+      '/agents/default/derived_tasks/session_naming/automatic/model_plan_id': plan } };
     const { thread, planned, job } = await send(binding ? '请为第二服务绑定凭据。' : creating ? '建立第二服务和日常方案，等我绑定密钥。'
       : '只为当前工作区开启后台自动命名，选择方案 ' + plan, [
       tool(preview, 'preview_settings', change),

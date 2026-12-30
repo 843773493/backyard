@@ -157,7 +157,8 @@ try {
   if (probe !== '--file') {
     const preview = await testControl({ action: 'next_uuid', namespace: 'settings_preview' });
     await send(probe === '--approval' ? 'approval' : 'apply', '只为当前工作区开启自动命名，使用 naming。', [
-      tool('preview', { task: 'automatic', enabled: true, model_plan_id: 'naming' }),
+      tool('preview', { fields: { '/agents/default/derived_tasks/session_naming/automatic/enabled': true,
+        '/agents/default/derived_tasks/session_naming/automatic/model_plan_id': 'naming' } }),
       tool('apply', { preview_id: preview }),
     ]);
   }

@@ -58,7 +58,7 @@ async def request_settings_owner(
         headers["X-Backyard-Gateway-Connection-Id"] = target.gateway_connection_id
     if target.scope == "workspace" and target.workspace_id:
         headers["X-Backyard-Workspace-Id"] = target.workspace_id
-    body = payload.model_dump(mode="json", exclude_none=True) if payload is not None else None
+    body = payload.model_dump(mode="json") if payload is not None else None
     response, request_id = await service.gateway_requests.request(
         call, path + query, json_body=body, target_headers=headers,
         request_id=get_current_request_id() or create_uuid_hex(),

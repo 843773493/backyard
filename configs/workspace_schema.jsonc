@@ -1800,6 +1800,8 @@
                   "description": "显式声明模型输入与输出共用的总窗口，与 max_input_tokens 同时约束；不作为上游请求参数，也不推导输出上限。"
                 },
                 "supports_vision": {
+                  "title": "图片输入 · Image input",
+                  "x-aliases": ["模型看图", "视觉能力", "图片识别", "vision", "image input"],
                   "type": "boolean",
                   "default": false,
                   "description": "模型是否接受图片输入；对应 LiteLLM supports_vision。"
@@ -2063,8 +2065,8 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "suggestion": { "$ref": "#/$defs/derivedTaskModel" },
-            "automatic": { "$ref": "#/$defs/derivedTaskModel" },
+            "suggestion": { "$ref": "#/$defs/derivedTaskModel", "title": "推荐命名 Suggested session title" },
+            "automatic": { "$ref": "#/$defs/derivedTaskModel", "title": "自动命名 Automatic session title" },
             "instruction": {
               "type": "string",
               "minLength": 1,
@@ -2104,7 +2106,7 @@
             }
           }
         },
-        "composer_predictions": { "$ref": "#/$defs/derivedTaskModel" }
+        "composer_predictions": { "$ref": "#/$defs/derivedTaskModel", "title": "消息预测 Composer predictions" }
       }
     },
     "historyInclude": {

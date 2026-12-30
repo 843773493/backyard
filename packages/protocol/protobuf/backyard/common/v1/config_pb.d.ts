@@ -53,3 +53,82 @@ export declare type ConfigNodeInspectionDTO = Message<"backyard.common.v1.Config
  */
 export declare const ConfigNodeInspectionDTOSchema: GenMessage<ConfigNodeInspectionDTO>;
 
+/**
+ * 只含允许展示的字段元数据。值与编辑基线由选中后的来源读取提供。
+ *
+ * @generated from message backyard.common.v1.ConfigFieldMatchDTO
+ */
+export declare type ConfigFieldMatchDTO = Message<"backyard.common.v1.ConfigFieldMatchDTO"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string name = 2;
+   */
+  name: string;
+
+  /**
+   * @generated from field: string match = 3;
+   */
+  match: string;
+
+  /**
+   * @generated from field: string evidence = 4;
+   */
+  evidence: string;
+
+  /**
+   * @generated from field: bool writable = 5;
+   */
+  writable: boolean;
+
+  /**
+   * @generated from field: optional string definition_path = 6;
+   */
+  definitionPath?: string | undefined;
+};
+
+/**
+ * Describes the message backyard.common.v1.ConfigFieldMatchDTO.
+ * Use `create(ConfigFieldMatchDTOSchema)` to create a new message.
+ */
+export declare const ConfigFieldMatchDTOSchema: GenMessage<ConfigFieldMatchDTO>;
+
+/**
+ * @generated from message backyard.common.v1.ConfigFieldPageDTO
+ */
+export declare type ConfigFieldPageDTO = Message<"backyard.common.v1.ConfigFieldPageDTO"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: optional string workspace_id = 2;
+   */
+  workspaceId?: string | undefined;
+
+  /**
+   * @generated from field: string source_key = 3;
+   */
+  sourceKey: string;
+
+  /**
+   * @generated from field: repeated backyard.common.v1.ConfigFieldMatchDTO items = 4;
+   */
+  items: ConfigFieldMatchDTO[];
+
+  /**
+   * @generated from field: optional int32 next_offset = 5;
+   */
+  nextOffset?: number | undefined;
+};
+
+/**
+ * Describes the message backyard.common.v1.ConfigFieldPageDTO.
+ * Use `create(ConfigFieldPageDTOSchema)` to create a new message.
+ */
+export declare const ConfigFieldPageDTOSchema: GenMessage<ConfigFieldPageDTO>;
+

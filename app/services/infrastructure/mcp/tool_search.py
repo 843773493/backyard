@@ -6,14 +6,13 @@ import base64
 import binascii
 import json
 import logging
-import re
-import unicodedata
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict
 
 from app.agents.policy.tool_capability import ToolCapabilityPolicy
 from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
 from app.core.failures import report_failure
+from app.core.fuzzy import normalize_query, query_terms
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.services.infrastructure.mcp.extension_catalog import (
     EXTENSION_CATALOG_SOURCE_ID,
@@ -38,13 +37,9 @@ class ToolSearchStorageError(RuntimeError):
     """完整定义物化失败；不得伪造可读取引用。"""
 
 
-def _normalized(value: str) -> str:
-    return unicodedata.normalize("NFKC", value).casefold().strip()
-
-
 def _rank(definition: FrozenToolDefinition, phrase: str, terms: set[str]) -> tuple[int, list[str]]:
-    name = _normalized(definition.metadata.tool_id)
-    description = _normalized(definition.description)
+    name = normalize_query(definition.metadata.tool_id)
+    description = normalize_query(definition.description)
     name_matches = sorted(term for term in terms if term in name)
     description_matches = sorted(term for term in terms if term in description)
     score = (100 if phrase == name else 30 if phrase in name else 0)
@@ -147,10 +142,8 @@ async def search_tool_catalog(
                       if policies[name].model_discoverable and not selected.isdisjoint(definition.plugin_refs)]
     else:
         # 查询只分词一次；连续中文任务句按双字片段匹配，不请求模型或 embedding。
-        phrase = _normalized(query or "")
-        terms = set(re.findall(r"[^\W_]+", phrase))
-        for segment in re.findall(r"[\u3400-\u9fff]+", phrase):
-            terms.update(segment[index:index + 2] for index in range(len(segment) - 1))
+        phrase = normalize_query(query or "")
+        terms = query_terms(phrase)
         ranked = [(entry, *_rank(entry, phrase, terms)) for entry in catalog.definitions
                   if policies[entry.metadata.tool_id].model_discoverable]
         ranked.sort(key=lambda item: (-item[1], item[0].metadata.tool_id))

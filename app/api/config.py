@@ -34,6 +34,7 @@ from app.protocol.sse_heartbeat import (
     SSE_NO_CACHE_HEADERS,
     stream_sse_with_heartbeat,
 )
+from app.schemas.config_nodes import ConfigFieldPageDTO
 from app.schemas.gateway.plugin_private_inputs import (
     PluginPrivateInputReference,
     PluginPrivateInputWriteRequest,
@@ -88,6 +89,7 @@ from app.services.infrastructure.config.plugin_private_inputs import (
     validate_private_input,
 )
 from app.services.infrastructure.config.policy import workspace_config_policy
+from app.services.infrastructure.config.setting_fields import search_source_fields
 from app.services.infrastructure.config.source_document import (
     source_validation_error_detail,
 )
@@ -362,6 +364,27 @@ async def get_config_sources(
         ),
         request_id=request_id,
     )
+
+
+@router.get("/sources/{source_key}/fields", response_model=APIResponse[ConfigFieldPageDTO], summary="查找来源设置")
+@http_operation("workspace", "read", reread=True)
+async def find_source_fields(
+    source_key: str, config_service: Annotated[ConfigService, Depends(get_config_service)],
+    query: str = Query(max_length=128), offset: int = Query(default=0, ge=0), limit: int = Query(default=20, ge=1, le=50),
+    _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
+):
+    gateway_id = require_current_gateway_id("查找设置")
+
+    def find() -> ConfigFieldPageDTO:
+        document = config_service.get_source_document(source_key=source_key, gateway_id=gateway_id)
+        return search_source_fields(document, query, offset=offset, limit=limit)
+
+    try:
+        return APIResponse(data=await run_sync_shielded(find), request_id=request_id)
+    except ConfigConflictError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (TypeError, ValueError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @router.get("/sources/{source_key}", response_model=APIResponse[ConfigSourceDocumentDTO], summary="读取配置来源正文")

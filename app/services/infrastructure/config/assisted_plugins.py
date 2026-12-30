@@ -1,15 +1,15 @@
-"""插件具名管理操作、运行身份证据及显式开放的标量设置。"""
+"""插件具名管理操作、运行身份证据及同版本清单声明的设置。"""
 
 from __future__ import annotations
 
-import re
 from asyncio import to_thread
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from jsonpointer import resolve_pointer
 from jsonschema import Draft202012Validator
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from app.core.config_sources import config_revision
 from app.schemas.gateway.plugin_installation import (
@@ -23,10 +23,18 @@ from app.schemas.gateway.service_plugin import (
     PluginUninstallRequest,
 )
 from app.schemas.internal_v2.config import ConfigSourceDocumentDTO, ConfigSourceValues
+from app.services.infrastructure.config.setting_fields import (
+    REMOVE,
+    parts,
+    public_value,
+    validate_edit,
+    walk_fields,
+)
 from app.services.infrastructure.config.state import ConfigConflictError
 from app.services.infrastructure.config.workspace_plugins import (
     gateway_workspace_bindings,
 )
+from configs.inheritance.values import json_pointer
 from configs.plugin_versions import BUNDLED_PLUGIN_VERSION, is_workspace_host_plugin
 
 if TYPE_CHECKING:
@@ -36,8 +44,8 @@ if TYPE_CHECKING:
 class PluginChange(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True, allow_inf_nan=False)
     identity: str = Field(min_length=1, max_length=160)
-    field: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
-    value: bool | int | float
+    field: str = Field(min_length=1, max_length=512)
+    value: JsonValue
 
 
 class PluginAction(BaseModel):
@@ -51,8 +59,8 @@ class PluginAction(BaseModel):
     workspace_id: str | None = Field(default=None, min_length=1, max_length=160)
     scope: Literal["workspace", "gateway", "template"] = "workspace"
     source_key: str | None = Field(default=None, min_length=1, max_length=160)
-    field: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
-    value: bool | int | float | None = None
+    field: str | None = Field(default=None, min_length=1, max_length=512)
+    value: JsonValue = None
     installation_id: str | None = Field(default=None, min_length=1, max_length=160)
     revision: str | None = Field(default=None, min_length=1, max_length=160)
     expected_instance_id: str | None = Field(default=None, min_length=1, max_length=160)
@@ -77,7 +85,7 @@ class PluginAction(BaseModel):
         if self.action == "set_parameter" and self.scope == "template":
             raise ValueError("插件参数不能写入新建工作区模板")
         if self.action == "set_parameter":
-            if self.field is None or self.value is None:
+            if self.field is None or "value" not in self.model_fields_set:
                 raise ValueError("set_parameter 需要 field 和 value")
         elif self.field is not None or self.value is not None:
             raise ValueError("仅 set_parameter 可以接收 field 和 value")
@@ -178,31 +186,40 @@ class PluginFields:
     path: tuple[str, ...]
     fields: dict[str, dict]
     digest: str
+    schema: dict
 
     def writable(self, key: str) -> bool:
-        return self.fields[key]["x-backyard-agent"] == "read-write" and not self.fields[key].get("readOnly")
+        return not self.fields[key].get("readOnly")
 
     def check(self, key: str, value: object) -> None:
         if key not in self.fields or not Draft202012Validator(self.fields[key]).is_valid(value):
             raise ValueError("插件字段未授权或参数不符合声明")
 
 
-def _fields(schema: dict) -> dict[str, dict]:
-    # 只接受封闭对象的直接属性，组合条件、引用、任意文本与自由键值交给原设置页。
-    if (schema.get("type") != "object" or schema.get("additionalProperties") is not False
-            or schema.get("writeOnly") or not isinstance(schema.get("properties"), dict)
-            or schema.keys() - {"type", "properties", "additionalProperties", "required", "title", "description", "$schema"}):
+def declared_fields(schema: dict, values: dict | None = None) -> dict[str, dict]:
+    # 使用同版本清单。自由键值和进程启动参数不能作为普通设置展示或送回模型。
+    if not isinstance(schema, dict) or schema.get("writeOnly"):
         return {}
-    return {
-        key: field for key, field in schema["properties"].items()
-        if isinstance(field, dict) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", key)
-        and key.casefold() not in {"command", "args", "cwd", "env", "headers"}
-        and field.get("x-backyard-agent") in ("read", "read-write")
-        and field.get("type") in ("boolean", "integer", "number")
-        and not field.get("writeOnly")
-        and not field.keys() - {"type", "x-backyard-agent", "title", "description", "readOnly", "writeOnly",
-                                "default", "enum", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"}
-    }
+    result = {}
+    for path, node in walk_fields(schema, values or {}, declared_only=True):
+        if (node.get("properties") or any(key in {"command", "args", "cwd"} for key in path)
+                or node.get("type") == "object" or not node.get("type")):
+            continue
+        result[json_pointer(path)[1:]] = {**node, "$defs": schema.get("$defs", {})}
+    return result
+
+
+def describe_plugin_fields(fields: dict[str, dict], *, writable: bool) -> dict:
+    return {key: {"type": spec["type"], "writable": writable and not spec.get("readOnly"),
+                  **({"reason": "user_action_required", "entry": "目标 Gateway 的插件设置"} if spec.get("x-backyard-user-action") else {}),
+                  **{name: spec[name] for name in ("title", "description", "enum", "minimum", "maximum",
+                                                    "exclusiveMinimum", "exclusiveMaximum", "multipleOf") if name in spec}}
+            for key, spec in fields.items()}
+
+
+def plugin_values(values: dict, fields: dict) -> dict:
+    return {key: public_value(parts("/" + key), value, schema=fields[key], node=fields[key]) for key in fields
+            if (value := resolve_pointer(values, "/" + key, REMOVE)) is not REMOVE}
 
 
 async def plugin_fields(service: ConfigService, document: ConfigSourceValues,
@@ -220,17 +237,26 @@ async def plugin_fields(service: ConfigService, document: ConfigSourceValues,
     for declaration in declarations.plugins:
         binding = declaration.binding
         schema = declaration.configuration_schema
-        if schema and (fields := _fields(schema)):
+        path = ("plugins", "configuration", "values", binding.package_id, binding.plugin_id)
+        current = resolve_pointer(document.effective, json_pointer(path), {})
+        if schema and (fields := declared_fields(schema, current)):
             key = f"{binding.package_id}/{binding.package_version}/{binding.plugin_id}"
-            path = ("plugins", "configuration", "values", binding.package_id, binding.plugin_id)
-            result[key] = PluginFields(path, fields, config_revision(schema))
+            result[key] = PluginFields(path, fields, config_revision(schema), schema)
     return result
+
+
+def validate_plugin_edit(schema: dict, path: tuple[str, ...], document, field: str, value: object) -> None:
+    layers = tuple(resolve_pointer(layer, json_pointer(path), {}) for layer in (
+        document.source_effective, document.source_inherited, document.effective,
+    ))
+    validate_edit(schema, parts("/" + field), value, plugin=True, layers=layers)
 
 
 async def plugin_edit_contract(service: ConfigService, document: ConfigSourceDocumentDTO, change: PluginChange) -> PluginFields:
     plugin = (await plugin_fields(service, document, change.identity)).get(change.identity)
     if plugin is None or change.field not in plugin.fields or not plugin.writable(change.field):
         raise ConfigConflictError("没有当前版本的可写插件字段，请重新搜索")
+    validate_plugin_edit(plugin.schema, plugin.path, document, change.field, change.value)
     plugin.check(change.field, change.value)
     return plugin
 

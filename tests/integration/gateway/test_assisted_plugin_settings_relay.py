@@ -102,7 +102,7 @@ def _write_plugin_archive(path: Path, *, executable: bool = False) -> None:
             "requires": [{"extension_point": "configuration", "version": 1}],
             "contributes": {"configuration": {
                 "type": "object", "additionalProperties": False,
-                "properties": {"marker": {"type": "string", "x-backyard-agent": "read-write"}},
+                "properties": {"marker": {"type": "string"}},
             }},
         }],
     }

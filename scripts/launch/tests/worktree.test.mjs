@@ -168,6 +168,34 @@ test("release 来源、基线证据及版本范围不会隐式认定验收", asy
   observations.push({ name: "release", comparison, release });
 }, 30000);
 
+test("dev 通过提交同步子模块，拒绝覆盖本地编辑，并保留本机配置", async () => {
+  const root = fixture("dev-modules");
+  const module = fixture("dev-module-src");
+  writeFileSync(path.join(root, ".env"), "PRIVATE_TOKEN=test\n");
+  git(root, ["-c", "protocol.file.allow=always", "submodule", "add", module, "vendor"]);
+  git(root, ["commit", "-qm", "add submodule"]);
+  const { target, commit } = await main(["create", "dev", "HEAD", "--no-setup"], root);
+  git(target, ["-c", "protocol.file.allow=always", "submodule", "update", "--init"]);
+  const vendor = path.join(target, "vendor");
+  git(vendor, ["config", "protocol.file.allow", "always"]);
+  git(module, ["commit", "--allow-empty", "-qm", "update"]);
+  git(root, ["-c", "protocol.file.allow=always", "submodule", "update", "--remote"]);
+  git(root, ["commit", "-qam", "update dependency"]);
+  const file = path.join(vendor, "tracked.txt");
+  writeFileSync(file, "private edit\n");
+  await expect(main(["sync", "dev", "--ref", "HEAD"], root)).rejects.toThrow("未提交源码");
+  expect(gitText(target, ["rev-parse", "HEAD"])).toBe(commit);
+  expect(readFileSync(file, "utf8")).toBe("private edit\n");
+  writeFileSync(file, "base\n");
+  git(vendor, ["remote", "set-url", "origin", path.join(workspace, "missing")]);
+  await expect(main(["sync", "dev", "--ref", "HEAD"], root)).rejects.toThrow("submodule");
+  git(vendor, ["remote", "set-url", "origin", module]);
+  expect((await main(["sync", "dev", "--ref", "HEAD"], root)).changed).toBe(true);
+  expect(gitText(vendor, ["rev-parse", "HEAD"])).toBe(gitText(module, ["rev-parse", "HEAD"]));
+  expect(readFileSync(path.join(target, ".env"), "utf8")).toBe("PRIVATE_TOKEN=test\n");
+  expect((await main(["sync", "dev", "--ref", "HEAD"], root)).changed).toBe(false);
+}, 30000);
+
 test("release 原地快进已初始化子模块的 checkout，并登记候选提交", async () => {
   const root = fixture("release-sync");
   const module = fixture("release-sync-submodule");

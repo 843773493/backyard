@@ -87,25 +87,31 @@ export function synchronize(context, target, metadata, inputFiles, { ref } = {})
     files = [...new Set(inputFiles)];
     if (!files.length) throw new Error("sync 必须指定 --ref 或完整切片的文件");
   }
-  if (release) {
-    if (git(target, ["symbolic-ref", "-q", "HEAD"], { allowFailure: true }).status !== 1) throw new Error("release 必须为 detached HEAD");
-    const pendingSubmodules = targetHead === sourceHead && metadata.base_commit !== sourceHead;
-    assertCleanCheckout(target, { pendingSubmodules });
+  const updatesModules = files.some(file => sourceBase.get(file)?.mode === "160000" || targetBase.get(file)?.mode === "160000");
+  const devModules = committed && metadata.role === "dev" && (updatesModules || metadata.pending_submodules);
+  if (release || devModules) {
+    if (release && git(target, ["symbolic-ref", "-q", "HEAD"], { allowFailure: true }).status !== 1) throw new Error("release 必须为 detached HEAD");
+    const pendingSubmodules = release ? targetHead === sourceHead && metadata.base_commit !== sourceHead
+      : metadata.pending_submodules === targetHead;
+    assertCleanCheckout(target, { pendingSubmodules, release });
     if (files.some(file => targetBase.get(file)?.mode === "160000" && sourceBase.get(file)?.mode !== "160000")) {
-      throw new Error("release 所选提交移除或替换了子模块路径，请单独处理原目录");
+      throw new Error("所选提交移除或替换了子模块路径，请单独处理原目录");
     }
-    const changed = targetHead !== sourceHead || metadata.base_commit !== sourceHead;
-    // 干净的发布 checkout 直接走 Git 快进，同时保护可能与新源码重名的忽略文件。
+    if (devModules) syncDevEnvironment(context, target);
+    const changed = targetHead !== sourceHead || pendingSubmodules;
+    // 含子模块的快进统一交给 Git，普通文件补丁无法表达 gitlink。
     if (targetHead !== sourceHead) {
       git(target, ["-c", "merge.autoStash=false", "-c", "submodule.recurse=false", "merge", "--ff-only", "--no-overwrite-ignore", sourceHead]);
     }
-    if (pendingSubmodules || files.some(file => sourceBase.get(file)?.mode === "160000")) {
+    if (pendingSubmodules || updatesModules) {
+      if (devModules) atomicJson(metadataPath(target), { ...metadata, pending_submodules: sourceHead });
       git(target, ["submodule", "update", "--init", "--recursive", "--checkout"]);
-      assertCleanCheckout(target);
+      assertCleanCheckout(target, { release });
     }
     if (changed) {
-      if (gitText(target, ["rev-parse", "HEAD"]) !== sourceHead) throw new Error("release HEAD 与本次候选不一致，未更新候选记录");
-      atomicJson(metadataPath(target), { ...metadata, base_commit: sourceHead });
+      if (gitText(target, ["rev-parse", "HEAD"]) !== sourceHead) throw new Error("目标 HEAD 与本次候选不一致，未更新记录");
+      const { synced_files, pending_submodules, ...retained } = metadata;
+      atomicJson(metadataPath(target), release ? { ...metadata, base_commit: sourceHead } : { ...retained, sync_source: context.root });
     }
     return { target, mode: "commit", source_commit: sourceHead, target_commit: sourceHead, file_count: files.length, changed };
   }

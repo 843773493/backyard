@@ -3,8 +3,9 @@ import { observeThreadExecution } from '../../../web/src/api/jobs.js';
 import { subscribeUserQuestionSummary } from '../../../web/src/api/userQuestions.js';
 import type { SessionActivity } from '../../../web/src/types/backend.js';
 import { readWorkspaceObservationState, subscribeWorkspaceObservation } from '../../../web/src/hooks/workspace/workspaceObservationLifecycle.js';
-import { sessionScopeKey } from '../../../web/src/state/session/sessionScope.js';
+import { sessionScopeKey, sessionScopeKeyPrefix } from '../../../web/src/state/session/sessionScope.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
+import { LRUCache } from '../../upstream/src/vs/base/common/map.js';
 import { Emitter } from '../../upstream/src/vs/base/common/event.js';
 import type { ThreadOwner } from '../workspace/agentApi.js';
 import { ThreadCatalog } from './threadCatalog.js';
@@ -16,6 +17,8 @@ export type ThreadNotification = {
   route: string;
   title?: string;
 } & ({ kind: 'reply' } | { kind: 'question'; eventId: string });
+// 同一事件可以经不同连接送达，已读后迟到的副本也不能再点亮。
+const replies = new LRUCache<string, boolean>(256);
 const sessionReplies = new Map<string, ThreadNotification>();
 const questions = new Map<string, { sessionKey: string; count: number }>();
 const running = new Map<string, string>();
@@ -99,6 +102,11 @@ export const threadAttention = {
       return;
     }
     if (current && event.job_id !== current.jobId) return;
+    if (event.status === 'reply_ready' && event.event_id) {
+      const identity = JSON.stringify([key, event.event_id]);
+      if (replies.has(identity)) return;
+      replies.set(identity, true);
+    }
     if (current) background.delete(key);
     if (event.status === 'reply_ready') {
       const watchingSession = watching && scopeFor(watching) === sessionKey;
@@ -114,6 +122,19 @@ export const threadAttention = {
       return;
     }
     publishActivity();
+  },
+  removeUnread(workspace?: string, sessionId?: string): void {
+    const prefix = workspace && sessionScopeKeyPrefix(workspace);
+    const exact = sessionId && sessionScopeKey(workspace, sessionId);
+    if (!workspace) replies.clear();
+    let removed = false;
+    for (const scope of new Set([...sessionReplies.keys(), ...unreadThreads.keys()])) {
+      if (exact ? scope !== exact : prefix && !scope.startsWith(prefix)) continue;
+      sessionReplies.delete(scope);
+      unreadThreads.delete(scope);
+      removed = true;
+    }
+    if (removed) publishActivity();
   },
   clearActivity(route: string): void {
     let removed = false;

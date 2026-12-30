@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { createWorkbenchServer } from '../../workbench/scripts/server.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { installedUpdates } from './installed-updates.mjs';
+import { attachNativeState } from './native-state.mjs';
 import { attachThreadAttention } from './thread-attention.mjs';
 import { readWindowsInstalledHome, readWindowsTrial, recoverWindowsTrial, waitForWindowsUpdateCommit } from '../../../../packages/launcher/src/configuration/windows-trial.mjs';
 import { reportWindowsDesktopQuit, stopInstalledWindowsLauncher } from '../../../../packaging/installers/windows-lifecycle.mjs';
@@ -437,27 +438,11 @@ async function start() {
       });
       contents.once('destroyed', unobserve);
     }
+    if (workbench && taskbarBadge) {
+      const authorize = attachNativeState(window, origin, window === mainWindow);
+      if (window === mainWindow) attachThreadAttention(window, authorize, icon, trayMode ? prepareNotification : undefined, () => showClient());
+    }
     if (workbench && workbenchChrome.titleBarOverlay) {
-      let activeColor = '';
-      let inactiveColor = '';
-      let paintedColor = '';
-      const updateOverlay = () => {
-        const symbolColor = window.isFocused() ? activeColor : inactiveColor;
-        if (symbolColor && symbolColor !== paintedColor) {
-          window.setTitleBarOverlay({ color: '#00000000', symbolColor });
-          paintedColor = symbolColor;
-        }
-      };
-      const isColor = (/** @type {unknown} */ value) => typeof value === 'string' && /^#[\da-f]{8}$/i.test(value);
-      contents.ipc.on('backyard:window-control-colors', (event, active, inactive) => {
-        if (event.senderFrame !== contents.mainFrame || event.senderFrame?.origin !== origin) return;
-        if (!isColor(active) || !isColor(inactive)) return;
-        activeColor = active;
-        inactiveColor = inactive;
-        updateOverlay();
-      });
-      window.on('focus', updateOverlay);
-      window.on('blur', updateOverlay);
       /** @type {ReturnType<typeof setTimeout> | undefined} */
       let restoreVisibilityTimer;
       window.on('restore', () => {
@@ -567,7 +552,6 @@ async function start() {
     mainWindow = window;
     window.on('closed', () => { mainWindow = null; });
     attachWindow(window, origin, true);
-    if (taskbarBadge) attachThreadAttention(window, origin, icon, trayMode ? prepareNotification : undefined, () => showClient());
     return window;
   }
   showClient = () => {

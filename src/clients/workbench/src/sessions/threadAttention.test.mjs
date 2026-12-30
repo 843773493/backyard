@@ -6,11 +6,12 @@ const main = { gatewayId: 'gateway', workspaceId: 'workspace', sessionId: 'team'
 const child = { ...main, threadId: 'child' };
 const other = { ...main, gatewayId: 'another' };
 
+let sequence = 0;
 function activity(owner, status, watching, job = 'job') {
   const workspace = gatewayWorkspaceKey(owner);
   const key = JSON.stringify([workspace, owner.sessionId, owner.threadId]);
   threadAttention.acceptActivity(workspace, workspace, key, {
-    session_id: owner.sessionId, thread_id: owner.threadId, status, job_id: job, event_id: status + job,
+    session_id: owner.sessionId, thread_id: owner.threadId, status, job_id: job, event_id: status + job + ++sequence,
   }, watching, '会话');
 }
 
@@ -81,4 +82,36 @@ test('新一轮立即撤下本会话的提醒，旧任务迟到不能影响运�
   expect(threadAttention.activity().unread.size).toBe(0);
   expect(threadAttention.unreadThreads(child)?.has('child')).toBe(true);
   threadAttention.acknowledge(child);
+});
+
+test('多路重放、断连、删除和 Profile 切换只影响各自的未读范围', () => {
+  threadAttention.removeUnread();
+  const workspace = gatewayWorkspaceKey(main);
+  const event = { session_id: main.sessionId, thread_id: main.threadId, status: 'reply_ready', job_id: 'one', event_id: 'reply-one' };
+  const messages = [];
+  const listener = threadAttention.onDidNotify(value => messages.push(value));
+  try {
+    threadAttention.acceptActivity('route1', workspace, 'thread', event);
+    threadAttention.clearActivity('route1');
+    threadAttention.acceptActivity('route2', workspace, 'thread', event);
+    expect(threadAttention.activity().unread.size).toBe(1);
+    threadAttention.acknowledge(main);
+    threadAttention.acceptActivity('route1', workspace, 'thread', event);
+    expect(threadAttention.activity().unread.size).toBe(0);
+    expect(messages).toHaveLength(1);
+    activity(child, 'reply_ready');
+    activity(main, 'reply_ready');
+    activity(other, 'reply_ready');
+    activity({ ...main, sessionId: 'team2' }, 'reply_ready');
+    expect(threadAttention.activity().unread.size).toBe(3);
+    threadAttention.removeUnread(workspace, main.sessionId);
+    expect(threadAttention.unreadThreads(child)).toBeUndefined();
+    expect(threadAttention.activity().unread.size).toBe(2);
+    threadAttention.removeUnread(workspace);
+    expect(threadAttention.activity().unread.size).toBe(1);
+    expect(threadAttention.unreadThreads(other)).toEqual(new Set(['main']));
+    threadAttention.removeUnread();
+    expect(threadAttention.activity().unread.size).toBe(0);
+    expect(messages).toHaveLength(4);
+  } finally { listener.dispose(); threadAttention.removeUnread(); }
 });

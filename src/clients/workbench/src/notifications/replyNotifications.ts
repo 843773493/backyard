@@ -53,7 +53,7 @@ export function updateReplyNotifications(configuration: IConfigurationService, k
 }
 
 interface DesktopAttentionBridge {
-  setUnreadSessions(count: number, description: string): void;
+  setUnreadSessions(count: number, description: string): Promise<boolean>;
   notifyUnreadSession?(title: string, body: string, sound: boolean, onClick: () => void): void;
   openWindowsNotificationSettings?(): Promise<void>;
 }
@@ -75,12 +75,16 @@ export function observeReplyNotifications(
 ): DisposableStore {
   const subscriptions = new DisposableStore();
   if (desktop) {
-    let publishedCount = 0;
+    let publishedCount: number | undefined;
+    const updates = new Sequencer();
     const publish = () => {
       const count = threadAttention.activity().unread.size;
-      if (count === publishedCount) return;
-      desktop.setUnreadSessions(count, count ? t('navigation.activity.unreadCount', formatNumber(count)) : '');
-      publishedCount = count;
+      void updates.queue(async () => {
+        if (subscriptions.isDisposed || count === publishedCount) return;
+        if (await desktop.setUnreadSessions(count, count ? t('navigation.activity.unreadCount', formatNumber(count)) : '')) {
+          publishedCount = count;
+        }
+      }).catch(error => log.error('同步会话徽标失败', error));
     };
     subscriptions.add(toDisposable(threadAttention.subscribe(publish)));
     publish();

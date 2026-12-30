@@ -27,7 +27,8 @@ export function publishCodeOssWindowControls(container: HTMLElement, theme: ICol
     active = inactive = Color.Format.CSS.parse(window.getComputedStyle(probe).color) ?? active;
     probe.remove();
   }
-  window.backyardWindowControls.setSymbolColors(Color.Format.CSS.formatHexA(active), Color.Format.CSS.formatHexA(inactive));
+  void window.backyardWindowControls.setSymbolColors(Color.Format.CSS.formatHexA(active), Color.Format.CSS.formatHexA(inactive))
+    .catch(error => console.error('同步窗口控件颜色失败', error));
 }
 
 export function paintCodeOssAppearance(container: HTMLElement, accessible: boolean, background: BackgroundImageSettings,

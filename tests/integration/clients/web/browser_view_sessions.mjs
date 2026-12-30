@@ -441,7 +441,7 @@ async function verifyUnreadReplies(pageB) {
     await expect(notificationBadge(page)).toBeVisible();
     await expect(page.locator(selector)).toHaveCount(0);
   }
-  await expect.poll(() => pageA.evaluate(() => globalThis.taskbarBadgeUpdates)).toEqual([1]);
+  await expect.poll(() => pageA.evaluate(() => globalThis.taskbarBadgeUpdates)).toEqual([0, 1]);
   assert.equal(event.thread_id, notificationThreadId);
   assert.ok(event.job_id);
   assert.ok(!requests.some(({ method, path }) => (path === notificationSessionPath || path.startsWith(`${notificationSessionPath}/`))
@@ -488,7 +488,7 @@ async function verifyUnreadReplies(pageB) {
     await expect(page.locator(threadSelector).getByTestId("composer-input")).toBeVisible();
     await expect(page.getByRole("tab", { name: notificationTitle, exact: true })).toHaveAttribute("aria-selected", "false");
   }
-  await expect.poll(() => pageA.evaluate(() => globalThis.taskbarBadgeUpdates)).toEqual([1, 0]);
+  await expect.poll(() => pageA.evaluate(() => globalThis.taskbarBadgeUpdates)).toEqual([0, 1, 0]);
   await pageA.evaluate(() => { globalThis.taskbarBadgeUpdates.length = 0; globalThis.desktopReplyNotifications.length = 0; });
   await pageB.evaluate(() => { globalThis.browserReplyNotifications.length = 0; });
   const backgroundRequestStart = requests.length;
@@ -498,7 +498,15 @@ async function verifyUnreadReplies(pageB) {
     document.dispatchEvent(new Event("visibilitychange"));
   });
   try {
-    await completeNotificationJob(pageB, "已打开但在后台的测试消息");
+    await pageA.context().setOffline(true);
+    try {
+      await pageA.evaluate(() => globalThis.activityConnection.close());
+      await completeNotificationJob(pageB, "已打开但在后台的测试消息");
+      await expect(notificationBadge(pageB)).toBeVisible({ timeout: 30_000 });
+      assert.deepEqual(await pageA.evaluate(() => globalThis.desktopReplyNotifications), []);
+    } finally {
+      await pageA.context().setOffline(false);
+    }
     for (const page of [pageA, pageB]) {
       await expect(notificationBadge(page)).toBeVisible({ timeout: 30_000 });
       await expect(notificationRow(page)).toHaveAttribute("aria-description", "会话有待看内容");
@@ -508,7 +516,7 @@ async function verifyUnreadReplies(pageB) {
     const browser = () => pageB.evaluate(() => globalThis.browserReplyNotifications);
     await expect.poll(desktop).toEqual([{ title: "有新回复", body: notificationTitle, sound: false }]);
     await expect.poll(browser).toEqual([{ title: "有新回复", body: notificationTitle, silent: false }]);
-    unreadReadProof.delivery = { browserVisibility: "emulated-hidden", desktop: await desktop(), browser: await browser() };
+    unreadReadProof.delivery = { desktopReconnected: true, browserVisibility: "emulated-hidden", desktop: await desktop(), browser: await browser() };
     assert.ok(!requests.slice(backgroundRequestStart).some(({ path }) => path === `${notificationSessionPath}/threads/${notificationThreadId}/transcript/events`));
   } finally {
     await pageB.evaluate(() => {
@@ -782,10 +790,18 @@ try {
   const contextA = await browser.newContext({ viewport: { width: 1440, height: 700 } });
   scope.addCleanup("浏览器 A", () => contextA.close());
   await contextA.addInitScript(() => {
+    // 保留 Chromium 原生传输，只记录活动连接供断线恢复场景关闭。
+    globalThis.WebSocket = new Proxy(WebSocket, {
+      construct(target, args) {
+        const socket = new target(...args);
+        if (new URL(socket.url).pathname === "/api/gateway/realtime") globalThis.activityConnection = socket;
+        return socket;
+      },
+    });
     globalThis.taskbarBadgeUpdates = [];
     globalThis.desktopReplyNotifications = [];
     globalThis.backyardThreadAttention = {
-      setUnreadSessions: count => globalThis.taskbarBadgeUpdates.push(count),
+      setUnreadSessions: async count => { globalThis.taskbarBadgeUpdates.push(count); return true; },
       notifyUnreadSession: (title, body, sound) => globalThis.desktopReplyNotifications.push({ title, body, sound }),
     };
   });

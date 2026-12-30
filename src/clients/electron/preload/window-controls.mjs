@@ -8,11 +8,20 @@ if (process.isMainFrame) {
       ready: result => ipcRenderer.invoke('backyard:update-trial', 'ready', result),
     });
   }
+  // 代次仅保留在隔离世界。相同来源的重载也必须重新取得绑定。
+  /** @type {Promise<number> | undefined} */
+  let binding;
+  const current = () => binding ??= ipcRenderer.invoke('backyard:native-document').catch(error => {
+    binding = undefined;
+    throw error;
+  });
+  /** @param {'badge' | 'colors'} kind @param {string | number} first @param {string} second */
+  const publish = async (kind, first, second) => ipcRenderer.invoke('backyard:native-state', await current(), kind, first, second);
   if (process.platform === 'win32') {
     contextBridge.exposeInMainWorld('backyardWindowControls', {
       /** @param {string} active @param {string} inactive */
       setSymbolColors(active, inactive) {
-        ipcRenderer.send('backyard:window-control-colors', active, inactive);
+        return publish('colors', active, inactive);
       },
     });
   }
@@ -27,11 +36,11 @@ if (process.isMainFrame) {
   contextBridge.exposeInMainWorld('backyardThreadAttention', {
     /** @param {number} count @param {string} description */
     setUnreadSessions(count, description) {
-      ipcRenderer.send('backyard:unread-session-badge', count, description);
+      return publish('badge', count, description);
     },
     ...(process.argv.includes('--backyard-unread-notifications') ? {
       ...(process.platform === 'win32' ? {
-        openWindowsNotificationSettings: () => ipcRenderer.invoke('backyard:open-notification-settings'),
+        openWindowsNotificationSettings: async () => ipcRenderer.invoke('backyard:open-notification-settings', await current()),
       } : {}),
       /** @param {string} title @param {string} body @param {boolean} sound @param {() => void} onClick */
       notifyUnreadSession(title, body, sound, onClick) {
@@ -41,7 +50,8 @@ if (process.isMainFrame) {
           const oldest = notificationClicks.keys().next();
           if (!oldest.done) notificationClicks.delete(oldest.value);
         }
-        ipcRenderer.send('backyard:unread-session-notification', title, body, sound, id);
+        void current().then(token => ipcRenderer.send('backyard:unread-session-notification', token, title, body, sound, id))
+          .catch(error => { notificationClicks.delete(id); console.error('通知绑定失败', error); });
       },
     } : {}),
   });

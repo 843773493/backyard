@@ -33,7 +33,7 @@ import { resolveWorkbenchBackground } from './workbenchBackground.js';
 
 declare global {
   interface Window {
-    backyardWindowControls?: { setSymbolColors(active: string, inactive: string): void };
+    backyardWindowControls?: { setSymbolColors(active: string, inactive: string): Promise<boolean> };
   }
 }
 

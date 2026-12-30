@@ -75,15 +75,16 @@ class ThreadAttentionContribution extends Disposable {
       const document = getActiveDocument();
       return document.visibilityState === 'visible' && document.hasFocus() && active instanceof ThreadInput ? active.owner : undefined;
     };
+    let profileGeneration = 0;
     this._register(observeReplyNotifications(configuration, log, key => observations.get(key)?.editor.getName(), (event, title) => {
       const target = workspaceRequestTargetFromKey(event.route);
       const owner = { ...ThreadInput.ownerFromResource(URI.parse(event.key)), title, workspaceKey: gatewayWorkspaceKey(target),
         gatewayConnectionId: target.gateway_connection_id };
       const binding = ThreadInput.currentBinding(owner);
       const entry = workspaceContext.getSnapshot().gatewayId;
-      const profile = profiles.currentProfile.id;
+      const generation = profileGeneration;
       return () => {
-        if (profile !== profiles.currentProfile.id || entry !== workspaceContext.getSnapshot().gatewayId
+        if (generation !== profileGeneration || entry !== workspaceContext.getSnapshot().gatewayId
           || (owner.gatewayConnectionId && (!binding || ThreadInput.currentBinding(owner)?.registrationId !== binding.registrationId))) {
           notifications.error(t('quickAccess.resource.identityChanged'));
           return;
@@ -92,6 +93,7 @@ class ThreadAttentionContribution extends Disposable {
         const input = existing?.route === event.route ? existing.editor : new ThreadInput(owner, binding);
         void editors.openEditor(input, threadOpenOptions(existing?.route === event.route ? undefined : owner.gatewayConnectionId,
           { pinned: true, revealIfOpened: true })).then(pane => {
+          if (generation !== profileGeneration) return;
           const opened = pane instanceof ThreadPane ? pane.threadTarget : undefined;
           if (!opened || opened.input.resource.toString() !== event.key || workspaceRequestKey(opened.input.owner) !== event.route) {
             throw new Error(t('quickAccess.resource.identityChanged'));
@@ -106,9 +108,12 @@ class ThreadAttentionContribution extends Disposable {
       const ready = new Set(readyWorkspaces.map(gatewayWorkspaceKey));
       const routes = new Set(readyWorkspaces.map(workspaceRequestKey));
       const open = new Map<string, ThreadInput>();
+      const tabs = new Set<string>();
       for (const { editor } of editors.getEditors(EditorsOrder.SEQUENTIAL)) {
-        if (editor instanceof ThreadInput && editor.connectionCurrent) {
+        if (editor instanceof ThreadInput) {
           const key = editor.resource.toString();
+          tabs.add(key);
+          if (!editor.connectionCurrent) continue;
           if (!open.has(key) || (editor.owner.gatewayConnectionId && editor === editors.activeEditor)) open.set(key, editor);
           if (editor.owner.gatewayConnectionId) routes.add(workspaceRequestKey(editor.owner));
         }
@@ -165,7 +170,7 @@ class ThreadAttentionContribution extends Disposable {
         }
         observation.stop();
         observations.delete(key);
-        if (!editor) threadAttention.acknowledge(observation.editor.owner, key);
+        if (!tabs.has(key)) threadAttention.acknowledge(observation.editor.owner, key);
       }
       for (const [key, editor] of open) {
         if (observations.has(key) || (!editor.owner.gatewayConnectionId && !ready.has(gatewayWorkspaceKey(editor.owner)))) continue;
@@ -189,6 +194,10 @@ class ThreadAttentionContribution extends Disposable {
       (route, error) => log.warn('[Thread 目录状态]', route, error));
     };
     this._register(profiles.onDidChangeCurrentProfile(() => {
+      profileGeneration++;
+      threadAttention.removeUnread();
+      for (const stop of activityStops.values()) stop();
+      activityStops.clear();
       for (const stop of actionStops.values()) stop();
       actionStops.clear();
       sync();

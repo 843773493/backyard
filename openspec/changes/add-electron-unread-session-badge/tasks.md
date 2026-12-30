@@ -1,6 +1,6 @@
 ## 1. 实现
 
-- [x] 1.1 将已有未读会话聚合接入 Electron preload，计数变化时才发布。
+- [x] 1.1 将已有未读会话聚合接入 Electron preload。此阶段仅在计数变化时发布，首次同步的修订见第 3 组。
 - [x] 1.2 接入 Windows 任务栏和 Linux 应用徽标，随主工作台的文档和窗口释放清除。
 - [x] 1.3 在原调度收尾处判定观看状态，发布同源的会话未读变化。
 - [x] 1.4 Windows 主进程按应用焦点投递系统通知，并复用安装版开始菜单启动项。
@@ -35,3 +35,18 @@
   - 在隔离的 Thread 事件和配置调用方下，真实 Chromium 通知 API 已核对未授权及前台不投递，以及模拟后台时的有声、静音和关闭行为。中文正文探针重跑遇到浏览器启动超时。
   - 当前源码在隔离 D-Bus 会话调用实际 `notify-send`，确认 `sound-name=message-new-instant`、`suppress-sound=true`、前台抑制和点击回焦。见 `notifications-linux-dbus-verified.log` 及同批原始 D-Bus 回执。实际播放由通知守护进程和系统声音设置决定，实体桌面扬声器未实听。
   - 双客户端 Gateway 联调 `run-e1730a52a1be` 验证了桌面桥接 `sound=false` 和已授权 Chromium `silent=false`。默认开启、刷新持久化和零 Gateway 写入的证据见 `out/tests/temp/2026/12/20/shared-reply-notifications/artifacts/settings-result.json` 的 `defaults`、`persisted`、`writes`。当前 Workbench 明暗主题各检查 4 项文字，均无对比度告警。截图和输出见 `out/tests/temp/2026/12/24/openspec-followthrough/artifacts/` 下的 `notification-settings-*.png` 与 `notifications-settings-dark-api.log`。
+
+## 3. 角标首次同步与恢复验收
+
+- [x] 3.1 复用[宿主绑定入口](../upgrade-code-oss-workbench/tasks.md)接入原未读集合，删除发送和应用两端以默认零推断已同步的逻辑。核对首值零与非零、相同值去重、失败后再同步、无新增订阅或存储。
+- [x] 3.2 验证同会话多 Thread、仅留言、同目标多连接、临时断开、确认删除或移除及切换 Profile。核对工作台未读集合与原生数值，拒绝旧文档的更新、点击和清理。
+- [x] 3.3 在隔离 Windows 与 Linux 原生 Electron 核对旧角标 4 → 首值 0 → 新增未读 → 归零。覆盖最小化、否决关闭、重载、渲染进程异常、关闭至托盘、正常退出和强杀重启，保留原生调用记录及支持平台的实际图标证据。另验不支持徽标的桌面仍显示会话蓝点。
+- [x] 3.4 对照真实浏览器和桌面工作台，记录基线、重复事件、断线新回复和留言的通知与声音请求次数。复用宿主联合验收证据，区分程序请求、系统展示和实际播放。
+
+### 第 3 组验收记录
+
+- 2026-12-30，`out/tests/temp/2026/12/30/openspec-convergence/artifacts/` 的 `badge-native-unit2` 共 7 项、57 个断言通过。分层检查首值 0 和非零、同值失败重试、同一会话多 Thread、留言、两连接重复、单路断开、删除、移除、Profile 范围清空和旧文档代次。Electron 类型检查 `native-types2` 通过。
+- `badge/win-native.jsonl`、`badge/home/native.jsonl` 记录隔离官方 Electron 45.1.0 的原生调用。Windows 46172、Linux 199831 预置 4，接管及业务首值均清零，真实后台回复 1，关闭否决保留，阅读清零，重载、扩展窗口、渲染进程崩溃验证释放。Windows 19096、Linux 223037 强杀主进程，重启 14804、227407 分别清零后收到新回复并正常退出。原生采集未使用安装版托盘入口。截图 `badge/{w,l}{base,new,ack}.png` 为工作台蓝点，Windows 核实最小化与恢复，Linux Xvfb 没有桌面 Launcher 或窗口管理器，未取得操作系统任务栏图标截图。Linux 返回 false 的情形由单测覆盖。
+- `run-bacf0a2926a1` 真实双 Chromium 的桌面桥替身收到一次静音请求，另一端调用原生浏览器通知一次并请求声音。浏览器后台状态用可见性替身控制，系统展示与实际听感另计。
+- 补验 Windows 交互桌面。官方 Electron ZIP 使用独立名称、AppUserModelID、Home 和测试 Gateway，`tray/native.jsonl` 的 46740 收到主窗关闭后仍保留托盘，原进程窗口数为零。触发主进程的再次启动事件后窗口 2 接管并同步零，随后正常退出。工作台桥主动设置计数，`tray/{first,one,zero,reopened}-2115.png` 按系统 UI Automation 定位独立任务栏按钮，截图依次无数字、1、无数字、重开无数字。真实消息链路用上一轮的独立证据。测试目录与任务已移除。
+- `run-ab3200c992d7` 双端 Chromium 主动断开 A 的真实 WS，B 生成新回复时 A 提醒 0 次，恢复后 A 桌面桥请求 1 次且静音，B 浏览器 1 次且请求声音。初始同步、重复事件及已读后重放另由定向用例覆盖。`run-a0c48a7ab48e` 三条连续留言合并成一次静音浏览器通知，模拟点击打开原会话及留言。未实听扬声器，未在 Linux 实体 Launcher 上核对系统图标。

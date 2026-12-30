@@ -119,6 +119,7 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
       } catch (cause) {
         signal.throwIfAborted();
         if (!isSessionUnavailableError(cause)) throw cause;
+        threadAttention.removeUnread(key, sessionId);
         // 逻辑删除已撤销业务准入；物理排空未完成也须关闭全部所属 Thread 标签。
         const deleted = matchingEditors().filter(({ editor }) => editor.owner.sessionId === sessionId);
         // 先把已删除 owner 从原版恢复布局中排除并提交，才能关闭可见标签；卸载时无法等待 IndexedDB。
@@ -297,8 +298,14 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
   const actions = useSessionCatalogActions({ apiPort: 0, activeGatewayWorkspaceId: state.activeGatewayWorkspaceId,
     activeSessionId: state.currentSession?.session_id ?? null,
     gatewayWorkspaces: state.gatewayWorkspaces, confirm, setStatus, onError: reportError, sessionCatalogOutboxRuntime: runtime.catalog, activateGatewayWorkspace: runtime.activateGatewayWorkspace,
-    createSession: runtime.createSession, openWorkspaceSession: openNavigationSession, removeGatewayWorkspace: runtime.removeGatewayWorkspace,
-    deleteSession: runtime.deleteSession, renameSession: runtime.renameSession, forkSessionContext: runtime.forkSessionContext,
+    createSession: runtime.createSession, openWorkspaceSession: openNavigationSession, removeGatewayWorkspace: async (workspace, group, force) => {
+      await runtime.removeGatewayWorkspace(workspace, group, force);
+      threadAttention.removeUnread(workspace);
+    },
+    deleteSession: async (sessionId, workspace) => {
+      await runtime.deleteSession(sessionId, workspace);
+      if (workspace) threadAttention.removeUnread(gatewayWorkspaceKey(workspaceRequestTargetFromKey(workspace)), sessionId);
+    }, renameSession: runtime.renameSession, forkSessionContext: runtime.forkSessionContext,
     readSessionSelectionIntent: () => runtime.selectionIntentRef.current, setSessionParent: runtime.setSessionParent,
     onForkCreated: async (sourceKey, result, intent, notice) => {
       if (notice) notifications.info(notice);

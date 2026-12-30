@@ -1412,7 +1412,11 @@ async def test_compaction_storage_phases(generation_case, monkeypatch, scenario)
     def written():
         return int(Path("/proc/self/io").read_text().split("\nwchar: ")[1].splitlines()[0]) if Path("/proc/self/io").exists() else 0
 
-    samples = {"scenario": scenario, "before": usage(), "start_writes": written()}
+    def rss_kib():
+        status = Path("/proc/self/status")
+        return int(status.read_text().split("VmRSS:")[1].split()[0]) if status.exists() else None
+
+    samples = {"scenario": scenario, "before": usage(), "start_writes": written(), "before_rss_kib": rss_kib()}
     start = time.perf_counter()
     result = await CompactionGenerator(
         saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),),
@@ -1444,5 +1448,12 @@ async def test_compaction_storage_phases(generation_case, monkeypatch, scenario)
             adopted = saver.adopt_candidate(config, ApplyCompactionCandidateIntent(candidate, view_id))
             samples.update(adopt_ms=1000 * (time.perf_counter() - start), adopted=usage())
             assert result.text in checkpoint_messages(saver, adopted)[0].content
-    samples.update(end_writes=written(), final=usage())
+    samples.update(end_writes=written(), final=usage(), final_rss_kib=rss_kib())
+    # 在原保留边界做回收。未采用候选仍有读者，应能继续冷读。
+    cutoff = datetime.now(UTC) + timedelta(days=31)
+    samples["retired"] = saver.retire_settled_request_replays(session, thread, now=cutoff)
+    samples["removed_details"] = len(saver.gc_context_plan_details(session, thread, expired_before=cutoff))
+    samples.update(after_gc=usage(), after_gc_writes=written(), after_gc_rss_kib=rss_kib())
+    if scenario == "waiting":
+        assert saver._storage.compactions.read_result(session, thread, candidate.candidate_id) == result
     print("summary-storage", json.dumps(samples))

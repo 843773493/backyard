@@ -366,14 +366,7 @@ class ConfigSourceEditMixin:
                 or request.source_key != source_key):
             raise ConfigConflictError("编辑目标与请求的 Gateway／工作区／来源不一致")
         file = read_stable_config_file(path)
-        source = store.get_source_layer(source_key)
-        active = store.get_active_config_snapshot(service._CONFIG_DOMAIN)
-        baseline = (
-            file.digest, source.layer_revision if source is not None else None,
-            source.layer_digest if source is not None else None,
-            active.active_revision if active is not None else None,
-            active.effective_digest if active is not None else None,
-        )
+        baseline = (file.digest, *store.get_source_edit_baseline(source_key, service._CONFIG_DOMAIN))
         expected = (request.base_file_digest, request.base_layer_revision, request.base_layer_digest,
                     request.expected_active_revision, request.expected_active_digest)
         if accepted is not None and accepted.source_edit is not None:
@@ -555,7 +548,7 @@ class ConfigSourceEditMixin:
             if active.revision != intent.expected_active_digest:
                 raise ConfigConflictError("预览期间目标生效版本已改变，请重新预览")
             # 计划与最终候选可能经由不同的引用读到不同的依赖，须同时核对。
-            for dependency in (*inputs, *candidate.graph.dependencies.values()):
+            for dependency in dict.fromkeys((*inputs, *candidate.graph.dependencies.values())):
                 verify_stable_config_file(dependency)
             policy = workspace_config_policy()
             paths = policy.changed_paths(thaw(active.effective_values), thaw(candidate.effective_values))

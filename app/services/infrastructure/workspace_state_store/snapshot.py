@@ -35,6 +35,22 @@ if TYPE_CHECKING:
 
 
 class WorkspaceStateStoreSnapshotMixin:
+    def get_source_edit_baseline(
+        self, config_key: str, config_domain: str,
+    ) -> tuple[int | None, str | None, int | None, str | None]:
+        """同一读快照核对来源和生效版本，避免为 CAS 反复解码新旧配置正文。"""
+        with self._database.borrow() as connection:
+            row = connection.execute(
+                """
+                SELECT layer.layer_revision, layer.layer_digest, active.active_revision, active.effective_digest
+                FROM (SELECT ? AS config_key, ? AS config_domain) AS target
+                LEFT JOIN config_source_layers AS layer USING (config_key)
+                LEFT JOIN config_active_snapshot AS active USING (config_domain)
+                """,
+                (config_key, config_domain),
+            ).fetchone()
+            return row[0], row[1], row[2], row[3]
+
     def get_active_config_snapshot(
         self,
         config_domain: str,

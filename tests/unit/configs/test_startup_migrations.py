@@ -26,7 +26,7 @@ from app.core.session_control_store import (
     SessionControlSchemaVersionError,
     SessionControlStore,
 )
-from app.core.sqlite_state import SQLiteProcessOwnership, SQLiteStateDatabase
+from app.core.sqlite_state import SQLiteProcessOwnership, SQLiteStateDatabase, load_sql
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.errors import FormatDispatchError
 from app.domain.itemized.hashing import sha256_jcs
@@ -582,6 +582,46 @@ def test_initialize_accepts_current_rollout_without_migration(
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}
     assert index.read_bytes() == before and startup_home.is_dir()
+
+
+def test_rollout_prune_schema_is_upgraded_before_shared_backend_start(
+    tmp_path: Path, startup_home: Path,
+) -> None:
+    from app.services.infrastructure.rollout_context.operations.history_schedule import (
+        RolloutHistorySchedule,
+        history_schedule_path,
+    )
+
+    workspace = tmp_path / "workspace"
+    sessions = workspace / ".bkyd/sessions"
+    index = history_schedule_path(sessions)
+    package = "app.services.infrastructure.rollout_context.operations"
+    database = SQLiteStateDatabase(path=index, schema_version=1, migrations=(load_sql(package, "migrations/001.sql"),))
+    with database.borrow() as connection:
+        connection.execute("INSERT INTO history_prune_due VALUES ('session','thread','due','pending')")
+    database.close()
+    startup = {"backyard_home": startup_home, "project_root": Path.cwd(), "gateway_root": startup_home / "state/gateway",
+               "workspaces": (workspace,)}
+    preview = prepare_startup_migrations(**startup, preview=True)
+    assert preview["rollout_history_prune"]["state"] == "migration_required"
+    assert not list(index.parent.glob("*.v1-*.bak"))
+    ownership = SQLiteProcessOwnership(workspace / ".bkyd/state/workspace.sqlite")
+    ownership.acquire()
+    try:
+        with pytest.raises(RuntimeError, match="占用"):
+            prepare_startup_migrations(**startup)
+    finally:
+        ownership.release()
+    result = prepare_startup_migrations(**startup)
+    assert result["rollout_history_prune"]["state"] == "completed"
+    backup, = index.parent.glob("*.v1-*.bak")
+    with closing(sqlite3.connect(backup)) as original:
+        assert original.execute("SELECT * FROM history_prune_due").fetchall() == [("session", "thread", "due", "pending")]
+    with closing(RolloutHistorySchedule(index)), closing(sqlite3.connect(index)) as current:
+        assert current.execute("SELECT * FROM history_prune_due").fetchall() == [("session", "thread", "due", "pending")]
+        assert current.execute("SELECT COUNT(*) FROM output_publications").fetchone() == (0,)
+    assert "rollout_history_prune" not in prepare_startup_migrations(**startup)
+    assert list(index.parent.glob("*.v1-*.bak")) == [backup]
 
 
 def test_insiders_134_rollout_upgrades_index_on_history_access_without_replacing_body(

@@ -34,6 +34,12 @@ from app.services.infrastructure.config.recovery import live_gateway_generations
 from app.services.infrastructure.external_resource_leases.database import (
     retire_empty_legacy_ledger,
 )
+from app.services.infrastructure.rollout_context.operations.history_schedule import (
+    HISTORY_PRUNE_SCHEMA_VERSION,
+    history_schedule_path,
+    preview_history_schedule,
+    upgrade_history_schedule,
+)
 from app.services.infrastructure.workspace_state_store import (
     _WORKSPACE_MIGRATIONS,
 )
@@ -235,6 +241,7 @@ def prepare_startup_migrations(
     compatible_roots: list[Path] = []
     workspace_sql_upgrades: list[dict[str, object]] = []
     deferred_rollouts: list[str] = []
+    prune_upgrades: list[tuple[Path, int]] = []
     for root in roots:
         for name in (".session-task-turns-migration.json", ".session-thread-selection-migration.json",
                      ".session-queue-dispatch-migration.json",
@@ -249,6 +256,11 @@ def prepare_startup_migrations(
                 if index_states[key] not in {None, "completed"}:
                     validate_frozen_rollout_storage_target(root / ".bkyd" / history_journals[key])
             sql_upgrade = _sqlite_upgrade(root / ".bkyd/state/workspace.sqlite", _WORKSPACE_MIGRATIONS)
+            sessions = root / ".bkyd/sessions"
+            try:
+                prune_version = preview_history_schedule(sessions)
+            except RuntimeError as error:
+                raise _StartupSQLiteSchemaError(f"历史清理索引升级预检失败，保留原件: {history_schedule_path(sessions)}: {error}") from error
             archive_upgrade = state in {None, "completed"} and preview_session_archive(root) is not None
             copy_upgrade = index_states["workspace_copy"] in {None, "completed"} and (
                 archive_upgrade or state not in {None, "completed"}
@@ -296,6 +308,8 @@ def prepare_startup_migrations(
             logger.error("Workspace 存储版本不兼容，保留原件并由该 Backend 拒绝就绪: root=%s: %s", root, error)
             continue
         compatible_roots.append(root)
+        if prune_version is not None:
+            prune_upgrades.append((sessions, prune_version))
         if sql_upgrade is not None:
             workspace_sql_upgrades.append(sql_upgrade)
         if state not in {None, "completed"}:
@@ -476,6 +490,20 @@ def prepare_startup_migrations(
             reports["sqlite"] = {"state": "pending_owner_startup", "databases": remaining}
         else:
             reports.pop("sqlite", None)
+    if prune_upgrades:
+        if not preview:
+            for sessions, _ in prune_upgrades:
+                with ExitStack() as stack:
+                    _lock_databases([sessions.parent / "state/workspace.sqlite"], stack)
+                    upgrade_history_schedule(sessions)
+        reports["rollout_history_prune"] = {
+            "state": "migration_required" if preview else "completed",
+            "databases": [
+                {"path": str(history_schedule_path(sessions)), "current_schema_version": version,
+                 "target_schema_version": HISTORY_PRUNE_SCHEMA_VERSION}
+                for sessions, version in prune_upgrades
+            ],
+        }
     if empty_resource_roots:
         if not preview:
             for root in empty_resource_roots:

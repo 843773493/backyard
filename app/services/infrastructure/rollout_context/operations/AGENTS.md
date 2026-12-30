@@ -13,3 +13,5 @@
 ## 规范
 
 改写 rollout 的操作必须使用 RolloutStorage 的锁、offset 不变量和显式状态提交。已提交 canonical JSONL 字节、item sequence 和 locator 永久不可变。源码注释使用中文。
+
+有序 SQLite 迁移由配置维护入口在 Workspace 停写、取得独占进程所有权后调用原清理索引 owner。各运行进程共享当前结构。

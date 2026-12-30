@@ -31,10 +31,24 @@ def history_schedule_path(sessions_dir: Path) -> Path:
     return sessions_dir.parent / "state/rollout-history-prune.sqlite"
 
 
+def _schema_sql() -> tuple[str, ...]:
+    return tuple(load_sql(__package__, name) for name in _MIGRATIONS)
+
+
 def preview_history_schedule(sessions_dir: Path) -> int | None:
     return SQLiteStateDatabase.preview_upgrade(
-        history_schedule_path(sessions_dir), tuple(load_sql(__package__, name) for name in _MIGRATIONS),
+        history_schedule_path(sessions_dir), _schema_sql(),
     )
+
+
+def upgrade_history_schedule(sessions_dir: Path) -> None:
+    """调用方持有 Workspace 独占进程所有权，开放共享访问前升级。"""
+    database = SQLiteStateDatabase(
+        path=history_schedule_path(sessions_dir),
+        schema_version=HISTORY_PRUNE_SCHEMA_VERSION,
+        migrations=_schema_sql(),
+    )
+    database.close()
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,7 +72,7 @@ class RolloutHistorySchedule:
         self._database = SQLiteStateDatabase(
             path=path,
             schema_version=HISTORY_PRUNE_SCHEMA_VERSION,
-            migrations=tuple(load_sql(__package__, name) for name in _MIGRATIONS),
+            migrations=_schema_sql(),
             allow_shared_processes=True,
         )
 

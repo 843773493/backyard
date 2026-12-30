@@ -20,11 +20,13 @@ from app.domain.background_work import BackgroundTaskDescriptor
 from app.schemas.internal_v2.mcp import (
     McpConnectionRequestDTO,
     McpRegistrationRequestDTO,
-    McpServiceReferenceDTO,
     McpWorkspaceTargetDTO,
 )
 from app.services.infrastructure.config.state import ConfigConflictError
-from app.services.infrastructure.mcp.registrations import AgentRegistrationOrigin
+from app.services.infrastructure.mcp.registrations import (
+    AgentRegistrationOrigin,
+    AgentServerDefinition,
+)
 
 
 class _ConnectionInput(BaseModel):
@@ -54,27 +56,9 @@ class ConnectionStatus(_ConnectionInput):
     continuation: str | None = Field(default=None, min_length=1, max_length=4096, description="登记原 thread 的持久等待；成功后在原 Turn 结束后独立继续，不重放业务工具。")
 
 
-class AgentServerDefinition(BaseModel):
-    """只声明管理参数，私有值及 Header 不进入模型工具。"""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    transport: Literal["streamable_http", "plugin", "stdio"]
-    enabled: bool
-    display_name: str | None = None
-    url: str | None = None
-    service: McpServiceReferenceDTO | None = None
-    command: str | None = None
-    args: list[str] = Field(default_factory=list)
-    cwd: str | None = None
-    env: dict[str, str] = Field(default_factory=dict, description="仅填写目标机环境引用，如 ${NAME}")
-
-
 class RegistrationIntent(_ConnectionInput):
     server_id: str | None = None
     definition: AgentServerDefinition | None = None
-    persistent: bool | None = None
-    enabled: bool | None = None
 
 
 class PreviewRegistration(RegistrationIntent):
@@ -121,15 +105,10 @@ def create_connections_tool(context: CustomToolFactoryContext) -> BaseTool:
                 current, = service.list_connections(request.server_id)
                 values["registration_id"] = current["registration_id"]
         intent = dict(values)
-        enabled = intent.pop("enabled")
+        if request.definition is not None:
+            intent["definition"] = {**intent["definition"], "enabled": True}
         if action == "update":
-            if sum((enabled is not None, request.definition is not None, request.persistent is True)) != 1:
-                raise ValueError("update 必须单独指定 definition、enabled 或 persistent=true")
-            action = ("enable" if enabled else "disable") if enabled is not None else (
-                "retain" if request.persistent else "edit"
-            )
-        elif enabled is not None:
-            raise ValueError("只有 update 可切换自动连接")
+            action = "edit"
         if action == "unregister":
             action = "remove"
         body = McpRegistrationRequestDTO.model_validate({**intent, "action": action})
@@ -200,6 +179,6 @@ def create_connections_tool(context: CustomToolFactoryContext) -> BaseTool:
 
     return StructuredTool.from_function(
         coroutine=manage, name="connections.manage", args_schema=ConnectionsInput,
-        description="按 server_id 查询、连接或断开当前工作区的共享 MCP Server，断开影响所有使用者。按 operation_id 查询进度。仅处理 Server 访问授权，用户通过产品入口授权；已连接 Server 要求上游应用授权时，用 search_tools 查找该 Server 已发布的管理工具并经信封调用，保留其真实授权状态，无对应能力时明确报告不支持。通过 preview 预检 register、update、unregister、stop，在同一次执行中按已有权限原样提交返回的 request，目标或基线改变时重新预览。默认临时注册，保留到工作区用 update 和 persistent=true。重连不代表上游应用授权，不代填凭据。",
+        description="按 server_id 查询、连接或断开当前工作区的共享 MCP Server，断开影响所有使用者。按 operation_id 查询进度。仅处理 Server 访问授权，用户通过产品入口授权；已连接 Server 要求上游应用授权时，用 search_tools 查找该 Server 已发布的管理工具并经信封调用，保留其真实授权状态，无对应能力时明确报告不支持。通过 preview 预检 register、update、unregister、stop，在同一次执行中按已有权限原样提交返回的 request，目标或基线改变时重新预览。只注册、编辑和移除临时服务。需保留到工作区或修改持久服务时用 preview_settings 的 mcp_action。stop 仅停止独立托管进程。重连不代表上游应用授权，不代填凭据。",
         handle_tool_error=True,
     )

@@ -122,6 +122,7 @@ from app.gateway.server.bootstrap import (
     _restore_managed_local_runtimes,
     create_registry,
 )
+from app.gateway.server.client_actions import ClientActions
 from app.gateway.server.gateway_update_units import build_gateway_update_registry
 from app.gateway.server.maintenance_coordinator import (
     MaintenanceCoordinator,
@@ -219,6 +220,7 @@ async def _lifespan_owned(
     gateway_id = load_or_create_gateway_id(_gateway_root() / "identity.json")
     app.state.gateway_state = gateway_state
     app.state.gateway_id = gateway_id
+    app.state.client_actions = ClientActions()
     personal_store = AgentMemoryStore.personal(get_backyard_home(), gateway_id)
     lifetime_scope.register(personal_store.close, label="personal-memory")
     app.state.personal_memory = MemoryReceiver(personal_store)

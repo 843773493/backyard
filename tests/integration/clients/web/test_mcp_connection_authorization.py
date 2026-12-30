@@ -66,7 +66,7 @@ async def test_agent_registration_thread_reference(
         first = await create_session(client, title)
         thread = (await client.get(f"/api/v1/sessions/{first}/main-thread")).json()["data"]["thread_id"]
         proposal = {"operation": "preview", "action": "register", "server_id": "approved",
-                    "definition": {"transport": "streamable_http", "url": endpoint.url, "enabled": True}}
+                    "definition": {"transport": "streamable_http", "url": endpoint.url}}
         registered = await invoke(first, 1, proposal, submit=True)
         assert not registered["registration"]["persistent"]
         result = await mcp_browser_runner(case, base_url=str(client.base_url), session_title=title, session_id=first,

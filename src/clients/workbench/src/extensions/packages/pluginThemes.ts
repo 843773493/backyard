@@ -36,6 +36,14 @@ export function pluginThemeAssetUrl(selection: PluginThemeSelection, version: st
   return new URL(`/api/gateway/theme-packages/${base}/${kind}${suffix}`, location.href).href;
 }
 
+export async function loadInstalledThemes(gatewayId: string, signal: AbortSignal) {
+  const inventory = await gateway.request<PluginInventoryResultDTO>('/api/gateway/service-plugins/inventory', {
+    method: 'POST', target: { gateway_id: gatewayId }, body: JSON.stringify({ gateway_id: gatewayId }), signal,
+  });
+  if (inventory.gateway_id !== gatewayId) throw new Error(t('plugins.inventoryOwnerMismatch'));
+  return installedThemes(inventory, gatewayId);
+}
+
 /** 每次应用解析原安装库存，不复制主题正文到 profile 或另建主题目录。 */
 export function resolvePluginTheme(selection: PluginThemeSelection, inventory: PluginInventoryResultDTO) {
   if (workspaceContext.getSnapshot().gatewayId !== selection.gateway_id) throw new Error(t('appearance.themeGatewayChanged'));
@@ -45,7 +53,7 @@ export function resolvePluginTheme(selection: PluginThemeSelection, inventory: P
   return resolved;
 }
 
-function sameTheme(left: PluginThemeSelection | null, right: PluginThemeSelection | null): boolean {
+export function sameTheme(left: PluginThemeSelection | null, right: PluginThemeSelection | null): boolean {
   return left === right || Boolean(left && right && themeSelectionKeys.every(key => left[key] === right[key]));
 }
 
@@ -106,10 +114,7 @@ registerAction2(class extends Action2 {
     if (!gatewayId) throw new Error(t('appearance.themeGatewayChanged'));
     const lifecycle = createManagementTargetLifecycle(t('appearance.themeGatewayChanged'), gatewayId);
     try {
-      const inventory = await gateway.request<PluginInventoryResultDTO>('/api/gateway/service-plugins/inventory', {
-        method: 'POST', target: { gateway_id: gatewayId }, body: JSON.stringify({ gateway_id: gatewayId }), signal: lifecycle.signal,
-      });
-      const choices = installedThemes(inventory, gatewayId);
+      const choices = await loadInstalledThemes(gatewayId, lifecycle.signal);
       await pickPluginTheme(configuration, quickInput, lifecycle.signal, () => choices);
     } finally { lifecycle.dispose(); }
   }

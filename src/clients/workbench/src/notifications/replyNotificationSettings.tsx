@@ -38,13 +38,13 @@ export function ReplyNotificationSettings({ configuration, notifications }: {
       onChange={event => change('sound', event.currentTarget.checked)} /> {t('settings.notifications.sound')}</label></p>
     {openWindowsNotificationSettings && <>
       <p>{t('settings.notifications.windowsHint')}</p>
-      <button type="button" className="settings-management-form-button"
+      <button data-user-only="" type="button" className="settings-management-form-button"
         onClick={() => void openWindowsNotificationSettings?.().catch(error => notifications.error(error))}>
         {t('settings.notifications.windowsSettings')}
       </button>
     </>}
     {availability !== 'native' && <p role="status">{t(`settings.notifications.permission.${availability}`)}</p>}
-    {availability === 'default' && <button type="button" className="settings-management-form-button"
+    {availability === 'default' && <button data-user-only="" type="button" className="settings-management-form-button"
       onClick={() => void requestReplyNotificationPermission()
         .then(() => setAvailability(replyNotificationAvailability()), error => notifications.error(error))}>
       {t('settings.notifications.requestPermission')}

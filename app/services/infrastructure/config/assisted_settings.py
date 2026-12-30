@@ -54,6 +54,7 @@ from app.services.infrastructure.config.state import ConfigConflictError
 from app.services.infrastructure.config.workspace_plugins import (
     workspace_plugin_entries,
 )
+from app.services.infrastructure.mcp.registrations import AgentServerDefinition
 from configs.inheritance.values import json_pointer
 
 if TYPE_CHECKING:
@@ -64,15 +65,47 @@ WORKSPACE_SOURCE = "workspace_root_mutable_override"
 Domain = Literal["field", "provider", "model", "model_plan", "agent", "task", "plugin"]
 
 
+class PersistentServerDefinition(AgentServerDefinition):
+    enabled: bool = Field(description="持久定义是否在工作区启动时自动连接")
+
+
+class McpAction(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    action: Literal["register", "edit", "retain", "remove", "enable", "disable"]
+    server_id: str | None = None
+    registration_id: str | None = Field(default=None, description="操作已有服务须提供从当前工作区读到的注册身份")
+    definition: PersistentServerDefinition | None = None
+
+
+class DefinitionImport(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    source: SettingsTarget
+    source_revision: str = Field(min_length=1, max_length=128)
+    items: list[str] = Field(min_length=1, max_length=64, description="从 definitions 目录选取的完整 ID，含所需依赖")
+    destination: SettingsTarget
+
+    @model_validator(mode="after")
+    def validate_sources(self) -> DefinitionImport:
+        if any(t.scope != "workspace" or not t.workspace_id or not t.source_key for t in (self.source, self.destination)):
+            raise ValueError("导入需要明确指定两个工作区及其配置来源")
+        if (self.source.gateway_id, self.source.workspace_id, self.source.source_key) == (
+                self.destination.gateway_id, self.destination.workspace_id, self.destination.source_key):
+            raise ValueError("请选择不同的导入来源和目标")
+        return self
+
+
 class SettingsChange(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
     fields: dict[str, object] = Field(default_factory=dict, max_length=1024,
         description="以设置查询返回的 JSON Pointer 为键。显式 null 表示设置为空，数组整体编辑。")
     remove: list[str] = Field(default_factory=list, max_length=1024, description="移除指定字段的本层覆盖以恢复继承。")
     target: SettingsTarget | None = None
+    client_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$", description="工作台偏好用已发现的窗口引用，每次只改一个字段。")
     plugin: PluginChange | None = None
     plugin_action: PluginAction | None = None
     model_action: ModelAction | None = None
+    mcp_action: McpAction | None = None
+    definition_import: DefinitionImport | None = None
     draft_action: Literal["stage", "replace", "undo", "discard", "finalize"] | None = None
     draft_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     draft_revision: int | None = Field(default=None, ge=1)
@@ -83,8 +116,10 @@ class SettingsChange(BaseModel):
 
     @model_validator(mode="after")
     def validate_operation(self) -> SettingsChange:
+        if self.client_ref is not None and (self.target or self.draft_action or len(self.fields) + len(self.remove) != 1):
+            raise ValueError("客户端偏好需单独指定窗口和一个字段")
         if self.draft_action is not None:
-            if any((self.plugin, self.plugin_action, self.model_action, self.fields, self.remove)):
+            if any((self.plugin, self.plugin_action, self.model_action, self.mcp_action, self.definition_import, self.fields, self.remove)):
                 raise ValueError("草稿动作不能与直接设置变更混用")
             if self.draft_action in {"stage", "replace"} and self.draft_change is None:
                 raise ValueError("暂存草稿需要 draft_change")
@@ -108,8 +143,9 @@ class SettingsChange(BaseModel):
         ordered = sorted(parts(pointer) for pointer in pointers)
         if any(b[:len(a)] == a for a, b in pairwise(ordered)):
             raise ValueError("同一批不能重复编辑字段或同时替换其父对象")
-        if sum((self.plugin is not None, self.plugin_action is not None, self.model_action is not None, definitions)) != 1:
-            raise ValueError("请单独提交插件字段、模型操作或设置变更")
+        if sum((self.plugin is not None, self.plugin_action is not None, self.model_action is not None, self.mcp_action is not None,
+                self.definition_import is not None, definitions)) != 1:
+            raise ValueError("请单独提交一项具名操作或一批字段变更")
         return self
 
 

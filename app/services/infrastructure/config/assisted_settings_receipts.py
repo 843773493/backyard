@@ -43,7 +43,7 @@ class SettingsTarget(BaseModel):
 class SettingsOperation(SettingsTarget):
     """仅保留原业务操作的查询键，不能从这里还原写请求。"""
 
-    action: Literal["local", "source", "install", "uninstall", "restart"]
+    action: Literal["client", "local", "source", "install", "uninstall", "restart"]
     operation_id: str = Field(min_length=1, max_length=128)
     identity: str | None = Field(default=None, min_length=1, max_length=256)
 
@@ -111,7 +111,7 @@ async def recover_settings_receipt(service: ConfigService, raw: str, ack: str | 
                               restart_required=document.status.restart_required)
             return result
         # 卸载没有可归因的只读查询。当前库存缺失不能证明本次卸载成功。
-        if operation.action == "uninstall":
+        if operation.action in {"uninstall", "client"}:
             return result
         client = service.gateway_plugin_management_client
         if client is None or not operation.identity:

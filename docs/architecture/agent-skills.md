@@ -18,6 +18,8 @@ Workspace 从有效配置的 [`settings.workspace.resources.skill_sources.bundle
 
 Skill 说明工具的用途、调用顺序和前置条件。`search_tools` 从当前目录返回工具的实际入口、参数 schema 和有效策略；非直接工具统一经 `invoke_extension_tool(tool_name, arguments)` 调用。启用与执行权限由工具配置和策略决定。发行包内置 Skill 的编写约定见[资源目录](../../resources/skills/AGENTS.md)。[工具发现协议](../../openspec/specs/task-oriented-tool-discovery/spec.md)
 
+外观按用户要做的操作分流。安装、卸载主题包由 [插件管理](../../resources/skills/plugin-management/SKILL.md) 处理。选择或关闭已安装的插件主题、切换基础配色、调整壁纸和遮罩均通过 [工作台设置](../../resources/skills/workbench-settings/SKILL.md)。[所选窗口](../../src/clients/workbench/src/settings/clientActions.ts) 从入口 Gateway 的安装库存解析主题，调用设置页共用的 Profile 保存入口。远端 Thread 无需提供设备、插件或 Profile 标识。
+
 ## 工具执行与本人操作
 
 [确认中间件](../../app/agents/tool_confirmation_middleware.py)只处理显式启用的 LangChain 策略。默认调用由对应工具核对业务权限、目标及操作回执，直接返回结果。设置预览和记忆目标的冻结不授予权限。显式要求确认时，原业务入口提供本次操作说明，批准后仍要核验，未命中的调用不触发这些说明回调。

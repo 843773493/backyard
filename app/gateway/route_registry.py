@@ -12,6 +12,7 @@ from app.gateway.federation.router import router as federation_router
 from app.gateway.routes import (
     agent_memory,
     channels,
+    client_actions,
     diagnostic_history,
     diagnostic_logs,
     federation,
@@ -74,6 +75,7 @@ ROUTE_MODULES = (
     secrets,
     website_fill,
     channels,
+    client_actions,
     maintenance,
 )
 

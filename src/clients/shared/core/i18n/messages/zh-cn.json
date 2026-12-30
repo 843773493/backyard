@@ -6171,6 +6171,8 @@
   "installationUpdate.view.backendStatus": "后台状态",
   "installationUpdate.view.ready": "已就绪",
   "installationUpdate.view.failed": "启动失败",
+  "workbench.agentControl.active": "Agent 正在操作工作台",
+  "workbench.agentControl.stop": "停止操作",
   "installationUpdate.view.starting": "正在启动",
   "installationUpdate.view.refresh": "刷新状态",
   "installationUpdate.view.start": "检查并更新",

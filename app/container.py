@@ -154,7 +154,6 @@ from app.services.infrastructure.attachment_blob_catalog.store import (
 )
 from app.services.infrastructure.background_work_store import BackgroundWorkStore
 from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
-from app.services.infrastructure.client_actions import ClientActions
 from app.services.infrastructure.config import WorkspaceSourceOwner
 from app.services.infrastructure.config.assisted_settings_receipts import (
     recover_settings_receipt,
@@ -1430,9 +1429,7 @@ def _build_app_container(
         config=config_service, history=checkpointer._storage.storage, registry=background_task_registry,
         background_store=background_work_store, derived=derived_execution_service,
     )
-    client_actions = ClientActions()
     job_executor = JobExecutionService(
-        client_actions=client_actions,
         agent_execution_service=agent_execution_service,
         job_event_bus=job_event_bus,
     )
@@ -1546,7 +1543,6 @@ def _build_app_container(
     session_orchestrator = SessionMessageOrchestrator(
         thread_recovery=thread_recovery,
         preparation_connections=checkpointer.preparation_connections,
-        client_actions=client_actions,
         attachment_holder=attachment_blob_store.deletion_holder,
         message_service=message_service,
         session_service=session_service,

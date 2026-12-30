@@ -2119,3 +2119,63 @@ class GatewayDiagnosticHistoryDTO(_message.Message):
     last_sample_ms: int
     error: str
     def __init__(self, gateway_id: _Optional[str] = ..., start_ms: _Optional[int] = ..., end_ms: _Optional[int] = ..., resources: _Optional[_Iterable[_Union[GatewayResourceSampleDTO, _Mapping]]] = ..., http: _Optional[_Iterable[_Union[GatewayHttpHourDTO, _Mapping]]] = ..., events: _Optional[_Iterable[_Union[GatewayRuntimeIncidentDTO, _Mapping]]] = ..., http_totals: _Optional[_Iterable[_Union[GatewayHttpTotalsDTO, _Mapping]]] = ..., enabled: _Optional[bool] = ..., has_more: _Optional[bool] = ..., coverage_start_ms: _Optional[int] = ..., last_sample_ms: _Optional[int] = ..., error: _Optional[str] = ...) -> None: ...
+
+class ClientWindowDTO(_message.Message):
+    __slots__ = ("platform", "host", "profile", "capabilities", "browser")
+    PLATFORM_FIELD_NUMBER: _ClassVar[int]
+    HOST_FIELD_NUMBER: _ClassVar[int]
+    PROFILE_FIELD_NUMBER: _ClassVar[int]
+    CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
+    BROWSER_FIELD_NUMBER: _ClassVar[int]
+    platform: str
+    host: str
+    profile: str
+    capabilities: _containers.RepeatedScalarFieldContainer[str]
+    browser: str
+    def __init__(self, platform: _Optional[str] = ..., host: _Optional[str] = ..., profile: _Optional[str] = ..., capabilities: _Optional[_Iterable[str]] = ..., browser: _Optional[str] = ...) -> None: ...
+
+class ClientActionReadyDTO(_message.Message):
+    __slots__ = ("channel",)
+    CHANNEL_FIELD_NUMBER: _ClassVar[int]
+    channel: str
+    def __init__(self, channel: _Optional[str] = ...) -> None: ...
+
+class ClientActionRequestDTO(_message.Message):
+    __slots__ = ("action_id", "operation_id", "kind", "payload")
+    ACTION_ID_FIELD_NUMBER: _ClassVar[int]
+    OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    PAYLOAD_FIELD_NUMBER: _ClassVar[int]
+    action_id: str
+    operation_id: str
+    kind: str
+    payload: _struct_pb2.Struct
+    def __init__(self, action_id: _Optional[str] = ..., operation_id: _Optional[str] = ..., kind: _Optional[str] = ..., payload: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ...) -> None: ...
+
+class ClientActionReplyDTO(_message.Message):
+    __slots__ = ("channel", "action_id", "phase", "result")
+    CHANNEL_FIELD_NUMBER: _ClassVar[int]
+    ACTION_ID_FIELD_NUMBER: _ClassVar[int]
+    PHASE_FIELD_NUMBER: _ClassVar[int]
+    RESULT_FIELD_NUMBER: _ClassVar[int]
+    channel: str
+    action_id: str
+    phase: str
+    result: _struct_pb2.Struct
+    def __init__(self, channel: _Optional[str] = ..., action_id: _Optional[str] = ..., phase: _Optional[str] = ..., result: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ...) -> None: ...
+
+class ClientActionDispatchDTO(_message.Message):
+    __slots__ = ("gateway_id", "workspace_id", "operation_id", "kind", "client_ref", "payload")
+    GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    CLIENT_REF_FIELD_NUMBER: _ClassVar[int]
+    PAYLOAD_FIELD_NUMBER: _ClassVar[int]
+    gateway_id: str
+    workspace_id: str
+    operation_id: str
+    kind: str
+    client_ref: str
+    payload: _struct_pb2.Struct
+    def __init__(self, gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., operation_id: _Optional[str] = ..., kind: _Optional[str] = ..., client_ref: _Optional[str] = ..., payload: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ...) -> None: ...

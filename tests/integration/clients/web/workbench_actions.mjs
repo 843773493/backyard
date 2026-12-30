@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
-import { planChatCalls } from '../../../support/e2e_control/browser_client.mjs';
+import { planChatCalls, testControl } from '../../../support/e2e_control/browser_client.mjs';
 
 const baseURL = process.env.BACKYARD_BROWSER_BASE_URL;
 const cdp = process.env.BACKYARD_BROWSER_CDP_PORT;
@@ -28,7 +28,6 @@ try {
     return page;
   };
   owner = await launch('owner');
-  observer = await launch('observer');
   const { target, session } = await owner.evaluate(async () => {
     const headers = { 'Content-Type': 'application/json',
       'X-Local-Token': (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token };
@@ -50,77 +49,123 @@ try {
     await expect(thread(page).getByTestId('composer-input')).toBeEditable({ timeout: 30000 });
   };
   await open(owner);
-  await open(observer);
-  const submit = async (page, id, args, contrast, fault) => {
+  const token = await owner.evaluate(async () => (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token);
+  const directory = async () => {
+    const response = await fetch(baseURL + '/api/gateway/client-actions/dispatch', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Local-Token': token },
+      body: JSON.stringify({ gateway_id: target.gateway_id, workspace_id: target.workspace_id, kind: 'settings',
+        operation_id: crypto.randomUUID(), payload: { action: 'list_clients' } }),
+    });
+    if (!response.ok) throw new Error(await response.text());
+    return (await response.json()).data.clients;
+  };
+  await expect.poll(async () => (await directory()).length).toBe(1);
+  const home = (await directory())[0].client_ref;
+  const otherWindow = async () => {
+    observer = await launch('observer');
+    await expect.poll(async () => (await directory()).length).toBe(2);
+    await expect(thread(observer)).toHaveCount(0);
+    return (await directory()).find(c => c.client_ref !== home).client_ref;
+  };
+  const targetRef = await otherWindow();
+  evidence.target = targetRef;
+  const extension = (id, tool_name, args) => ({ label: id, calls: [{ id, name: 'invoke_extension_tool', arguments: { tool_name, arguments: args } }] });
+  const send = async (id, steps) => {
     evidence.phase = id;
-    const answer = '客户端操作结束 ' + id;
-    evidence.planned.push(...await planChatCalls(sessionId, threadId, [
-      { label: id, calls: [{ id, name: 'invoke_extension_tool', arguments: { tool_name: 'workbench_settings', arguments: args } }] },
-      { label: 'response-' + id, text: answer },
-    ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT));
-    await page.bringToFront();
-    await thread(page).getByTestId('composer-input').fill('请处理工作台设置 ' + id);
-    const accepted = page.waitForResponse(r => r.url().endsWith('/threads/' + threadId + '/messages') && r.request().method() === 'POST');
-    let interrupted;
-    if (fault) {
-      const phase = fault === 'lost' ? 'finish' : 'begin';
-      await page.route('**/client-actions/reply', route => route.request().postDataJSON().phase === phase
-        ? route.abort() : route.continue());
-      interrupted = page.waitForRequest(r => r.url().endsWith('/client-actions/reply') && r.postDataJSON().phase === phase);
-    }
-    const finish = fault ? null : page.waitForResponse(r => r.url().endsWith('/client-actions/reply') && r.request().postDataJSON().phase === 'finish', { timeout: 60000 });
-    await expect(thread(page).getByTestId('composer-send')).toHaveAttribute('aria-disabled', 'false');
-    await thread(page).getByTestId('composer-input').press('Enter');
+    const text = '工作台操作结束 ' + id;
+    evidence.planned.push(...await planChatCalls(sessionId, threadId, [...steps, { label: 'done-' + id, text }],
+      'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT));
+    await owner.bringToFront();
+    await thread(owner).getByTestId('composer-input').fill('请处理工作台设置 ' + id);
+    const accepted = owner.waitForResponse(r => r.url().endsWith('/threads/' + threadId + '/messages') && r.request().method() === 'POST');
+    await expect(thread(owner).getByTestId('composer-send')).toHaveAttribute('aria-disabled', 'false');
+    await thread(owner).getByTestId('composer-input').press('Enter');
     const receipt = await accepted;
     expect(receipt.status()).toBe(200);
-    expect(receipt.request().headers()['x-backyard-client-channel']).toMatch(/^[a-f0-9]{64}$/);
-    if (interrupted) {
-      const reply = (await interrupted).postDataJSON();
-      if (fault === 'lost') {
-        expect(reply.result).toMatchObject({ state: 'applied', actual: args.value });
-        evidence.results.push(reply.result);
-      }
-      await page.close();
-      const other = page === owner ? observer : owner;
-      await expect(thread(other).getByText(answer, { exact: true })).toBeVisible({ timeout: 30000 });
-      await expect(dialog(other)).toHaveCount(0);
-      return;
-    }
-    const completed = await finish;
-    expect(completed.status()).toBe(200);
-    const { result } = completed.request().postDataJSON();
-    evidence.results.push(result);
-    await expect(thread(page).getByText(answer, { exact: true })).toBeVisible({ timeout: 30000 });
-    for (const client of [owner, observer]) {
-      await expect(dialog(client)).toHaveCount(0);
-      await expect(client.locator('.quick-input-widget')).toBeHidden();
-    }
-    if (contrast) {
-      const checked = spawnSync('bun', ['run', 'check:theme-contrast', '--', page.url(), '--cdp',
-        'http://127.0.0.1:' + cdp, '--selector', '.monaco-workbench .part.editor'], { encoding: 'utf8', timeout: 20000 });
-      await writeFile(artifact('contrast-' + id + '.log'), checked.stdout + checked.stderr);
-      expect(checked.status).toBe(0);
-      expect(checked.stdout).toMatch(/已判定 [1-9]\d* 项，警告 0 项/);
-      await page.screenshot({ path: artifact(id + '.png') });
-    }
-    return result;
+    expect(receipt.request().headers()['x-backyard-client-channel']).toBeUndefined();
+    await expect(thread(owner).getByText(text, { exact: true })).toBeVisible({ timeout: 45000 });
+    await expect(dialog(owner)).toHaveCount(0);
   };
-  const first = await submit(owner, 'read-initial', { action: 'read' }, true);
-  expect(first).toMatchObject({ sound: true, permission: 'default', entry: expect.stringContaining('允许浏览器通知') });
-  const next = first.theme.includes('Light') ? 'Dark Modern' : 'Light Modern';
-  expect(first.themes).toContain(next);
-  expect(await submit(owner, 'switch-theme', { action: 'set', setting: 'theme', value: next })).toMatchObject({ actual: next, state: 'applied' });
-  await owner.setViewportSize({ width: 840, height: 860 });
-  expect(await submit(owner, 'mute', { action: 'set', setting: 'sound', value: false }, true)).toMatchObject({ state: 'applied', actual: false });
-  expect(await submit(owner, 'edit', { action: 'set', setting: 'font_size', value: 19 })).toMatchObject({ state: 'applied', actual: 19 });
-  expect(await submit(owner, 'unsupported', { action: 'check_update' })).toEqual({ state: 'unsupported' });
-  expect(await submit(owner, 'read-owner', { action: 'read' })).toMatchObject({ sound: false, theme: next, font_size: 19 });
-  expect(await submit(observer, 'read-observer', { action: 'read' })).toEqual(first);
-  // 拦截开始回执后关闭窗口，不能改投。再丢弃实际写入后的回执。
-  await submit(observer, 'closed', { action: 'set', setting: 'sound', value: false }, false, 'closed');
-  observer = await launch('observer');
-  await open(observer);
-  await submit(owner, 'lost', { action: 'set', setting: 'word_wrap', value: 'on' }, false, 'lost');
+  if (process.env.BACKYARD_BROWSER_SCENARIO === 'client-install') {
+    const code = `async def tool(name, args):
+    response = await call("invoke_extension_tool", {"tool_name":name,"arguments":args})
+    return response["result"]
+async def lookup():
+    result = await tool("search_settings", {"domain":"plugin","query":"proof.workspace"})
+    return result["items"][0]
+async def change(action):
+    preview = await tool("preview_settings", {"plugin_action":action})
+    return await tool("apply_settings", {"preview_id":preview["preview_id"]})
+before = await lookup()
+installed = await change({"identity":before["id"],"action":"install","runtime_digest":before["runtime_artifact_digests"][0]})
+after = await lookup()
+if "next_action" in installed:
+    installed = await tool("read_settings", installed["next_action"]["arguments"])
+removed = await change({"identity":after["id"],"action":"uninstall","installation_id":after["installation_id"]})
+[before, installed, after, removed, await lookup()]`;
+    await send('install', [{ label: 'install', calls: [{ name: 'run_code', id: 'install', arguments: { code } }] }]);
+    expect(evidence.actions).toEqual({ owner: 0, observer: 0 });
+  } else await profileActions();
+
+  async function profileActions() {
+    const setting = '/backyard.appearance.theme', lake = '雪山湖泊 · Alpine Lake';
+    const read = (id, identity, client_ref = targetRef) => extension(id, 'read_settings', { domain: 'client', client_ref, identity });
+    const change = async (id, client_ref, key, value, fault) => {
+      const preview_id = await testControl({ action: 'next_uuid', namespace: 'settings_preview' });
+      evidence.results.push({ id, preview_id, key, value });
+      let interrupted;
+      if (fault) {
+        let began = false;
+        await observer.route('**/client-actions/reply', async route => {
+          const { phase, result } = route.request().postDataJSON();
+          if (phase === 'begin') began = true;
+          if (began && phase === fault) {
+            if (phase === 'finish') expect(result).toMatchObject({ state: 'applied', actual: value });
+            await route.abort();
+            await observer.close();
+          } else await route.continue();
+        });
+        interrupted = observer.waitForEvent('close', { timeout: 40000 });
+      }
+      await Promise.all([send(id, [
+        extension('preview-' + id, 'preview_settings', { client_ref, fields: { [key]: value } }),
+        extension(id, 'apply_settings', { preview_id }),
+      ]), interrupted]);
+    };
+    await send('list', [extension('clients', 'search_settings', { domain: 'clients' }),
+      extension('ambiguous', 'read_settings', { domain: 'client', identity: setting }),
+      extension('find-theme', 'search_settings', { domain: 'client', query: '关闭插件主题', client_ref: targetRef }),
+      read('initial', setting)]);
+    expect(evidence.actions).toEqual({ owner: 0, observer: 2 });
+    const root = observer.locator('.monaco-workbench');
+    await change('enable-plugin-theme', targetRef, setting, lake);
+    await expect(root).toHaveClass(/backyard-theme-composer-ornament/);
+    await expect(owner.locator('.monaco-workbench')).not.toHaveClass(/backyard-theme-composer-ornament/);
+    await change('overlay', targetRef, '/backyard.appearance.overrides.background.overlay', '#12345680');
+    await change('disable-wallpaper', targetRef, '/backyard.appearance.overrides.background', 'off');
+    await change('disable-plugin-theme', targetRef, setting, null);
+    await expect(root).not.toHaveClass(/backyard-theme-composer-ornament/);
+    await change('sound', targetRef, '/backyard.notifications.newReply.sound', false);
+    const code = `p = await call("invoke_extension_tool", {"tool_name":"preview_settings","arguments":{"client_ref":"${targetRef}","fields":{"/editor.fontSize":19}}})
+r = await call("invoke_extension_tool", {"tool_name":"apply_settings","arguments":{"preview_id":p["result"]["preview_id"]}})
+r["result"]`;
+    await send('ptc', [{ label: 'ptc-edit', calls: [{ name: 'run_code', id: 'ptc-edit', arguments: { code } }] },
+      read('edit-read', '/editor.fontSize'), read('owner-sound', '/backyard.notifications.newReply.sound', home),
+      read('target-sound', '/backyard.notifications.newReply.sound'), read('target-background', '/backyard.appearance.overrides.background'),
+      read('target-overlay', '/backyard.appearance.overrides.background.overlay')]);
+    await expect(thread(observer)).toHaveCount(0);
+    await owner.setViewportSize({ width: 840, height: 860 });
+    const checked = spawnSync('bun', ['run', 'check:theme-contrast', '--', owner.url(), '--cdp',
+      'http://127.0.0.1:' + cdp, '--selector', '.monaco-workbench .part.editor'], { encoding: 'utf8', timeout: 20000 });
+    await writeFile(artifact('contrast.log'), checked.stdout + checked.stderr);
+    expect(checked.status).toBe(0);
+    await owner.screenshot({ path: artifact('owner.png') });
+    await change('closed', targetRef, '/editor.wordWrap', 'on', 'begin');
+    const reopened = await otherWindow();
+    expect(reopened).not.toBe(targetRef);
+    await send('stale', [read('stale-ref', '/editor.wordWrap')]);
+    await change('lost', reopened, '/editor.wordWrap', 'on', 'finish');
+  }
   expect(evidence.errors).toEqual([]);
   evidence.phase = 'done';
 } finally {

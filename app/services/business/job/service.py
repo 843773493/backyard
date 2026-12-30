@@ -685,6 +685,15 @@ class JobService:
             ended_at=job.ended_at
         )
 
+    def permits_client_action(self, admission: ExecutionAdmission) -> bool:
+        """一次性用户输入才可发起工作台操作，沿原领取记录排除后台唤醒与恢复执行。"""
+        if self.active_thread_execution_admission(admission.session_id, admission.thread_id) != admission:
+            return False
+        job = self._jobs[admission.job_id]
+        return bool(job.queue_record and job.queue_record.composer_operation_id
+                    and job.queue_record.composer_source == "user" and job.queue_record.task_trigger is None
+                    and not job.restoring_execution and job.user_interrupt.request_id is None)
+
     def is_persistent_task_root(self, job_id: str) -> bool:
         """开轮来源由原领取记录冻结。后续轮内追加不会改变该执行的用量归属。"""
         record = self._jobs[job_id].queue_record

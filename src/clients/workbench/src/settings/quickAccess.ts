@@ -1,12 +1,11 @@
 import { t } from '../../../shared/core/i18n/index.js';
-import { APPEARANCE_SETTING } from '../../../web/src/theme/backgroundImage.js';
+import { profileFields } from './profileFields.js';
 import { requireGatewayWorkspaceRequestTarget, type GatewayRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import type { CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
 import { matchesFuzzy } from '../../upstream/src/vs/base/common/filters.js';
 import { DisposableStore, toDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { Action2, registerAction2 } from '../../upstream/src/vs/platform/actions/common/actions.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
-import { Extensions as Config, type IConfigurationRegistry } from '../../upstream/src/vs/platform/configuration/common/configurationRegistry.js';
 import type { ServicesAccessor } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { IFileService } from '../../upstream/src/vs/platform/files/common/files.js';
 import { SettingsEditor2Input } from '../../upstream/src/vs/workbench/services/preferences/common/preferencesEditorInput.js';
@@ -89,21 +88,19 @@ class SettingsQuickAccess implements IQuickAccessProvider {
       };
       picker.activeItems = picker.selectedItems = [];
       const local: Pick[] = [];
-      for (const [key, definition] of Object.entries(Registry.as<IConfigurationRegistry>(Config.Configuration).getConfigurationProperties())) {
-        const description = definition.description ?? definition.markdownDescription ?? '';
-        const label = key === APPEARANCE_SETTING ? t('appearance.title') : key;
-        const match = matchesFuzzy(query, label), detail = matchesFuzzy(query, description);
-        const alias = definition.tags?.find(tag => query && matchesFuzzy(query, tag));
-        if (query && !match && !detail && !alias && !matchesFuzzy(query, key)) continue;
-        const settingsSection = key === APPEARANCE_SETTING ? 'appearance' : key.startsWith('backyard.notifications.') ? 'notifications' : 'editorAll';
-        const open = { groupId, settingsCategory: 'client', settingsSection, jsonEditor: false,
-          query: settingsSection === 'editorAll' ? '@id:' + key : undefined };
-        local.push({ id: JSON.stringify([profile.id, key]), label, description: profile.name, detail: alias ?? description,
-          highlights: { label: match ?? undefined, detail: alias ? matchesFuzzy(query, alias) ?? undefined : detail ?? undefined },
-          open: () => this.preferences.openSettings(open) });
-        if (local.length === 20) break;
-      }
-      publish('profile', local);
+      const appendLocal = (offset: number) => {
+        const page = profileFields(query, offset, 20);
+        for (const { key, root, label, section, evidence, highlights } of page.items) {
+          const open = { groupId, settingsCategory: 'client', settingsSection: section, jsonEditor: false,
+            query: section === 'editorAll' ? '@id:' + root : undefined };
+          local.push({ id: JSON.stringify([profile.id, key]), label, description: profile.name, detail: evidence, highlights,
+            open: () => this.preferences.openSettings(open) });
+        }
+        const next = page.next;
+        publish('profile', next == null ? local : [...local, { id: 'profile:more', label: t('quickAccess.settings.more'),
+          description: profile.name, more: () => appendLocal(next) }]);
+      };
+      appendLocal(0);
       const request = async (id: string, action: () => Promise<void>) => {
         pending++;
         picker.busy = true;

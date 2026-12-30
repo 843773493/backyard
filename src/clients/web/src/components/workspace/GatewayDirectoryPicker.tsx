@@ -202,7 +202,7 @@ export default function GatewayDirectoryPicker({
           </TooltipButton>
         </div>
         <div className="workspace-add-path">
-          <input ref={pathField} type="text" value={pathInput} readOnly={submitting || confirming} spellCheck={false}
+          <input ref={pathField} data-public-value="" type="text" value={pathInput} readOnly={submitting || confirming} spellCheck={false}
             onChange={event => editAddress(event.target.value, (event.nativeEvent as InputEvent).isComposing)}
             onCompositionEnd={event => editAddress(event.currentTarget.value, false)}
             placeholder={t("gateway.workspaceAdd.pathPlaceholder")} aria-label={t("gateway.workspaceAdd.directoryAddress")}

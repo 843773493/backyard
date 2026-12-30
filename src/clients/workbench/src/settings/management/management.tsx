@@ -22,7 +22,7 @@ import WarmConfirmProvider from '../../../../web/src/components/shell/WarmConfir
 import GatewaySettingsContent from '../../../../web/src/components/workspace/gateway/GatewaySettingsContent.js';
 import { APPEARANCE_SETTING } from '../../../../web/src/theme/backgroundImage.js';
 import { readAppearanceSettings, type BackgroundOverride } from '../../../../web/src/theme/appearance.js';
-import { readWorkbenchBackground, updateAppearanceSettings } from '../../theme/appearanceConfiguration.js';
+import { patchAppearanceBackground, updateAppearanceSettings } from '../../theme/appearanceConfiguration.js';
 import { createManagementTargetLifecycle, listManagementTargets } from '../../workspace/managementTarget.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 import { gatewayWorkspaceKey, type GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
@@ -399,21 +399,7 @@ export class SettingsManagementView extends Disposable {
     const appearance = readAppearanceSettings(this.configuration.getValue(APPEARANCE_SETTING));
     const updateBackground = (patch: BackgroundOverride) => updateAppearanceSettings(this.configuration, current => {
       this.lifetime.check();
-      const background = { ...current.overrides.background, ...patch };
-      if (patch.playback) {
-        const playback = { ...current.overrides.background?.playback, ...patch.playback };
-        if (playback.fit === undefined) delete playback.fit;
-        background.playback = Object.keys(playback).length ? playback : undefined;
-      }
-      for (const key of Object.keys(background) as (keyof BackgroundOverride)[]) {
-        if (background[key] === undefined) delete background[key];
-      }
-      const { scene: _scene, playback: _playback, ...image } = background;
-      readWorkbenchBackground(image);
-      const overrides = { ...current.overrides };
-      if (Object.keys(background).length) overrides.background = background;
-      else delete overrides.background;
-      return { ...current, overrides };
+      return patchAppearanceBackground(current, patch);
     });
     this.surface.render(<AppearanceSettingsPage gatewayId={this.lifetime.entryGatewayId} settings={appearance}
       readingState={this.restoreAppearance}

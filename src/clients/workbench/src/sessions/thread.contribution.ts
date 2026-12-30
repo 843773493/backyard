@@ -1,7 +1,11 @@
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { IWorkbenchThemeService } from '../../upstream/src/vs/workbench/services/themes/common/workbenchThemeService.js';
 import { IUserDataProfileService } from '../../upstream/src/vs/workbench/services/userDataProfile/common/userDataProfile.js';
+import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
+import { registerWorkbenchUi } from '../settings/workbenchUi.js';
 import { registerWorkbenchSettings } from '../settings/clientActions.js';
+import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
+import { updateBridge } from '../host/code-oss/installedUpdateBridge.js';
 import { observeClientActions } from "../../../web/src/api/clientActions.js";
 import { Action2, registerAction2 } from '../../upstream/src/vs/platform/actions/common/actions.js';
 import { ContextKeyExpr } from '../../upstream/src/vs/platform/contextkey/common/contextkey.js';
@@ -64,11 +68,28 @@ registerWorkbenchContribution2('backyard.threadOutline', ThreadOutlineCreator, W
 class ThreadAttentionContribution extends Disposable {
   constructor(@IEditorService editors: IEditorService, @ILogService log: ILogService,
     @IConfigurationService configuration: IConfigurationService, @IWorkbenchThemeService themes: IWorkbenchThemeService,
-    @IUserDataProfileService profiles: IUserDataProfileService, @INotificationService notifications: INotificationService) {
+    @IUserDataProfileService profiles: IUserDataProfileService, @INotificationService notifications: INotificationService,
+    @ICommandService commands: ICommandService) {
     super();
+    this._register(toDisposable(registerWorkbenchUi(configuration, notifications, commands)));
     this._register(toDisposable(registerWorkbenchSettings(configuration, themes, profiles)));
     const observations = new Map<string, { editor: ThreadInput; route: string; stop: () => void }>();
-    const actionStops = new Map<string, () => void>();
+    let stopActions: (() => void) | undefined;
+    const subscribeActions = () => {
+      stopActions?.();
+      const browser = /Edg\//.test(navigator.userAgent) ? 'Edge'
+        : /Chrome\//.test(navigator.userAgent) ? 'Chrome' : /Firefox\//.test(navigator.userAgent) ? 'Firefox' : '';
+      const native = Boolean(updateBridge()) || /Electron\//.test(navigator.userAgent);
+      stopActions = observeClientActions(0, {
+        platform: navigator.platform || 'unknown', host: native ? 'electron' : 'web',
+        profile: profiles.currentProfile.name, capabilities: ['settings', 'ui'], browser: native ? '' : browser,
+      }, error => log.error('[客户端操作]', error));
+    };
+    subscribeActions();
+    this._register(toDisposable(() => stopActions?.()));
+    this._register(toDisposable(onGatewayTokenInvalidated(0, reason => {
+      if (reason !== 'refresh') subscribeActions();
+    })));
     const activityStops = new Map<string, () => void>();
     const watching = () => {
       const active = editors.activeEditor;
@@ -179,16 +200,6 @@ class ThreadAttentionContribution extends Disposable {
         message => log.warn('[Thread 留言摘要]', key, message));
         observations.set(key, { editor, route: workspaceRequestKey(editor.owner), stop });
       }
-      const actionRoutes = new Set([...observations.values()].map(item => item.route));
-      for (const [route, stop] of actionStops) {
-        if (actionRoutes.has(route)) continue;
-        stop();
-        actionStops.delete(route);
-      }
-      for (const route of actionRoutes) {
-        if (!actionStops.has(route)) actionStops.set(route, observeClientActions(0, route,
-          error => log.error('[客户端操作]', error)));
-      }
       threadAttention.setCatalogTargets([...open.values()].filter(editor =>
         editor.owner.gatewayConnectionId || ready.has(gatewayWorkspaceKey(editor.owner))).map(editor => editor.owner),
       (route, error) => log.warn('[Thread 目录状态]', route, error));
@@ -198,8 +209,7 @@ class ThreadAttentionContribution extends Disposable {
       threadAttention.removeUnread();
       for (const stop of activityStops.values()) stop();
       activityStops.clear();
-      for (const stop of actionStops.values()) stop();
-      actionStops.clear();
+      subscribeActions();
       sync();
     }));
     this._register(toDisposable(workspaceContext.subscribe(sync)));
@@ -214,7 +224,6 @@ class ThreadAttentionContribution extends Disposable {
     }));
     this._register(toDisposable(() => {
       for (const stop of activityStops.values()) stop();
-      for (const stop of actionStops.values()) stop();
       for (const [key, { stop, editor }] of observations) { stop(); threadAttention.acknowledge(editor.owner, key); }
       threadAttention.setCatalogTargets([], () => {});
     }));

@@ -1,4 +1,3 @@
-import { clientActionHeaders } from "../clientActions";
 import { messageSelection } from "../composerReferences";
 import { t } from "../../../../shared/core/i18n/index.js";
 import type {
@@ -313,7 +312,7 @@ export async function sendMessage(
         : `${owner}/threads/${encodeURIComponent(threadId)}/messages`,
       {
         method: "POST",
-        headers: { ...workspaceHeader(workspaceId), ...clientActionHeaders(port, workspaceId, sessionId, threadId, payload.operation_id) },
+        headers: workspaceHeader(workspaceId),
         body: JSON.stringify(payload),
       },
     ),

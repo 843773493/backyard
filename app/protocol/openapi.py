@@ -118,7 +118,6 @@ MESSAGE_STREAM_HTTP_JSON_DESCRIPTORS: dict[str, str] = {
 HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
     name: f"{public_pb2.DESCRIPTOR.package}.{name}"
     for name in (
-        "ClientActionReplyDTO",
         "AgentDTO", "ModelPlansDTO", "WorkspaceDefaultAgentUpdateRequest", "WorkspaceDefaultModelPlanUpdateRequest",
         "PendingRequestReorderRequest", "PendingRequestWithdrawalRequest", "PendingRequestWithdrawalDTO",
         "UserQuestionDTO", "UserQuestionSummaryDTO", "UserQuestionPageDTO",
@@ -207,6 +206,7 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
 GATEWAY_HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
     name: f"{gateway_public_pb2.DESCRIPTOR.package}.{name}"
     for name in (
+        "ClientWindowDTO", "ClientActionReplyDTO", "ClientActionDispatchDTO",
         "GatewayManagementDirectoryDTO", "GatewayManagementTargetDTO", "UpdateReverseGatewayAccessRequest",
         "GatewayUserDataStatusDTO", "GatewayUserDataSourceDTO", "GatewayUserDataResourceDTO",
         "GatewayUserDataImportItemDTO", "GatewayUserDataImportPreviewDTO", "GatewayUserDataImportConfirmRequest",
@@ -310,10 +310,10 @@ SSE_JSON_DESCRIPTORS: Mapping[str, Descriptor] = {
     "PersistentTaskChangedDTO": public_pb2.DESCRIPTOR.message_types_by_name["PersistentTaskChangedDTO"],
     **{name: public_pb2.DESCRIPTOR.message_types_by_name[name] for name in (
         "ThreadExecutionControlDTO", "PendingRequestListDTO",
-        "ClientActionReadyDTO", "ClientActionRequestDTO",
         "McpServerListResponseDTO", "McpConnectionOperationListResponseDTO", "McpConnectionOperationResponseDTO",
         "NodeDebugStateDTO", "ToolTestRunDTO",
     )},
+    **{name: gateway_public_pb2.DESCRIPTOR.message_types_by_name[name] for name in ("ClientActionReadyDTO", "ClientActionRequestDTO")},
     "GatewayDiagnosticHistoryDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayDiagnosticHistoryDTO"],
     "GatewayDiagnosticLogDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayDiagnosticLogDTO"],
     "GatewayManagementDirectoryDTO": gateway_public_pb2.DESCRIPTOR.message_types_by_name["GatewayManagementDirectoryDTO"],

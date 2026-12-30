@@ -1275,3 +1275,39 @@ message GatewayDiagnosticHistoryDTO {
   optional int64 last_sample_ms = 11;
   optional string error = 12;
 }
+
+// 每个工作台只向入口 Gateway 发布一次。连接密钥不出现在候选和工具参数中。
+message ClientWindowDTO {
+  string platform = 1;
+  string host = 2;
+  string profile = 3;
+  repeated string capabilities = 4;
+  string browser = 5;
+}
+
+message ClientActionReadyDTO {
+  string channel = 1;
+}
+
+message ClientActionRequestDTO {
+  string action_id = 1;
+  string operation_id = 2;
+  string kind = 3;
+  google.protobuf.Struct payload = 4;
+}
+
+message ClientActionReplyDTO {
+  string channel = 1;
+  string action_id = 2;
+  string phase = 3;
+  google.protobuf.Struct result = 4;
+}
+
+message ClientActionDispatchDTO {
+  string gateway_id = 1;
+  string workspace_id = 2;
+  string operation_id = 3;
+  string kind = 4;
+  optional string client_ref = 5;
+  google.protobuf.Struct payload = 6;
+}

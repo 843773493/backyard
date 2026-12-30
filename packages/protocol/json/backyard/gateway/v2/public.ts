@@ -1240,6 +1240,42 @@ export interface GatewayDiagnosticHistoryDTO {
   error?: string | undefined;
 }
 
+/** 每个工作台只向入口 Gateway 发布一次。连接密钥不出现在候选和工具参数中。 */
+export interface ClientWindowDTO {
+  platform: string;
+  host: string;
+  profile: string;
+  capabilities: string[];
+  browser: string;
+}
+
+export interface ClientActionReadyDTO {
+  channel: string;
+}
+
+export interface ClientActionRequestDTO {
+  action_id: string;
+  operation_id: string;
+  kind: string;
+  payload: { [key: string]: any } | undefined;
+}
+
+export interface ClientActionReplyDTO {
+  channel: string;
+  action_id: string;
+  phase: string;
+  result: { [key: string]: any } | undefined;
+}
+
+export interface ClientActionDispatchDTO {
+  gateway_id: string;
+  workspace_id: string;
+  operation_id: string;
+  kind: string;
+  client_ref?: string | undefined;
+  payload: { [key: string]: any } | undefined;
+}
+
 function createBaseGatewayResourceAddressRequest(): GatewayResourceAddressRequest {
   return { uri: "", local_gateway_id: "", resource_gateway_id: undefined };
 }
@@ -9541,6 +9577,226 @@ export const GatewayDiagnosticHistoryDTO: MessageFns<GatewayDiagnosticHistoryDTO
     message.coverage_start_ms = object.coverage_start_ms ?? undefined;
     message.last_sample_ms = object.last_sample_ms ?? undefined;
     message.error = object.error ?? undefined;
+    return message;
+  },
+};
+
+function createBaseClientWindowDTO(): ClientWindowDTO {
+  return { platform: "", host: "", profile: "", capabilities: [], browser: "" };
+}
+
+export const ClientWindowDTO: MessageFns<ClientWindowDTO> = {
+  fromJSON(object: any): ClientWindowDTO {
+    return {
+      platform: isSet(object.platform) ? globalThis.String(object.platform) : "",
+      host: isSet(object.host) ? globalThis.String(object.host) : "",
+      profile: isSet(object.profile) ? globalThis.String(object.profile) : "",
+      capabilities: globalThis.Array.isArray(object?.capabilities)
+        ? object.capabilities.map((e: any) => globalThis.String(e))
+        : [],
+      browser: isSet(object.browser) ? globalThis.String(object.browser) : "",
+    };
+  },
+
+  toJSON(message: ClientWindowDTO): unknown {
+    const obj: any = {};
+    if (message.platform !== "") {
+      obj.platform = message.platform;
+    }
+    if (message.host !== "") {
+      obj.host = message.host;
+    }
+    if (message.profile !== "") {
+      obj.profile = message.profile;
+    }
+    if (message.capabilities?.length) {
+      obj.capabilities = message.capabilities;
+    }
+    if (message.browser !== "") {
+      obj.browser = message.browser;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ClientWindowDTO>, I>>(base?: I): ClientWindowDTO {
+    return ClientWindowDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ClientWindowDTO>, I>>(object: I): ClientWindowDTO {
+    const message = createBaseClientWindowDTO();
+    message.platform = object.platform ?? "";
+    message.host = object.host ?? "";
+    message.profile = object.profile ?? "";
+    message.capabilities = object.capabilities?.map((e) => e) || [];
+    message.browser = object.browser ?? "";
+    return message;
+  },
+};
+
+function createBaseClientActionReadyDTO(): ClientActionReadyDTO {
+  return { channel: "" };
+}
+
+export const ClientActionReadyDTO: MessageFns<ClientActionReadyDTO> = {
+  fromJSON(object: any): ClientActionReadyDTO {
+    return { channel: isSet(object.channel) ? globalThis.String(object.channel) : "" };
+  },
+
+  toJSON(message: ClientActionReadyDTO): unknown {
+    const obj: any = {};
+    if (message.channel !== "") {
+      obj.channel = message.channel;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ClientActionReadyDTO>, I>>(base?: I): ClientActionReadyDTO {
+    return ClientActionReadyDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ClientActionReadyDTO>, I>>(object: I): ClientActionReadyDTO {
+    const message = createBaseClientActionReadyDTO();
+    message.channel = object.channel ?? "";
+    return message;
+  },
+};
+
+function createBaseClientActionRequestDTO(): ClientActionRequestDTO {
+  return { action_id: "", operation_id: "", kind: "", payload: undefined };
+}
+
+export const ClientActionRequestDTO: MessageFns<ClientActionRequestDTO> = {
+  fromJSON(object: any): ClientActionRequestDTO {
+    return {
+      action_id: isSet(object.action_id) ? globalThis.String(object.action_id) : "",
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
+      payload: isObject(object.payload) ? object.payload : undefined,
+    };
+  },
+
+  toJSON(message: ClientActionRequestDTO): unknown {
+    const obj: any = {};
+    if (message.action_id !== "") {
+      obj.action_id = message.action_id;
+    }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.kind !== "") {
+      obj.kind = message.kind;
+    }
+    if (message.payload !== undefined) {
+      obj.payload = message.payload;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ClientActionRequestDTO>, I>>(base?: I): ClientActionRequestDTO {
+    return ClientActionRequestDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ClientActionRequestDTO>, I>>(object: I): ClientActionRequestDTO {
+    const message = createBaseClientActionRequestDTO();
+    message.action_id = object.action_id ?? "";
+    message.operation_id = object.operation_id ?? "";
+    message.kind = object.kind ?? "";
+    message.payload = object.payload ?? undefined;
+    return message;
+  },
+};
+
+function createBaseClientActionReplyDTO(): ClientActionReplyDTO {
+  return { channel: "", action_id: "", phase: "", result: undefined };
+}
+
+export const ClientActionReplyDTO: MessageFns<ClientActionReplyDTO> = {
+  fromJSON(object: any): ClientActionReplyDTO {
+    return {
+      channel: isSet(object.channel) ? globalThis.String(object.channel) : "",
+      action_id: isSet(object.action_id) ? globalThis.String(object.action_id) : "",
+      phase: isSet(object.phase) ? globalThis.String(object.phase) : "",
+      result: isObject(object.result) ? object.result : undefined,
+    };
+  },
+
+  toJSON(message: ClientActionReplyDTO): unknown {
+    const obj: any = {};
+    if (message.channel !== "") {
+      obj.channel = message.channel;
+    }
+    if (message.action_id !== "") {
+      obj.action_id = message.action_id;
+    }
+    if (message.phase !== "") {
+      obj.phase = message.phase;
+    }
+    if (message.result !== undefined) {
+      obj.result = message.result;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ClientActionReplyDTO>, I>>(base?: I): ClientActionReplyDTO {
+    return ClientActionReplyDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ClientActionReplyDTO>, I>>(object: I): ClientActionReplyDTO {
+    const message = createBaseClientActionReplyDTO();
+    message.channel = object.channel ?? "";
+    message.action_id = object.action_id ?? "";
+    message.phase = object.phase ?? "";
+    message.result = object.result ?? undefined;
+    return message;
+  },
+};
+
+function createBaseClientActionDispatchDTO(): ClientActionDispatchDTO {
+  return { gateway_id: "", workspace_id: "", operation_id: "", kind: "", client_ref: undefined, payload: undefined };
+}
+
+export const ClientActionDispatchDTO: MessageFns<ClientActionDispatchDTO> = {
+  fromJSON(object: any): ClientActionDispatchDTO {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
+      client_ref: isSet(object.client_ref) ? globalThis.String(object.client_ref) : undefined,
+      payload: isObject(object.payload) ? object.payload : undefined,
+    };
+  },
+
+  toJSON(message: ClientActionDispatchDTO): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.kind !== "") {
+      obj.kind = message.kind;
+    }
+    if (message.client_ref !== undefined) {
+      obj.client_ref = message.client_ref;
+    }
+    if (message.payload !== undefined) {
+      obj.payload = message.payload;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ClientActionDispatchDTO>, I>>(base?: I): ClientActionDispatchDTO {
+    return ClientActionDispatchDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ClientActionDispatchDTO>, I>>(object: I): ClientActionDispatchDTO {
+    const message = createBaseClientActionDispatchDTO();
+    message.gateway_id = object.gateway_id ?? "";
+    message.workspace_id = object.workspace_id ?? "";
+    message.operation_id = object.operation_id ?? "";
+    message.kind = object.kind ?? "";
+    message.client_ref = object.client_ref ?? undefined;
+    message.payload = object.payload ?? undefined;
     return message;
   },
 };

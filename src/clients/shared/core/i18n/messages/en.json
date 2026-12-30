@@ -6171,6 +6171,8 @@
   "installationUpdate.view.backendStatus": "Backend status",
   "installationUpdate.view.ready": "Ready",
   "installationUpdate.view.failed": "Failed",
+  "workbench.agentControl.active": "Agent is controlling the Workbench",
+  "workbench.agentControl.stop": "Stop controlling",
   "installationUpdate.view.starting": "Starting",
   "installationUpdate.view.refresh": "Refresh status",
   "installationUpdate.view.start": "Check and update",

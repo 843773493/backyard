@@ -78,6 +78,7 @@ from app.gateway.federation.skill_sources import GatewaySkillSourcePort
 from app.gateway.plugins.workspaces import WorkspacePluginBindings
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.routes.agent_memory import router as gateway_memory_router
+from app.gateway.routes.client_actions import router as gateway_actions_router
 from app.gateway.routes.secrets import router as gateway_secrets_router
 from app.gateway.routes.skill_sources import router as gateway_skill_sources_router
 from app.gateway.routes.user_data import router as gateway_user_data_router
@@ -85,6 +86,7 @@ from app.gateway.runtime.external_http import GatewayExternalHTTPTransport
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
 from app.gateway.runtime.user_data_observation import start_personal_observations
 from app.gateway.secrets.vault import SecretVault
+from app.gateway.server.client_actions import ClientActions
 from app.gateway.user_data import GatewayUserData
 from app.prompting import PromptSection, internal_message_factory
 from app.protocol.gateway_http import GATEWAY_ID_HEADER, NAVIGATION_ACTOR_HEADER
@@ -343,6 +345,8 @@ async def _managed_gateway_skill_source(
         system_default=True,
     ))
     api = FastAPI()
+    api.include_router(gateway_actions_router)
+    api.state.client_actions = ClientActions()
     api.include_router(gateway_memory_router)
     api.include_router(gateway_user_data_router)
     api.include_router(gateway_skill_sources_router)

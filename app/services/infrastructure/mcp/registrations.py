@@ -7,11 +7,12 @@ import re
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 from urllib.parse import urlparse
 from uuid import uuid4
 
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.abstractions.tool_selection import ToolSelectionReader
 from app.core.shielded_cleanup import run_sync_shielded
@@ -30,6 +31,7 @@ from app.schemas.internal_v2.mcp import (
     McpRegistrationDTO,
     McpRegistrationRequestDTO,
     McpServerDefinitionDTO,
+    McpServiceReferenceDTO,
     McpWorkspaceTargetDTO,
 )
 from app.services.infrastructure.config.source_document import (
@@ -49,11 +51,31 @@ if TYPE_CHECKING:
 _SOURCE = "workspace_root_mutable_override"
 
 
+class RegistrationNotActive(ConfigConflictError):
+    """来源已返回，尚不能以活动注册确认结果。按原来源操作查询。"""
+
+
+class AgentServerDefinition(BaseModel):
+    """只声明管理参数，私有值及 Header 不进入模型工具。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    transport: Literal["streamable_http", "plugin", "stdio"]
+    display_name: str | None = None
+    url: str | None = None
+    service: McpServiceReferenceDTO | None = None
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    cwd: str | None = None
+    env: dict[str, str] = Field(default_factory=dict, description="仅填写目标机环境引用，如 ${NAME}")
+
+
 class AgentRegistrationOrigin(NamedTuple):
     agent_id: str
     session_id: str
     thread_id: str
     execution_id: str
+    settings: bool = False
 
 
 @dataclass(frozen=True)
@@ -133,6 +155,18 @@ class McpRegistrations:
         self._instance = uuid4().hex
         self._receipts: OrderedDict[str, tuple[McpWorkspaceTargetDTO, str, McpRegistrationDTO]] = OrderedDict()
 
+    def describe(self, server_id: str) -> dict[str, object]:
+        definition = self._owner.server_configuration(server_id).public_definition()
+        if definition is None:
+            return {"managed": False}
+        # 只显示未展开的管理定义。参数、授权回调、查询串及 Header 可能包含用户私有值。
+        result = definition.model_dump(mode="json", exclude_none=True,
+                                       include={"transport", "service", "command", "cwd", "env"})
+        if definition.url:
+            result["url"] = urlparse(definition.url)._replace(query="", fragment="").geturl()
+        return {"managed": True, "definition": result, "argument_count": len(definition.args),
+                "has_credentials": bool(definition.headers or definition.plain_headers or definition.redirect_uri)}
+
     def receipt(self, operation_id: str, target: McpWorkspaceTargetDTO) -> McpRegistrationDTO:
         stored = self._receipts.get(operation_id)
         if stored is None or stored[0] != target:
@@ -182,7 +216,7 @@ class McpRegistrations:
                         )
                     if not saved.edit or saved.edit.state != "active":
                         state = saved.edit.state if saved.edit else "unknown"
-                        raise ConfigConflictError(f"MCP 来源尚未生效，操作 {body.operation_id} 状态为 {state}")
+                        raise RegistrationNotActive(f"MCP 来源尚未生效，操作 {body.operation_id} 状态为 {state}")
                 else:
                     await self._owner.publish_temporary(server_id, plan.server, admit=partial(self._authorize, agent))
                 self._receipts[body.operation_id] = target, digest, receipt
@@ -215,10 +249,11 @@ class McpRegistrations:
         if agent is not None:
             config = self._owner.registration_config
             with config.use_snapshot(config.get_active_snapshot()):
-                if not config.get_tool_policy_resolver(agent.agent_id).allows_custom_tool(
-                    "connections.manage", enabled=config.resolve_agent_tool_policy(agent.agent_id).enabled_extension_names,
-                    selection=self._selection.snapshot(agent.agent_id),
-                ):
+                resolver = config.get_tool_policy_resolver(agent.agent_id)
+                enabled = config.resolve_agent_tool_policy(agent.agent_id).enabled_extension_names
+                selection = self._selection.snapshot(agent.agent_id)
+                required = ("connections.manage", "read_settings", "preview_settings", "apply_settings") if agent.settings else ("connections.manage",)
+                if not all(resolver.allows_custom_tool(name, enabled=enabled, selection=selection) for name in required):
                     raise PermissionError("当前 Agent 已无权管理 MCP 注册")
 
     async def _plan(self, body: McpRegistrationRequestDTO, target: McpWorkspaceTargetDTO, agent: AgentRegistrationOrigin | None) -> _Plan:
@@ -253,11 +288,17 @@ class McpRegistrations:
             persistent = metadata.persistent or action == "retain"
             if body.persistent is not None and body.persistent != persistent:
                 raise ValueError("保留临时服务需单独确认")
+            if agent and definition and (current.definition.headers or current.definition.plain_headers or current.definition.redirect_uri):
+                raise PermissionError("请通过 MCP 表单核对原凭据和授权绑定后编辑定义")
             definition = definition or current.definition
             if action in ("enable", "disable"):
                 definition = definition.model_copy(update={"enabled": action == "enable"})
             registration_id = metadata.registration_id
             created_by = metadata.created_by
+        if agent and agent.settings != (persistent and action != "stop"):
+            raise PermissionError("持久服务变更请使用设置工具，临时服务和停止进程请使用 connections.manage")
+        if agent and not agent.settings and action in ("enable", "disable"):
+            raise PermissionError("临时注册不支持更改自动连接设置")
         if body.definition and any(is_source_placeholder(value) for value in definition.plain_headers.values()):
             public = current.public_definition() if current else None
             if not public or not current or not current.definition or definition.url != public.url:

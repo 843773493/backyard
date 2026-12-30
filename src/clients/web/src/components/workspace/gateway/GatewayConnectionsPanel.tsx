@@ -170,7 +170,7 @@ export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces
             <button type="button" className="gateway-connections-back" disabled={busy || editing || adding} onClick={() => setCompactDetail(false)} aria-label={t('gateway.connection.back')}><span className="codicon codicon-arrow-left" /></button>
             <h3>{adding ? t('gateway.connection.addSsh') : target?.name ?? t('gateway.connections.edit')}</h3>
             {!adding && !editing && target?.connection_error && <PanelFeedback message={failureSummary(target.connection_error)} />}
-            {!adding && !editing ? <button type="button" className="resource-icon-button" aria-label={t('gateway.connections.moreActions')} onClick={event => menu(event.currentTarget)}><span className="codicon codicon-ellipsis" /></button> : null}
+            {!adding && !editing ? <button type="button" data-user-only="" className="resource-icon-button" aria-label={t('gateway.connections.moreActions')} onClick={event => menu(event.currentTarget)}><span className="codicon codicon-ellipsis" /></button> : null}
           </div>
           {scope && (adding || editing) ? <GatewayConnectionEditor key={adding ? `new-${formVersion}` : `${connectionId}-${formVersion}`} apiPort={apiPort}
             existing={adding ? undefined : target} signal={scope.signal} onSave={save}
@@ -184,13 +184,13 @@ export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces
             </dl>
             <div className="gateway-connection-form-actions">
               <button type="button" disabled={busy || (rePair ? !target.configuration_revision : !target.actions.includes('reconnect'))}
-                onClick={() => void reconnect()}>{t(rePair ? 'gateway.connections.rePair' : 'gateway.control.reconnect')}</button>
+                data-user-only={rePair ? "" : undefined} onClick={() => void reconnect()}>{t(rePair ? 'gateway.connections.rePair' : 'gateway.control.reconnect')}</button>
               {target.source_owner === 'manual' ? <button type="button" disabled={busy} onClick={() => { setSelected(connectionId); setEditing(true); }}>{t('gateway.connections.edit')}</button>
-                : <button type="button" onClick={() => void onOpenConfiguration().catch(cause => setError(errorMessage(cause)))}>{t('gateway.connections.openConfiguration')}</button>}
+                : <button type="button" data-user-only="" onClick={() => void onOpenConfiguration().catch(cause => setError(errorMessage(cause)))}>{t('gateway.connections.openConfiguration')}</button>}
               {target.reverse_access_revision && target.reverse_access_status !== 'allowed' && target.enabled !== false
-                ? <button type="button" disabled={busy} onClick={() => decideReverseAccess(true)}>{t('gateway.reverseAccess.allow')}</button> : null}
+                ? <button type="button" disabled={busy} data-user-only="" onClick={() => decideReverseAccess(true)}>{t('gateway.reverseAccess.allow')}</button> : null}
               {target.reverse_access_status === 'pending' || target.reverse_access_status === 'allowed'
-                ? <button type="button" disabled={busy} onClick={() => decideReverseAccess(false)}>
+                ? <button type="button" disabled={busy} data-user-only="" onClick={() => decideReverseAccess(false)}>
                   {t(target.reverse_access_status === 'pending' ? 'gateway.reverseAccess.deny' : 'gateway.reverseAccess.revoke')}</button> : null}
             </div>
             <details className="gateway-connection-identity"><summary>{t('gateway.connections.details')}</summary><dl className="gateway-connection-facts">

@@ -1530,8 +1530,7 @@
                     "enum": [
                       "send_channel_message",
                       "connections.manage",
-                      "workbench_settings",
-                      "workspace_management",
+                      "workbench_ui",
                       "search_settings",
                       "read_settings",
                       "preview_settings",

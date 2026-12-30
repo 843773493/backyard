@@ -34,7 +34,10 @@ from app.services.infrastructure.mcp.config import (
 )
 from app.services.infrastructure.mcp.connection_service import McpConnectionService
 from app.services.infrastructure.mcp.operation_store import McpConnectionOperationStore
-from app.services.infrastructure.mcp.registrations import AgentRegistrationOrigin
+from app.services.infrastructure.mcp.registrations import (
+    AgentRegistrationOrigin,
+    RegistrationNotActive,
+)
 from app.services.infrastructure.tool_selection_store import ToolSelectionStore
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 
@@ -357,7 +360,7 @@ async def test_agent_preview_rejects_identity_and_definition_changes(registratio
     service = case.service.registrations
     preview = await service.preview(body, target, agent=registration_agent)
     request = body.model_copy(update={"preview_id": preview.preview_id})
-    for other in (None, *(registration_agent._replace(**{key: "other"}) for key in registration_agent._fields)):
+    for other in (None, *(registration_agent._replace(**{key: "other"}) for key in ("agent_id", "session_id", "thread_id", "execution_id"))):
         with pytest.raises(ConfigConflictError, match="重新预览"):
             await service.submit(request, target, agent=other)
     altered = request.model_copy(update={"definition": request.definition.model_copy(update={"enabled": True})})
@@ -370,7 +373,8 @@ async def test_agent_preview_rejects_identity_and_definition_changes(registratio
     case.owner.publish_temporary.assert_awaited_once()
 
 
-async def test_agent_persistent_registration_lost_response_and_stale_baseline(registration_case, registration_agent, selection):
+@pytest.mark.parametrize("state", ["active", "restart_required"])
+async def test_agent_persistent_registration_lost_response_and_stale_baseline(registration_case, registration_agent, selection, state):
     case, target, body = registration_case
     service = case.service.registrations
     config = case.owner.registration_config
@@ -389,6 +393,14 @@ async def test_agent_persistent_registration_lost_response_and_stale_baseline(re
 
     config.save_source_edit = AsyncMock(side_effect=AssertionError("预检失效不得提交"))
     body = body.model_copy(update={"persistent": True})
+    with pytest.raises(PermissionError, match="持久服务"):
+        await service.preview(body, target, agent=registration_agent)
+    registration_agent = registration_agent._replace(settings=True)
+    with pytest.raises(PermissionError, match="无权"):
+        await service.preview(body, target, agent=registration_agent)
+    config.resolve_agent_tool_policy.return_value.enabled_extension_names = {
+        "connections.manage", "read_settings", "preview_settings", "apply_settings",
+    }
     preview = await service.preview(body, target, agent=registration_agent)
     request = body.model_copy(update={"preview_id": preview.preview_id})
     document.file_digest = "external-change"
@@ -407,6 +419,16 @@ async def test_agent_persistent_registration_lost_response_and_stale_baseline(re
     config.save_source_edit.assert_not_awaited()
     config.preflight_source_snapshot.side_effect = None
     selection.apply_changes(agent_id=registration_agent.agent_id, changes={"connections.manage": (True, True)})
+    if state == "restart_required":
+        config.save_source_edit.side_effect = None
+        config.save_source_edit.return_value = Mock(edit=Mock(state=state))
+        with pytest.raises(RegistrationNotActive, match=state):
+            await service.submit(request, target, agent=registration_agent)
+        config.save_source_edit.assert_awaited_once()
+        with pytest.raises(LookupError, match="未能核实"):
+            service.receipt(body.operation_id, target)
+        case.owner.publish_temporary.assert_not_awaited()
+        return
     config.save_source_edit.side_effect = save
     pending = asyncio.create_task(service.submit(request, target, agent=registration_agent))
     await asyncio.wait_for(entered.wait(), timeout=5)

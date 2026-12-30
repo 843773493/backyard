@@ -42,7 +42,7 @@ def product_case(request: pytest.FixtureRequest, product_workspace, free_tcp_por
     backend_port, gateway_port = free_tcp_port_factory(), free_tcp_port_factory()
 
     @asynccontextmanager
-    async def start(secure, sibling, *, boundary="turn", startup_mount=None, backend_processes=None, tool_restrictions=None, confirmation_required=None, web=False, gateway_environment=None, oauth_redirect_uri=None, backend_app="tests.support.e2e_control.backend_app:app", sealed_call_timeout_seconds=None):
+    async def start(secure, sibling, *, boundary="turn", startup_mount=None, backend_processes=None, settings_tools=False, tool_restrictions=None, confirmation_required=None, web=False, gateway_environment=None, oauth_redirect_uri=None, backend_app="tests.support.e2e_control.backend_app:app", sealed_call_timeout_seconds=None):
         home = case.context.backyard_home_for_node(f"mcp-product-gateway:{case.mount.workspace_id}")
         prepare_test_home(home, force=True)
         path = case.mount.workspace_root / ".bkyd/workspace.jsonc"
@@ -76,6 +76,10 @@ def product_case(request: pytest.FixtureRequest, product_workspace, free_tcp_por
         }}
         default["model_plan_id"] = "default"
         default.setdefault("tools", {})["custom"] = [{"tool_id": "connections.manage"}]
+        if settings_tools:
+            default["tools"]["custom"].extend({"tool_id": name} for name in (
+                "search_settings", "read_settings", "preview_settings", "apply_settings",
+            ))
         if tool_restrictions is not None:
             default["tools"].setdefault("policy", {})["restrictions"] = tool_restrictions
         if confirmation_required is not None:

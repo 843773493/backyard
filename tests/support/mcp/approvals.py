@@ -11,7 +11,10 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from app.testing.model_stream import build_cassette, chat_completion_frames
-from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.api_helpers import (
+    wait_for_opened_message,
+    with_message_run_operation_id,
+)
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.model_stream.debug_tool_calls import _tool_call
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
@@ -95,14 +98,19 @@ def registration_invoker(approval_plan):
             if error:
                 assert error in content, content
                 return content
-            return json.loads(content)
+            response = json.loads(content)
+            assert response["status"] == "success", response
+            return response["result"]
 
-        async def invoke(session, index, request, *, submit=False, error=None, before_submit=None):
+        async def invoke(session, index, request, *, submit=False, error=None, before_submit=None, tool="connections.manage"):
             thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).json()["data"]["thread_id"]
 
-            def plan(step, args, *, discover=False):
-                call = _tool_call(call_index=step, name="invoke_extension_tool",
-                                  arguments={"tool_name": "connections.manage", "arguments": {"request": args}})
+            def plan(step, args, *, name=tool, discover=False):
+                if name == "run_code":
+                    call = _tool_call(call_index=step, name=name, arguments=args)
+                else:
+                    call = _tool_call(call_index=step, name="invoke_extension_tool",
+                                      arguments={"tool_name": name, "arguments": {"request": args} if name == "connections.manage" else args})
                 calls, _ = approval_plan(replay, session, thread, direct_calls=[call], model=model,
                                          complete=not discover, discover=discover, call_offset=step + 1)
                 return calls[-1], call
@@ -115,15 +123,17 @@ def registration_invoker(approval_plan):
                 "message": {"content": f"管理 MCP 测试服务，步骤 {index}"},
                 "run": {"mode": "single_agent", "agent_id": "default"},
             }))
-            job = accepted.raise_for_status().json()["data"]["job_id"]
+            job = (await wait_for_opened_message(client, accepted.raise_for_status().json()["data"]))["job_id"]
             if submit:
                 # 读取实际送入下一模型请求的预览，只为同一执行尚未发生的调用安排回放。
                 try:
                     await asyncio.to_thread(replay.control.acknowledged, *barrier, 45)
                     preview = result(final, call, None)
+                    settings = tool == "preview_settings"
+                    change = {"preview_id": preview["preview_id"]} if settings else preview["request"]
                     if before_submit:
-                        await before_submit(preview["request"])
-                    final, call = plan(index + 2, preview["request"])
+                        await before_submit(change)
+                    final, call = plan(index + 2, change, name="apply_settings" if settings else tool)
                 finally:
                     replay.control.release(*barrier)
             await wait_for_job_done(client, job, max_attempts=160)

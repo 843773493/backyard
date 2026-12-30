@@ -142,8 +142,7 @@
             "confirmation_required": [],
             "custom": [
               { "tool_id": "send_channel_message" },
-              { "tool_id": "workbench_settings", "skills": ["workbench-settings"] },
-              { "tool_id": "workspace_management", "skills": ["workspace-management"] },
+              { "tool_id": "workbench_ui", "skills": ["workbench-settings", "workspace-management"] },
               { "tool_id": "search_settings", "skills": ["backyard-settings", "model-management", "agent-management"] },
               { "tool_id": "read_settings", "skills": ["backyard-settings", "model-management", "agent-management", "backyard-diagnostics"] },
               { "tool_id": "preview_settings", "skills": ["backyard-settings", "model-management", "agent-management"] },

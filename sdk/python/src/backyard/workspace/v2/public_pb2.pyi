@@ -8775,37 +8775,3 @@ class ProviderUsageDetailsDTO(_message.Message):
     items: _containers.RepeatedCompositeFieldContainer[UsageAttempt]
     next_cursor: str
     def __init__(self, items: _Optional[_Iterable[_Union[UsageAttempt, _Mapping]]] = ..., next_cursor: _Optional[str] = ...) -> None: ...
-
-class ClientActionReadyDTO(_message.Message):
-    __slots__ = ("channel",)
-    CHANNEL_FIELD_NUMBER: _ClassVar[int]
-    channel: str
-    def __init__(self, channel: _Optional[str] = ...) -> None: ...
-
-class ClientActionRequestDTO(_message.Message):
-    __slots__ = ("action_id", "operation_id", "session_id", "thread_id", "kind", "payload")
-    ACTION_ID_FIELD_NUMBER: _ClassVar[int]
-    OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
-    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
-    THREAD_ID_FIELD_NUMBER: _ClassVar[int]
-    KIND_FIELD_NUMBER: _ClassVar[int]
-    PAYLOAD_FIELD_NUMBER: _ClassVar[int]
-    action_id: str
-    operation_id: str
-    session_id: str
-    thread_id: str
-    kind: str
-    payload: _struct_pb2.Struct
-    def __init__(self, action_id: _Optional[str] = ..., operation_id: _Optional[str] = ..., session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., kind: _Optional[str] = ..., payload: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ...) -> None: ...
-
-class ClientActionReplyDTO(_message.Message):
-    __slots__ = ("channel", "action_id", "phase", "result")
-    CHANNEL_FIELD_NUMBER: _ClassVar[int]
-    ACTION_ID_FIELD_NUMBER: _ClassVar[int]
-    PHASE_FIELD_NUMBER: _ClassVar[int]
-    RESULT_FIELD_NUMBER: _ClassVar[int]
-    channel: str
-    action_id: str
-    phase: str
-    result: _struct_pb2.Struct
-    def __init__(self, channel: _Optional[str] = ..., action_id: _Optional[str] = ..., phase: _Optional[str] = ..., result: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ...) -> None: ...

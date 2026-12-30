@@ -7,16 +7,25 @@ import subprocess
 from pathlib import Path
 
 import commentjson
+import httpx
 import pytest
 from backyard_process_runtime import bounded_command_args
 
+from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
 from tests.support import target_gateway_network as network_fixture
+from tests.support.api_helpers import (
+    create_session,
+    wait_for_opened_message,
+    with_message_run_operation_id,
+)
+from tests.support.api_waiters import wait_for_job_done
 from tests.support.model_stream.config import model_stream_replay
+from tests.support.model_stream.debug_tool_calls import _tool_call
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import integration_ports_for_file
 
@@ -43,8 +52,21 @@ def management_replay(request, monkeypatch, integration_workspace_config_path):
                 })
                 workspace["llm"]["providers"]["primary"]["models"]["default"]["model"] = "browser-chat-tool-loop-stub"
                 workspace["llm"]["model_plans"]["default"]["fallbacks"] = []
+                workspace["llm"]["providers"]["portable"] = {
+                    "name": "跨端来源", "config_ref": "#/profiles/provider.primary",
+                    "models": {"small": {"model": "portable-model", "config_ref": "context:provider/portable"}},
+                }
+                workspace["llm"]["model_plans"]["portable"] = {
+                    "name": "跨端方案", "primary": {"provider_id": "portable", "model_id": "small"}, "fallbacks": [],
+                }
+                workspace["agents"]["portable"] = {
+                    "name": "跨端助手", "model_plan_id": "portable", "instructions": {"system_prompt": "只做测试"},
+                }
                 options["asgi_app"] = "tests.support.e2e_control.backend_app:app"
                 options["env_overrides"].update(replay.environment, BACKYARD_TEST_MODEL_API_KEY="private-sync-test")
+                path.write_text(json.dumps(config, ensure_ascii=False))
+            elif getattr(request.node, "callspec", None) and request.node.callspec.params.get("layer") == "workspace_mutable_override":
+                config["extends"] = "user:workspace_local"
                 path.write_text(json.dumps(config, ensure_ascii=False))
             return start(**options)
 
@@ -52,7 +74,7 @@ def management_replay(request, monkeypatch, integration_workspace_config_path):
         yield replay, endpoint
 
 
-def test_workspace_management_returns_entry_without_waiting_for_user(target_gateway_network, management_replay):
+def test_workspace_management_controls_one_online_window(target_gateway_network, management_replay):
     network = target_gateway_network
     context = network.context
     artifacts = context.artifacts_dir
@@ -64,22 +86,101 @@ def test_workspace_management_returns_entry_without_waiting_for_user(target_gate
     assert chromium
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "330",
                "--", "bun", "tests/integration/clients/web/workspace_management.mjs"]
+    directory = context.runtime_root_for_node("browser") / "added-project"
+    directory.mkdir(parents=True)
     with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temp:
         process = subprocess.run(command, cwd=context.project_root, text=True, capture_output=True, timeout=345, check=False,
             env=os.environ | temp | replay.environment | {"PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
                 "BACKYARD_MANAGEMENT_SCENE": json.dumps({"url": str(a.base_url), "endpoint": endpoint + "/chat/completions",
-                    "artifacts": str(artifacts), "workspace": network.workspace_id})})
+                    "artifacts": str(artifacts), "workspace": network.workspace_id, "directory": str(directory)})})
     (artifacts / "browser.log").write_text(process.stdout + process.stderr)
     assert not process.returncode, process.stderr
     assert before == [client.get(source).raise_for_status().json()["data"]["file_digest"] for client in (a, b)]
     evidence = json.loads((artifacts / "browser-result.json").read_text())
-    assert len(evidence["planned"]) == 6
-    for planned in evidence["planned"]:
-        _, followup = planned["calls"]
-        record = json.loads((replay.artifacts / f"{followup}.json").read_text())
-        result, = [message["content"] for message in record["request"]["messages"]
-                   if message["role"] == "tool" and message["tool_call_id"] == planned["id"]]
-        assert "user_action_required" in result and "请本人" in result
-        if planned["action"].startswith("sync_"):
-            assert "导入配置" in result and "凭据" in result
-        assert "private-sync-test" not in result
+    assert len(evidence["planned"]) == 9
+    record = json.loads((replay.artifacts / f"{evidence['planned'][-1]}.json").read_text())
+    messages = [message for message in record["request"]["messages"] if message["role"] == "tool"]
+    assert [message["tool_call_id"] for message in messages] == [
+        "discover", "clients", "ambiguous", "ui", "verify", "unsupported", "create", "release",
+    ]
+    assert "workbench_ui" in messages[0]["content"]
+    results = {message["tool_call_id"]: json.loads(message["content"])["result"] for message in messages[1:]}
+    assert results["clients"]["total"] == 2
+    assert results["ambiguous"]["state"] == "ambiguous"
+    assert results["ui"] == ["isolated", "dispatched", "expired_control", "closed"]
+    assert results["verify"]["effective"] is False
+    assert results["unsupported"]["state"] == "unsupported"
+    created = results["create"]
+    assert created["state"] == "created" and created["gateway_id"] == network.gateway_ids[0], created
+    assert created["workspace_id"] != network.workspace_id
+    assert (directory / ".bkyd").is_dir()
+    operations = [json.loads(line) for line in network.observation_paths["gateway-a"].read_text().splitlines()]
+    creation, = [row for row in operations if row["method"] == "POST" and row["path"] == "/api/gateway/managed-workspaces"]
+    assert creation["status"] == 200 and creation["response_request_id"]
+    assert results["release"]["state"] == "opened"
+    assert "private-sync-test" not in str(messages)
+
+
+@pytest.mark.parametrize("layer", ["workspace_root_mutable_override", "workspace_mutable_override"])
+async def test_settings_import_without_window(target_gateway_network, management_replay, layer):
+    network = target_gateway_network
+    replay, endpoint = management_replay
+    a, b = network.clients
+    topology = json.loads((network.context.artifacts_dir / "topology.json").read_text())
+    paired = a.post("/api/gateway/remote-gateways", json={
+        "name": "导入目标", "host": "127.0.0.1", "port": 22, "username": "settings-import",
+        "private_key_path": topology["private_key"], "remote_gateway_port": topology["ports"][3],
+    }).raise_for_status().json()["data"]
+    peer, = [item for item in paired["items"] if item["gateway_id"] == network.gateway_ids[1]]
+    target = {"gateway_id": peer["gateway_id"], "workspace_id": peer["workspace_id"], "source_key": layer,
+              "gateway_connection_id": peer["remote_gateways"][0]["gateway_connection_id"]}
+    code = f'''async def settings(name, args):
+    response = await call("invoke_extension_tool", {{"tool_name": name, "arguments": args}})
+    return response["result"]
+catalog = await settings("search_settings", {{"domain":"definitions", "query":"portable"}})
+proposal = await settings("preview_settings", {{"definition_import":{{
+    "source":catalog["source"], "source_revision":catalog["source_revision"],
+    "items":[item["id"] for item in catalog["items"]], "destination":{target!r}
+}}}})
+if "preview_id" in proposal:
+    result = await settings("apply_settings", {{"preview_id":proposal["preview_id"]}})
+else:
+    result = None
+[catalog, proposal, result]'''
+    model = "browser-chat-tool-loop-stub"
+    async with httpx.AsyncClient(base_url=a.base_url, headers=a.headers, timeout=30, trust_env=False) as client:
+        session = await create_session(client, "无窗口导入")
+        thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).json()["data"]["thread_id"]
+        interactions = []
+        for index, delta in enumerate((
+            {"tool_calls": [_tool_call(call_index=0, name="run_code", arguments={"code": code})]}, {"content": "已核对回执"},
+        )):
+            interactions.append(build_cassette(
+                asset_id=f"import-{index}", model=model, url=endpoint + "/chat/completions",
+                frames=chat_completion_frames(response_id=f"chatcmpl-import-{index}", model=model,
+                    deltas=({"role": "assistant", **delta},), finish_reason="stop" if index else "tool_calls"),
+            ).raw["interactions"][0])
+        _, last = replay.control.plan_model_calls(session, thread, interactions)
+        accepted = await client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
+            "message": {"content": "把跨端方案和助手配置导入指定来源"}, "run": {"mode": "single_agent", "agent_id": "default"},
+        }))
+        opened = await wait_for_opened_message(client, accepted.raise_for_status().json()["data"])
+        await wait_for_job_done(client, opened["job_id"])
+    record = json.loads((replay.artifacts / f"{last}.json").read_text())
+    message, = [m for m in record["request"]["messages"] if m["role"] == "tool"]
+    assert "private-sync-test" not in message["content"]
+    output = json.loads(message["content"])
+    assert output["status"] == "success", output
+    catalog, proposal, result = output["result"]
+    assert {item["id"] for item in catalog["items"]} == {
+        "providers/portable", "providers/portable/small", "model_plans/portable", "agents/portable",
+    }
+    assert proposal["credentials_transferred"] is False
+    assert result["saved"] and result["gateway_id"] == peer["gateway_id"]
+    path = "/api/v1/config/sources/" + layer
+    document = b.get(path).raise_for_status().json()["data"]
+    assert "BACKYARD_TEST_MODEL_API_KEY" not in document["jsonc"] and "private-sync-test" not in document["jsonc"]
+    assert document["source_effective"]["agents"]["portable"]["model_plan_id"] == "portable"
+    assert document["source_effective"]["llm"]["providers"]["portable"]["models"]["small"]["model"] == "portable-model"
+    writes = [json.loads(line) for line in network.observation_paths["backend-b"].read_text().splitlines()]
+    assert len([item for item in writes if item["method"] == "PUT" and item["path"] == path]) == 1

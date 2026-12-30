@@ -96,7 +96,6 @@ def test_every_sse_event_model_is_resolvable_and_generated() -> None:
                 declared_models.add(model_name)
 
     assert declared_models == {
-        "ClientActionReadyDTO", "ClientActionRequestDTO",
         "TraceEventDTO", "PersistentTaskListDTO", "PersistentTaskChangedDTO",
         "WorkspaceFileChangeBatchDTO", "SseErrorDTO", "ConfigEventDTO",
         "UserQuestionSummaryDTO", "LlmTestStartDTO", "LlmTestDeltaDTO", "LlmTestResultDTO",

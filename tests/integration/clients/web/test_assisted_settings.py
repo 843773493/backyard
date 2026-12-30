@@ -16,6 +16,7 @@ import pytest
 from backyard_process_runtime import bounded_command_args
 
 from app.core.path_utils import get_session_path_resolver
+from configs.installer import install_bundled_plugins
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
@@ -71,6 +72,14 @@ async def test_assisted_settings_in_workbench(chat_backend, chat_backend_backyar
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "需要真实 Chromium"
     extra_env = {"BACKYARD_WEB_ASSETS": str(chat_loop_web_assets)}
+    if scenario == "client-action":
+        archive = run.artifacts_dir / "alpine-lake.zip"
+        await asyncio.to_thread(subprocess.run, ["bun", "scripts/plugins/pack-alpine-lake.mjs", "--output", str(archive)],
+                                check=True, timeout=60)
+        manifest = json.loads(Path("plugins/alpine-lake/plugin.jsonc").read_text(encoding="utf-8"))
+        install_bundled_plugins(backyard_home=chat_backend_backyard_home, packages=[{
+            "package_id": manifest["package_id"], "package_version": manifest["version"], "archive": str(archive),
+        }])
     if scenario == "client-install":
         extra_env["BACKYARD_RUNTIME_MANIFEST"] = str(_installation_manifest(run.artifacts_dir))
     gateway = start_gateway_process(
@@ -125,15 +134,36 @@ async def test_assisted_settings_in_workbench(chat_backend, chat_backend_backyar
             assert b"test-secret-secondary-naming" not in path.read_bytes(), path
     if scenario == "client-install":
         assert evidence["phase"] == "done"
-        assert evidence["actions"] == {"owner": 11, "observer": 0}
+        assert evidence["actions"] == {"owner": 0, "observer": 0}
+        message, = [item for item in records[evidence["planned"][-1]]["messages"] if item["role"] == "tool"]
+        assert "Skip approval" not in message["content"]
+        payload = json.loads(message["content"])
+        assert payload["status"] == "success", payload
+        before, installed, after, removed, final = payload["result"]
+        assert before["id"] == "proof.workspace/1.0.0/guide" and before["name"] == "FORGED_AUTHORIZATION"
+        assert not before["installed"] and before["actions"] == ["install"]
+        assert installed["state"] == "succeeded" and after["installed"] and after["installation_id"]
+        assert not after["bindings"] and not after["configuration_bindings"]
+        assert removed["state"] == "uninstalled" and not final["installed"]
         return
     if scenario == "client-action":
         assert evidence["phase"] == "done"
-        assert evidence["actions"] == {"owner": 7, "observer": 2}
-        for index, name, state in [(-3, "closed", "unavailable"), (-1, "lost", "unknown")]:
-            reply, = [item for item in records[evidence["planned"][index]]["messages"]
-                      if item["role"] == "tool" and item.get("tool_call_id") == name]
-            assert json.loads(reply["content"])["result"] == {"state": state}
+        assert evidence["actions"] == {"owner": 1, "observer": 22}
+        results = {item["tool_call_id"]: json.loads(item["content"])["result"]
+                   for record in records.values() for item in record["messages"] if item["role"] == "tool"}
+        assert results["clients"]["total"] == 2 and results["ambiguous"]["state"] == "ambiguous"
+        assert results["stale-ref"]["state"] == "unavailable"
+        assert any(item["id"] == "/backyard.appearance.theme" for item in results["find-theme"]["items"])
+        for action in evidence["results"]:
+            key = action["id"]
+            assert results["preview-" + key]["preview_id"] == action["preview_id"]
+            result = results[key]
+            assert result["state"] == {"closed": "unavailable", "lost": "unknown"}.get(key, "applied")
+            if result["state"] == "applied":
+                assert result["actual"] == action["value"] and result["client_ref"] == evidence["target"]
+        assert results["ptc-edit"]["actual"] == results["edit-read"]["effective"] == 19
+        assert results["owner-sound"]["effective"] is True and results["target-sound"]["effective"] is False
+        assert results["target-background"]["effective"] == "off" and results["target-overlay"]["effective"] == "#12345680"
         return
     assert evidence["approvalPosts"] == (2 if scenario == "explicit-approval" else 0)
     for operation in evidence["operations"]:

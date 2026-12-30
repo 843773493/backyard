@@ -1,79 +1,119 @@
-import { t } from '../../../shared/core/i18n/index.js';
 import { registerClientAction } from '../../../web/src/api/clientActions.js';
+import { readAppearanceSettings } from '../../../web/src/theme/appearance.js';
+import { APPEARANCE_SETTING } from '../../../web/src/theme/backgroundImage.js';
+import { StringSHA1 } from '../../upstream/src/vs/base/common/hash.js';
+import { Sequencer } from '../../upstream/src/vs/base/common/async.js';
 import { ConfigurationTarget, type IConfigurationService } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
 import type { IWorkbenchThemeService } from '../../upstream/src/vs/workbench/services/themes/common/workbenchThemeService.js';
+import { createValidator } from '../../upstream/src/vs/workbench/services/preferences/common/preferencesValidation.js';
 import type { IUserDataProfileService } from '../../upstream/src/vs/workbench/services/userDataProfile/common/userDataProfile.js';
-import { requestClientUpdate } from './clientUpdate.js';
-import { readReplyNotifications, replyNotificationAvailability, updateReplyNotifications } from '../notifications/replyNotifications.js';
+import { loadInstalledThemes, sameTheme, selectPluginTheme } from '../extensions/packages/pluginThemes.js';
+import { patchAppearanceBackground, updateAppearanceSettings } from '../theme/appearanceConfiguration.js';
+import { workspaceContext } from '../workspace/workspaceContext.js';
+import { questionNotificationsSetting, replyNotificationsSetting, readReplyNotifications, replyNotificationAvailability,
+  updateReplyNotifications } from '../notifications/replyNotifications.js';
+import { background, colorTheme, overlay, pluginTheme, profileDefinition, profileFields } from './profileFields.js';
 
-type Data = Record<string, unknown>;
+const overlayColor = /^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$/;
+const writes = new Sequencer();
 
 export function registerWorkbenchSettings(configuration: IConfigurationService, themes: IWorkbenchThemeService,
   profiles: IUserDataProfileService) {
-  function preferences() {
-    const notifications = readReplyNotifications(configuration);
-    return {
-      theme: themes.getColorTheme().settingsId,
-      font_size: configuration.getValue<number>('editor.fontSize'),
-      word_wrap: configuration.getValue<string>('editor.wordWrap'),
-      notifications: notifications.enabled, question_notifications: notifications.questions, sound: notifications.sound,
-    };
-  }
-  function notificationStatus() {
-    const permission = replyNotificationAvailability();
-    if (permission === 'granted' || permission === 'native') return { permission };
-    return { permission, reason: t(`settings.notifications.permission.${permission}`),
-      entry: t('settings.notifications.title') + (permission === 'default' ? ' → ' + t('settings.notifications.requestPermission') : '') };
-  }
-  return registerClientAction('workbench_settings', async (request, context): Promise<Data> => {
-    const { action, setting, value } = request;
+  return registerClientAction('settings', async (request, context): Promise<Record<string, unknown>> => {
+    const { action, remove } = request;
     const profile = profiles.currentProfile;
-    if (action !== 'set' && Object.keys(request).length === 1) {
-      if (action === 'read') {
-        const available = await themes.getColorThemes();
-        context.signal.throwIfAborted();
-        if (profiles.currentProfile.id !== profile.id) return { state: 'conflict' };
-        return { state: 'read', ...preferences(), ...notificationStatus(),
-          themes: available.slice(0, 100).map(theme => theme.settingsId) };
-      }
-      if (action === 'check_update' || action === 'prepare_update' || action === 'update_status') {
-        return requestClientUpdate(action, context);
-      }
+    const gateway = workspaceContext.getSnapshot().gatewayId;
+    const sameOwner = () => !context.signal.aborted && profile.id === profiles.currentProfile.id
+      && gateway === workspaceContext.getSnapshot().gatewayId;
+    if (action === 'search') {
+      const page = profileFields(String(request.query ?? ''), Number(request.offset), Number(request.limit), true);
+      return { state: 'listed', profile: profile.name, items: page.items.map(row => ({
+        id: '/' + row.key, name: row.label, evidence: row.evidence.slice(0, 180), domain: 'client',
+      })), next_offset: page.next };
     }
-    if (action !== 'set' || Object.keys(request).length !== 3) return { state: 'invalid' };
-    const before = preferences();
-    let write: () => Promise<unknown>;
-    switch (setting) {
-      case 'theme': {
-        const matches = (await themes.getColorThemes()).filter(theme => theme.settingsId === value);
-        if (matches.length !== 1 || typeof value !== 'string') return { state: 'invalid' };
-        write = () => themes.setColorTheme(matches[0], ConfigurationTarget.USER_LOCAL);
-        break;
-      }
-      case 'font_size':
-        if (typeof value !== 'number' || !Number.isInteger(value) || value < 6 || value > 100) return { state: 'invalid' };
-        write = () => configuration.updateValue('editor.fontSize', value, ConfigurationTarget.USER_LOCAL);
-        break;
-      case 'word_wrap':
-        if (typeof value !== 'string' || !['on', 'off', 'bounded', 'wordWrapColumn'].includes(value)) return { state: 'invalid' };
-        write = () => configuration.updateValue('editor.wordWrap', value, ConfigurationTarget.USER_LOCAL);
-        break;
-      case 'notifications':
-      case 'question_notifications':
-      case 'sound':
-        if (typeof value !== 'boolean') return { state: 'invalid' };
-        const key = setting === 'notifications' ? 'enabled' : setting === 'question_notifications' ? 'questions' : 'sound';
-        write = () => updateReplyNotifications(configuration, key, value);
-        break;
-      default: return { state: 'invalid' };
+    const key = action === 'read' ? String(request.identity).replace(/^\//, '') : String(request.setting);
+    const definition = profileDefinition(key);
+    const invalid = { state: 'rejected', reason: 'invalid_setting' };
+    if (!definition || !['read', 'preview', 'apply'].includes(String(action))) return invalid;
+    const appearance = [pluginTheme, background, overlay].includes(key);
+    const notification = key === questionNotificationsSetting ? 'questions' :
+      key === replyNotificationsSetting + '.sound' ? 'sound' : key === replyNotificationsSetting + '.enabled' ? 'enabled' : null;
+    const root = appearance ? APPEARANCE_SETTING : notification && notification !== 'questions' ? replyNotificationsSetting : key;
+    const inspect = () => configuration.inspect(root);
+    const readAppearance = () => readAppearanceSettings(configuration.getValue(APPEARANCE_SETTING));
+    const selected = readAppearance().theme;
+    const value = remove ? key === background ? 'follow_theme' : appearance ? null : undefined : request.value;
+    const choices = key === pluginTheme && gateway && (action === 'read' || value !== null)
+      ? await loadInstalledThemes(gateway, context.signal) : [];
+    const palette = key === colorTheme && (action === 'read' || value !== undefined) ? await themes.getColorThemes() : [];
+    if (!sameOwner()) return { state: 'conflict' };
+    const read = () => {
+      if (notification) return readReplyNotifications(configuration)[notification];
+      if (key === colorTheme) return themes.getColorTheme().settingsId;
+      if (!appearance) return configuration.getValue(key);
+      const { theme, overrides } = readAppearance();
+      if (key === pluginTheme) return choices.find(item => sameTheme(item.selection, theme))?.theme.name ?? theme?.theme_id ?? null;
+      const bg = overrides.background;
+      if (key === background) return bg?.scene ? 'scene' : bg?.image === undefined ? 'follow_theme' : bg.image ? 'custom_image' : 'off';
+      return bg?.overlay === undefined ? null : bg.overlay === 'none' || overlayColor.test(bg.overlay) ? bg.overlay : 'custom';
+    };
+    const current = read();
+    if (action === 'read') {
+      return { state: 'read', id: '/' + key, profile: profile.name, effective: current, writable: inspect().policyValue === undefined,
+        type: appearance ? 'string' : definition.type, description: definition.description?.slice(0, 256),
+        ...(notification && { permission: replyNotificationAvailability() }),
+        enum: key === pluginTheme ? choices.slice(0, 100).map(c => c.theme.name) : key === colorTheme
+          ? palette.slice(0, 100).map(theme => theme.settingsId) : key === background ? ['off', 'follow_theme'] : definition.enum };
     }
-    const previous = before[setting];
-    await context.begin();
-    if (profiles.currentProfile.id !== profile.id || preferences()[setting] !== previous) return { state: 'conflict' };
-    await write();
-    if (profiles.currentProfile.id !== profile.id) return { state: 'unknown' };
-    const actual = preferences()[setting];
-    return { state: actual === value ? 'applied' : 'not_effective', setting, actual,
-      ...((setting === 'notifications' || setting === 'question_notifications' || setting === 'sound') && notificationStatus()) };
+    const target = choices.filter(c => c.theme.name === value);
+    const color = palette.filter(theme => theme.settingsId === value);
+    if (inspect().policyValue !== undefined) return { state: 'denied' };
+    if (key === pluginTheme) {
+      if (value !== null && target.length !== 1) return invalid;
+    } else if (key === background) {
+      if (value !== 'off' && value !== 'follow_theme') return invalid;
+    } else if (key === overlay) {
+      if (value !== null && value !== 'none' && (typeof value !== 'string' || !overlayColor.test(value))) return invalid;
+    } else if (key === colorTheme) {
+      if (value !== undefined && color.length !== 1) return invalid;
+    } else if (!remove && (createValidator(definition)(value) || definition.enum && !definition.enum.includes(value)
+      || (definition.type === 'integer' ? !Number.isInteger(value) : typeof value !== definition.type))) return invalid;
+    // 比较原 Profile 的相关设置与库存选择，不把路径、背景正文或其他覆盖发送给模型。
+    const baseline = () => {
+      const state = inspect(), hash = new StringSHA1();
+      hash.update(JSON.stringify([profile.id, gateway, state.userLocalValue, state.value, state.policyValue, target[0]?.selection, color[0]?.id]));
+      return hash.digest();
+    };
+    if (action === 'preview') return { state: 'preview', profile: profile.name, setting: '/' + key, before: current,
+      after: remove ? { inherit: true } : value, baseline: baseline(), activation: 'profile' };
+    return writes.queue(async () => {
+      const valid = () => sameOwner() && request.baseline === baseline() && inspect().policyValue === undefined;
+      if (!valid()) return { state: 'conflict' };
+      await context.begin();
+      if (!valid()) return { state: 'conflict' };
+      let conflict = false;
+      if (key === pluginTheme) {
+        await selectPluginTheme(configuration, target[0]?.selection ?? null, theme => !(conflict = !valid() || !sameTheme(theme, selected)));
+      } else if (appearance) {
+        await updateAppearanceSettings(configuration, original => {
+          if (!valid()) { conflict = true; return original; }
+          return patchAppearanceBackground(original, key === background
+            ? { image: value === 'off' ? '' : undefined, scene: undefined }
+            : { overlay: typeof value === 'string' ? value : undefined });
+        });
+      } else if (key === colorTheme && value !== undefined) {
+        await themes.setColorTheme(color[0], ConfigurationTarget.USER_LOCAL);
+      } else if (notification) {
+        await updateReplyNotifications(configuration, notification, value as boolean | undefined, () => !(conflict = !valid()));
+      } else {
+        await configuration.updateValue(key, value, ConfigurationTarget.USER_LOCAL);
+      }
+      if (conflict) return { state: 'conflict' };
+      if (!sameOwner()) return { state: 'unknown' };
+      const actual = read();
+      const applied = value === undefined ? (notification && notification !== 'questions'
+        ? !Object.hasOwn(inspect().userLocalValue ?? {}, notification) : inspect().userLocalValue === undefined) : actual === value;
+      return { state: applied ? 'applied' : 'not_effective', setting: '/' + key, actual };
+    });
   });
 }

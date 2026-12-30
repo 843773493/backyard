@@ -9,6 +9,10 @@ from pydantic.json_schema import models_json_schema
 
 from app.protocol.openapi import protobuf_message_name_for_model
 from app.schemas.gateway.channels import ChannelSnapshotDTO
+from app.schemas.gateway.client_actions import (
+    ClientActionReadyDTO,
+    ClientActionRequestDTO,
+)
 from app.schemas.gateway.config import GatewayConfigEventDTO
 from app.schemas.gateway.diagnostics import (
     GatewayDiagnosticHistoryDTO,
@@ -40,7 +44,6 @@ from app.schemas.internal_v2.mcp import (
     McpConnectionOperationResponseDTO,
     McpServerListResponseDTO,
 )
-from app.schemas.internal_v2.message import ClientActionReadyDTO, ClientActionRequestDTO
 from app.schemas.internal_v2.message_stream import (
     TranscriptPositionDTO,
     TranscriptSettledDTO,

@@ -114,7 +114,7 @@ export function GatewayConnectionEditor({ apiPort, existing, signal, onSave, onC
     } catch (cause) { if (!requestSignal.aborted) setError(cause); }
     finally { if (test.current === controller && !signal.aborted) setBusy(undefined); }
   };
-  const field = (key: keyof ManualSshForm, label: string, required = true) => <label htmlFor={`${id}-${key}`}>{label}
+  const field = (key: keyof ManualSshForm, label: string, required = true) => <label data-user-only={key === 'privateKeyPath' ? "" : undefined} htmlFor={`${id}-${key}`}>{label}
     <input id={`${id}-${key}`} required={required} value={form[key]} disabled={signal.aborted || !!busy} autoComplete="off"
       onChange={event => { if (key !== 'name') resetTest(); setForm({ ...form, [key]: event.target.value }); }} /></label>;
   return <form className="gateway-connection-editor" tabIndex={-1} onSubmit={event => { event.preventDefault(); void save(); }} aria-busy={!!busy}>
@@ -174,12 +174,12 @@ export function GatewayConnectionEditor({ apiPort, existing, signal, onSave, onC
     {field('remoteGatewayPort', t('gateway.connection.remoteGatewayPort'))}
     <small>{t('gateway.connections.authenticationHint')}</small>
     <div className="gateway-connection-form-actions">
-      <button type="submit" className="primary" disabled={signal.aborted || !!busy || changedElsewhere}><BusyLabel busy={busy === 'save'} label={t(baseline ? 'gateway.connections.save' : 'gateway.connections.addAndConnect')} progress={t('gateway.connections.saving')} /></button>
-      <button type="button" disabled={signal.aborted || !!busy} onClick={() => void probe()}><BusyLabel busy={busy === 'test'} label={t('gateway.connections.test')} progress={t('gateway.connections.testing')} /></button>
+      <button type="submit" data-user-only={sourceChanged() ? "" : undefined} className="primary" disabled={signal.aborted || !!busy || changedElsewhere}><BusyLabel busy={busy === 'save'} label={t(baseline ? 'gateway.connections.save' : 'gateway.connections.addAndConnect')} progress={t('gateway.connections.saving')} /></button>
+      <button type="button" data-user-only="" disabled={signal.aborted || !!busy} onClick={() => void probe()}><BusyLabel busy={busy === 'test'} label={t('gateway.connections.test')} progress={t('gateway.connections.testing')} /></button>
       {busy === 'test' ? <button type="button" onClick={() => { test.current?.abort(); setBusy(undefined); }}>{t('gateway.connection.cancel')}</button>
         : <button type="button" disabled={signal.aborted || !!busy} onClick={onCancel}>{t('gateway.connection.cancel')}</button>}
     </div>
-    {result ? <div className="gateway-connection-test" role="status"><dl>{result.stages.map(stage => <div key={stage.stage}>
+    {result ? <div data-user-only="" className="gateway-connection-test" role="status"><dl>{result.stages.map(stage => <div key={stage.stage}>
       <dt>{t(`gateway.connections.stage.${stage.stage}`)}</dt><dd><span className={`codicon codicon-${stage.status === 'passed' ? 'pass' : stage.status === 'failed' ? 'error' : 'circle-slash'}`} aria-hidden="true" /> {stage.detail} <small>{stage.elapsed_ms} ms</small></dd>
     </div>)}</dl><small>{t('gateway.connections.testSnapshot', result.elapsed_ms)}</small></div> : null}
   </form>;

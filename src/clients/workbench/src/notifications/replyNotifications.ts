@@ -44,11 +44,15 @@ export function readReplyNotifications(configuration: IConfigurationService): Pr
   };
 }
 
-export function updateReplyNotifications(configuration: IConfigurationService, key: keyof Preferences, value: boolean): Promise<void> {
+export function updateReplyNotifications(configuration: IConfigurationService, key: keyof Preferences, value: boolean | undefined,
+  valid?: () => boolean): Promise<void> {
   return writes.queue(() => {
+    if (valid && !valid()) return Promise.resolve();
     if (key === 'questions') return configuration.updateValue(questionNotificationsSetting, value, ConfigurationTarget.USER_LOCAL);
     const previous = configuration.inspect<Partial<Preferences>>(replyNotificationsSetting).userLocalValue;
-    return configuration.updateValue(replyNotificationsSetting, { ...previous, [key]: value }, ConfigurationTarget.USER_LOCAL);
+    const next = { ...previous, [key]: value };
+    if (value === undefined) delete next[key];
+    return configuration.updateValue(replyNotificationsSetting, Object.keys(next).length ? next : undefined, ConfigurationTarget.USER_LOCAL);
   });
 }
 

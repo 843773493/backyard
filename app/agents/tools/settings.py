@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Literal
+from urllib.parse import urlencode
 
 import httpx
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
@@ -31,6 +32,7 @@ from app.schemas.gateway.config import (
 )
 from app.schemas.gateway.plugin_installation import (
     InstallPluginRequest,
+    PluginInstallOperationDTO,
     PluginInstallOperationRequest,
     PluginInventoryResultDTO,
 )
@@ -39,11 +41,16 @@ from app.schemas.gateway.service_plugin import (
     RestartPluginRequest,
 )
 from app.schemas.internal_v2.config import (
+    ConfigDefinitionSyncExportDTO,
+    ConfigDefinitionSyncPreviewDTO,
+    ConfigDefinitionSyncRequest,
     ConfigSourceDocumentDTO,
     ConfigSourceEditRequest,
     ConfigSourcePreflightDTO,
     ConfigSourcesDTO,
 )
+from app.schemas.internal_v2.mcp import McpRegistrationRequestDTO, McpWorkspaceTargetDTO
+from app.services.infrastructure.client_actions import request_client_action
 from app.services.infrastructure.config.assisted_models import (
     ModelActionPreview,
     run_model_probe,
@@ -63,6 +70,7 @@ from app.services.infrastructure.config.assisted_plugins import (
 )
 from app.services.infrastructure.config.assisted_settings import (
     WORKSPACE_SOURCE,
+    DefinitionImport,
     Domain,
     SettingsChange,
     SettingsPreview,
@@ -90,6 +98,10 @@ from app.services.infrastructure.config.source_document import (
 from app.services.infrastructure.config.state import ConfigConflictError
 from app.services.infrastructure.gateway_client_common import GatewayCall
 from app.services.infrastructure.gateway_plugin_management import PluginOperationUnknown
+from app.services.infrastructure.mcp.registrations import (
+    AgentRegistrationOrigin,
+    RegistrationNotActive,
+)
 from configs.inheritance.values import json_pointer
 
 if TYPE_CHECKING:
@@ -104,7 +116,8 @@ if TYPE_CHECKING:
 class SearchSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query: str = Field(default="", max_length=128)
-    domain: Domain | None = None
+    domain: Domain | Literal["client", "clients", "mcp", "definitions"] | None = None
+    client_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     target: SettingsTarget | None = None
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=10, ge=1, le=30)
@@ -112,7 +125,8 @@ class SearchSettings(BaseModel):
 
 class ReadSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    domain: Domain | Literal["diagnostics", "draft"]
+    domain: Domain | Literal["diagnostics", "draft", "client", "mcp", "definitions", "plugin_installation"]
+    client_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     identity: str = Field(min_length=1, max_length=2048)
     target: SettingsTarget | None = None
     draft_revision: int | None = Field(default=None, ge=1)
@@ -123,13 +137,29 @@ class ReadSettings(BaseModel):
 
 
 @dataclass(frozen=True)
+class RegistrationPreview:
+    request: McpRegistrationRequestDTO
+    details: dict
+
+
+@dataclass(frozen=True)
+class ClientPreview:
+    client_ref: str
+    payload: dict
+    details: dict
+
+
+@dataclass(frozen=True)
 class SourcePreview:
-    action: PluginAction | SettingsChange
+    action: PluginAction | SettingsChange | DefinitionImport
     scope: Literal["workspace", "gateway", "template"]
     target: SettingsTarget
     source_key: str
     request: ConfigSourceEditRequest | GatewayConfigSourceEditRequest
     details: dict
+
+
+Preview = SettingsPreview | ModelActionPreview | PluginActionPreview | ClientPreview | SourcePreview | RegistrationPreview
 
 
 class ApplySettings(BaseModel):
@@ -143,6 +173,18 @@ class SettingsToolError(ToolException):
         super().__init__(message)
 
 
+def _installation_result(receipt: PluginInstallOperationDTO, connection: str | None) -> dict:
+    result = {"operation_id": receipt.operation_id, "state": receipt.status, "gateway_id": receipt.gateway_id,
+              "artifact": receipt.artifact.model_dump(mode="json", exclude={"path"}), "error": receipt.error}
+    if receipt.status in {"pending", "running", "unknown"}:
+        target = SettingsTarget(scope="gateway", gateway_id=receipt.gateway_id, gateway_connection_id=connection)
+        result["next_action"] = {"tool": "read_settings", "arguments": {
+            "domain": "plugin_installation", "identity": receipt.operation_id,
+            "target": target.model_dump(exclude_none=True),
+        }}
+    return result
+
+
 class SettingsSession:
     def __init__(
         self, service: ConfigService, agent_id: str, selection: ToolSelectionReader,
@@ -153,12 +195,12 @@ class SettingsSession:
         self._owner_request = partial(request_settings_owner, service)
         self.agent_id = agent_id
         self.usage_diagnostics = usage_diagnostics
-        self.pending: tuple[str, ExecutionAdmission, str, SettingsPreview | ModelActionPreview | PluginActionPreview | SourcePreview] | None = None
+        self.pending: tuple[str, ExecutionAdmission, str, Preview] | None = None
         self.draft: SettingsDraft | None = None
         self.finalized_draft: tuple[str, int] | None = None
         self._editing = asyncio.Lock()
 
-    def _preview(self, gateway_id: str, admission: ExecutionAdmission, preview_id: object) -> SettingsPreview | ModelActionPreview | PluginActionPreview | SourcePreview | None:
+    def _preview(self, gateway_id: str, admission: ExecutionAdmission, preview_id: object) -> Preview | None:
         if self.pending is None or self.pending[:3] != (gateway_id, admission, preview_id):
             return None
         return self.pending[3]
@@ -220,13 +262,20 @@ class SettingsSession:
                                        and (status.state is not None or status.pending_revision is not None)):
             raise ConfigConflictError("目标配置有待生效版本，请先核对原候选")
 
-    async def _preflight_source(self, target: SettingsTarget, source_key: str, document, jsonc: str, operation_id: str):
-        if target.scope == "workspace":
-            request = ConfigSourceEditRequest(gateway_id=target.gateway_id, workspace_id=target.workspace_id,
+    @staticmethod
+    def _workspace_edit(target: SettingsTarget, source_key: str, document: ConfigSourceDocumentDTO,
+                        jsonc: str, operation_id: str) -> ConfigSourceEditRequest:
+        if not target.workspace_id:
+            raise ValueError("配置变更需要精确工作区")
+        return ConfigSourceEditRequest(gateway_id=target.gateway_id, workspace_id=target.workspace_id,
                 source_key=source_key, jsonc=jsonc, base_file_digest=document.file_digest,
                 base_layer_revision=document.layer_revision, base_layer_digest=document.layer_digest,
                 expected_active_revision=document.active_revision, expected_active_digest=document.active_digest,
                 idempotency_key=operation_id)
+
+    async def _preflight_source(self, target: SettingsTarget, source_key: str, document, jsonc: str, operation_id: str):
+        if target.scope == "workspace":
+            request = self._workspace_edit(target, source_key, document, jsonc, operation_id)
             preflight_path = f"/api/v1/config/sources/{source_key}/preflight"
             result_type = ConfigSourcePreflightDTO
         else:
@@ -238,6 +287,41 @@ class SettingsSession:
             result_type = GatewayConfigSourcePreflightDTO
         preflight = await self._owner_request(target, preflight_path, GatewayCall.POST, result_type, request)
         return request, preflight
+
+    async def _definitions(self, source: SettingsTarget, revision: str | None = None, items: list[str] | None = None):
+        key = source.source_key
+        if (not key or not re.fullmatch(r"[A-Za-z0-9_:-]+", key)
+                or source.scope != "workspace" or not source.workspace_id):
+            raise ValueError("请选择工作区的已保存配置来源")
+        path = f"/api/v1/config/sources/{key}/definition-sync"
+        if revision:
+            path += "?" + urlencode({"source_revision": revision, "item": items or []}, doseq=True)
+        exported = await self._owner_request(source, path, GatewayCall.GET, ConfigDefinitionSyncExportDTO)
+        if (exported.gateway_id, exported.workspace_id, exported.source_key) != (
+                source.gateway_id, source.workspace_id, key) or revision and revision != exported.source_revision:
+            raise ConfigConflictError("导入来源身份或修订已改变")
+        return exported
+
+    async def _import_preview(self, action: DefinitionImport, operation_id: str) -> SourcePreview:
+        target = action.destination
+        exported = await self._definitions(action.source, action.source_revision, action.items)
+        document, key = await self._read_scope_document(target, target.source_key, fields=True)
+        self._require_settled_source(document)
+        intent = self._workspace_edit(target, key, document, document.jsonc, operation_id)
+        definitions = dict(exported.definitions)
+        if not definitions:
+            raise ValueError("原来源未返回已选定义")
+        kind, values = definitions.popitem()
+        plan = await self._owner_request(target, f"/api/v1/config/sources/{key}/definition-sync",
+            GatewayCall.POST, ConfigDefinitionSyncPreviewDTO, ConfigDefinitionSyncRequest.model_validate({
+                "intent": intent, "kind": kind, "definitions": values, "related_definitions": definitions,
+            }))
+        request = intent.model_copy(update={"jsonc": plan.jsonc})
+        return SourcePreview(action, "workspace", target, key, request, {
+            **plan.model_dump(exclude={"jsonc"}), "source_info": action.source.model_dump(exclude_none=True),
+            "target_info": target.model_dump(exclude_none=True), "source_revision": exported.source_revision,
+            "omitted_paths": exported.omitted_paths, "credentials_transferred": False,
+        })
 
     async def _field_preview(self, change: SettingsChange, operation_id: str) -> SourcePreview:
         target = change.target
@@ -359,13 +443,22 @@ class SettingsSession:
     async def _apply_source_action(self, preview: SourcePreview) -> dict:
         target, request = preview.target, preview.request
         # 预览后可能有新的待生效候选或安装声明变化，原 owner 在写入时仍校验来源 CAS。
-        if isinstance(preview.action, PluginAction):
-            frozen = preview.action.model_copy(update={"source_key": preview.source_key, "workspace_id": target.workspace_id})
-            checked = await self._config_plugin_preview(frozen, target.gateway_id, request.idempotency_key)
+        if isinstance(preview.action, DefinitionImport):
+            # 新模型引用由导入计划分配。核对冻结的原候选，重新合并会生成另一组引用。
+            await self._definitions(preview.action.source, preview.action.source_revision)
+            current, key = await self._read_scope_document(target, preview.source_key, fields=True)
+            self._require_settled_source(current)
+            actual, check = await self._preflight_source(target, key, current, request.jsonc, request.idempotency_key)
+            digest = check.candidate_digest
         else:
-            checked = await self._field_preview(preview.action, request.idempotency_key)
-        if checked.request != request or checked.details["candidate_digest"] != preview.details["candidate_digest"]:
-            raise ConfigConflictError("目标配置或插件候选预览已变化，请重新读取")
+            if isinstance(preview.action, PluginAction):
+                frozen = preview.action.model_copy(update={"source_key": preview.source_key, "workspace_id": target.workspace_id})
+                checked = await self._config_plugin_preview(frozen, target.gateway_id, request.idempotency_key)
+            else:
+                checked = await self._field_preview(preview.action, request.idempotency_key)
+            actual, digest = checked.request, checked.details["candidate_digest"]
+        if actual != request or digest != preview.details["candidate_digest"]:
+            raise ConfigConflictError("目标配置或候选预览已变化，请重新读取")
         route = ("/api/v1/config/sources/" if preview.scope == "workspace" else "/api/gateway/config/sources/") + preview.source_key
         doc_type = ConfigSourceDocumentDTO if preview.scope == "workspace" else GatewayConfigSourceDocumentDTO
         await bind_settings_operation(SettingsOperation(
@@ -422,8 +515,11 @@ class SettingsSession:
                     for binding in runtime.configured_bindings}
         needle = query.casefold()
         items = []
-        for package in inventory.packages:
-            manifest = package.manifest
+        installed = {(p.manifest.package_id, p.manifest.version): p for p in inventory.packages}
+        manifests = {(a.manifest.package_id, a.manifest.version): a.manifest for a in inventory.runtime_catalog.items}
+        manifests.update({key: package.manifest for key, package in installed.items()})
+        for package_key, manifest in manifests.items():
+            package = installed.get(package_key)
             for plugin in manifest.plugins:
                 if plugin.instance_scope != ("gateway" if target.scope == "gateway" else "workspace"):
                     continue
@@ -447,8 +543,9 @@ class SettingsSession:
                                             "observations": [{"id": observation.id, "query": observation.query}
                                                              for observation in service.observations]}
                                            for service in plugin.contributes.services],
-                              "installed": True,
-                              "bundled_state": package.bundled_state, "installation_id": package.installation_id,
+                              "installed": package is not None,
+                              "bundled_state": package.bundled_state if package else None,
+                              "installation_id": package.installation_id if package else None,
                               "available_sources": [{"source_id": source.source_id,
                                                      "protocol_version": source.protocol_version,
                                                      "base_url": source.base_url, "enabled": source.enabled}
@@ -569,8 +666,7 @@ class SettingsSession:
                         operation_id=request.operation_id))
                 except (httpx.HTTPError, OSError, TimeoutError, ValueError):
                     raise unknown
-            return {"operation_id": receipt.operation_id, "state": receipt.status, "gateway_id": receipt.gateway_id,
-                    "artifact": receipt.artifact.model_dump(mode="json"), "error": receipt.error}
+            return _installation_result(receipt, target.gateway_connection_id)
         if action.action == "uninstall":
             request = preview.uninstall_request()
             await bind_settings_operation(operation)
@@ -626,6 +722,26 @@ class SettingsSession:
         with self.permissions() as allowed:
             if not allowed(name):
                 raise SettingsToolError("permission_denied", "当前 Agent 已无权执行该设置工具")
+            if name in {"read_settings", "search_settings"}:
+                ref = arguments.pop("client_ref", None)
+                domain = arguments.get("domain")
+                if domain in ("client", "clients"):
+                    if not context.job_service or not context.job_service.permits_client_action(require_current_execution_admission()):
+                        raise SettingsToolError("permission_denied", "只有当前用户发起的执行可查看工作台偏好")
+                    if arguments.get("target") or any(arguments.get(k) is not None for k in ("start", "end", "draft_revision")):
+                        raise SettingsToolError("target_mismatch", "工作台偏好只接受入口的窗口目标")
+                    action = "list_clients" if domain == "clients" else "read" if name == "read_settings" else "search"
+                    payload = {key: arguments[key] for key in ("query", "identity", "offset", "limit") if key in arguments}
+                    result = await request_client_action(service, "settings", {"action": action, **payload},
+                                                         client_ref=ref, operation_id=create_uuid_hex())
+                    if action == "search" and result.get("client_ref") and allowed("read_settings"):
+                        for item in result.get("items", []):
+                            item["next_action"] = {"tool": "read_settings", "arguments": {
+                                "domain": "client", "client_ref": result["client_ref"], "identity": item["id"],
+                            }}
+                    return result
+                if ref is not None:
+                    raise SettingsToolError("target_mismatch", "窗口引用只用于工作台偏好")
             if name == "read_settings":
                 start, end = arguments.pop("start"), arguments.pop("end")
                 draft_revision = arguments.pop("draft_revision", None)
@@ -670,6 +786,51 @@ class SettingsSession:
                 raw_target = arguments.pop("target", None)
                 target = SettingsTarget.model_validate(raw_target) if raw_target is not None else None
                 domain = arguments.get("domain")
+                if domain == "plugin_installation":
+                    if target is None or target.scope != "gateway" or target.source_key or target.workspace_id:
+                        raise SettingsToolError("target_mismatch", "请按原目标 Gateway 和安装操作身份查询")
+                    receipt = await self._plugin_client().installation(PluginInstallOperationRequest(
+                        gateway_id=target.gateway_id, gateway_connection_id=target.gateway_connection_id,
+                        operation_id=arguments["identity"],
+                    ))
+                    return _installation_result(receipt, target.gateway_connection_id)
+                if domain == "definitions":
+                    if not allowed("read_settings"):
+                        raise SettingsToolError("permission_denied", "缺少导入来源的读取权限")
+                    if target is None:
+                        target = SettingsTarget(gateway_id=gateway_id, workspace_id=service.get_active_snapshot().graph.owner_id,
+                                                source_key=WORKSPACE_SOURCE)
+                    exported = await self._definitions(target)
+                    query = arguments.get("query", "").casefold()
+                    identity = arguments.get("identity")
+                    offset, limit = arguments["offset"], arguments["limit"]
+                    rows = [{"id": key, "name": label} for key, label in exported.labels.items()
+                            if (identity is None or key == identity) and query in f"{key} {label}".casefold()]
+                    return {"source": target.model_dump(exclude_none=True), "source_revision": exported.source_revision,
+                            "items": rows[offset:offset+limit], "next_offset": offset + limit if offset + limit < len(rows) else None}
+                if domain == "mcp":
+                    connections = context.mcp_connection_service
+                    if not connections or not allowed("connections.manage") or not allowed("read_settings"):
+                        raise SettingsToolError("permission_denied", "无权查看工作区 MCP 注册")
+                    if target and (target.gateway_id != gateway_id or target.scope != "workspace"
+                                   or target.workspace_id not in (None, connections.workspace_id)
+                                   or target.source_key not in (None, WORKSPACE_SOURCE) or target.gateway_connection_id):
+                        raise SettingsToolError("target_mismatch", "MCP 注册仅限当前工作区")
+                    query = arguments.get("query", "").casefold()
+                    offset, limit = arguments["offset"], arguments["limit"]
+                    rows = [row for row in connections.list_connections(arguments.get("identity"))
+                            if query in f"{row['server_id']} {row['display_name']}".casefold()]
+                    items = []
+                    for row in rows[offset:offset + limit]:
+                        item = dict(row)
+                        if name == "read_settings":
+                            item.update(connections.registrations.describe(row["server_id"]))
+                        else:
+                            item["next_action"] = {"tool": "read_settings", "arguments": {
+                                "domain": "mcp", "identity": row["server_id"]}}
+                        items.append(item)
+                    return {"gateway_id": gateway_id, "workspace_id": connections.workspace_id, "items": items,
+                            "next_offset": offset + limit if offset + limit < len(rows) else None}
                 if domain == "plugin":
                     if not allowed("read_settings"):
                         raise SettingsToolError("permission_denied", "当前 Agent 已无权查看插件设置")
@@ -736,6 +897,9 @@ class SettingsSession:
                                 "source": source_key,
                             }
                     for item in catalog["items"]:
+                        if not item["installed"]:
+                            item["actions"] = ["install"] if writable and target.scope != "template" else []
+                            continue
                         actions = []
                         configured = item["configuration_bindings"]
                         if writable and document.writable:
@@ -791,6 +955,70 @@ class SettingsSession:
                 return await self._run_draft(arguments, document, admission, gateway_id, allowed)
             preview_id = create_uuid_hex(namespace="settings_preview") if name == "preview_settings" else arguments["preview_id"]
             operation_id = self._operation_id(gateway_id, admission, preview_id)
+            prepared = self._preview(gateway_id, admission, preview_id) if name == "apply_settings" else None
+            if arguments.get("definition_import"):
+                if not allowed("read_settings") or not allowed("apply_settings"):
+                    raise SettingsToolError("permission_denied", "缺少配置导入权限")
+                prepared = await self._import_preview(DefinitionImport.model_validate(arguments["definition_import"]), operation_id)
+                self.pending = (gateway_id, admission, preview_id, prepared)
+                self.finalized_draft = None
+                return {"preview_id": preview_id, **prepared.details}
+            if arguments.get("mcp_action") or isinstance(prepared, RegistrationPreview):
+                connections = context.mcp_connection_service
+                if not connections:
+                    raise SettingsToolError("unavailable", "当前工作区不支持 MCP 注册")
+                origin = AgentRegistrationOrigin(self.agent_id, admission.session_id, admission.thread_id,
+                                                 admission.execution_id, settings=True)
+                workspace = McpWorkspaceTargetDTO(gateway_id=gateway_id, workspace_id=connections.workspace_id)
+                registrations = connections.registrations
+                if isinstance(prepared, RegistrationPreview):
+                    self.pending = None
+                    key = "mcp-registration:" + operation_id
+                    await bind_settings_operation(SettingsOperation(
+                        gateway_id=gateway_id, workspace_id=workspace.workspace_id, source_key=WORKSPACE_SOURCE,
+                        operation_id=key, action="local",
+                    ))
+                    try:
+                        receipt = await registrations.submit(prepared.request, workspace, agent=origin)
+                    except (RegistrationNotActive, OSError, httpx.TransportError):
+                        return await run_sync_shielded(service.settings_receipt, gateway_id, key)
+                    return {"operation_id": key, "state": "active", "saved": True,
+                            "registration": receipt.model_dump(mode="json", exclude={"preview_id"}),
+                            "connection": connections.list_connections(receipt.server_id)[0] if receipt.action != "remove" else None}
+                request = McpRegistrationRequestDTO(target=workspace, operation_id=operation_id, persistent=True,
+                                                    **arguments["mcp_action"])
+                receipt = await registrations.preview(request, workspace, agent=origin)
+                details = {"target": workspace.model_dump(mode="json"), "source_key": WORKSPACE_SOURCE,
+                           "registration": receipt.model_dump(mode="json", exclude={"preview_id"})}
+                if request.definition:
+                    details["auto_connect"] = request.definition.enabled
+                else:
+                    current, = connections.list_connections(receipt.server_id)
+                    details.update(current=current, auto_connect=receipt.action == "enable" or
+                                   (receipt.action == "retain" and current["enabled"]))
+                self.pending = (gateway_id, admission, preview_id, RegistrationPreview(
+                    request.model_copy(update={"preview_id": receipt.preview_id}), details,
+                ))
+                self.finalized_draft = None
+                return {"preview_id": preview_id, **details}
+            if name == "preview_settings" and arguments.get("client_ref"):
+                if not context.job_service or not context.job_service.permits_client_action(admission):
+                    raise SettingsToolError("permission_denied", "当前执行不能预览工作台操作")
+                if not allowed("read_settings") or not allowed("apply_settings"):
+                    raise SettingsToolError("permission_denied", "缺少客户端设置的读取或修改权限")
+                key = next(iter(arguments["fields"] or arguments["remove"]))
+                path = parts(key)
+                if len(path) != 1:
+                    raise ValueError("请使用查到的偏好字段路径")
+                payload = {"setting": path[0], "remove": bool(arguments["remove"]), "value": arguments["fields"].get(key)}
+                result = await request_client_action(service, "settings", {"action": "preview", **payload},
+                                                     client_ref=arguments["client_ref"], operation_id=operation_id)
+                if result.get("state") != "preview":
+                    return result
+                payload["baseline"] = result.pop("baseline")
+                self.pending = (gateway_id, admission, preview_id, ClientPreview(arguments["client_ref"], payload, result))
+                self.finalized_draft = None
+                return {"preview_id": preview_id, **result}
             if name == "preview_settings" and arguments.get("plugin_action") is not None:
                 if not allowed("read_settings"):
                     raise SettingsToolError("permission_denied", "当前 Agent 已无权查看插件设置")
@@ -805,7 +1033,19 @@ class SettingsSession:
                 self.pending = (gateway_id, admission, preview_id, prepared)
                 return {"preview_id": preview_id, **prepared.details}
             if name == "apply_settings":
-                prepared = self._preview(gateway_id, admission, preview_id)
+                if isinstance(prepared, ClientPreview):
+                    self.pending = None
+                    if not context.job_service or not context.job_service.permits_client_action(admission):
+                        raise SettingsToolError("permission_denied", "当前执行不能提交工作台操作")
+                    if not allowed("preview_settings") or not allowed("read_settings"):
+                        raise SettingsToolError("permission_denied", "客户端设置权限已变化")
+                    await bind_settings_operation(SettingsOperation(gateway_id=gateway_id, action="client", operation_id=operation_id))
+                    try:
+                        result = await request_client_action(service, "settings", {"action": "apply", **prepared.payload},
+                                                             client_ref=prepared.client_ref, operation_id=operation_id)
+                    except (TimeoutError, httpx.TransportError, OSError):
+                        result = {"state": "unknown"}
+                    return {**result, "operation_id": operation_id}
                 if isinstance(prepared, SourcePreview):
                     self.pending = None
                     if not allowed("read_settings") or not allowed("preview_settings"):
@@ -927,9 +1167,9 @@ class SettingsSession:
             merged = remove_settings_field(draft.change, arguments["field_path"])
         else:
             patch = SettingsChange.model_validate(arguments["draft_change"])
-            if patch.plugin or patch.plugin_action or patch.model_action or patch.draft_action:
+            if patch.plugin or patch.plugin_action or patch.model_action or patch.mcp_action or patch.definition_import or patch.draft_action:
                 raise SettingsToolError("independent_action_not_draftable", "独立动作和嵌套草稿不能进入配置草稿")
-            if patch.target:
+            if patch.target or patch.client_ref:
                 raise SettingsToolError("target_mismatch", "目标只能在草稿外层指定")
             edits = field_edits(patch, document.json_schema, "workspace", document=document)
             if len({p[:5] for p in edits if len(p) >= 5 and p[:2] == ("llm", "providers") and p[3] == "models"}) > 12:
@@ -968,6 +1208,10 @@ def _tool(context: CustomToolFactoryContext, name: str, schema: type[BaseModel],
             status = error.response.status_code
             if status in {401, 403}:
                 return {"state": "rejected", "reason": "permission_denied", "message": "目标拒绝本次设置或插件管理请求"}
+            if status == 404:
+                return {"state": "rejected", "reason": "target_missing", "message": "目标或指定来源不存在"}
+            if status == 422:
+                return {"state": "rejected", "reason": "invalid_setting", "message": "目标拒绝了设置参数，请核实来源及字段"}
             if status == 409:
                 return {"state": "rejected", "reason": "target_conflict", "message": "目标状态或引用存在冲突，请核对原目标"}
             raise
@@ -1002,7 +1246,7 @@ def _tool(context: CustomToolFactoryContext, name: str, schema: type[BaseModel],
 
 
 def create_search_settings_tool(context: CustomToolFactoryContext) -> BaseTool:
-    return _tool(context, "search_settings", SearchSettings, "搜索设置 Search settings。按中英文、路径查字段，按 next_action 继续。插件选 plugin，目标可选 Gateway 或工作区。")
+    return _tool(context, "search_settings", SearchSettings, "搜索设置 Search settings。按中英文、路径查字段，按 next_action 继续。一次性导入的来源目录选 definitions，MCP 注册选 mcp，插件选 plugin，工作台偏好用 clients 列举窗口、client 按 client_ref 查找。其余目标可选 Gateway 或工作区。")
 
 
 def create_read_settings_tool(context: CustomToolFactoryContext) -> BaseTool:
@@ -1010,7 +1254,7 @@ def create_read_settings_tool(context: CustomToolFactoryContext) -> BaseTool:
 
 
 def create_preview_settings_tool(context: CustomToolFactoryContext) -> BaseTool:
-    return _tool(context, "preview_settings", SettingsChange, "预览同一来源的设置。fields 按查得的 /路径 设置值，remove 恢复继承。分批使用 draft_action 和 draft_change，提交需最新 preview_id。插件及模型专用操作请单独预览。")
+    return _tool(context, "preview_settings", SettingsChange, "预览同一来源的设置。fields 按查得的 /路径 设置值，remove 恢复继承。客户端偏好带 client_ref。分批使用 draft_action 和 draft_change，提交需最新 preview_id。一次性导入用 definition_import，不传凭据。持久 MCP 服务和保留临时注册用 mcp_action。具名操作单独预览。")
 
 
 def create_apply_settings_tool(context: CustomToolFactoryContext) -> BaseTool:

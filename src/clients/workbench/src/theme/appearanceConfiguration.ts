@@ -17,7 +17,7 @@ import { IUserDataProfileService } from '../../upstream/src/vs/workbench/service
 import type { SettingsCategoryOptions } from '../settings/categories.js';
 import { upgradeAppearanceSelection } from '../../../web/src/theme/migrations/v1_json_to_v2_json.js';
 import { ConfigurationTarget, type IConfigurationService } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
-import { DEFAULT_APPEARANCE, readAppearanceSettings, surfaceRoles, ornamentRoles, themeSelectionKeys, localWallpaperKeys, localWallpaperSources, type AppearanceSettings } from '../../../web/src/theme/appearance.js';
+import { DEFAULT_APPEARANCE, readAppearanceSettings, surfaceRoles, ornamentRoles, themeSelectionKeys, localWallpaperKeys, localWallpaperSources, type AppearanceSettings, type BackgroundOverride } from '../../../web/src/theme/appearance.js';
 import { assetIdPattern, buttonSlots, voiceSlots } from '../../../web/src/theme/buttonTextures.js';
 import { APPEARANCE_SETTING, MAX_BACKGROUND_BLUR, readAppearanceBackground } from '../../../web/src/theme/backgroundImage.js';
 
@@ -27,7 +27,9 @@ const appearanceWrites = new Sequencer();
 export function updateAppearanceSettings(configuration: IConfigurationService, change: (current: AppearanceSettings) => AppearanceSettings): Promise<void> {
   return appearanceWrites.queue(() => {
     const current = readAppearanceSettings(configuration.getValue(APPEARANCE_SETTING));
-    return configuration.updateValue(APPEARANCE_SETTING, readAppearanceSettings(change(current)), ConfigurationTarget.USER);
+    const next = change(current);
+    if (next === current) return Promise.resolve();
+    return configuration.updateValue(APPEARANCE_SETTING, readAppearanceSettings(next), ConfigurationTarget.USER);
   });
 }
 
@@ -181,6 +183,24 @@ registerAction2(class extends Action2 {
     notifications.info(t('appearance.selectionUpgradeComplete', backup.path));
   }
 });
+
+export function patchAppearanceBackground(current: AppearanceSettings, patch: BackgroundOverride): AppearanceSettings {
+  const background = { ...current.overrides.background, ...patch };
+  if (patch.playback) {
+    const playback = { ...current.overrides.background?.playback, ...patch.playback };
+    if (playback.fit === undefined) delete playback.fit;
+    background.playback = Object.keys(playback).length ? playback : undefined;
+  }
+  for (const key of Object.keys(background) as (keyof BackgroundOverride)[]) {
+    if (background[key] === undefined) delete background[key];
+  }
+  const { scene: _scene, playback: _playback, ...image } = background;
+  readWorkbenchBackground(image);
+  const overrides = { ...current.overrides };
+  if (Object.keys(background).length) overrides.background = background;
+  else delete overrides.background;
+  return { ...current, overrides };
+}
 
 /** 原生 JSON 编辑与设置页共用的配置值校验。 */
 export function readWorkbenchBackground(value: unknown) {

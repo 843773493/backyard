@@ -88,8 +88,9 @@ export function mountInstallationUpdate(target: HTMLElement, host: InstallationU
     parent.append(element);
     return element;
   }
-  function button(label: string, action: () => void, disabled = false): void {
+  function button(label: string, action: () => void, disabled = false, userOnly = true): void {
     const element = document.createElement('button');
+    if (userOnly) element.dataset.userOnly = '';
     element.type = 'button'; element.textContent = label; element.disabled = disabled;
     element.addEventListener('click', action);
     actions.append(element);
@@ -145,11 +146,11 @@ export function mountInstallationUpdate(target: HTMLElement, host: InstallationU
     }
     actions.replaceChildren();
     const active = ['running', 'checking', 'downloading', 'preparing', 'cancelling', 'restarting'].includes(snapshot.status);
-    button(t('installationUpdate.view.refresh'), () => { void refresh(); }, busy);
+    button(t('installationUpdate.view.refresh'), () => { void refresh(); }, busy, false);
     if (options.close) button(t('installationUpdate.view.close'), options.close);
     if (!options.trial && current && snapshot.status !== 'unsupported') {
       if (options.desktop && snapshot.status === 'ready') button(t('installationUpdate.view.restart'), () => { void submit('restart'); }, busy);
-      else button(t('installationUpdate.view.start'), () => { void submit('start'); }, busy || active);
+      else button(t('installationUpdate.view.start'), () => { void submit('start'); }, busy || active, false);
       if (options.desktop && snapshot.status === 'downloading') button(t('installationUpdate.view.cancel'), () => {
         // 取消由同一个正在下载的操作受理，不等待其 IPC 完成。
         void host.act('cancel', snapshot).then(() => refresh(), showError);

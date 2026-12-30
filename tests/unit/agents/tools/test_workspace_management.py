@@ -1,7 +1,4 @@
-"""对话只能请求原窗口执行有限操作，不能注入目标、授权或获得自由内容。"""
-
-import json
-from pathlib import Path
+"""客户端操作只接受当前视图的控件引用，旧动作不能转换成界面权限。"""
 from unittest.mock import MagicMock
 
 import pytest
@@ -9,27 +6,43 @@ from pydantic import ValidationError
 
 from app.agents.builtin_tool_registry import resolve_builtin_tool_factory
 from app.agents.custom_tools import load_custom_tool_factory
+from app.agents.tools.connections import create_connections_tool
 
 
 @pytest.fixture
 def management():
     context = MagicMock()
     policy = context.settings_session.permissions.return_value.__enter__.return_value
-    factory = load_custom_tool_factory(resolve_builtin_tool_factory("workspace_management"))
+    factory = load_custom_tool_factory(resolve_builtin_tool_factory("workbench_ui"))
     return factory(context), policy
 
 
-async def test_workspace_management_skill_contract_and_permissions(management):
+@pytest.mark.parametrize("retired", ["workspace_management", "workbench_settings"])
+def test_retired_tools_have_no_alias(retired):
+    with pytest.raises(ValueError, match="未知内置工具"):
+        resolve_builtin_tool_factory(retired)
+
+
+@pytest.mark.parametrize("arguments", [
+    {"action": "gateway_settings"}, {"action": "open", "page": "plugins", "approved": True},
+    {"action": "click", "view_ref": "1" * 32, "selector": "button"},
+    {"action": "fill", "view_ref": "1" * 32, "control_ref": "2" * 32},
+    {"action": "close", "view_ref": "1" * 32, "client_ref": "2" * 32},
+])
+async def test_workbench_rejects_invalid_controls(management, arguments):
     tool, policy = management
-    skill = Path("resources/skills/workspace-management/SKILL.md").read_text()
-    spec = json.loads(skill.split("```json\n")[1].split("\n```")[0])
-    assert spec == {"tool_name": tool.name, "arguments_schema": tool.get_input_schema().model_json_schema()}
     with pytest.raises(ValidationError):
-        await tool.ainvoke({"action": "gateway_settings", "gateway_id": "forged", "approved": True})
+        await tool.ainvoke(arguments)
     policy.return_value = False
-    assert "无权" in await tool.ainvoke({"action": "gateway_settings"})
-    policy.return_value = True
-    for action in spec["arguments_schema"]["properties"]["action"]["enum"]:
-        result = await tool.ainvoke({"action": action})
-        assert result["state"] == "unavailable" and "本人" in result["reason"]
-        assert "从其他位置同步" in result["entry"] if action.startswith("sync_") else result["entry"]
+    assert "未获" in await tool.ainvoke({"action": "open", "page": "connections"})
+
+@pytest.mark.parametrize("legacy", [{"persistent": True}, {"persistent": False}, {"action": "retain"},
+                                    {"action": "enable"}, {"action": "disable"}, {"definition": {
+                                        "transport": "streamable_http", "url": "https://example.invalid", "enabled": True,
+                                    }}])
+async def test_temporary_connection_tool_rejects_retired_parameters(legacy):
+    context = MagicMock()
+    tool = create_connections_tool(context)
+    with pytest.raises(ValidationError):
+        await tool.ainvoke({"request": {"operation": "preview", "action": "register", **legacy}})
+    assert not context.mcp_connection_service.method_calls

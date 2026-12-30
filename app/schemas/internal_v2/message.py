@@ -198,24 +198,3 @@ class AgentStateMessagesDTO(BaseModel):
     session_id: str
     message_count: int
     jsonl: str
-
-
-class ClientActionReadyDTO(BaseModel):
-    channel: str
-
-
-class ClientActionRequestDTO(BaseModel):
-    action_id: str
-    operation_id: str
-    session_id: str
-    thread_id: str
-    kind: str
-    payload: dict[str, object]
-
-
-class ClientActionReplyDTO(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    channel: str = Field(pattern=r"^[0-9a-f]{64}$")
-    action_id: str = Field(pattern=r"^[0-9a-f]{32}$")
-    phase: Literal["begin", "finish"]
-    result: dict[str, object] = Field(max_length=32)

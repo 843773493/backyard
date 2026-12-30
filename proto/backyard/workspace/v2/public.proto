@@ -5206,24 +5206,3 @@ message ProviderUsageDetailsDTO {
   repeated UsageAttempt items = 1;
   optional string next_cursor = 2;
 }
-
-// 绑定只在原实时订阅内有效，不保存到消息、队列或历史回执。
-message ClientActionReadyDTO {
-  string channel = 1;
-}
-
-message ClientActionRequestDTO {
-  string action_id = 1;
-  string operation_id = 2;
-  string session_id = 3;
-  string thread_id = 4;
-  string kind = 5;
-  google.protobuf.Struct payload = 6;
-}
-
-message ClientActionReplyDTO {
-  string channel = 1;
-  string action_id = 2;
-  string phase = 3;
-  google.protobuf.Struct result = 4;
-}

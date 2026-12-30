@@ -5433,3 +5433,160 @@ export declare type GatewayDiagnosticHistoryDTO = Message<"backyard.gateway.v2.G
  */
 export declare const GatewayDiagnosticHistoryDTOSchema: GenMessage<GatewayDiagnosticHistoryDTO>;
 
+/**
+ * 每个工作台只向入口 Gateway 发布一次。连接密钥不出现在候选和工具参数中。
+ *
+ * @generated from message backyard.gateway.v2.ClientWindowDTO
+ */
+export declare type ClientWindowDTO = Message<"backyard.gateway.v2.ClientWindowDTO"> & {
+  /**
+   * @generated from field: string platform = 1;
+   */
+  platform: string;
+
+  /**
+   * @generated from field: string host = 2;
+   */
+  host: string;
+
+  /**
+   * @generated from field: string profile = 3;
+   */
+  profile: string;
+
+  /**
+   * @generated from field: repeated string capabilities = 4;
+   */
+  capabilities: string[];
+
+  /**
+   * @generated from field: string browser = 5;
+   */
+  browser: string;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.ClientWindowDTO.
+ * Use `create(ClientWindowDTOSchema)` to create a new message.
+ */
+export declare const ClientWindowDTOSchema: GenMessage<ClientWindowDTO>;
+
+/**
+ * @generated from message backyard.gateway.v2.ClientActionReadyDTO
+ */
+export declare type ClientActionReadyDTO = Message<"backyard.gateway.v2.ClientActionReadyDTO"> & {
+  /**
+   * @generated from field: string channel = 1;
+   */
+  channel: string;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.ClientActionReadyDTO.
+ * Use `create(ClientActionReadyDTOSchema)` to create a new message.
+ */
+export declare const ClientActionReadyDTOSchema: GenMessage<ClientActionReadyDTO>;
+
+/**
+ * @generated from message backyard.gateway.v2.ClientActionRequestDTO
+ */
+export declare type ClientActionRequestDTO = Message<"backyard.gateway.v2.ClientActionRequestDTO"> & {
+  /**
+   * @generated from field: string action_id = 1;
+   */
+  actionId: string;
+
+  /**
+   * @generated from field: string operation_id = 2;
+   */
+  operationId: string;
+
+  /**
+   * @generated from field: string kind = 3;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: google.protobuf.Struct payload = 4;
+   */
+  payload?: JsonObject | undefined;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.ClientActionRequestDTO.
+ * Use `create(ClientActionRequestDTOSchema)` to create a new message.
+ */
+export declare const ClientActionRequestDTOSchema: GenMessage<ClientActionRequestDTO>;
+
+/**
+ * @generated from message backyard.gateway.v2.ClientActionReplyDTO
+ */
+export declare type ClientActionReplyDTO = Message<"backyard.gateway.v2.ClientActionReplyDTO"> & {
+  /**
+   * @generated from field: string channel = 1;
+   */
+  channel: string;
+
+  /**
+   * @generated from field: string action_id = 2;
+   */
+  actionId: string;
+
+  /**
+   * @generated from field: string phase = 3;
+   */
+  phase: string;
+
+  /**
+   * @generated from field: google.protobuf.Struct result = 4;
+   */
+  result?: JsonObject | undefined;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.ClientActionReplyDTO.
+ * Use `create(ClientActionReplyDTOSchema)` to create a new message.
+ */
+export declare const ClientActionReplyDTOSchema: GenMessage<ClientActionReplyDTO>;
+
+/**
+ * @generated from message backyard.gateway.v2.ClientActionDispatchDTO
+ */
+export declare type ClientActionDispatchDTO = Message<"backyard.gateway.v2.ClientActionDispatchDTO"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: string workspace_id = 2;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: string operation_id = 3;
+   */
+  operationId: string;
+
+  /**
+   * @generated from field: string kind = 4;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: optional string client_ref = 5;
+   */
+  clientRef?: string | undefined;
+
+  /**
+   * @generated from field: google.protobuf.Struct payload = 6;
+   */
+  payload?: JsonObject | undefined;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.ClientActionDispatchDTO.
+ * Use `create(ClientActionDispatchDTOSchema)` to create a new message.
+ */
+export declare const ClientActionDispatchDTOSchema: GenMessage<ClientActionDispatchDTO>;
+

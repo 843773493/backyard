@@ -417,7 +417,7 @@ async def test_gateway_cua_observation(
     if workbench:
         await workbench(case, "register", version=package.artifact.package_version)
     else:
-        definition = {"transport": "plugin", "enabled": True, "service": {**target, **identity, "service_id": "mcp"}}
+        definition = {"transport": "plugin", "service": {**target, **identity, "service_id": "mcp"}}
         invoke = registration_invoker(client, case.replay, model="mcp-plugin-model")
         session = await create_session(client, "登记已启用的电脑操作服务")
         start = time.perf_counter()

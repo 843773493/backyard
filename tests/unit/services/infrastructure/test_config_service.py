@@ -5169,13 +5169,10 @@ async def test_assisted_settings_probe_consumes_one_preview(settings_call_contex
 @pytest.mark.asyncio
 @pytest.mark.parametrize("oauth", [False, True])
 async def test_assisted_settings_credential_requires_owner(settings_call_context, oauth):
-    from contextlib import aclosing
-
     from app.agents.tools import settings
-    from app.services.infrastructure.client_actions import ClientActions
     from app.services.infrastructure.config.llm_catalog import CHATGPT_TEMPLATE
 
-    _, source, context, admission = settings_call_context
+    _, source, context, _ = settings_call_context
     apply = settings.create_apply_settings_tool(context)
     preview = settings.create_preview_settings_tool(context)
     connection = {"endpoint": "https://example.test/v1", "custom_llm_provider": "openai",
@@ -5196,21 +5193,13 @@ async def test_assisted_settings_credential_requires_owner(settings_call_context
     assert (await apply.ainvoke({"preview_id": created["preview_id"]}))["saved"]
     before = source.read_bytes()
     action = {"model_action": {"action": "credential", "provider_id": "second"}}
-    actions = ClientActions()
-    async with aclosing(actions.subscribe()) as stream:
-        channel = json.loads(await anext(stream))["data"]["channel"]
-        actions.bind(channel, admission.session_id, admission.thread_id, "message", "operation")
-        with actions.execution(admission.session_id, admission.thread_id, "message", admission.job_id):
-            intent = await preview.ainvoke(action)
-            args = {"preview_id": intent["preview_id"]}
-            result = await apply.ainvoke(args)
-            assert result["state"] == "user_action_required" and not result["verified"]
-            assert ("codex login" if oauth else "设置 API 密钥") in result["entry"]
-            assert "reference" not in result and "saved" not in result
-            assert (await apply.ainvoke(args))["reason"] == "preview_invalid"
-        intent = await preview.ainvoke(action)
-        result = await apply.ainvoke({"preview_id": intent["preview_id"]})
-        assert result["state"] == "unavailable" and result["entry"]
+    intent = await preview.ainvoke(action)
+    args = {"preview_id": intent["preview_id"]}
+    result = await apply.ainvoke(args)
+    assert result["state"] == "user_action_required" and not result["verified"]
+    assert ("codex login" if oauth else "设置 API 密钥") in result["entry"]
+    assert "reference" not in result and "saved" not in result
+    assert (await apply.ainvoke(args))["reason"] == "preview_invalid"
     assert source.read_bytes() == before
 
 

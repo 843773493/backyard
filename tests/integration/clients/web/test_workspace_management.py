@@ -84,13 +84,17 @@ def test_workspace_management_controls_one_online_window(target_gateway_network,
     before = [client.get(source).raise_for_status().json()["data"]["file_digest"] for client in (a, b)]
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium
+    # Playwright 的 Electron inspector 需要 Node，沿用原生打包装具的隔离方式。
+    desktop = bool(os.getenv("BACKYARD_TEST_PACKAGED_ELECTRON"))
+    driver = ["xvfb-run", "-a", "node"] if desktop else ["bun"]
+    native = {"BACKYARD_SETTINGS_TEST_HOME": str(context.runtime_root_for_node("desktop") / "home")} if desktop else {}
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "330",
-               "--", "bun", "tests/integration/clients/web/workspace_management.mjs"]
+               "--", *driver, "tests/integration/clients/web/workspace_management.mjs"]
     directory = context.runtime_root_for_node("browser") / "added-project"
     directory.mkdir(parents=True)
     with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temp:
         process = subprocess.run(command, cwd=context.project_root, text=True, capture_output=True, timeout=345, check=False,
-            env=os.environ | temp | replay.environment | {"PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
+            env=os.environ | temp | replay.environment | native | {"PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
                 "BACKYARD_MANAGEMENT_SCENE": json.dumps({"url": str(a.base_url), "endpoint": endpoint + "/chat/completions",
                     "artifacts": str(artifacts), "workspace": network.workspace_id, "directory": str(directory)})})
     (artifacts / "browser.log").write_text(process.stdout + process.stderr)
@@ -109,7 +113,7 @@ def test_workspace_management_controls_one_online_window(target_gateway_network,
     assert results["ambiguous"]["state"] == "ambiguous"
     assert results["ui"] == ["isolated", "dispatched", "expired_control", "closed"]
     assert results["verify"]["effective"] is False
-    assert results["unsupported"]["state"] == "unsupported"
+    assert results["unsupported"]["state"] == ("opened" if desktop and evidence["updates"] else "unsupported")
     created = results["create"]
     assert created["state"] == "created" and created["gateway_id"] == network.gateway_ids[0], created
     assert created["workspace_id"] != network.workspace_id

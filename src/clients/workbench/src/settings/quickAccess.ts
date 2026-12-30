@@ -1,5 +1,5 @@
 import { t } from '../../../shared/core/i18n/index.js';
-import { profileFields } from './profileFields.js';
+import { profileFields, profileRevision } from './profileFields.js';
 import { requireGatewayWorkspaceRequestTarget, type GatewayRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import type { CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
 import { matchesFuzzy } from '../../upstream/src/vs/base/common/filters.js';
@@ -87,8 +87,9 @@ class SettingsQuickAccess implements IQuickAccessProvider {
         if (active) picker.activeItems = items.filter(item => item.id === active);
       };
       picker.activeItems = picker.selectedItems = [];
-      const local: Pick[] = [];
+      const local: Pick[] = [], generation = profileRevision();
       const appendLocal = (offset: number) => {
+        if (generation !== profileRevision()) return invalidate();
         const page = profileFields(query, offset, 20);
         for (const { key, root, label, section, evidence, highlights } of page.items) {
           const open = { groupId, settingsCategory: 'client', settingsSection: section, jsonEditor: false,
@@ -105,7 +106,7 @@ class SettingsQuickAccess implements IQuickAccessProvider {
         pending++;
         picker.busy = true;
         try { await action(); }
-        catch (error) { publish(id, [{ id, label: error instanceof Error ? error.message : String(error) }]); }
+        catch (error) { publish(id, [...(batches.get(id) ?? []), { id, label: error instanceof Error ? error.message : String(error) }]); }
         finally { if (!signal.aborted) picker.busy = --pending > 0; }
       };
       const lookup = (target: GatewayRequestTarget, name: string) => {
@@ -113,29 +114,33 @@ class SettingsQuickAccess implements IQuickAccessProvider {
         void request(JSON.stringify(target), async () => {
           const { sources } = await owner.list(signal);
           signal.throwIfAborted();
-          for (const source of sources) {
-            if (!source.source_key || source.layer === 'runtime_override') continue;
-            const sourceKey = source.source_key, id = JSON.stringify([owner.target, sourceKey]);
-            const rows: Pick[] = [], description = name + ' · ' + sourceEditorChoice(owner.target, source).label;
-            const location = { ...owner.target, version: 2, source_key: sourceKey, name };
-            const load = (offset: number) => void request(id, async () => {
-              const page = await owner.searchFields(sourceKey, query, offset, signal);
-              signal.throwIfAborted();
-              for (const field of page.items) {
-                const detail = field.match === 'path' ? field.id : field.id + ' · ' + field.evidence;
-                rows.push({ id: id + field.id, label: field.name, description, detail,
-                  highlights: { label: matchesFuzzy(query, field.name) ?? undefined, detail: matchesFuzzy(query, detail) ?? undefined },
-                  open: async () => {
-                    await this.commands.executeCommand(openConfigurationSourceCommand, { location, groupId, definitionPath: field.definition_path });
-                    if (!field.definition_path) this.notifications.info(t('quickAccess.settings.missing', field.id));
-                  } });
-              }
-              const next = page.next_offset;
-              publish(id, next == null ? rows : [...rows, { id: id + ':more', label: t('quickAccess.settings.more'), description,
-                more: () => { publish(id, rows); load(next); } }]);
-            });
-            load(0);
-          }
+          const source = sources.filter(item => item.source_key && (target.workspace_id
+            ? item.layer === 'workspace' : ['user', 'user_local', 'source'].includes(item.layer)))
+            .sort((a, b) => b.precedence - a.precedence)[0];
+          if (!source?.source_key) throw new Error(t('workbench.settings.identityChanged'));
+          const sourceKey = source.source_key, id = JSON.stringify([owner.target, sourceKey]);
+          const rows: Pick[] = [], description = name + ' · ' + sourceEditorChoice(owner.target, source).label;
+          const location = { ...owner.target, version: 2, source_key: sourceKey, name };
+          let revision: string | undefined;
+          const load = (offset: number) => void request(id, async () => {
+            const page = await owner.searchFields(sourceKey, query, offset, signal);
+            signal.throwIfAborted();
+            if (revision && revision !== page.revision) throw new Error(t('workbench.settings.identityChanged'));
+            revision = page.revision;
+            for (const field of page.items) {
+              const detail = field.match === 'path' ? field.id : field.id + ' · ' + field.evidence;
+              rows.push({ id: id + field.id, label: field.name, description, detail,
+                highlights: { label: matchesFuzzy(query, field.name) ?? undefined, detail: matchesFuzzy(query, detail) ?? undefined },
+                open: async () => {
+                  await this.commands.executeCommand(openConfigurationSourceCommand, { location, groupId, definitionPath: field.definition_path });
+                  if (!field.definition_path) this.notifications.info(t('quickAccess.settings.missing', field.id));
+                } });
+            }
+            const next = page.next_offset;
+            publish(id, next == null ? rows : [...rows, { id: id + ':more', label: t('quickAccess.settings.more'), description,
+              more: () => { publish(id, rows); load(next); } }]);
+          });
+          load(0);
         });
       };
       picker.busy = false;

@@ -26,6 +26,7 @@ export interface ConfigFieldMatchDTO {
   evidence: string;
   writable: boolean;
   definition_path?: string | undefined;
+  rank: number;
 }
 
 export interface ConfigFieldPageDTO {
@@ -34,6 +35,7 @@ export interface ConfigFieldPageDTO {
   source_key: string;
   items: ConfigFieldMatchDTO[];
   next_offset?: number | undefined;
+  revision: string;
 }
 
 function createBaseConfigNodeInspectionDTO(): ConfigNodeInspectionDTO {
@@ -98,7 +100,7 @@ export const ConfigNodeInspectionDTO: MessageFns<ConfigNodeInspectionDTO> = {
 };
 
 function createBaseConfigFieldMatchDTO(): ConfigFieldMatchDTO {
-  return { id: "", name: "", match: "", evidence: "", writable: false, definition_path: undefined };
+  return { id: "", name: "", match: "", evidence: "", writable: false, definition_path: undefined, rank: 0 };
 }
 
 export const ConfigFieldMatchDTO: MessageFns<ConfigFieldMatchDTO> = {
@@ -110,6 +112,7 @@ export const ConfigFieldMatchDTO: MessageFns<ConfigFieldMatchDTO> = {
       evidence: isSet(object.evidence) ? globalThis.String(object.evidence) : "",
       writable: isSet(object.writable) ? globalThis.Boolean(object.writable) : false,
       definition_path: isSet(object.definition_path) ? globalThis.String(object.definition_path) : undefined,
+      rank: isSet(object.rank) ? globalThis.Number(object.rank) : 0,
     };
   },
 
@@ -133,6 +136,9 @@ export const ConfigFieldMatchDTO: MessageFns<ConfigFieldMatchDTO> = {
     if (message.definition_path !== undefined) {
       obj.definition_path = message.definition_path;
     }
+    if (message.rank !== 0) {
+      obj.rank = Math.round(message.rank);
+    }
     return obj;
   },
 
@@ -147,12 +153,13 @@ export const ConfigFieldMatchDTO: MessageFns<ConfigFieldMatchDTO> = {
     message.evidence = object.evidence ?? "";
     message.writable = object.writable ?? false;
     message.definition_path = object.definition_path ?? undefined;
+    message.rank = object.rank ?? 0;
     return message;
   },
 };
 
 function createBaseConfigFieldPageDTO(): ConfigFieldPageDTO {
-  return { gateway_id: "", workspace_id: undefined, source_key: "", items: [], next_offset: undefined };
+  return { gateway_id: "", workspace_id: undefined, source_key: "", items: [], next_offset: undefined, revision: "" };
 }
 
 export const ConfigFieldPageDTO: MessageFns<ConfigFieldPageDTO> = {
@@ -165,6 +172,7 @@ export const ConfigFieldPageDTO: MessageFns<ConfigFieldPageDTO> = {
         ? object.items.map((e: any) => ConfigFieldMatchDTO.fromJSON(e))
         : [],
       next_offset: isSet(object.next_offset) ? globalThis.Number(object.next_offset) : undefined,
+      revision: isSet(object.revision) ? globalThis.String(object.revision) : "",
     };
   },
 
@@ -185,6 +193,9 @@ export const ConfigFieldPageDTO: MessageFns<ConfigFieldPageDTO> = {
     if (message.next_offset !== undefined) {
       obj.next_offset = Math.round(message.next_offset);
     }
+    if (message.revision !== "") {
+      obj.revision = message.revision;
+    }
     return obj;
   },
 
@@ -198,6 +209,7 @@ export const ConfigFieldPageDTO: MessageFns<ConfigFieldPageDTO> = {
     message.source_key = object.source_key ?? "";
     message.items = object.items?.map((e) => ConfigFieldMatchDTO.fromPartial(e)) || [];
     message.next_offset = object.next_offset ?? undefined;
+    message.revision = object.revision ?? "";
     return message;
   },
 };

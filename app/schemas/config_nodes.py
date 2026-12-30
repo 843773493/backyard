@@ -21,6 +21,7 @@ class ConfigFieldMatchDTO(BaseModel):
     evidence: str
     writable: bool
     definition_path: str | None = None
+    rank: int
 
 
 class ConfigFieldPageDTO(BaseModel):
@@ -29,3 +30,4 @@ class ConfigFieldPageDTO(BaseModel):
     source_key: str
     items: list[ConfigFieldMatchDTO]
     next_offset: int | None = None
+    revision: str

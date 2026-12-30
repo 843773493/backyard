@@ -20,6 +20,7 @@ message ConfigFieldMatchDTO {
   string evidence = 4;
   bool writable = 5;
   optional string definition_path = 6;
+  int32 rank = 7;
 }
 
 message ConfigFieldPageDTO {
@@ -28,4 +29,5 @@ message ConfigFieldPageDTO {
   string source_key = 3;
   repeated ConfigFieldMatchDTO items = 4;
   optional int32 next_offset = 5;
+  string revision = 6;
 }

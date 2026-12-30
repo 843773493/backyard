@@ -1,3 +1,4 @@
+import { launchSettingsDesktop } from '../../../support/workbench/settings_desktop.mjs';
 import { spawnSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -17,13 +18,15 @@ try {
     args: ['--no-sandbox', '--disable-dev-shm-usage', '--remote-debugging-port=' + cdp] });
   run.addCleanup('Chromium', () => browser.close());
   const launch = async kind => {
-    const page = await browser.newPage({ viewport: { width: kind === 'observer' ? 820 : 1280, height: 860 } });
+    const desktop = kind === 'owner' && process.env.BACKYARD_SETTINGS_TEST_HOME;
+    const page = desktop ? await launchSettingsDesktop(baseURL, close => run.addCleanup('Electron', close), evidence)
+      : await browser.newPage({ viewport: { width: kind === 'observer' ? 820 : 1280, height: 860 } });
     page.on('pageerror', error => evidence.errors.push(error.message));
     page.on('websocket', socket => socket.on('framereceived', ({ payload }) => {
       if (typeof payload === 'string' && payload.includes('"event":"action"') && payload.includes('"action_id"'))
         evidence.actions[kind]++;
     }));
-    await page.goto(baseURL + '?client=' + kind, { waitUntil: 'domcontentloaded' });
+    if (!desktop) await page.goto(baseURL + '?client=' + kind, { waitUntil: 'domcontentloaded' });
     await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30000 });
     return page;
   };
@@ -60,7 +63,9 @@ try {
     return (await response.json()).data.clients;
   };
   await expect.poll(async () => (await directory()).length).toBe(1);
-  const home = (await directory())[0].client_ref;
+  const initial = (await directory())[0];
+  expect(initial.host).toBe(evidence.desktop ? 'electron' : 'web');
+  const home = initial.client_ref;
   const otherWindow = async () => {
     observer = await launch('observer');
     await expect.poll(async () => (await directory()).length).toBe(2);
@@ -68,6 +73,7 @@ try {
     return (await directory()).find(c => c.client_ref !== home).client_ref;
   };
   const targetRef = await otherWindow();
+  expect((await directory()).find(client => client.client_ref === targetRef).host).toBe('web');
   evidence.target = targetRef;
   const extension = (id, tool_name, args) => ({ label: id, calls: [{ id, name: 'invoke_extension_tool', arguments: { tool_name, arguments: args } }] });
   const send = async (id, steps) => {
@@ -133,10 +139,12 @@ removed = await change({"identity":after["id"],"action":"uninstall","installatio
       ]), interrupted]);
     };
     await send('list', [extension('clients', 'search_settings', { domain: 'clients' }),
+      extension('issuing', 'read_settings', { domain: 'context', identity: 'current' }),
       extension('ambiguous', 'read_settings', { domain: 'client', identity: setting }),
-      extension('find-theme', 'search_settings', { domain: 'client', query: '关闭插件主题', client_ref: targetRef }),
+      extension('find-theme', 'search_settings', { query: '把我本地的主题配置关掉', client_ref: targetRef }),
+      extension('find-wallpaper', 'search_settings', { domain: 'client', query: '壁纸', client_ref: targetRef }),
       read('initial', setting)]);
-    expect(evidence.actions).toEqual({ owner: 0, observer: 2 });
+    expect(evidence.actions).toEqual({ owner: 0, observer: 3 });
     const root = observer.locator('.monaco-workbench');
     await change('enable-plugin-theme', targetRef, setting, lake);
     await expect(root).toHaveClass(/backyard-theme-composer-ornament/);
@@ -155,7 +163,7 @@ r["result"]`;
       read('target-overlay', '/backyard.appearance.overrides.background.overlay')]);
     await expect(thread(observer)).toHaveCount(0);
     await owner.setViewportSize({ width: 840, height: 860 });
-    const checked = spawnSync('bun', ['run', 'check:theme-contrast', '--', owner.url(), '--cdp',
+    const checked = spawnSync('bun', ['run', 'check:theme-contrast', '--', evidence.desktop ? observer.url() : owner.url(), '--cdp',
       'http://127.0.0.1:' + cdp, '--selector', '.monaco-workbench .part.editor'], { encoding: 'utf8', timeout: 20000 });
     await writeFile(artifact('contrast.log'), checked.stdout + checked.stderr);
     expect(checked.status).toBe(0);

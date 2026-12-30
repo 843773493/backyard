@@ -56,6 +56,7 @@ from app.agents.model_call_execution import ModelCallExecution
 from app.agents.model_call_graph import create_model_call_agent
 from app.agents.model_capability_routing import (
     CapabilityRoutingMiddleware,
+    current_candidate_identity,
 )
 from app.agents.policy import (
     ParsedCustomToolSpec,
@@ -687,6 +688,8 @@ def assemble_deep_agent(
                 with qualification as retain_qualification:
                     def retain(calls: Sequence[ToolCall]) -> None:
                         retain_qualification(calls)
+                        if calls:
+                            settings_session.bind_issuing_model(model_call_id, current_candidate_identity())
                         if batch := current_extension_dispatch_batch.get():
                             identity = ItemProjectionIdentity(model_call_id=model_call_id)
                             batch.retain(frozen, {

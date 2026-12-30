@@ -12,7 +12,7 @@ import { patchAppearanceBackground, updateAppearanceSettings } from '../theme/ap
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { questionNotificationsSetting, replyNotificationsSetting, readReplyNotifications, replyNotificationAvailability,
   updateReplyNotifications } from '../notifications/replyNotifications.js';
-import { background, colorTheme, overlay, pluginTheme, profileDefinition, profileFields } from './profileFields.js';
+import { background, colorTheme, overlay, pluginTheme, profileDefinition, profileFields, profileRevision } from './profileFields.js';
 
 const overlayColor = /^#(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$/;
 const writes = new Sequencer();
@@ -25,10 +25,11 @@ export function registerWorkbenchSettings(configuration: IConfigurationService, 
     const gateway = workspaceContext.getSnapshot().gatewayId;
     const sameOwner = () => !context.signal.aborted && profile.id === profiles.currentProfile.id
       && gateway === workspaceContext.getSnapshot().gatewayId;
+    if (action === 'read' && request.revision != null && request.revision !== profileRevision()) return { state: 'conflict' };
     if (action === 'search') {
       const page = profileFields(String(request.query ?? ''), Number(request.offset), Number(request.limit), true);
-      return { state: 'listed', profile: profile.name, items: page.items.map(row => ({
-        id: '/' + row.key, name: row.label, evidence: row.evidence.slice(0, 180), domain: 'client',
+      return { state: 'listed', profile: profile.name, revision: profileRevision(), items: page.items.map(row => ({
+        id: '/' + row.key, name: row.label.slice(0, 180), evidence: row.evidence.slice(0, 180), domain: 'client', rank: row.rank,
       })), next_offset: page.next };
     }
     const key = action === 'read' ? String(request.identity).replace(/^\//, '') : String(request.setting);

@@ -21,6 +21,12 @@ import { DEFAULT_APPEARANCE, readAppearanceSettings, surfaceRoles, ornamentRoles
 import { assetIdPattern, buttonSlots, voiceSlots } from '../../../web/src/theme/buttonTextures.js';
 import { APPEARANCE_SETTING, MAX_BACKGROUND_BLUR, readAppearanceBackground } from '../../../web/src/theme/backgroundImage.js';
 
+export const appearanceAliases: Readonly<Record<string, string[]>> = {
+  [APPEARANCE_SETTING + '.theme']: ['关闭插件主题', '插件主题', '主题配置', 'plugin theme'],
+  [APPEARANCE_SETTING + '.overrides.background']: ['背景图片', '壁纸', 'wallpaper', 'background'],
+  [APPEARANCE_SETTING + '.overrides.background.overlay']: ['背景遮罩', '遮罩', 'overlay'],
+};
+
 const appearanceWrites = new Sequencer();
 
 /** 对同一外观对象的局部修改，在前一次保存生效后读取最新配置。 */
@@ -59,7 +65,7 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
   properties: {
     [APPEARANCE_SETTING]: {
       type: 'object', scope: ConfigurationScope.MACHINE, default: DEFAULT_APPEARANCE,
-      tags: ['关闭插件主题', '插件主题', 'disable plugin theme', 'background', '壁纸'],
+      tags: Object.values(appearanceAliases).flat(),
       description: t('appearance.pluginThemeDescription'), additionalProperties: false,
       properties: {
         theme: {

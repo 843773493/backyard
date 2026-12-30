@@ -23,31 +23,35 @@ class ConfigNodeInspectionDTO(_message.Message):
     def __init__(self, node_id: _Optional[str] = ..., parent_id: _Optional[str] = ..., source_key: _Optional[str] = ..., source_uri: _Optional[str] = ..., definition_path: _Optional[str] = ..., reference: _Optional[str] = ...) -> None: ...
 
 class ConfigFieldMatchDTO(_message.Message):
-    __slots__ = ("id", "name", "match", "evidence", "writable", "definition_path")
+    __slots__ = ("id", "name", "match", "evidence", "writable", "definition_path", "rank")
     ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     MATCH_FIELD_NUMBER: _ClassVar[int]
     EVIDENCE_FIELD_NUMBER: _ClassVar[int]
     WRITABLE_FIELD_NUMBER: _ClassVar[int]
     DEFINITION_PATH_FIELD_NUMBER: _ClassVar[int]
+    RANK_FIELD_NUMBER: _ClassVar[int]
     id: str
     name: str
     match: str
     evidence: str
     writable: bool
     definition_path: str
-    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., match: _Optional[str] = ..., evidence: _Optional[str] = ..., writable: _Optional[bool] = ..., definition_path: _Optional[str] = ...) -> None: ...
+    rank: int
+    def __init__(self, id: _Optional[str] = ..., name: _Optional[str] = ..., match: _Optional[str] = ..., evidence: _Optional[str] = ..., writable: _Optional[bool] = ..., definition_path: _Optional[str] = ..., rank: _Optional[int] = ...) -> None: ...
 
 class ConfigFieldPageDTO(_message.Message):
-    __slots__ = ("gateway_id", "workspace_id", "source_key", "items", "next_offset")
+    __slots__ = ("gateway_id", "workspace_id", "source_key", "items", "next_offset", "revision")
     GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
     WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
     SOURCE_KEY_FIELD_NUMBER: _ClassVar[int]
     ITEMS_FIELD_NUMBER: _ClassVar[int]
     NEXT_OFFSET_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
     gateway_id: str
     workspace_id: str
     source_key: str
     items: _containers.RepeatedCompositeFieldContainer[ConfigFieldMatchDTO]
     next_offset: int
-    def __init__(self, gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., source_key: _Optional[str] = ..., items: _Optional[_Iterable[_Union[ConfigFieldMatchDTO, _Mapping]]] = ..., next_offset: _Optional[int] = ...) -> None: ...
+    revision: str
+    def __init__(self, gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., source_key: _Optional[str] = ..., items: _Optional[_Iterable[_Union[ConfigFieldMatchDTO, _Mapping]]] = ..., next_offset: _Optional[int] = ..., revision: _Optional[str] = ...) -> None: ...

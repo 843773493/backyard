@@ -40,7 +40,6 @@ from app.services.infrastructure.config.setting_fields import (
     field_schema,
     parts,
     public_value,
-    search_fields,
     source_path,
     source_values,
     validate_edit,
@@ -200,29 +199,26 @@ def query_settings(document: ConfigSourceValues, agent_id: str, *, domain: Domai
         root = field_root(schema or document.json_schema, scope)
         local = source_values(parse_source_text(document.jsonc), scope) if hasattr(document, "jsonc") else {}
         if identity is None:
-            page = search_fields(root, {**values, "profiles": local.get("profiles", {})}, query,
-                                 writable=document.writable, offset=offset, limit=limit)
-            for match in page["items"]:
-                match.update(scope=scope, domain="field", source_key=document.source_key,
-                             next_action={"tool": "read_settings", "arguments": {"domain": "field", "identity": match["id"]}})
-        else:
-            path = parts(identity)
-            node = field_schema(root, path, values)
-            if path[0] == "plugins" or path[:2] == ("mcp", "servers"):
-                raise ValueError("请经对应插件或 MCP 管理入口查看")
-            info = {key: node[key] for key in ("title", "description", "type", "enum", "minimum", "maximum",
-                                               "minLength", "maxLength", "pattern", "readOnly") if key in node}
-            item = {"id": identity, "domain": "field", "schema": info, "source_key": document.source_key,
-                    "writable": document.writable and not node.get("readOnly", False)}
-            for key, layer in (("effective", values), ("saved", document.source_effective),
-                               ("inherited", document.source_inherited), ("local", local)):
-                value = resolve_pointer(layer, identity, REMOVE)
-                if value is not REMOVE:
-                    item[key] = public_value(path, value, schema=root, node=field_schema(root, path, layer))
-            item["origins"] = [o.model_dump() for o in getattr(document, "active_origins", ()) if o.path == identity]
-            if len(json.dumps(item, ensure_ascii=False).encode()) > 32768:
-                raise ValueError("对象超出读取预算，请选择子字段")
-            page = {"items": [item], "next_offset": None}
+            raise ValueError("读取需要明确的字段路径")
+        path = parts(identity)
+        node = field_schema(root, path, values)
+        if path[0] == "plugins" or path[:2] == ("mcp", "servers"):
+            raise ValueError("请经对应插件或 MCP 管理入口查看")
+        info = {key: node[key] for key in ("title", "description", "type", "enum", "minimum", "maximum",
+                                           "minLength", "maxLength", "pattern", "readOnly") if key in node}
+        if "default" in node and not isinstance(node["default"], (dict, list)):
+            info["default"] = public_value(path, node["default"])
+        item = {"id": identity, "domain": "field", "schema": info, "source_key": document.source_key,
+                "writable": document.writable and not node.get("readOnly", False)}
+        for key, layer in (("effective", values), ("saved", document.source_effective),
+                           ("inherited", document.source_inherited), ("local", local)):
+            value = resolve_pointer(layer, identity, REMOVE)
+            if value is not REMOVE:
+                item[key] = public_value(path, value, schema=root, node=field_schema(root, path, layer))
+        item["origins"] = [o.model_dump() for o in getattr(document, "active_origins", ()) if o.path == identity]
+        if len(json.dumps(item, ensure_ascii=False).encode()) > 32768:
+            raise ValueError("对象超出读取预算，请选择子字段")
+        page = {"items": [item], "next_offset": None}
         return {**page, "agent_id": agent_id, "gateway_id": document.gateway_id, "workspace_id": getattr(document, "workspace_id", None),
                 "source_key": document.source_key, "scope": scope, "state": document.status.state,
                 "restart_required": document.status.restart_required}

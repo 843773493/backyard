@@ -1,13 +1,15 @@
 ---
 name: backyard-settings
-description: 查找当前工作区与插件设置和来源、恢复继承，Search and read workspace and plugin settings.
+description: 用 search_settings / read_settings 核对当前工作区的有效设置、来源和默认助手。Workspace settings, defaults and inheritance.
 ---
 
 用 search_tools 读取当前工具参数，再用 invoke_extension_tool 调用。也可按普通文件权限直接编辑配置、使用补丁或 Shell。先核实目标、继承链和并发修改，保留注释与无关字段，写后检查预检、生效或需重启状态。不要在对话中收集密钥。
 
 工作台配色、插件主题选择与关闭、壁纸和遮罩属于所选工作台 Profile 的外观。直接加载 `workbench-settings` 并使用四个设置工具的客户端偏好入口，无需在工作区或 Gateway 配置中搜索。
 
-按用户目标用 search_tools 核对可用操作。search_settings 取得稳定 ID，read_settings 用 identity 读取 effective、saved、inherited 和 origins。同名选项请用户选择。fields 用 JSON Pointer 指定改动，显式 null 是值。remove 列出要恢复继承的叶字段路径。
+按用户目标用 search_tools 核对可用操作。search_settings 省略 domain 可同时查当前工作区、所属 Gateway 和在线窗口。优先调用命中项的 next_action。sources 中标明未完成范围，翻页仅用对应来源的 next_action，失效后重新查找。read_settings 用 identity 读取 effective、saved、inherited 和 origins。同名选项请用户选择。fields 用 JSON Pointer 指定改动，显式 null 是值。remove 列出要恢复继承的叶字段路径。
+
+询问当前模型、默认助手或方案时先用 read_settings 的 domain=context、identity=current 区分来源、工作区覆盖、Thread 方案与实际请求。actual_model 为空时实际模型未知，不能拿主模型代替。按实际模型的 next_action 查看看图能力和输入容量。恢复工作区默认值走设置中的 Agent 工作区默认值操作，不能靠修改来源代替。
 
 要更改个人记忆、用户级 Skill 或用户级 AGENTS.md 的来源，请引导用户打开「设置 → 用户数据 → 记忆、技能与指令」，核对正在配置的 Gateway 和当前生效来源。三项共用 `settings.gateway.user_data.shared_source`，可以分别停用。切回本机时该字段为 `{"gateway_id": null, "connection_id": null}`。恢复继承会移除当前层覆盖，可能重新选中远端。切换保留两端原件。复制本机数据需要在该页预览并逐项确认，同名冲突默认跳过。结果未确认时核验原回执。工作区设置工具不修改这项 Gateway 配置。
 

@@ -282,7 +282,7 @@ try {
   await expect(page.locator('.editor-instance .monaco-editor.focused .view-lines')).toContainText('default_agent');
   const queries = result.requests.filter(item => item.phase === 'find-settings' && item.path.endsWith('/fields'));
   expect(queries.length).toBeGreaterThan(1);
-  expect(queries.every(item => item.owner.workspace_id === ownerA.workspace_id)).toBe(true);
+  expect(queries.every(item => item.path === sourcePath + '/fields' && item.owner.workspace_id === ownerA.workspace_id)).toBe(true);
   expect(phaseWrites('find-settings')).toEqual([]);
   await Promise.all(responseReads);
   expect(responseErrors).toEqual([]);

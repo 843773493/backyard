@@ -105,6 +105,7 @@
       "additionalProperties": false,
       "properties": {
         "proxy": {
+          "x-aliases": ["代理", "网络代理", "模型请求代理"],
           "discriminator": {
             "mapping": {
               "direct": "#/$defs/DirectProxy",
@@ -1205,12 +1206,14 @@
           "maxLength": 1000
         },
         "language": {
+          "title": "回复语言 · Language",
           "type": "string",
           "description": "Default response language",
           "pattern": "^[a-z]{2}(-[A-Z]{2})?$",
           "default": "zh-CN"
         },
         "timezone": {
+          "title": "助手时区 · Timezone",
           "type": "string",
           "description": "Default timezone, preferably IANA timezone name",
           "minLength": 1,
@@ -1235,6 +1238,7 @@
           "$ref": "#/$defs/agentInstructions"
         },
         "model_plan_id": {
+          "title": "助手模型方案 · Agent model plan",
           "$ref": "#/$defs/modelPlanId"
         },
         "derived_tasks": {
@@ -1504,6 +1508,7 @@
           "default": []
         },
         "confirmation_required": {
+          "title": "需要确认的工具 · Tool confirmation",
           "type": "array",
           "items": {
             "type": "string",
@@ -1722,6 +1727,7 @@
       "additionalProperties": false,
       "properties": {
         "endpoint": {
+          "title": "服务地址 · Endpoint", "x-aliases": ["接口地址", "API 地址", "base url"],
           "type": "string",
           "format": "uri",
           "minLength": 1
@@ -1747,6 +1753,8 @@
               "const": "chatgpt"
             },
             "codex_home": {
+              "title": "Codex Home · 认证目录",
+              "x-aliases": ["Codex 登录目录", "Codex auth.json"],
               "type": "string",
               "minLength": 1,
               "description": "Workspace 后端所在机器的 Codex Home，支持本机绝对路径或 ~/ 路径。从该目录导入 auth.json，并按来源隔离副本。省略时使用 CODEX_HOME 或 ~/.codex。"
@@ -1789,6 +1797,8 @@
               "description": "模型能力声明，字段名与 LiteLLM ModelInfo 的 supports_* 字段保持一致；supports_video_input 是本项目对视频输入的显式补充。",
               "properties": {
                 "max_input_tokens": {
+                  "title": "最大输入容量 · Input token limit",
+                  "x-aliases": ["上下文容量", "输入上限", "context limit", "max input tokens"],
                   "type": "integer",
                   "minimum": 1,
                   "description": "显式声明模型输入上下文容量，写入 LangChain model.profile；不作为上游请求参数，也不推导输出上限。"
@@ -2065,7 +2075,7 @@
           "additionalProperties": false,
           "properties": {
             "suggestion": { "$ref": "#/$defs/derivedTaskModel", "title": "推荐命名 Suggested session title" },
-            "automatic": { "$ref": "#/$defs/derivedTaskModel", "title": "自动命名 Automatic session title" },
+            "automatic": { "$ref": "#/$defs/derivedTaskModel", "title": "自动命名 Automatic session title", "x-aliases": ["会话起名", "自动起名", "自动重命名", "auto naming"] },
             "instruction": {
               "type": "string",
               "minLength": 1,
@@ -2090,6 +2100,8 @@
                 "enabled": { "type": "boolean", "default": false },
                 "model_plan_id": { "$ref": "#/$defs/modelPlanId" },
                 "quiet_after": {
+                  "title": "静默压缩时长 · Idle compression threshold",
+                  "x-aliases": ["闲置多久", "会话闲置", "闲置时间", "自动压缩", "quiet period"],
                   "type": "string",
                   "minLength": 8,
                   "maxLength": 8,
@@ -2098,6 +2110,8 @@
                   "description": "静默时长，格式为 DD:HH:MM。"
                 },
                 "trigger": {
+                  "title": "静默压缩触发方式 · Idle compression trigger",
+                  "x-aliases": ["会话闲置", "自动压缩", "下次发送", "静默到期", "next activity"],
                   "enum": ["at_deadline", "next_activity"],
                   "default": "next_activity"
                 }
@@ -2105,7 +2119,7 @@
             }
           }
         },
-        "composer_predictions": { "$ref": "#/$defs/derivedTaskModel", "title": "消息预测 Composer predictions" }
+        "composer_predictions": { "$ref": "#/$defs/derivedTaskModel", "title": "消息预测 Composer predictions", "x-aliases": ["下一句", "输入预测", "预测消息", "predict next message"] }
       }
     },
     "historyInclude": {
@@ -2133,6 +2147,7 @@
       "additionalProperties": false,
       "properties": {
         "max_records": {
+          "x-aliases": ["日志条数", "请求日志保留条数", "log retention count"],
           "type": "integer",
           "minimum": 1,
           "maximum": 9007199254740991,
@@ -2209,6 +2224,7 @@
           ],
           "properties": {
             "model_plans": {
+              "title": "模型方案 · Model plans", "x-aliases": ["模型计划", "主备方案"],
               "type": "object",
               "propertyNames": {
                 "$ref": "#/$defs/modelPlanId"
@@ -2218,6 +2234,7 @@
               }
             },
             "providers": {
+              "title": "模型服务商 · Providers", "x-aliases": ["上游服务商", "模型供应商"],
               "type": "object",
               "propertyNames": {
                 "pattern": "^[a-zA-Z0-9._-]{2,64}$"
@@ -2507,6 +2524,7 @@
           }
         },
         "default_agent": {
+          "title": "默认助手 · Default agent", "x-aliases": ["默认智能体", "默认 Agent", "默认助手是谁"],
           "type": "string",
           "description": "Agent 目录中的默认 ID。热更新只影响后续需要解析默认值的操作，已有 Thread 保留当前选择。",
           "pattern": "^[a-zA-Z0-9._-]{2,64}$",

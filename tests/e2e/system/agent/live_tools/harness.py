@@ -13,6 +13,7 @@ from tests.support.api_helpers import (
     create_session,
     patch_main_thread_selection,
     read_llm_request_logs,
+    wait_for_opened_message,
     with_message_run_operation_id,
 )
 from tests.support.api_waiters import wait_for_job_done
@@ -128,7 +129,8 @@ class LiveTools:
 
     async def _send(self, run: ToolRun, prompt: str, *, seconds: int) -> None:
         accepted = await self.submit_message(run, prompt)
-        await self._observe_job(run, accepted["job_id"], seconds=seconds)
+        opened = await wait_for_opened_message(self.client, accepted)
+        await self._observe_job(run, opened["job_id"], seconds=seconds)
 
     @asynccontextmanager
     async def exercise(

@@ -87,15 +87,19 @@ async def test_assisted_settings_in_workbench(chat_backend, chat_backend_backyar
         backyard_home=chat_backend_backyard_home, artifacts_dir=run.artifacts_dir / "gateway",
         extra_env=extra_env,
     )
+    # Playwright 的 Electron inspector 需要 Node，沿用原生打包装具的隔离方式。
+    desktop = bool(os.getenv("BACKYARD_TEST_PACKAGED_ELECTRON")) and scenario == "client-action"
+    driver = ["xvfb-run", "-a", "node"] if desktop else ["bun"]
+    native = {"BACKYARD_SETTINGS_TEST_HOME": str(run.runtime_root_for_node("desktop") / "home")} if desktop else {}
     command = [
         *bounded_command_args(run.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "235", "--",
-        "bun", "tests/integration/clients/web/" + ("workbench_actions.mjs" if scenario.startswith("client-") else "assisted_settings.mjs"),
+        *driver, "tests/integration/clients/web/" + ("workbench_actions.mjs" if scenario.startswith("client-") else "assisted_settings.mjs"),
     ]
     try:
         with chromium_temporary_environment(run.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(
                 subprocess.run, command, cwd=run.project_root, capture_output=True, text=True, timeout=250, check=False,
-                env={**os.environ, **temporary, **replay.environment,
+                env={**os.environ, **temporary, **replay.environment, **native,
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
                      "BACKYARD_BROWSER_SCENARIO": scenario,
                      "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
@@ -148,12 +152,18 @@ async def test_assisted_settings_in_workbench(chat_backend, chat_backend_backyar
         return
     if scenario == "client-action":
         assert evidence["phase"] == "done"
-        assert evidence["actions"] == {"owner": 1, "observer": 22}
+        assert evidence["actions"] == {"owner": 1, "observer": 23}
         results = {item["tool_call_id"]: json.loads(item["content"])["result"]
                    for record in records.values() for item in record["messages"] if item["role"] == "tool"}
         assert results["clients"]["total"] == 2 and results["ambiguous"]["state"] == "ambiguous"
         assert results["stale-ref"]["state"] == "unavailable"
-        assert any(item["id"] == "/backyard.appearance.theme" for item in results["find-theme"]["items"])
+        assert results["issuing"]["actual_model"]["next_action"]["arguments"]["identity"] == "primary/default"
+        assert results["find-wallpaper"]["items"][0]["id"] == "/backyard.appearance.overrides.background"
+        found = results["find-theme"]
+        assert found["state"] == "listed", found["sources"]
+        assert set(found["sources"]) == {"client", "workspace", "gateway"}
+        assert found["items"][0]["id"] == "/backyard.appearance.theme"
+        assert found["items"][0]["next_action"]["arguments"]["client_ref"] == evidence["target"]
         for action in evidence["results"]:
             key = action["id"]
             assert results["preview-" + key]["preview_id"] == action["preview_id"]

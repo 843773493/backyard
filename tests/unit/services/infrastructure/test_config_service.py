@@ -4206,8 +4206,15 @@ async def test_assisted_settings_read_ignores_draft_revision_for_regular_query(s
 def test_assisted_settings_skill_fields_resolve_in_current_schema() -> None:
     import re
 
-    from app.services.infrastructure.config.assisted_settings import SettingsChange, field_edits
-    from app.services.infrastructure.config.setting_fields import field_root, field_schema, parts
+    from app.services.infrastructure.config.assisted_settings import (
+        SettingsChange,
+        field_edits,
+    )
+    from app.services.infrastructure.config.setting_fields import (
+        field_root,
+        field_schema,
+        parts,
+    )
     from configs.runtime import read_jsonc_object
 
     schema = read_jsonc_object(Path.cwd() / "configs/workspace_schema.jsonc")
@@ -4972,14 +4979,11 @@ async def test_assisted_plugin_catalog_keeps_target_scope_and_runtime_identity(
     from app.agents.tools.settings import SettingsTarget
 
     _, _, context, _ = settings_call_context
-    packages = [
-        SimpleNamespace(manifest=SimpleNamespace(package_id="proof", version="1.0.0", name="Proof",
-            target=None, plugins=[SimpleNamespace(id="gateway-probe", name="Gateway Probe",
-                instance_scope="gateway", contributes=SimpleNamespace(services=[]))]), bundled_state=None, installation_id="gateway-install"),
-        SimpleNamespace(manifest=SimpleNamespace(package_id="proof", version="1.0.0", name="Proof",
-            target=None, plugins=[SimpleNamespace(id="workspace-probe", name="Workspace Probe",
-                instance_scope="workspace", contributes=SimpleNamespace(services=[]))]), bundled_state=None, installation_id="workspace-install"),
-    ]
+    # 一份安装包可以同时贡献 Gateway 和工作区插件，安装身份属于整个包版本。
+    packages = [SimpleNamespace(manifest=SimpleNamespace(package_id="proof", version="1.0.0", name="Proof",
+        target=None, plugins=[SimpleNamespace(id=f"{scope}-probe", name=f"{scope} Probe",
+            instance_scope=scope, contributes=SimpleNamespace(services=[])) for scope in ("gateway", "workspace")]),
+        bundled_state=None, installation_id="proof-install")]
     gateway_binding = SimpleNamespace(package_id="proof", package_version="1.0.0", plugin_id="gateway-probe",
                                       workspace_id=None, enabled=True)
     workspace_binding = SimpleNamespace(package_id="proof", package_version="1.0.0", plugin_id="workspace-probe",
@@ -5250,3 +5254,74 @@ async def test_plugin_preparation_only_settles_rejection_for_original_identity(t
     assert [effect["action"] for effect in effects] == (
         ["candidate-start-intent", "candidate-rejected"] if proof == "matched" else ["candidate-start-intent"]
     )
+
+
+@pytest.mark.asyncio
+async def test_assisted_field_reference_and_page_stay_with_original_source(settings_call_context):
+    from app.agents.tools.settings import (
+        create_read_settings_tool,
+        create_search_settings_tool,
+    )
+    from app.services.infrastructure.config.setting_fields import search_source_fields
+
+    service, source, context, _ = settings_call_context
+    search, read = create_search_settings_tool(context), create_read_settings_tool(context)
+    first = await search.ainvoke({"query": "automatic", "limit": 1})
+    assert first["state"] == "partial" and first["sources"]["gateway"]["state"] == "unavailable"
+    row, = first["items"]
+    read_args = row["next_action"]["arguments"]
+    target = read_args["target"]
+    original = service.get_source_document(gateway_id=target["gateway_id"], source_key=target["source_key"])
+    page = search_source_fields(original, "automatic", offset=0, limit=2)
+    assert row["id"] == page.items[0].id and page.revision == read_args["revision"]
+    assert (await read.ainvoke(read_args))["items"][0]["id"] == row["id"]
+    more = first["sources"]["workspace"]["next_action"]["arguments"]
+    second = await search.ainvoke(more)
+    assert set(second["sources"]) == {"workspace"} and second["items"][0]["id"] == page.items[1].id
+    source.write_text("// 文件基线变化\n" + source.read_text())
+    for tool, args in ((read, read_args), (search, more)):
+        assert (await tool.ainvoke(args))["reason"] == "source_baseline_conflict"
+
+
+@pytest.mark.asyncio
+async def test_assisted_context_requires_original_model_call_and_distinguishes_workspace_defaults(settings_call_context):
+    from app.agents.tools.settings import create_read_settings_tool
+    from app.core.job_context import (
+        reset_current_model_plan_binding,
+        set_current_model_plan_binding,
+    )
+
+    service, _, context, _ = settings_call_context
+    service.set_workspace_default_agent("coder")
+    service.set_workspace_default_model_plan("default", "other")
+    service.set_workspace_default_model_plan("coder", "other")
+    read = create_read_settings_tool(context)
+    arguments = {"domain": "context", "identity": "current"}
+    assert (await read.ainvoke(arguments))["actual_model"] is None
+    token = set_current_model_plan_binding({
+        "model_plan_id": "temporary", "config_revision": service.get_snapshot().revision,
+        "models": [{"provider_id": "unavailable", "model_id": "preferred", "api_key": "never-return"},
+                   {"provider_id": "primary", "model_id": "default"}],
+    })
+    try:
+        context.settings_session.bind_issuing_model("issued", ("primary", "default"))
+        context.invocation_context.require_model_call_id.return_value = "issued"
+        result = await read.ainvoke(arguments)
+        assert result["source"] == {"default_agent": "default", "agent_id": "default", "model_plan_id": "default"}
+        assert result["workspace_overrides"] == {"default_agent": "coder", "agent_id": "default", "model_plan_id": "other"}
+        assert result["thread"]["model_plan_id"] == "temporary"
+        assert result["thread"]["primary"] == {"provider_id": "unavailable", "model_id": "preferred"}
+        action = result["actual_model"]["next_action"]
+        assert action["tool"] == "read_settings" and action["arguments"]["identity"] == "primary/default"
+        details = await read.ainvoke(action["arguments"])
+        assert details["model_info"]["supports_function_calling"] is True
+        assert details["model_origins"] and "never-return" not in str(result) and "TEST_API_KEY" not in str(details)
+        service.set_workspace_default_agent(None)
+        changed = await read.ainvoke({**arguments, "identity": "coder"})
+        assert changed["workspace_overrides"] == {"default_agent": None, "agent_id": "coder", "model_plan_id": "other"}
+        assert changed["thread"] == result["thread"]
+        context.invocation_context.require_model_call_id.return_value = "older"
+        assert (await read.ainvoke(arguments))["actual_model"] is None
+        assert (await read.ainvoke({**arguments, "target": {"gateway_id": "another"}}))["state"] == "rejected"
+    finally:
+        reset_current_model_plan_binding(token)

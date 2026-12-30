@@ -1,3 +1,4 @@
+import { launchSettingsDesktop } from '../../../support/workbench/settings_desktop.mjs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
@@ -8,8 +9,11 @@ const scene = JSON.parse(process.env.BACKYARD_MANAGEMENT_SCENE);
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
   args: ['--no-sandbox', '--disable-dev-shm-usage'] });
 const evidence = { phase: 'start', actions: [0, 0], writes: [], errors: [] };
+let closeDesktop;
 const launch = async index => {
-  const page = await browser.newPage({ viewport: { width: index ? 820 : 1280, height: 860 } });
+  const desktop = index === 1 && process.env.BACKYARD_SETTINGS_TEST_HOME;
+  const page = desktop ? await launchSettingsDesktop(scene.url, close => { closeDesktop = close; }, evidence)
+    : await browser.newPage({ viewport: { width: index ? 820 : 1280, height: 860 } });
   page.setDefaultTimeout(30000);
   page.on('pageerror', error => evidence.errors.push(error.message));
   page.on('websocket', socket => socket.on('framereceived', ({ payload }) => {
@@ -21,7 +25,7 @@ const launch = async index => {
       || (request.url().includes('/config/sources/') && ['PUT', 'POST'].includes(request.method())))
       evidence.writes.push({ index, method: request.method(), path: new URL(request.url()).pathname });
   });
-  await page.goto(scene.url, { waitUntil: 'domcontentloaded' });
+  if (!desktop) await page.goto(scene.url, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30000 });
   return page;
 };
@@ -59,6 +63,8 @@ try {
   const observer = await launch(1);
   await expect.poll(async () => (await clients()).length).toBe(2);
   const ref = (await clients()).find(client => client.client_ref !== ownerRef).client_ref;
+  expect((await clients()).find(client => client.client_ref === ref).host).toBe(evidence.desktop ? 'electron' : 'web');
+  evidence.updates = await observer.evaluate(() => Boolean(window.backyardInstalledUpdates));
   const replies = evidence.replies = [];
   observer.on('request', request => {
     if (request.url().includes('/client-actions/reply')) {
@@ -137,8 +143,10 @@ result`;
   expect(evidence.actions).toEqual([0, replies.length]);
   expect(replies.some(item => item.receipt?.state === 'created')).toBe(true);
   expect(evidence.writes).toEqual([]);
-  expect([...replies.slice(0, 7), ...replies.slice(-2)].map(item => item.state)).toEqual(['opened', 'snapshot', 'dispatched', 'expired_control', 'closed',
-    'read', 'unsupported', 'opened', 'closed']);
+  expect(replies.slice(0, 7).map(item => item.state)).toEqual(['opened', 'snapshot', 'dispatched', 'expired_control', 'closed',
+    'read', evidence.updates ? 'opened' : 'unsupported']);
+  expect(replies.filter(reply => reply.state === 'opened')).toHaveLength(evidence.updates ? 4 : 3);
+  expect(replies.filter(reply => reply.state === 'closed')).toHaveLength(evidence.updates ? 4 : 3);
   expect(replies[5].effective).toBe(false);
   await expect(observer.getByTestId('composer-input')).toHaveCount(0);
   expect(evidence.errors).toEqual([]);
@@ -146,5 +154,5 @@ result`;
 } finally {
   if (evidence.phase !== 'done' && owner) await owner.screenshot({ path: join(scene.artifacts, 'failure.png') });
   await writeFile(join(scene.artifacts, 'browser-result.json'), JSON.stringify(evidence, null, 2));
-  await browser.close();
+  try { await closeDesktop?.(); } finally { await browser.close(); }
 }

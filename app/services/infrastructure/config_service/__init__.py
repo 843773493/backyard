@@ -230,6 +230,10 @@ class ConfigService(ConfigSourceLayersMixin,
         self._gateway_requests = requests
 
     @property
+    def has_gateway_requests(self) -> bool:
+        return self._gateway_requests is not None
+
+    @property
     def gateway_requests(self) -> GatewayRequests:
         if self._gateway_requests is None:
             raise RuntimeError("工作区配置未绑定 Gateway 请求入口")

@@ -57,6 +57,12 @@ MODEL_FAILED_CUSTOM_EVENT = "backyard_model_failed"
 _SELECTED_PROVIDER: ContextVar[ProviderModelCandidate | None] = ContextVar("backyard_selected_provider", default=None)
 
 
+def current_candidate_identity() -> tuple[str, str] | None:
+    """仅在应用本次路由结果时提取公开身份，不保留模型实例。"""
+    candidate = _SELECTED_PROVIDER.get()
+    return (candidate.provider_id, candidate.model_id) if candidate else None
+
+
 def current_selected_provider() -> BaseChatModel | None:
     """只在本次路由选择的实际候选内授权投影，不跨请求保留。"""
     candidate = _SELECTED_PROVIDER.get()

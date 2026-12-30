@@ -22,6 +22,7 @@ from app.core.config_sources import config_revision
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.execution_identity import require_current_gateway_id
 from app.core.identifier import create_uuid_hex
+from app.core.job_context import get_current_model_plan_binding
 from app.core.phase_observer import observe_phase
 from app.core.shielded_cleanup import run_sync_shielded
 from app.schemas.gateway.config import (
@@ -68,6 +69,11 @@ from app.services.infrastructure.config.assisted_plugins import (
     validate_plugin_edit,
     verify_plugin_install_source,
 )
+from app.services.infrastructure.config.assisted_search import (
+    owner_fields,
+    search_pages,
+    source_results,
+)
 from app.services.infrastructure.config.assisted_settings import (
     WORKSPACE_SOURCE,
     DefinitionImport,
@@ -90,7 +96,11 @@ from app.services.infrastructure.config.assisted_settings_receipts import (
     SettingsTarget,
     request_settings_owner,
 )
-from app.services.infrastructure.config.setting_fields import parts
+from app.services.infrastructure.config.setting_fields import (
+    field_revision,
+    parts,
+    search_source_fields,
+)
 from app.services.infrastructure.config.source_document import (
     parse_source_text,
     set_source_value,
@@ -116,6 +126,7 @@ if TYPE_CHECKING:
 class SearchSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query: str = Field(default="", max_length=128)
+    cursor: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     domain: Domain | Literal["client", "clients", "mcp", "definitions"] | None = None
     client_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     target: SettingsTarget | None = None
@@ -125,10 +136,11 @@ class SearchSettings(BaseModel):
 
 class ReadSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    domain: Domain | Literal["diagnostics", "draft", "client", "mcp", "definitions", "plugin_installation"]
+    domain: Domain | Literal["context", "diagnostics", "draft", "client", "mcp", "definitions", "plugin_installation"]
     client_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     identity: str = Field(min_length=1, max_length=2048)
     target: SettingsTarget | None = None
+    revision: str | None = Field(default=None, max_length=128)
     draft_revision: int | None = Field(default=None, ge=1)
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=20, ge=1, le=50)
@@ -199,6 +211,46 @@ class SettingsSession:
         self.draft: SettingsDraft | None = None
         self.finalized_draft: tuple[str, int] | None = None
         self._editing = asyncio.Lock()
+        self._issuing_model: tuple[str, tuple[str, str] | None] | None = None
+
+    def bind_issuing_model(self, model_call_id: str, candidate: tuple[str, str] | None) -> None:
+        # 每个图只保留最新一批调用的原身份。恢复或跨批次时宁可未知，不能用方案首项代替。
+        self._issuing_model = (model_call_id, candidate)
+
+    def _context(self, context: CustomToolFactoryContext, gateway_id: str, identity: str) -> dict:
+        service = self.service
+        plan = get_current_model_plan_binding()
+        issuing = self._issuing_model
+        actual = issuing[1] if issuing and issuing[0] == context.invocation_context.require_model_call_id() else None
+        with service.publication_lock:
+            snapshot = service.get_snapshot()
+            agent = self.agent_id if identity == "current" else service.validate_agent_id(identity)
+            workspace_agent = service.get_workspace_default_agent_override()
+            workspace_plan = service.get_workspace_model_plan_overrides().get(agent)
+            source_plan = snapshot.read_only["agents"][agent].get("model_plan_id")
+            result = {
+                "gateway_id": gateway_id, "workspace_id": snapshot.graph.owner_id,
+                "source": {"default_agent": service.get_default_agent_id(), "agent_id": agent, "model_plan_id": source_plan},
+                "workspace_overrides": {"default_agent": workspace_agent, "agent_id": agent, "model_plan_id": workspace_plan},
+                "workspace_entry": "设置 → Agent → 工作区默认值（只清除所选覆盖）",
+                "thread": {"agent_id": self.agent_id, "model_plan_id": plan.get("model_plan_id") if plan else None,
+                           "entry": "当前 Thread 输入框 → 模型方案"},
+                "actual_model": None,
+            }
+            if plan and (models := plan.get("models")) and isinstance(models, list):
+                result["thread"]["primary"] = {k: models[0][k] for k in ("provider_id", "model_id")}
+            if actual:
+                provider_id, model_id = actual
+                model = {"provider_id": provider_id, "model_id": model_id}
+                result["actual_model"] = model
+                if not plan or plan.get("config_revision") != snapshot.revision:
+                    model["settings_state"] = "config_changed"
+                else:
+                    model["next_action"] = {"tool": "read_settings", "arguments": {
+                        "domain": "model", "identity": f"{provider_id}/{model_id}", "revision": snapshot.revision,
+                        "target": {"gateway_id": gateway_id, "workspace_id": snapshot.graph.owner_id},
+                    }}
+            return result
 
     def _preview(self, gateway_id: str, admission: ExecutionAdmission, preview_id: object) -> Preview | None:
         if self.pending is None or self.pending[:3] != (gateway_id, admission, preview_id):
@@ -716,12 +768,74 @@ class SettingsSession:
         return (target.scope != "workspace" or target.gateway_id != gateway_id or bool(target.gateway_connection_id)
                 or target.workspace_id is not None and target.workspace_id != self.service.get_active_snapshot().graph.owner_id)
 
+    async def _search(self, arguments: dict, context: CustomToolFactoryContext, gateway_id: str, can_read: bool) -> dict:
+        service = self.service
+        domain, ref = arguments["domain"], arguments.get("client_ref")
+        target = SettingsTarget.model_validate(arguments["target"]) if arguments.get("target") else None
+        if target and (target.scope == "template" or target.scope == "gateway" and target.workspace_id
+                       or target.scope == "workspace" and target.gateway_id != gateway_id and not target.workspace_id):
+            raise SettingsToolError("target_mismatch", "请明确选择工作区或所属 Gateway")
+        if domain == "client" and target or domain == "field" and ref:
+            raise SettingsToolError("target_mismatch", "窗口偏好和来源字段不能混用目标")
+        query, offset, limit = arguments["query"], arguments["offset"], arguments["limit"]
+        cursor = arguments.get("cursor")
+        if (cursor or offset) and not (cursor and (target and domain == "field" or ref and domain == "client")):
+            raise SettingsToolError("cursor_invalid", "请使用原分支返回的续页参数")
+        local = SettingsTarget(gateway_id=gateway_id, workspace_id=service.get_active_snapshot().graph.owner_id,
+                               source_key=WORKSPACE_SOURCE)
+        connected = service.has_gateway_requests
+        deadline = service.gateway_requests.deadline() if connected else asyncio.get_running_loop().time() + 5
+
+        async def fields(owner: SettingsTarget) -> dict:
+            if self._uses_target_owner(owner, gateway_id):
+                if not connected:
+                    return {"state": "unavailable", "reason": "gateway_unbound"}
+                page = await owner_fields(self._owner_request, owner, query, offset, limit)
+            else:
+                def load():
+                    document = service.get_source_document(source_key=owner.source_key or WORKSPACE_SOURCE, gateway_id=gateway_id)
+                    return search_source_fields(document, query, offset=offset, limit=limit)
+                page = await asyncio.to_thread(load)
+            return source_results(page, owner)
+
+        async def preferences() -> dict:
+            if not connected:
+                return {"state": "unavailable", "reason": "gateway_unbound"}
+            if not context.job_service or not context.job_service.permits_client_action(require_current_execution_admission()):
+                return {"state": "denied"}
+            return await request_client_action(service, "settings", {
+                "action": "search", "query": query, "offset": offset, "limit": limit,
+            }, client_ref=ref, operation_id=create_uuid_hex())
+
+        reads = {}
+        if domain != "client":
+            owner = target or local
+            reads[owner.scope] = fields(owner)
+            if not target and domain is None:
+                reads["gateway"] = fields(SettingsTarget(gateway_id=gateway_id, scope="gateway"))
+        if domain == "client" or domain is None and (not target or ref):
+            reads["client"] = preferences()
+        result = await search_pages(reads, query=query, offset=offset, limit=limit, deadline=deadline,
+                                    cursor=cursor, can_read=can_read)
+        with self.permissions() as current:
+            if not current("search_settings") or can_read and not current("read_settings"):
+                raise SettingsToolError("permission_denied", "查询期间设置权限已变化")
+        return result
+
     async def _run(self, name: str, arguments: dict, context: CustomToolFactoryContext) -> dict:
         gateway_id = require_current_gateway_id("工作区设置")
         service = self.service
         with self.permissions() as allowed:
             if not allowed(name):
                 raise SettingsToolError("permission_denied", "当前 Agent 已无权执行该设置工具")
+            revision = arguments.pop("revision", None)
+            if name == "search_settings":
+                if arguments.get("domain") in (None, "field", "client"):
+                    return await self._search(arguments, context, gateway_id, allowed("read_settings"))
+                if arguments.pop("cursor", None):
+                    raise SettingsToolError("cursor_invalid", "此目录不接受字段续点")
+            if revision and arguments.get("domain") not in ("client", "field", "model"):
+                raise SettingsToolError("target_mismatch", "修订仅适用于原字段或偏好")
             if name in {"read_settings", "search_settings"}:
                 ref = arguments.pop("client_ref", None)
                 domain = arguments.get("domain")
@@ -730,16 +844,10 @@ class SettingsSession:
                         raise SettingsToolError("permission_denied", "只有当前用户发起的执行可查看工作台偏好")
                     if arguments.get("target") or any(arguments.get(k) is not None for k in ("start", "end", "draft_revision")):
                         raise SettingsToolError("target_mismatch", "工作台偏好只接受入口的窗口目标")
-                    action = "list_clients" if domain == "clients" else "read" if name == "read_settings" else "search"
-                    payload = {key: arguments[key] for key in ("query", "identity", "offset", "limit") if key in arguments}
-                    result = await request_client_action(service, "settings", {"action": action, **payload},
-                                                         client_ref=ref, operation_id=create_uuid_hex())
-                    if action == "search" and result.get("client_ref") and allowed("read_settings"):
-                        for item in result.get("items", []):
-                            item["next_action"] = {"tool": "read_settings", "arguments": {
-                                "domain": "client", "client_ref": result["client_ref"], "identity": item["id"],
-                            }}
-                    return result
+                    payload = {"action": "list_clients"} if domain == "clients" else {
+                        "action": "read", "identity": arguments["identity"], "revision": revision,
+                    }
+                    return await request_client_action(service, "settings", payload, client_ref=ref, operation_id=create_uuid_hex())
                 if ref is not None:
                     raise SettingsToolError("target_mismatch", "窗口引用只用于工作台偏好")
             if name == "read_settings":
@@ -765,6 +873,10 @@ class SettingsSession:
                     return {**self._draft_summary(draft), "items": page, "total": len(fields),
                             "offset": offset, "limit": limit,
                             "next_offset": offset + len(page) if offset + len(page) < len(fields) else None}
+                if arguments["domain"] == "context":
+                    if arguments.get("target") or start or end:
+                        raise SettingsToolError("target_mismatch", "执行上下文只属于当前 Thread")
+                    return await asyncio.to_thread(self._context, context, gateway_id, arguments["identity"])
                 if arguments["domain"] == "diagnostics":
                     binding = context.invocation_context.thread_binding
                     if binding is None or self.usage_diagnostics is None:
@@ -916,21 +1028,31 @@ class SettingsSession:
                     if domain not in (None, "field") or target.scope == "template":
                         raise SettingsToolError("target_mismatch", "请按选定来源查找具体字段")
                     document, _ = await self._read_scope_document(target, target.source_key, read_only=True, fields=True)
-                    result = query_settings(document, self.agent_id, scope=target.scope, **arguments)
+                    schema = document.json_schema
                 else:
                     source = target.source_key if target and target.source_key else WORKSPACE_SOURCE
                     document = await run_sync_shielded(service.get_source_document, source_key=source,
-                                                       gateway_id=gateway_id, values_only=domain not in (None, "field"))
+                                                       gateway_id=gateway_id, values_only=domain != "field")
                     if target and target.workspace_id not in (None, document.workspace_id):
                         raise SettingsToolError("target_mismatch", "设置目标工作区与当前来源不一致")
-                    result = query_settings(document, self.agent_id, schema=service.setting_schema(), **arguments)
-                for item in result["items"]:
-                    if "next_action" in item:
-                        item["next_action"]["arguments"]["target"] = {
-                            "gateway_id": document.gateway_id, "workspace_id": getattr(document, "workspace_id", None),
-                            "gateway_connection_id": target.gateway_connection_id if target else None,
-                            "scope": target.scope if target else "workspace", "source_key": document.source_key,
-                        }
+                    schema = service.setting_schema()
+                if revision and revision != (document.active_digest if domain == "model" else field_revision(document)):
+                    raise ConfigConflictError("设置来源已变化，请重新查找")
+                result = query_settings(document, self.agent_id, scope=target.scope if target else "workspace",
+                                        schema=schema, **arguments)
+                if name == "read_settings" and domain == "model":
+                    provider, model_id = arguments["identity"].split("/", 1)
+                    inspection = await asyncio.to_thread(service.get_active_options_inspection, gateway_id=gateway_id,
+                                                         provider_id=provider, model_id=model_id)
+                    if inspection.active_digest != document.active_digest:
+                        raise ConfigConflictError("读取模型能力期间设置已变化，请重新查找")
+                    model = inspection.model_options
+                    if model is not None:
+                        info = model.options.get("api_mode", {}).get("model_info", {})
+                        result["model_info"] = {key: value for key, value in info.items()
+                                                if isinstance(value, (int, float, bool))}
+                        result["model_origins"] = [entry.model_dump() for entry in model.origins
+                                                   if entry.path.startswith("/api_mode/model_info/")]
                 return result
             admission = require_current_execution_admission()
             if admission.execution_origin != "turn":
@@ -1250,7 +1372,7 @@ def create_search_settings_tool(context: CustomToolFactoryContext) -> BaseTool:
 
 
 def create_read_settings_tool(context: CustomToolFactoryContext) -> BaseTool:
-    return _tool(context, "read_settings", ReadSettings, "按稳定 ID 读取设置 Read settings 的有效值、来源、继承与待应用状态。diagnostics 用 recent 或 attempt_id 查询当前 Thread 请求失败与缓存用量 request errors and cache usage。")
+    return _tool(context, "read_settings", ReadSettings, "按稳定 ID 读取设置 Read settings 的有效值、来源、继承与待应用状态。context 用 current 查看本次实际模型、Thread 方案与工作区覆盖，或按 Agent ID 查看其默认方案。diagnostics 用 recent 或 attempt_id 查询当前 Thread 请求失败与缓存用量 request errors and cache usage。")
 
 
 def create_preview_settings_tool(context: CustomToolFactoryContext) -> BaseTool:

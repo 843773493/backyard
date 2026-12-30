@@ -88,6 +88,11 @@ export declare type ConfigFieldMatchDTO = Message<"backyard.common.v1.ConfigFiel
    * @generated from field: optional string definition_path = 6;
    */
   definitionPath?: string | undefined;
+
+  /**
+   * @generated from field: int32 rank = 7;
+   */
+  rank: number;
 };
 
 /**
@@ -124,6 +129,11 @@ export declare type ConfigFieldPageDTO = Message<"backyard.common.v1.ConfigField
    * @generated from field: optional int32 next_offset = 5;
    */
   nextOffset?: number | undefined;
+
+  /**
+   * @generated from field: string revision = 6;
+   */
+  revision: string;
 };
 
 /**

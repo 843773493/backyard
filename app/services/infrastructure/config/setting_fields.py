@@ -242,11 +242,13 @@ def search_fields(root: dict, values: Mapping, query: str, *, offset: int, limit
         evidence = {"path": pointer, "title": label, "description": node.get("description", ""),
                     "alias": " ".join(node.get("x-aliases", ()))}
         rank, match = 0, "path"
+        leaf = normalize_query(path[-1])
         for name, value in evidence.items():
             text = normalize_query(value)
             weight = {"path": 4, "title": 5, "description": 2, "alias": 3}[name]
-            score = (1000 if name == "path" and text == phrase else
-                     500 if name == "title" and text == phrase else
+            score = (10000 if name == "path" and text == phrase else
+                     5000 if phrase and (name == "title" and text == phrase or name == "path" and leaf == phrase) else
+                     2500 if name == "alias" and phrase in map(normalize_query, node.get("x-aliases", ())) else
                      weight * (20 * int(phrase in text) + sum(len(term) for term in terms if term in text)))
             if not score and name in {"path", "title"} and is_subsequence(phrase, text):
                 score = 1
@@ -255,9 +257,18 @@ def search_fields(root: dict, values: Mapping, query: str, *, offset: int, limit
         if rank:
             hits.append((-rank, len(path), pointer, label, match, evidence[match], node.get("readOnly")))
     hits.sort()
-    items = [{"id": key, "name": title, "match": matched, "evidence": reason[:180], "writable": writable and not readonly}
-             for _, _, key, title, matched, reason, readonly in hits[offset:offset + limit]]
+    items = [{"id": key, "name": title[:180], "match": matched, "evidence": reason[:180],
+              "rank": -score, "writable": writable and not readonly}
+             for score, _, key, title, matched, reason, readonly in hits[offset:offset + limit]]
     return {"items": items, "next_offset": offset + limit if offset + limit < len(hits) else None}
+
+
+def field_revision(document) -> str:
+    """续页与后续只读动作绑定原来源、原生效版本与 Schema，不能沿用新同名对象。"""
+    return config_revision({"gateway": document.gateway_id, "workspace": getattr(document, "workspace_id", None),
+                            "source": document.source_key, "active": document.active_revision,
+                            "layer": document.layer_revision, "generation": document.source_generation,
+                            "file": document.file_digest, "schema": document.json_schema})
 
 
 def search_source_fields(document, query: str, *, offset: int, limit: int) -> ConfigFieldPageDTO:
@@ -274,4 +285,4 @@ def search_source_fields(document, query: str, *, offset: int, limit: int) -> Co
         defined = resolve_pointer(local, item["id"], REMOVE) is not REMOVE
         items.append(ConfigFieldMatchDTO(**item, definition_path=json_pointer(source_path(path, scope)) if defined else None))
     return ConfigFieldPageDTO(gateway_id=document.gateway_id, workspace_id=workspace, source_key=document.source_key,
-                              items=items, next_offset=page["next_offset"])
+                              revision=field_revision(document), items=items, next_offset=page["next_offset"])

@@ -204,6 +204,21 @@ class ChannelService(ChannelRegistrationMixin):
 
         task.add_done_callback(finished)
 
+    def on_bindings_applied(self) -> None:
+        # 撤销注册先于进程退出。绑定移除或停用落定后，通知所有窗口结束“停止中”。
+        if not self._runtime_failures:
+            return
+        active = {
+            (slot.binding.package_id, slot.binding.plugin_id)
+            for slot in self._require_runtime().bindings()
+            if slot.binding.enabled or slot.error
+        }
+        retired = [key for key in self._runtime_failures if key[:2] not in active]
+        if retired:
+            for key in retired:
+                del self._runtime_failures[key]
+            self._touch()
+
     def _providers(self) -> list[ChannelProviderDTO]:
         runtime = self._require_runtime()
         providers: list[ChannelProviderDTO] = []

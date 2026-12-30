@@ -353,7 +353,6 @@ try {
     globalThis.__targetPluginRuntimeHistory = history;
   });
   await details.getByRole('button', { name: '切换到此版本（保留开关）', exact: true }).click();
-  await selectPluginSource(page, 'gateway_mutable_override');
   const submitted = page.waitForResponse(response => response.request().method() === 'PUT'
     && new URL(response.url()).pathname.endsWith('/config/sources/gateway_mutable_override'));
   await pick('确认保存Gateway插件绑定');

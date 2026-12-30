@@ -19,8 +19,6 @@ from tests.harness.python.web_workbench import (
 )
 from tests.support.channel_gateway import (
     ChannelGatewayCase,
-    _set_channel_plugin_enabled,
-    _wait_for_channel_plugin,
 )
 from tests.support.paths import chromium_temporary_environment
 from tests.support.plugin_package import install_plugin_async
@@ -41,16 +39,15 @@ async def test_channel_management_binding_and_reply_in_real_workbench(
     channel_gateway_case: ChannelGatewayCase, prepared_channel_provider_package: Path,
 ) -> None:
     case = channel_gateway_case
+    theme = case.context.artifacts_dir / "alpine-lake.zip"
+    await asyncio.to_thread(subprocess.run, ["bun", "scripts/plugins/pack-alpine-lake.mjs", "--output", str(theme)],
+                            cwd=case.context.project_root, check=True, timeout=60)
+    await install_plugin_async(lambda path, data: case.client.post(path, json=data),
+                               gateway_id=case.gateway_id, path=str(theme))
     await install_plugin_async(
         lambda path, payload: case.client.post(path, json=payload),
         gateway_id=case.gateway_id,
         path=str(prepared_channel_provider_package.with_name("channel-provider-telegram.zip")),
-    )
-    await _set_channel_plugin_enabled(
-        case.client, case.gateway_id, package_id="proof.channel-telegram", plugin_id="telegram", enabled=True,
-    )
-    await _wait_for_channel_plugin(
-        case.client, case.gateway_id, package_id="proof.channel-telegram", plugin_id="telegram",
     )
     executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert executable, "通道工作台验收需要 Chromium"

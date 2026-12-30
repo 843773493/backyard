@@ -33,10 +33,10 @@ export function ChannelChat({ chat, target, workspaces, mutate, onOpenThread }: 
     <div className="gateway-channel-chat-heading">
       <span className={`codicon codicon-${chat.identity.conversation_kind === 'group' ? 'organization' : 'comment-discussion'}`} aria-hidden="true" />
       {error && <PanelFeedback message={error} />}
-      <strong title={chat.name}>{chat.name}</strong><span className="gateway-channel-kind">{chatKind(chat.identity)}</span>
+      <strong><TooltipText tooltip={chat.name}>{chat.name}</TooltipText></strong><span className="gateway-channel-kind">{chatKind(chat.identity)}</span>
       <span className={`gateway-channel-badge ${binding ? 'is-bound' : ''}`}>{t(binding ? 'channels.bound' : 'channels.unbound')}</span>
     </div>
-    {chat.preview ? <p className="gateway-channel-preview" title={chat.preview}>{chat.sender ? `${chat.sender}: ` : ''}{chat.preview}</p> : null}
+    {chat.preview ? <p className="gateway-channel-preview"><TooltipText tooltip={chat.preview}>{chat.sender ? `${chat.sender}: ` : ''}{chat.preview}</TooltipText></p> : null}
     {destination ? <div className="gateway-channel-destination">
       <span className="codicon codicon-link" aria-hidden="true" /><TooltipText tooltip={destination.workspace_id}>{workspace?.name || shortId(destination.workspace_id)}</TooltipText><span>/</span>
       <TooltipButton type="button" className="gateway-channel-link" disabled={busy} tooltip={`${destination.session_id} / ${destination.thread_id}`}
@@ -49,7 +49,7 @@ export function ChannelChat({ chat, target, workspaces, mutate, onOpenThread }: 
     {latest ? <p className={`gateway-channel-delivery ${['failed', 'unknown', 'partial', 'not_received'].includes(latest.status) ? 'is-warning' : ''}`}>
       <span className={`codicon codicon-${latest.status === 'sent' ? 'check' : 'info'}`} aria-hidden="true" />
       {t('channels.latestDelivery')} · {channelState(latest.status)}
-      <time dateTime={latest.updated_at} title={new Date(latest.updated_at).toLocaleString()}>{new Date(latest.updated_at).toLocaleTimeString()}</time>
+      <time dateTime={latest.updated_at}>{new Date(latest.updated_at).toLocaleTimeString()}</time>
     </p> : null}
     {latest?.status === 'unknown' ? <p className="gateway-channel-hint">{t('channels.unknownHint')}</p> : null}
     <details className="gateway-channel-details" onToggle={event => setDetailsOpen(event.currentTarget.open)}><summary>{t('channels.details')}</summary>
@@ -72,7 +72,7 @@ export default function ChannelAccount({ account, provider, chats, target, snaps
 }) {
   const [busy, setBusy] = useState(false), [error, setError] = useState<string>();
   const confirm = useWarmConfirm();
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(!!onOpenAccount);
   const heading = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!reveal) return;
@@ -96,7 +96,8 @@ export default function ChannelAccount({ account, provider, chats, target, snaps
       <button ref={heading} type="button" className="gateway-channel-account-expand" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
         <span className={`codicon codicon-chevron-${expanded ? 'down' : 'right'}`} aria-hidden="true" />
         <span className="gateway-channel-avatar codicon codicon-account" aria-hidden="true" />
-        <span className="gateway-channel-info"><strong>{account.display_name || account.platform_identity}</strong>{account.platform_identity !== account.display_name ? <small title={account.platform_identity}>{account.platform_identity}</small> : null}</span>
+        <span className="gateway-channel-info"><strong>{account.display_name || account.platform_identity}</strong>
+          {onOpenAccount && <small>{provider?.name}</small>}</span>
       </button>
       <span className={`gateway-status gateway-channel-status ${account.connection_state === 'connected' ? 'is-connected' : ''}`}>{channelState(account.connection_state)}</span>
       <div className="gateway-channel-actions">
@@ -113,12 +114,12 @@ export default function ChannelAccount({ account, provider, chats, target, snaps
           ])}><span className="codicon codicon-ellipsis" aria-hidden="true" /></button>
       </div>
     </div>
-    {expanded ? <>{chats.length ? <div className="gateway-channel-chat-list">{chats.map(chat => <ChannelChat key={chatKey(chat.identity)} chat={chat}
+    {expanded && (onOpenAccount ? chats.length ? <div className="gateway-channel-chat-list">{chats.map(chat => <ChannelChat key={chatKey(chat.identity)} chat={chat}
       target={target} workspaces={workspaces} mutate={mutate} onOpenThread={onOpenThread} />)}</div>
-      : !filtering && <p className="gateway-channel-hint gateway-channel-discovery-hint">{t(active ? 'channels.discoverHint' : 'channels.startHint')}</p>}
-    <details className="gateway-channel-details gateway-channel-account-details"><summary>{t('channels.accountDetails')}</summary>
-      <dl><dt>{t('channels.accountIdentity')}</dt><dd>{account.account_id}</dd>
+      : !filtering && <p className="gateway-channel-hint gateway-channel-discovery-hint">{t(active ? 'channels.discoverHint' : 'channels.startHint')}</p> :
+    <div className="gateway-channel-details gateway-channel-account-details" aria-label={t('channels.accountDetails')}>
+      <dl><dt>{t('channels.platformIdentity')}</dt><dd>{account.platform_identity}</dd><dt>{t('channels.accountIdentity')}</dt><dd>{account.account_id}</dd>
         <dt>{t('channels.appSecret')}</dt><dd>{t(account.credentials_configured ? 'channels.secretConfigured' : 'channels.secretMissing')}</dd></dl>
-    </details></> : null}
+    </div>)}
   </article>;
 }

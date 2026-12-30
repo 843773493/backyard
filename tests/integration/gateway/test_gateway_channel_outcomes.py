@@ -276,12 +276,7 @@ async def _started_account(
         snapshot,
         platform_identity,
     )
-    snapshot = await _mutate_fixture_account(
-        case,
-        snapshot,
-        cast(str, account["account_id"]),
-        "start",
-    )
+    assert account["connect_enabled"] is True
     account = next(
         item
         for item in cast(list[dict[str, object]], snapshot["accounts"])

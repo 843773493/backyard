@@ -1,4 +1,4 @@
-import { waitForPluginWorkbench, pluginDetailAction,
+import { activatePluginWorkspace, waitForPluginWorkbench, pluginDetailAction,
   confirmPackageUninstall, openInstalledPlugin, pluginPackageAction, pluginPackageGroup,
   pluginScopeAction, selectPluginScope, selectPluginWorkspace, selectPluginSource,
 } from '../../../../support/workbench/service_plugin_controls.mjs';
@@ -118,22 +118,6 @@ try {
   const targets = result.initialization[1].data.items.filter(item => item.workspace_id === active.workspace_id && item.gateway_id === active.gateway_id);
   assert.equal(targets.length, 1);
   const workspaceName = targets[0].name;
-  const setWorkspaceActivity = async (activityRevision, isActive) => {
-    const directory = await api('/api/gateway/workspaces');
-    const currentTarget = directory.items.find(item => item.gateway_id === active.gateway_id
-      && item.workspace_id === active.workspace_id);
-    assert(currentTarget?.backend_generation, '活动交接必须绑定当前 Backend 代次');
-    const credential = await (await fetch(`${input.baseUrl}/api/gateway/auth/local-credential`)).json();
-    const response = await fetch(`${input.baseUrl}/api/internal/service-plugins/workspaces/${active.workspace_id}/activity`, {
-      method: 'POST', headers: { 'X-Local-Token': credential.data.token, 'Content-Type': 'application/json',
-        'X-Backyard-Backend-Generation': currentTarget.backend_generation },
-      body: JSON.stringify({ activity_revision: activityRevision, active: isActive }),
-    });
-    const envelope = await response.json();
-    assert.equal(response.status, 200, JSON.stringify(envelope));
-    assert.equal(envelope.request_id, response.headers.get('X-Request-ID'));
-    assert.equal(envelope.data, true);
-  };
   result.owner = { gatewayId: active.gateway_id, workspaceId: active.workspace_id };
   const view = page.locator('.service-plugin-packages-view');
   const details = page.locator('.service-plugin-editor:visible');
@@ -308,7 +292,7 @@ try {
     await expect(toggle).toHaveText(enableLabel);
     const activationStarted = performance.now();
     await toggle.click();
-    await selectPluginSource(page, sourceKey);
+    if (scope === 'defaults') await selectPluginSource(page, sourceKey);
     await pick(confirmLabel);
     await expect(quick).not.toBeVisible();
     await expect(details.getByRole('button', { name: disableLabel, exact: true })).toBeVisible();
@@ -335,7 +319,7 @@ try {
     await openPlugin(pluginId);
     const unbindLabel = scope === 'defaults' ? '从新建默认值移除' : '解除此范围绑定';
     await (await pluginDetailAction(page, details, unbindLabel)).click({ delay: 150 });
-    await selectPluginSource(page, sourceKey);
+    if (scope === 'defaults') await selectPluginSource(page, sourceKey);
     await pick(confirmLabel);
     await expect(quick).not.toBeVisible();
     await expect(details.getByLabel('插件配置与运行版本')).toHaveText(scope === 'defaults' ? '未加入默认值' : /^未启用/);
@@ -380,7 +364,7 @@ try {
     result.exitedPids.push(value.pid);
     return value;
   };
-  await enable('gateway-preference', 'gateway_mutable_override', '确认保存Gateway插件绑定');
+  await enable('gateway-preference', 'gateway_local_mutable_override', '确认保存Gateway插件绑定');
   const firstGateway = await runtimeSlot('gateway-preference'); await callRuntime(firstGateway);
   result.configOwners.push('gateway');
   enterPhase('referenced-uninstall');
@@ -476,7 +460,7 @@ try {
   assert.equal((await gatewaySecretClear).status(), 200);
 
   enterPhase('explicit-version-switch');
-  const gatewaySource = () => api('/api/gateway/config/sources/gateway_mutable_override');
+  const gatewaySource = () => api('/api/gateway/config/sources/gateway_local_mutable_override');
   const configuredGateway = document => document.source_effective.plugins.runtime.entries.find(item =>
     item.package_id === 'ui.preference-probe' && item.plugin_id === 'gateway-preference');
   const beforeInstall = await gatewaySource();
@@ -554,7 +538,7 @@ try {
   result.installKeptBindings = true;
   result.batchVersionPreservation = { confirmations: [], gateway: {}, workspace: {}, cleanup: false };
   const batchDialog = page.locator('.monaco-dialog-box');
-  const runVersionBatch = async ({ scope, enabled, expectedBindings, excluded, sourceKey }) => {
+  const runVersionBatch = async ({ scope, enabled, expectedBindings, excluded }) => {
     const operationLabel = enabled ? '全部启用此范围' : '全部停用此范围';
     await (await pluginPackageAction(page, packageGroup, operationLabel)).click({ delay: 150 });
     await expect(batchDialog).toBeVisible();
@@ -565,7 +549,6 @@ try {
     result.batchVersionPreservation.confirmations.push({ scope, enabled,
       bindings: expectedBindings.map(item => `${item.pluginId}@${item.version}`), text: confirmation });
     await batchDialog.getByRole('button', { name: operationLabel, exact: true }).click();
-    await selectPluginSource(page, sourceKey);
     await expect(batchDialog).toContainText('插件批量操作结果', { timeout: 30_000 });
     const summary = await batchDialog.innerText();
     for (const item of expectedBindings) assert(summary.includes(`ui.preference-probe/${item.pluginId}@${item.version}`), summary);
@@ -589,7 +572,7 @@ try {
   const gatewayBatchBindings = [{ pluginId: 'gateway-preference', version: '1.0.0' }];
   const gatewayExcluded = 'workspace-preference（workspace）、workspace-guide（workspace）';
   await runVersionBatch({ scope: 'gateway', enabled: false, expectedBindings: gatewayBatchBindings,
-    excluded: gatewayExcluded, sourceKey: 'gateway_mutable_override' });
+    excluded: gatewayExcluded });
   const gatewayAfterBatchDisable = configuredGateway(await gatewaySource());
   assert.deepEqual(gatewayAfterBatchDisable, { package_id: 'ui.preference-probe',
     plugin_id: 'gateway-preference', package_version: '1.0.0', enabled: false });
@@ -602,7 +585,7 @@ try {
     enabled: gatewayStoppedByBatch.binding.enabled, state: gatewayStoppedByBatch.state };
   await refreshPluginView();
   await runVersionBatch({ scope: 'gateway', enabled: true, expectedBindings: gatewayBatchBindings,
-    excluded: gatewayExcluded, sourceKey: 'gateway_mutable_override' });
+    excluded: gatewayExcluded });
   await expect.poll(async () => (await runtimeSlot('gateway-preference'))?.state).toBe('ready');
   const gatewayEnabledByBatch = await runtimeSlot('gateway-preference');
   assert.equal(gatewayEnabledByBatch.binding.package_version, '1.0.0');
@@ -644,7 +627,7 @@ try {
   assert.equal(inactiveGuide.declarative, true);
   assert.equal(inactiveGuide.state, 'stopped');
   assert.equal(inactiveGuide.instance, null);
-  await setWorkspaceActivity(2, true);
+  await activatePluginWorkspace(input.baseUrl, api, active);
   await expect.poll(async () => (await runtimeSlot('workspace-preference', active.workspace_id))?.state,
     { timeout: 30_000 }).toBe('ready');
   const workspaceBatchEchoBefore = await callRuntime(await runtimeSlot('workspace-preference', active.workspace_id));
@@ -687,7 +670,7 @@ try {
     return slots;
   };
   await runVersionBatch({ scope: 'workspace', enabled: false, expectedBindings: workspaceBatchBindings,
-    excluded: workspaceExcluded, sourceKey: 'workspace_root_mutable_override' });
+    excluded: workspaceExcluded });
   const { preference: workspaceStoppedByBatch, guide: guideStoppedByBatch } = await waitForWorkspaceBatch(false);
   await expect.poll(guideEntries).toEqual([]);
   result.batchVersionPreservation.workspace.disabled = { preferenceVersion: workspaceStoppedByBatch.binding.package_version,
@@ -697,7 +680,7 @@ try {
     guideDeclarative: guideStoppedByBatch.declarative, guideInstance: guideStoppedByBatch.instance };
   await refreshPluginView();
   await runVersionBatch({ scope: 'workspace', enabled: true, expectedBindings: workspaceBatchBindings,
-    excluded: workspaceExcluded, sourceKey: 'workspace_root_mutable_override' });
+    excluded: workspaceExcluded });
   const { preference: workspaceEnabledByBatch, guide: guideEnabledByBatch } = await waitForWorkspaceBatch(true);
   const workspaceBatchEcho = await callRuntime(workspaceEnabledByBatch);
   assert.equal(workspaceBatchEcho.version, '1.0.0');
@@ -726,10 +709,9 @@ try {
     await openVersion(version);
     await expect(details.locator('.service-plugin-detail-actions').getByRole('button', { name: /^管理 / })).toHaveCount(0);
     await details.getByRole('button', { name: '切换到此版本（保留开关）', exact: true }).click();
-    await selectPluginSource(page, 'gateway_mutable_override');
     await expect(quick).toContainText(`切换至 ${version}，保留原开关`);
     const saved = page.waitForResponse(response => response.request().method() === 'PUT'
-      && new URL(response.url()).pathname.endsWith('/config/sources/gateway_mutable_override'));
+      && new URL(response.url()).pathname.endsWith('/config/sources/gateway_local_mutable_override'));
     await pick('确认保存Gateway插件绑定');
     assert.equal((await saved).status(), 200);
     await expect(details.getByLabel('插件配置与运行版本')).toHaveAttribute('title', new RegExp(`配置：${enabled ? '启用' : '停用'} @${version.replaceAll('.', '\\.')}\\s`));
@@ -744,7 +726,6 @@ try {
   const beforeInvalid = await gatewaySource(), writesBeforeInvalid = sourceWriteRequestCount;
   await openVersion('2.0.0');
   await details.getByRole('button', { name: '切换到此版本（保留开关）', exact: true }).click();
-  await selectPluginSource(page, 'gateway_mutable_override');
   await expect(page.locator('.notifications-toasts')).toContainText('未提交');
   await expect(quick).not.toBeVisible();
   assert.equal(sourceWriteRequestCount, writesBeforeInvalid);
@@ -755,9 +736,8 @@ try {
   const beforeFailedSwitch = await runtimeSlot('gateway-preference');
   await openVersion('3.0.0');
   await details.getByRole('button', { name: '切换到此版本（保留开关）', exact: true }).click();
-  await selectPluginSource(page, 'gateway_mutable_override');
   const failedVersionSave = page.waitForResponse(response => response.request().method() === 'PUT'
-    && new URL(response.url()).pathname.endsWith('/config/sources/gateway_mutable_override'));
+    && new URL(response.url()).pathname.endsWith('/config/sources/gateway_local_mutable_override'));
   await pick('确认保存Gateway插件绑定');
   assert.equal((await failedVersionSave).status(), 200);
   await expect(details.getByLabel('插件配置与运行版本')).toHaveAttribute('title', /配置：启用 @3\.0\.0/);
@@ -811,8 +791,8 @@ try {
       item.package_id === 'ui.preference-probe' && item.plugin_id === 'gateway-preference');
     assert(binding);
     binding.enabled = enabled;
-    return api('/api/gateway/config/sources/gateway_mutable_override', { method: 'PUT', body: {
-      gateway_id: active.gateway_id, source_key: 'gateway_mutable_override', jsonc: JSON.stringify(source),
+    return api('/api/gateway/config/sources/gateway_local_mutable_override', { method: 'PUT', body: {
+      gateway_id: active.gateway_id, source_key: 'gateway_local_mutable_override', jsonc: JSON.stringify(source),
       base_file_digest: document.file_digest, base_layer_revision: document.layer_revision,
       base_layer_digest: document.layer_digest, expected_active_revision: document.active_revision,
       expected_active_digest: document.active_digest,
@@ -841,7 +821,6 @@ try {
   await expect(enableAfterExternalChange).toBeVisible();
   const sourceReadsBeforeEnable = sourceWriteRequestCount;
   await enableAfterExternalChange.click();
-  await selectPluginSource(page, 'gateway_mutable_override');
   await pick('确认保存Gateway插件绑定');
   await expect(quick).not.toBeVisible();
   assert.equal(sourceWriteRequestCount, sourceReadsBeforeEnable + 1);
@@ -850,11 +829,11 @@ try {
   result.externalBindingActionsUpdated = true;
   result.runtimeStatusRealtime = { path: pluginStatusPath, staleStatus: staleStatusSlot.state,
     stalePollState: staleStatusRead.state, renderedState: 'stopped', staleResponses: staleStatusResponses,
-    configurationOwner: 'gateway_mutable_override' };
+    configurationOwner: 'gateway_local_mutable_override' };
   await switchVersion('1.0.0', true);
   await openVersion('1.0.0');
   await details.getByRole('button', { name: '停用此范围', exact: true }).click();
-  await selectPluginSource(page, 'gateway_mutable_override'); await pick('确认保存Gateway插件绑定');
+  await pick('确认保存Gateway插件绑定');
   await expect(details.getByRole('button', { name: '启用此范围', exact: true })).toBeVisible();
   result.exitedPids.push(beforeInstallRuntime.plugins.find(item => item.binding.plugin_id === 'gateway-preference').instance.process_id);
   const disabledUninstall = page.waitForResponse(response => response.request().method() === 'POST'
@@ -924,7 +903,7 @@ try {
     await confirmPackageUninstall(page, packageGroup, version, { multipleVersions: true });
     await expect.poll(() => installedVersions('ui.preference-probe')).not.toContain(version);
   }
-  await enable('gateway-preference', 'gateway_mutable_override', '确认保存Gateway插件绑定');
+  await enable('gateway-preference', 'gateway_local_mutable_override', '确认保存Gateway插件绑定');
   result.explicitVersionSwitch = true;
 
   await pickWorkspace(workspaceName);
@@ -997,8 +976,8 @@ try {
   pendingGateway.settings.gateway.runtime.gateway.process ??= {};
   pendingGateway.settings.gateway.runtime.gateway.process.health ??= {};
   pendingGateway.settings.gateway.runtime.gateway.process.health.request_timeout_seconds = healthTimeoutBefore + 1;
-  const saveGatewaySource = (document, jsonc, suffix) => api('/api/gateway/config/sources/gateway_mutable_override', {
-    method: 'PUT', body: { gateway_id: active.gateway_id, source_key: 'gateway_mutable_override', jsonc,
+  const saveGatewaySource = (document, jsonc, suffix) => api('/api/gateway/config/sources/gateway_local_mutable_override', {
+    method: 'PUT', body: { gateway_id: active.gateway_id, source_key: 'gateway_local_mutable_override', jsonc,
       base_file_digest: document.file_digest, base_layer_revision: document.layer_revision,
       base_layer_digest: document.layer_digest, expected_active_revision: document.active_revision,
       expected_active_digest: document.active_digest, idempotency_key: `plugin-ui-gateway-pending-${suffix}-${Date.now()}` },
@@ -1081,10 +1060,11 @@ try {
   const gatewayDocument = await api('/api/gateway/config/sources/gateway_mutable_override');
   const workspaceDocument = await api(`/api/v1/workspaces/${active.workspace_id}/config/sources/workspace_root_mutable_override`,
     { headers: { 'X-Backyard-Workspace-Id': active.workspace_id } });
-  assert.equal(gatewayDocument.effective.plugins.configuration.values['ui.preference-probe']['gateway-preference'].label, 'Gateway 独立参数');
+  assert(!Object.hasOwn(gatewayDocument.effective.plugins, 'configuration'));
+  assert.equal(gatewayDocument.source_effective.plugins.configuration.values['ui.preference-probe']['gateway-preference'].label, 'Gateway 独立参数');
   assert.equal(workspaceDocument.effective.plugins.configuration.values['ui.preference-probe']['workspace-preference'].label, '工作区独立参数');
   assert.equal(workspaceDocument.effective.plugins.configuration.values['ui.preference-probe']['workspace-preference'].credential.kind, 'plugin_secret');
-  assert.equal(gatewayDocument.effective.plugins.configuration.values['ui.preference-probe']['gateway-preference'].credential, undefined);
+  assert.equal(gatewayDocument.source_effective.plugins.configuration.values['ui.preference-probe']['gateway-preference'].credential, undefined);
   assert.equal(result.privateInputWrites.length, 2);
   assert.ok(result.privateInputWrites.every(write => write.status === 200 && write.returnedReference
     && write.packageVersion === '1.0.0' && write.sourceKey === (write.workspaceId ? 'workspace_root_mutable_override' : 'gateway_mutable_override')
@@ -1118,6 +1098,9 @@ try {
   const created = await createWorkspace(input.newWorkspacePath, 'Plugin Defaults Created');
   result.newWorkspace = { gateway_id: created.gateway_id, workspace_id: created.workspace_id };
   await expect.poll(async () => (await runtimeSlot('workspace-preference', created.workspace_id))?.state,
+    { timeout: 30_000 }).toBe('sleeping');
+  await activatePluginWorkspace(input.baseUrl, api, created);
+  await expect.poll(async () => (await runtimeSlot('workspace-preference', created.workspace_id))?.state,
     { timeout: 30_000 }).toBe('ready');
   const createdRuntime = await runtimeSlot('workspace-preference', created.workspace_id);
   await callRuntime(createdRuntime);
@@ -1139,7 +1122,7 @@ try {
   enterPhase('unbind-and-uninstall');
   await selectPluginScope(page, 'gateway');
   await expect(view.getByRole('listitem', { name: 'Gateway 偏好', exact: true })).toBeVisible();
-  await unbind('gateway-preference', 'gateway_mutable_override', '确认保存Gateway插件绑定');
+  await unbind('gateway-preference', 'gateway_local_mutable_override', '确认保存Gateway插件绑定');
   await pickWorkspace(workspaceName);
   await unbind('workspace-preference', 'workspace_root_mutable_override', '确认保存工作区插件绑定');
   const createdReference = page.waitForResponse(response => response.request().method() === 'POST'
@@ -1175,7 +1158,7 @@ try {
   await expect(schemaDialog).toContainText('ui.preference-probe/gateway-preference@1.0.0');
   await expect(schemaDialog).toContainText(active.gateway_id);
   await expect(schemaDialog).toContainText('writeOnly');
-  await schemaDialog.getByRole('button', { name: '确定', exact: true }).click();
+  await schemaDialog.locator('.dialog-buttons .monaco-button').click();
   await openSettings();
   await pick('编辑参数 JSON');
   await selectPluginSource(page, 'gateway_mutable_override');
@@ -1240,30 +1223,35 @@ try {
   await expect(view).toContainText('尚无插件包');
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeAllEditors'));
   await expect(details).toHaveCount(0);
-  // MCP 和底部面板也观察状态。用范围切换产生的新订阅识别当前插件列表。
+  // MCP 和底部面板仍在观察同一个 Gateway。列表来回切换应复用这一条订阅。
   await selectPluginScope(page, 'defaults');
   await expect(view).toContainText('尚无插件包');
-  const otherSubscriptions = new Set(pluginStatusSubscriptions.keys());
-  await selectPluginScope(page, 'gateway');
   const listSubscriptions = () => [...realtime.active.keys()].filter(request =>
-    !otherSubscriptions.has(request) && pluginStatusSubscriptions.get(request)?.snapshots.length
+    pluginStatusSubscriptions.get(request)?.snapshots.length
     && JSON.parse(request.body).gateway_id === active.gateway_id);
   await expect.poll(() => listSubscriptions().map(request => pluginStatusSubscriptions.get(request).status)).toEqual([200]);
   const [request] = listSubscriptions();
   const subscription = pluginStatusSubscriptions.get(request);
   const socket = realtime.active.get(request);
+  const count = pluginStatusSubscriptions.size;
+  await selectPluginScope(page, 'gateway');
+  await expect(view).toContainText('尚无插件包');
+  assert.deepEqual(listSubscriptions(), [request]);
   await selectPluginScope(page, 'defaults');
   await expect(view.getByRole('button', { name: /^配置范围 · / })).toHaveText('新工作区模板');
-  await expect.poll(() => subscription.termination).toBe('unsubscribe');
+  await expect(view).toContainText('尚无插件包');
+  assert.deepEqual(listSubscriptions(), [request]);
+  assert.equal(pluginStatusSubscriptions.size, count);
+  assert.equal(subscription.termination, undefined);
   assert.equal(socket.isClosed(), false);
   assert.equal(pluginRequests.filter(path => path === pluginStatusPath).length, 0);
   result.runtimeStatusSubscription = { path: request.path, method: request.method,
-    responseStatus: subscription.status, releasedOnScope: 'defaults', closedOnScopeChange: true };
+    responseStatus: subscription.status, sharedAcrossScopeChanges: true };
   result.mcpSearchAvailable = true;
   enterPhase('complete');
   assert(result.configWrites.some(item => item.path === '/api/gateway/config/sources/gateway_mutable_override'
     && item.body?.includes('workspace_defaults')));
-  assert(result.configWrites.some(item => item.path === '/api/gateway/config/sources/gateway_mutable_override'
+  assert(result.configWrites.some(item => item.path === '/api/gateway/config/sources/gateway_local_mutable_override'
     && item.body?.includes('gateway-preference')));
   assert(result.configWrites.some(item => item.path === '/api/v1/config/sources/workspace_root_mutable_override'
     && item.workspaceId === active.workspace_id && item.body?.includes('workspace-preference')));

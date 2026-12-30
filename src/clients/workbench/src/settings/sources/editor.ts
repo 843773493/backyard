@@ -33,6 +33,11 @@ import { comparePluginVersionsNewestFirst } from '../../extensions/packages/plug
 
 type Schema = Record<string, unknown>;
 const fieldMessages: Record<string, string> = {
+  'plugins.configuration.values': 'settings.plugin.configuration.values',
+  'plugins.sharing.entries': 'settings.plugin.sharing.entries',
+  'plugins.sources.entries': 'settings.plugin.sources.entries',
+  'plugins.runtime.entries': 'settings.plugin.runtime.entries',
+  'plugins.workspace_defaults.entries': 'settings.plugin.workspace_defaults.entries',
   'session_history.loading.initial.turns': 'settings.history.initialTurns',
   'session_history.loading.initial.include': 'settings.history.initialInclude',
   'session_history.loading.anchor.before_turns': 'settings.history.beforeTurns',
@@ -353,6 +358,9 @@ export class SourceSettings extends Disposable {
     if (!businessSchema) throw new Error(t('settings.editor.schemaMissing'));
     const root = object(businessSchema);
     const visit = (schema: Schema, path: string[], fields: ISetting[], schemaRoot: Schema, groupTitle?: string) => {
+      // Gateway 通道账号由通道页按账号身份和凭据合同编辑。
+      if (!this.location.workspace_id && path.length === 8 && path.slice(0, 3).join('.') === 'plugins.configuration.values'
+        && path.slice(5).join('.') === 'channels.accounts.entries') return;
       // 代理作为整体由「网络」页编辑。
       if (path.length === 2 && path[0] === 'network' && path[1] === 'proxy') return;
       if (typeof schema.$ref === 'string' && schema.$ref.startsWith('#/')) schema = { ...object(at(schemaRoot, schema.$ref.slice(2).split('/').map(part => part.replace(/~1/g, '/').replace(/~0/g, '~')))), ...schema };
@@ -410,9 +418,10 @@ export class SourceSettings extends Disposable {
       const settings: ISetting[] = [];
       visit(plugin.configuration_schema, ['plugins', 'configuration', 'values', plugin.package_id, plugin.plugin_id], settings, plugin.configuration_schema);
       projected.add(id);
+      if (!settings.length) continue;
       const extensionInfo = { id, displayName: plugin.name };
       for (const setting of settings) setting.extensionInfo = extensionInfo;
-      this.groups.push({ id, title: `${plugin.name} · ${plugin.package_version}`, sections: [{ settings }], range: nullRange, titleRange: nullRange, extensionInfo });
+      this.groups.push({ id, title: plugin.name, sections: [{ settings }], range: nullRange, titleRange: nullRange, extensionInfo });
     }
   }
 }

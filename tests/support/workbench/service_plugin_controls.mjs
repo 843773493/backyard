@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict';
+
 // 操作正式侧栏与原版菜单；菜单点击保留150ms按压，遵守原版打开后100ms的鼠标防误触保护。
 export function waitForPluginWorkbench(page) {
   return page.locator('#workbench .monaco-workbench').waitFor({ state: 'visible', timeout: 30_000 });
@@ -90,4 +92,22 @@ export async function confirmPackageUninstall(page, group, version, { multipleVe
 
 export async function selectPluginWorkspace(page, name) {
   await selectManagementTargetOption(page, pluginScopeSelector(page), name);
+}
+
+// 在隔离 Gateway 中按当前 Backend 代次模拟首次活动，使用正式活动交接入口。
+export async function activatePluginWorkspace(baseUrl, api, active) {
+  const directory = await api('/api/gateway/workspaces');
+  const currentTarget = directory.items.find(item => item.gateway_id === active.gateway_id
+    && item.workspace_id === active.workspace_id);
+  assert(currentTarget?.backend_generation, '活动交接必须绑定当前 Backend 代次');
+  const credential = await (await fetch(`${baseUrl}/api/gateway/auth/local-credential`)).json();
+  const response = await fetch(`${baseUrl}/api/internal/service-plugins/workspaces/${active.workspace_id}/activity`, {
+    method: 'POST', headers: { 'X-Local-Token': credential.data.token, 'Content-Type': 'application/json',
+      'X-Backyard-Backend-Generation': currentTarget.backend_generation },
+    body: JSON.stringify({ activity_revision: 2, active: true }),
+  });
+  const envelope = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(envelope));
+  assert.equal(envelope.request_id, response.headers.get('X-Request-ID'));
+  assert.equal(envelope.data, true);
 }

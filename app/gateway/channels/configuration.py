@@ -357,7 +357,7 @@ class ChannelAccountConfigurationOwner:
                 "display_name": material.account.display_name,
                 "registration_method": registration_method,
                 "connect_enabled": effective_account.connect_enabled
-                if effective_account is not None else False,
+                if effective_account is not None else True,
                 "parameters": cast(JsonValue, material.parameters),
                 "credentials": credentials,
             }

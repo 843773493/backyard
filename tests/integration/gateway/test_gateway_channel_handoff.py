@@ -205,7 +205,10 @@ async def test_gateway_generation_handoff_keeps_connection_and_tool_send(
     snapshot = await _channel_snapshot(case.client, case.gateway_id)
     snapshot, account = await _save_fixture_account(case, snapshot, "handoff-account")
     account_id = cast(str, account["account_id"])
-    await _mutate_fixture_account(case, snapshot, account_id, "start")
+    assert account["connect_enabled"] is True
+    snapshot, paused = await _save_fixture_account(case, snapshot, "handoff-stopped")
+    stopped_id = cast(str, paused["account_id"])
+    await _mutate_fixture_account(case, snapshot, stopped_id, "stop")
     async with httpx.AsyncClient(
         base_url=f"http://127.0.0.1:{case.plugin_port}",
         headers={"X-Local-Token": case.plugin_token},
@@ -331,6 +334,8 @@ async def test_gateway_generation_handoff_keeps_connection_and_tool_send(
                 )["connection_state"]
                 == "connected"
             )
+            stopped = next(item for item in cast(list[dict], snapshot["accounts"]) if item["account_id"] == stopped_id)
+            assert stopped["connect_enabled"] is False and stopped["connection_state"] != "connected"
             after = (await control.get("/test/channels/connections")).json()
             assert after["instance_id"] == before["instance_id"]
             assert (
@@ -338,7 +343,7 @@ async def test_gateway_generation_handoff_keeps_connection_and_tool_send(
                 after["starts"],
                 after["stops"],
                 after["event_stream_active"],
-            ) == (1, 1, 0, 1)
+            ) == (1, 2, 1, 1)
         finally:
             case.replay.control.release(call_id, "model.response_ready")
         deadline = time.monotonic() + 60
@@ -362,6 +367,8 @@ async def test_gateway_generation_handoff_keeps_connection_and_tool_send(
         assert receipts[0]["text"] == case.expected_reply
         assert receipts[0]["source_message_id"] == "pending-across-generation"
 
+        # 后续切版只授权主账号，先通过正式入口移除已验证停用的第二个测试账号。
+        snapshot = await _mutate_fixture_account(case, snapshot, stopped_id, "delete")
         provider = next(item for item in cast(list[dict], snapshot["providers"])
                         if item["identity"]["provider_id"] == case.provider_id)
         candidate = await case.client.post("/api/gateway/channels/registration-flows", json={

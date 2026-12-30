@@ -23,7 +23,13 @@ const channelSubscriptions = observer => [...observer.active.keys()].filter(requ
 async function openBottom(page) {
   await command(page, 'backyard.gateway.channels');
   await expect(bottom(page)).toBeVisible();
-  await expect(bottom(page).locator('.gateway-channel-provider').first()).toBeVisible();
+  await expect(bottom(page).getByRole('button', { name: '管理通道', exact: true })).toBeVisible();
+  await expect(bottom(page).locator('.gateway-channel-provider')).toHaveCount(0);
+}
+async function openBinding(page, sessionId) {
+  await page.locator(`button[data-session-id="${sessionId}"]`).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '绑定外部聊天…', exact: true }).click();
+  return page.getByRole('dialog', { name: '将聊天绑定到此会话', exact: true });
 }
 const providerPanel = (page, id = input.providerId) => panel(page).locator('.gateway-channel-provider').filter({
   has: page.getByRole('heading', { name: id }),
@@ -180,8 +186,7 @@ try {
   await expect(accountRow(second).locator('.gateway-channel-account-expand')).toBeFocused();
   const afterFirstSave = await control('connections');
   assert.equal(afterFirstSave.instance_id, initialInstanceId, '首次保存账号只能 reconcile，不得重启插件');
-  assert.equal(afterFirstSave.starts, 0, '保存不能启动账号');
-  await accountRow(page).getByRole('button', { name: '启动', exact: true }).click();
+  assert.equal(afterFirstSave.starts, 1, '新账号保存后自动连接一次');
   await expect(accountRow(second)).toContainText('已连接');
   const snapshot = (await api(page, '/api/gateway/channels/snapshot', { target: gatewayTarget })).data;
   const [account] = snapshot.accounts;
@@ -189,8 +194,8 @@ try {
   result.accountId = account.account_id;
   const unboundId = randomUUID();
   await inbound(account.account_id, unboundId, '未绑定时只发现');
-  await expect(panel(page)).toContainText('Workbench 测试聊天');
-  await expect(panel(second)).toContainText('Workbench 测试聊天');
+  await expect(bottom(page)).toContainText('Workbench 测试聊天');
+  await expect(bottom(second)).toContainText('Workbench 测试聊天');
   assert.equal((await control('sends')).receipts.length, 0);
   result.phase = 'bind-from-session-tree';
   const session = (await api(page, '/api/v1/sessions', { title: '通道真实工作台闭环', agent_id: 'default' }, true)).data;
@@ -201,9 +206,7 @@ try {
   result.threadId = mainThread.thread_id;
   result.modelCallIds = await testControl({ action: 'plan_model', session_id: session.session_id,
     thread_id: mainThread.thread_id, interactions: input.modelInteractions });
-  await page.locator(`button[data-session-id="${session.session_id}"]`).click({ button: 'right' });
-  await page.getByRole('menuitem', { name: '绑定外部聊天…', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: '将聊天绑定到此会话', exact: true });
+  const dialog = await openBinding(page, session.session_id);
   await expect(dialog).toContainText('群内符合触发条件');
   await expect(dialog.getByRole('button', { name: '确认绑定', exact: true })).toBeDisabled();
   await dialog.getByRole('radio').check();
@@ -232,7 +235,7 @@ try {
   await dialog.getByRole('radio').click();
   await dialog.getByRole('button', { name: '确认绑定', exact: true }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(panel(second)).toContainText(session.session_id);
+  await expect(bottom(page)).toContainText(session.session_id);
   const connections = await control('connections');
   assert.equal(connections.starts, 1); assert.equal(connections.active, 1);
   assert.equal(connections.event_stream_starts, 1); assert.equal(connections.event_stream_active, 1);
@@ -260,7 +263,7 @@ try {
     { timeout: 60_000 }).toContain(input.expectedReply);
   const before = (await control('sends')).receipts;
   await inbound(account.account_id, sourceId, '重复来源不能再次执行');
-  await expect(panel(second)).toContainText('已发送');
+  await expect(bottom(page)).toContainText('已发送');
   result.sent = before;
   await openBottom(second);
   await chat.locator('.gateway-channel-details > summary').click();
@@ -271,6 +274,7 @@ try {
   await expect(threadReceipt.locator('dt:has-text("执行结算") + dd')).toHaveText('已完成', { timeout: 60_000 });
   await expect(chat.locator('[data-direction=outbound]')).toHaveCount(1);
   result.receipt = await threadReceipt.innerText();
+  await chat.locator('.gateway-channel-details > summary').click();
   const idleRequests = [];
   const observeIdle = request => { if (new URL(request.url()).pathname.startsWith('/api/')) idleRequests.push(request.url()); };
   second.on('request', observeIdle);
@@ -279,15 +283,15 @@ try {
   assert.deepEqual(idleRequests, []);
   result.idleRequests = idleRequests;
   // 同一聊天的发现、绑定和投递只有一行；筛选不能制造重复或改变业务状态。
-  await expect(panel(second).locator('.gateway-channel-chat')).toHaveCount(1);
-  await panel(second).getByLabel('筛选聊天', { exact: true }).selectOption('unbound');
-  await expect(panel(second).locator('.gateway-channel-chat')).toHaveCount(0);
-  await panel(second).getByLabel('筛选聊天', { exact: true }).selectOption('bound');
-  await expect(panel(second).locator('.gateway-channel-chat')).toHaveCount(1);
-  await panel(second).getByLabel('搜索聊天名称、标识或消息', { exact: true }).fill('不存在的聊天');
-  await expect(panel(second).locator('.gateway-channel-chat')).toHaveCount(0);
-  await panel(second).getByLabel('搜索聊天名称、标识或消息', { exact: true }).fill('');
-  await panel(second).getByLabel('筛选聊天', { exact: true }).selectOption('all');
+  await expect(bottom(second).locator('.gateway-channel-chat')).toHaveCount(1);
+  await bottom(second).getByLabel('筛选聊天', { exact: true }).selectOption('unbound');
+  await expect(bottom(second).locator('.gateway-channel-chat')).toHaveCount(0);
+  await bottom(second).getByLabel('筛选聊天', { exact: true }).selectOption('bound');
+  await expect(bottom(second).locator('.gateway-channel-chat')).toHaveCount(1);
+  await bottom(second).getByLabel('搜索聊天名称、标识或消息', { exact: true }).fill('不存在的聊天');
+  await expect(bottom(second).locator('.gateway-channel-chat')).toHaveCount(0);
+  await bottom(second).getByLabel('搜索聊天名称、标识或消息', { exact: true }).fill('');
+  await bottom(second).getByLabel('筛选聊天', { exact: true }).selectOption('all');
   await selectTheme(second, 'Dark Modern', 'vs-dark');
   await second.screenshot({ path: path.join(input.artifacts, 'channels-redesign-dark.png'), fullPage: true });
   await second.setViewportSize({ width: 760, height: 920 });
@@ -305,10 +309,10 @@ try {
   page.on('request', observeWarmRequests);
   // 真实离开并重入管理内容：订阅首帧完成后，以可点击控件作为 UI 终点。
   for (let index = 0; index < 20; index++) {
-    await page.getByRole('button', { name: '显示配置项', exact: true }).click();
+    await page.locator('.settings-toc-container').getByText('插件', { exact: true }).click();
     await expect(panel(page)).toHaveCount(0);
     started = performance.now();
-    await page.getByRole('button', { name: '通道', exact: true }).click();
+    await page.locator('.settings-toc-container').getByText('通道', { exact: true }).click();
     await expect(providerPanel(page).getByRole('button', { name: '已有应用凭据', exact: true })).toBeEnabled();
     const uiMs = performance.now() - started;
     const beganRead = performance.now();
@@ -353,9 +357,22 @@ try {
   result.phase = 'telegram-token';
   await openChannels(second);
   const telegram = providerPanel(second, 'telegram.mock');
+  const themeSelection = command(second, 'backyard.appearance.selectPluginTheme');
+  await second.locator('.quick-input-widget').getByText('通透 · Clear', { exact: true }).click();
+  await themeSelection;
+  await bottom(second).getByRole('button', { name: '管理通道', exact: true }).click();
+  const tokenDialog = second.getByRole('dialog').filter({ hasText: 'telegram.mock' });
+  const activate = telegram.getByRole('button', { name: '启用并添加凭据', exact: true });
+  await expect(activate).toBeEnabled();
+  await activate.click();
+  await expect(tokenDialog).toBeVisible({ timeout: 15000 });
+  await tokenDialog.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(activate).toBeEnabled({ timeout: 15000 });
+  assert.equal((await control('connections')).active, 1, '撤回另一插件的首次启用不影响已连接账号');
+  await activate.click();
+  await expect(tokenDialog).toBeVisible({ timeout: 15000 });
   const telegramProvider = (await api(second, '/api/gateway/channels/snapshot', { target: gatewayTarget })).data.providers
     .find(item => item.identity.provider_id === 'telegram.mock');
-  const tokenDialog = second.getByRole('dialog').filter({ hasText: 'telegram.mock' });
   const badToken = '12345:rejected-telegram-token';
   const tokenPayload = { target: gatewayTarget, action: 'begin', provider: telegramProvider.identity,
     registration_method: 'credentials' };
@@ -370,7 +387,6 @@ try {
     assert.equal(rejected.status, 422);
     assert(!rejected.text.includes(badToken));
   }
-  await telegram.getByRole('button', { name: '已有应用凭据', exact: true }).click();
   const field = tokenDialog.getByLabel('Bot token', { exact: true });
   await expect(tokenDialog.locator('input')).toHaveCount(1);
   await expect(field).toHaveAttribute('type', 'password');
@@ -386,13 +402,43 @@ try {
   await field.fill('12345:fixture-telegram-token');
   await tokenDialog.getByRole('button', { name: '验证凭据', exact: true }).click();
   await expect(tokenDialog).toContainText('telegram-fixture-bot');
+  const pending = telegram.locator('.gateway-channel-pending');
+  await expect(pending).toContainText('继续授权');
+  const themeColor = (locator, variable) => locator.evaluate((node, name) => {
+    const sample = node.ownerDocument.createElement('span');
+    sample.style.color = `var(${name})`;
+    node.append(sample);
+    const color = getComputedStyle(sample).color;
+    sample.remove();
+    return color;
+  }, variable);
+  await expect(pending).toHaveCSS('background-color', await themeColor(pending, '--bkyd-highlight-soft'));
+  await tokenDialog.getByText('高级设置', { exact: true }).click();
+  const source = tokenDialog.getByRole('button', { name: '配置来源', exact: true });
+  await source.click();
+  await tokenDialog.getByRole('option', { selected: true }).click();
+  await expect(source).toHaveAttribute('aria-expanded', 'false');
+  await second.mouse.move(0, 0);
+  await expect(source).toHaveCSS('background-color', await themeColor(source, '--bkyd-dropdown-background'));
+  await second.screenshot({ path: path.join(input.artifacts, 'channels-registration-clear.png') });
+  await checkContrast(second, 'registration-clear', '.settings-management-body > .backyard-react-surface >> .gateway-channel-registration');
   await tokenDialog.getByRole('button', { name: '确认保存', exact: true }).click();
   const telegramAccount = telegram.locator('.gateway-channel-account');
-  await telegramAccount.getByRole('button', { name: '启动', exact: true }).click();
   await expect(telegramAccount).toContainText('已连接');
   assert(!(JSON.stringify((await api(second, '/api/gateway/channels/snapshot', { target: gatewayTarget })).data)
     .includes('12345:fixture-telegram-token')));
   result.telegram = { field: 'bot_token', connected: true, rejectsMissingAndExtra: true };
+  result.phase = 'binding-theme';
+  const binding = await openBinding(second, session.session_id);
+  await expect(binding.getByText('当前绑定目标', { exact: true })).toBeVisible();
+  const target = binding.locator('.gateway-channel-bind-target');
+  await expect(target).toHaveCSS('background-color', await themeColor(target, '--bkyd-highlight-soft'));
+  await expect(target.locator('strong')).toHaveCSS('color', await themeColor(target, '--bkyd-text-primary'));
+  await expect(target.locator('small').last()).toHaveCSS('color', await themeColor(target, '--bkyd-text-muted'));
+  await second.screenshot({ path: path.join(input.artifacts, 'channels-binding-clear.png') });
+  await checkContrast(second, 'binding-clear', '.part.sidebar .backyard-react-surface >> .gateway-channel-bind-target');
+  await binding.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(binding).toHaveCount(0);
   result.phase = 'legacy-registration-receipt';
   let legacyRequests = 0;
   const registrationRoute = '**/api/gateway/channels/registration-flows';

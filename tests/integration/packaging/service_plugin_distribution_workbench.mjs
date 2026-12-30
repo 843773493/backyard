@@ -1,6 +1,6 @@
 import { waitForPluginWorkbench, pluginDetailAction,
   confirmPackageUninstall, openInstalledPlugin, pluginPackageGroup, pluginQuickOption,
-  pluginScopeAction, selectPluginScope, selectPluginSource,
+  pluginScopeAction, selectPluginScope,
 } from '../../support/workbench/service_plugin_controls.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -197,9 +197,8 @@ try {
     } else {
       await details().getByRole('button', { name: action, exact: true }).click();
     }
-    await selectPluginSource(page, 'gateway_mutable_override');
     const saved = page.waitForResponse(response => response.request().method() === 'PUT'
-      && new URL(response.url()).pathname === '/api/gateway/config/sources/gateway_mutable_override');
+      && new URL(response.url()).pathname === '/api/gateway/config/sources/gateway_local_mutable_override');
     await pick('确认保存Gateway插件绑定');
     const response = await saved;
     assert.equal(response.status(), 200);

@@ -148,15 +148,7 @@ async def test_multiple_plugins_and_account_lifecycle_share_one_channel_owner(
             "alternate-account",
             provider_id=_ALTERNATE_PROVIDER_ID,
         )
-        snapshot = await _mutate_fixture_account(
-            case, snapshot, cast(str, first["account_id"]), "start",
-        )
-        snapshot = await _mutate_fixture_account(
-            case, snapshot, cast(str, second["account_id"]), "start",
-        )
-        snapshot = await _mutate_fixture_account(
-            case, snapshot, cast(str, alternate_account["account_id"]), "start",
-        )
+        assert all(account["connect_enabled"] for account in (first, second, alternate_account))
         connections = (await control.get("/test/channels/connections")).json()
         assert connections["instance_id"] == initial["instance_id"]
         assert connections["active"] == 2
@@ -356,6 +348,11 @@ async def test_multiple_plugins_and_account_lifecycle_share_one_channel_owner(
         snapshot = await _mutate_fixture_account(
             case, snapshot, cast(str, alternate_account["account_id"]), "stop",
         )
+        snapshot, stopped = await _save_fixture_account(
+            case, snapshot, "alternate-account", provider_id=_ALTERNATE_PROVIDER_ID,
+            expected_account_id=cast(str, alternate_account["account_id"]),
+        )
+        assert stopped["connect_enabled"] is False
         assert (await alternate_control.get("/test/channels/connections")).json()["active"] == 0
         snapshot = await _mutate_fixture_account(
             case, snapshot, cast(str, alternate_account["account_id"]), "start",

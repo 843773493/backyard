@@ -1,4 +1,4 @@
-import { waitForPluginWorkbench, pluginDetailAction, openInstalledPlugin, pluginPackageGroup, pluginScopeAction, selectPluginScope, selectPluginWorkspace, pluginScopeSelector, selectPluginSource } from '../../../../support/workbench/service_plugin_controls.mjs';
+import { waitForPluginWorkbench, pluginDetailAction, openInstalledPlugin, pluginPackageGroup, pluginScopeAction, selectPluginScope, selectPluginWorkspace, pluginScopeSelector } from '../../../../support/workbench/service_plugin_controls.mjs';
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
@@ -41,7 +41,7 @@ async function scenario() {
   const target = { gateway_id: health.gateway_id };
   const status = async () => (await read('/api/gateway/service-plugins/status', { method: 'POST', body: target })).plugins
     .find(item => item.binding.package_id === 'proof.version-failures');
-  const source = () => read('/api/gateway/config/sources/gateway_mutable_override');
+  const source = () => read('/api/gateway/config/sources/gateway_local_mutable_override');
   const installedVersions = async () => (await read('/api/gateway/service-plugins/inventory', { method: 'POST', body: target })).packages
     .filter(item => item.manifest?.package_id === 'proof.version-failures').map(item => item.manifest.version).sort();
   const starts = async () => (await readFile(input.attempts, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
@@ -62,9 +62,9 @@ async function scenario() {
     assert.equal((await starts()).length, input.expectedStarts);
     if (input.phase === 'missing-remove') {
       const saved = page.waitForResponse(response => response.request().method() === 'PUT'
-        && new URL(response.url()).pathname.endsWith('/config/sources/gateway_mutable_override'));
+        && new URL(response.url()).pathname.endsWith('/config/sources/gateway_local_mutable_override'));
       await binding.getByRole('button', { name: '解除此范围绑定', exact: true }).click();
-      await selectPluginSource(page, 'gateway_mutable_override'); await pick('确认保存Gateway插件绑定');
+      await pick('确认保存Gateway插件绑定');
       const response = await saved; assert.equal(response.status(), 200);
       const receipt = await response.json(); assert.equal(receipt.request_id, response.headers()['x-request-id']);
       result.receipts.push({ action: 'remove-missing-binding', ...receipt });
@@ -93,9 +93,8 @@ async function scenario() {
   };
   const apply = async (version, action) => {
     await open(version); await details.getByRole('button', { name: action, exact: true }).click();
-    await selectPluginSource(page, 'gateway_mutable_override');
     const saved = page.waitForResponse(response => response.request().method() === 'PUT'
-      && new URL(response.url()).pathname.endsWith('/config/sources/gateway_mutable_override'));
+      && new URL(response.url()).pathname.endsWith('/config/sources/gateway_local_mutable_override'));
     await pick('确认保存Gateway插件绑定');
     const response = await saved; assert.equal(response.status(), 200);
     const receipt = await response.json();
@@ -105,11 +104,11 @@ async function scenario() {
     await expect(details.getByLabel('插件配置与运行版本')).toHaveAttribute('title', new RegExp(`配置：启用 @${version}`));
   };
   const call = item => api(`/api/gateway/service-plugins/${item.binding.package_id}/probe/instances/${item.instance.instance_id}/services/echo/value?package_version=${item.instance.package_version}`);
-  const restart = async version => {
+  const retryStart = async version => {
     await open(version);
     const completed = page.waitForResponse(response => response.request().method() === 'POST'
       && new URL(response.url()).pathname.endsWith('/service-plugins/restart'));
-    await (await pluginDetailAction(page, details, '重启实例')).click({ delay: 150 });
+    await details.getByRole('button', { name: '重试启动', exact: true }).click({ delay: 150 });
     const response = await completed; assert.equal(response.status(), 200);
     const receipt = await response.json(); assert.equal(receipt.request_id, response.headers()['x-request-id']);
     result.receipts.push({ restart: version, ...receipt });
@@ -117,7 +116,7 @@ async function scenario() {
     return status();
   };
   if (input.phase === 'missing-repair') {
-    const repaired = await restart('1.0.0');
+    const repaired = await retryStart('1.0.0');
     assert.equal((await call(repaired)).version, '1.0.0');
     assert.equal((await starts()).length, input.expectedStarts + 1);
     result.missingRepaired = true; result.phase = 'complete'; return;
@@ -142,7 +141,7 @@ async function scenario() {
   assert.deepEqual((await starts()).map(item => item.version), ['1.0.0', '2.0.0']);
   result.exitedPids.push(original.instance.process_id, (await starts())[1].pid);
   result.startFailure = true;
-  const recovered = await restart('2.0.0');
+  const recovered = await retryStart('2.0.0');
   assert.equal(recovered.binding.package_version, '2.0.0'); assert.equal(recovered.error, null);
   assert.notEqual(recovered.instance.instance_id, original.instance.instance_id);
   assert.equal((await call(recovered)).version, '2.0.0'); assert.equal((await starts()).length, 3);
@@ -160,7 +159,7 @@ async function scenario() {
   assert.equal((await source()).source_effective.plugins.runtime.entries[0].package_version, '1.0.0');
   result.exitedPids.push(beforeStop.instance.process_id);
   result.stopFailure = true;
-  const final = await restart('1.0.0');
+  const final = await retryStart('1.0.0');
   assert.equal(final.error, null); assert.equal((await call(final)).version, '1.0.0');
   assert.equal((await starts()).length, 5); result.explicitRecovery = true;
   result.phase = 'lifecycle-observation';
@@ -202,7 +201,7 @@ async function scenario() {
     await route.fulfill({ response: actual });
     delayed.resolve();
   }, { times: 1 });
-  await invoke();
+  await details.getByRole('button', { name: '重试启动', exact: true }).click({ delay: 150 });
   const receipt = await lost.promise;
   assert.equal(receipt.data.state, 'ready');
   await expect(label).toHaveAttribute('title', /实际：已就绪/);

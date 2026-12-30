@@ -19,6 +19,7 @@ export interface GatewaySettingsContentProps {
   workspaces: GatewayWorkspace[];
   revision: number;
   target: GatewayRequestTarget;
+  channelPlugins?: import('./channels/GatewayChannelsPanel.js').ChannelPluginActions;
   onInstallPlugins: () => void;
   revealChannelAccount?: { id: string };
   revealConnection?: { id: string };
@@ -61,7 +62,7 @@ export default function GatewaySettingsContent(props: GatewaySettingsContentProp
       </> : props.page === 'credentials' ? <Devices apiPort={0} revision={props.revision} />
         : <Channels key={gatewayRequestKey(props.target)}
           target={{ gateway_id: props.target.gateway_id, gateway_connection_id: props.target.gateway_connection_id }} revision={props.revision}
-          onInstallPlugins={props.onInstallPlugins} revealChannelAccount={props.revealChannelAccount}
+          channelPlugins={props.channelPlugins} onInstallPlugins={props.onInstallPlugins} revealChannelAccount={props.revealChannelAccount}
           workspaces={props.workspaces} onShowActions={props.onShowConnectionActions} onOpenThread={props.onOpenChannelThread} />}
       {props.dialog === 'external-device' ? <DeviceAuthorizationDialog open apiPort={0} onClose={props.onCloseDialog}
         onDeviceConnectionsChanged={props.onChanged} /> : null}

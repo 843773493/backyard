@@ -272,16 +272,14 @@ async def test_service_plugin_management_ui_installs_and_edits_each_owner(
         assert run.returncode == 0, f"真实插件管理 UI 失败：\n{stderr_path.read_text(encoding='utf-8', errors='replace')}\n{result_path}"
         result = json.loads(result_path.read_text(encoding="utf-8"))
         assert result["phase"] == "complete" and not result["pageErrors"]
+        # Gateway 下载前还会用原检索词复核制品。单项安装另有前端确认后的目录复核。
+        catalog = {"path": "/catalog", "query": {"query": ["ui.preference-probe"]}}
+        download = {"path": "/plugin.zip", "query": {}}
         if scenario == "batch":
             assert result["targetFrozen"] and result["partialFailure"] and result["lostResponseQueried"]
             assert result["defaultsOnly"] and result["cancelledWithoutWrite"]
             assert result["scopedUpdate"] and result["installOnly"]
-            assert plugin_source["calls"] == [
-                {"path": "/catalog", "query": {"query": ["ui.preference-probe"]}},
-                {"path": "/plugin.zip", "query": {}},
-                {"path": "/catalog", "query": {"query": ["ui.preference-probe"]}},
-                {"path": "/plugin.zip", "query": {}},
-            ]
+            assert plugin_source["calls"] == [catalog, catalog, download] * 2
         else:
             assert {"gateway", "workspace", "defaults"} <= set(result["configOwners"])
             assert result["installed"] and result["uninstalled"]
@@ -306,12 +304,7 @@ async def test_service_plugin_management_ui_installs_and_edits_each_owner(
                 for item in result["incompatibleInstalls"])
             assert result["sourceUpdate"]["artifact"]["digest"] == plugin_source["artifact"]["digest"]
             assert result["sourceUpdate"]["status"] == "succeeded"
-            assert plugin_source["calls"] == [
-                # 提交前用原检索词复核用户确认的目录页及制品。
-                {"path": "/catalog", "query": {"query": ["ui.preference-probe"]}},
-                {"path": "/catalog", "query": {"query": ["ui.preference-probe"]}},
-                {"path": "/plugin.zip", "query": {}},
-            ]
+            assert plugin_source["calls"] == [catalog, catalog, catalog, download]
             assert result["runtimeVersions"] == ["1.1.0", "1.0.0", "1.0.0"]
             assert result["failedVersion"]["binding"]["package_version"] == "3.0.0"
             assert result["failedVersion"]["state"] == "failed"
@@ -324,10 +317,11 @@ async def test_service_plugin_management_ui_installs_and_edits_each_owner(
             subscription = result["runtimeStatusSubscription"]
             assert subscription["path"] == runtime_updates["path"] and subscription["method"] == "POST"
             assert subscription["responseStatus"] == 200
-            assert subscription["releasedOnScope"] == "defaults" and subscription["closedOnScopeChange"]
+            assert subscription["sharedAcrossScopeChanges"]
             assert version_start_count.read_text(encoding="utf-8") == "3", "仅首次失败、显式重启及显式配置重新启用创建"
             assert len(result["activationTimings"]) == 4
-            assert all(item["milliseconds"] > 0 and item["state"] == "ready" for item in result["activationTimings"])
+            assert [item["state"] for item in result["activationTimings"]] == ["ready", "sleeping", "ready", "ready"]
+            assert all(item["milliseconds"] > 0 for item in result["activationTimings"])
             batch_versions = result["batchVersionPreservation"]
             assert batch_versions["cleanup"]
             assert [(item["scope"], item["enabled"], item["bindings"])

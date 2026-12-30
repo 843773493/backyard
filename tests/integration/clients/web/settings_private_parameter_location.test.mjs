@@ -68,7 +68,7 @@ test('Gateway 和 Workspace 将插件绑定和秘密写入各自的 settings 节
   const payload = { plugins: { runtime: { entries: [current] }, configuration: { values: {
     [binding.package_id]: { [binding.plugin_id]: { token: 'old', sibling: true } },
   } } } };
-  const doc = { gateway_id: 'gateway-a', jsonc: JSON.stringify({ config_version: 6, extends: 'base',
+  const doc = { ...sourceDocument('gateway', payload), jsonc: JSON.stringify({ config_version: 6, extends: 'base',
     settings: { gateway: payload }, profiles: { base: { settings: { network: {} } } } }), source_effective: payload };
   const saved = parse(bindingJsonc(doc, ['plugins', 'runtime', 'entries'], { ...binding, enabled: false }, false));
   expect(saved.settings.gateway.plugins.runtime.entries).toEqual([{ ...binding, enabled: false }]);
@@ -100,9 +100,9 @@ test('Gateway 插件参数入口向原来源提交 v6 信封，保留父来源�
   let submitted;
   const owner = { async list() { return { sources: [] }; }, async read() { return doc; },
     intent(_key, jsonc) { return { jsonc }; }, async preflight() { return { changed_paths: ['/plugins/configuration/values'] }; } };
-  const manage = localizedFunction('ConfigurationSourceOwner', 'chooseSource', 'bindingsAt', 'sameBinding', 'parse',
+  const manage = localizedFunction('ConfigurationSourceOwner', 'pluginEditDocument', 'bindingsAt', 'sameBinding', 'parse',
     'sourceDocumentPath', 'updateJsonc', 'sourceBaseline', 'saveSourceEdit',
-    `${manageCode}\nreturn manageConfig;`)(class { constructor() { return owner; } }, async () => ({ source_key: 'gateway_user' }),
+    `${manageCode}\nreturn manageConfig;`)(class { constructor() { return owner; } }, async () => owner.read('gateway_user'),
     (value, keys) => keys.reduce((current, key) => current?.[key], value),
     (a, b) => a.package_id === b.package_id && a.plugin_id === b.plugin_id, parse,
     sourceDocumentPath, updateJsonc, () => ({}), async (_owner, intent) => {
@@ -157,8 +157,8 @@ test('参数入口按来源期望版本校验，pending 换版与解绑不受旧
     effective: payload([{ ...binding, enabled: true }]), jsonc: '{}' };
   let parameterPrompts = 0;
   const owner = { async list() { return { sources: [] }; }, async read() { return doc; } };
-  const manage = localizedFunction('ConfigurationSourceOwner', 'chooseSource', 'bindingsAt', 'sameBinding', 'parse', 'sourceDocumentPath',
-    `${manageCode}\nreturn manageConfig;`)(class { constructor() { return owner; } }, async () => ({ source_key: 'workspace' }),
+  const manage = localizedFunction('ConfigurationSourceOwner', 'pluginEditDocument', 'bindingsAt', 'sameBinding', 'parse', 'sourceDocumentPath',
+    `${manageCode}\nreturn manageConfig;`)(class { constructor() { return owner; } }, async () => owner.read('workspace'),
     (value, keys) => keys.reduce((current, key) => current[key], value),
     (a, b) => a.package_id === b.package_id && a.plugin_id === b.plugin_id, parse, sourceDocumentPath);
   const edit = version => manage('workspace', { gateway_id: 'gateway-a' }, { gateway_id: 'gateway-a', workspace_id: 'workspace-a' },
@@ -214,6 +214,13 @@ test('单插件开关和解绑不能覆盖选择来源期间已经切换的版�
 });
 
 
+test('Gateway 批量启停中途来源改变时，不在旧层另建列表遮蔽已有插件', () => {
+  const doc = sourceDocument('gateway', {}, { plugins: { runtime: { entries: [{ ...binding, enabled: true }] } } });
+  doc.origins[0].source_key = 'other-source';
+  expect(() => bindingJsonc(doc, ['plugins', 'runtime', 'entries'], { ...binding, plugin_id: 'new' }, true))
+    .toThrow(t('plugins.bindingSourceMissing'));
+});
+
 test('批量开关读取来源后拒绝已换版项，继续提交未变化的兄弟且不隐式切版', async () => {
   const node = parsed.statements.find(item => item.name?.text === 'setPluginBindings');
   const batchCode = ts.transpile(ts.createPrinter().printNode(ts.EmitHint.Unspecified, node, parsed).replace(/^export /gm, ''),
@@ -228,8 +235,8 @@ test('批量开关读取来源后拒绝已换版项，继续提交未变化的�
     const submitted = [], preflights = [];
     const owner = { async list() { return { sources: [] }; }, async read() { return document; },
       intent(_key, jsonc) { return { jsonc }; }, async preflight(intent) { preflights.push(intent); } };
-    const batch = localizedFunction('ConfigurationSourceOwner', 'chooseBindingSource', 'bindingJsonc', 'sourceBaseline', 'saveSourceEdit', 'sourceStatus', 'errorMessage',
-      `${batchCode}\nreturn setPluginBindings;`)(class { constructor() { return owner; } }, async () => ({ source_key: 'source' }),
+    const batch = localizedFunction('ConfigurationSourceOwner', 'pluginEditDocument', 'bindingJsonc', 'sourceBaseline', 'saveSourceEdit', 'sourceStatus', 'errorMessage',
+      `${batchCode}\nreturn setPluginBindings;`)(class { constructor() { return owner; } }, async () => owner.read('source'),
       bindingJsonc, () => ({}), async (_owner, intent) => { submitted.push(parse(intent.jsonc)); return { document }; },
       () => 'active', errorMessage);
     const target = { gateway_id: 'gateway-a' }, workspace = scope === 'workspace' ? { ...target, workspace_id: 'workspace-a' } : undefined;
@@ -257,8 +264,8 @@ test('更新全部一次提交同范围的版本切换，保留原启停状态',
       const entries = parse(intent.jsonc).settings.workspace.plugins.runtime.entries;
       if (entries.some(entry => entry.package_version !== '2.0.0')) throw new Error('候选仍包含不兼容的旧版');
     } };
-  const batch = localizedFunction('ConfigurationSourceOwner', 'chooseBindingSource', 'bindingJsonc', 'sourceBaseline', 'saveSourceEdit', 'sourceStatus', 'errorMessage',
-    `${batchCode}\nreturn setPluginBindings;`)(class { constructor() { return owner; } }, async () => ({ source_key: 'source' }),
+  const batch = localizedFunction('ConfigurationSourceOwner', 'pluginEditDocument', 'bindingJsonc', 'sourceBaseline', 'saveSourceEdit', 'sourceStatus', 'errorMessage',
+    `${batchCode}\nreturn setPluginBindings;`)(class { constructor() { return owner; } }, async () => owner.read('source'),
     bindingJsonc, () => ({}), async (_owner, intent) => { committed.push(parse(intent.jsonc)); return { document }; },
     () => 'active', errorMessage);
   const target = { gateway_id: 'gateway-a' };

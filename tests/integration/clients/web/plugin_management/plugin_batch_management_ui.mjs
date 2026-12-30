@@ -67,7 +67,7 @@ try {
   };
   const confirmBatch = async (enabled, source) => {
     await dialog.getByRole('button', { name: enabled ? '全部启用此范围' : '全部停用此范围', exact: true }).click();
-    await selectPluginSource(page, source);
+    if (source) await selectPluginSource(page, source);
   };
   const readResults = async (scope, ids) => {
     await expect(dialog).toContainText('插件批量操作结果');
@@ -89,12 +89,13 @@ try {
 
   result.phase = 'gateway';
   await beginBatch(true, 'gateway-preference', 'workspace-preference（workspace）、workspace-required（workspace）');
-  await confirmBatch(true, 'gateway_mutable_override');
+  await confirmBatch(true);
   const gatewayResult = await readResults('gateway', ['gateway-preference']);
   assert(gatewayResult.includes('active'), gatewayResult);
-  const gatewayPath = '/api/gateway/config/sources/gateway_mutable_override';
+  const gatewayPath = '/api/gateway/config/sources/gateway_local_mutable_override';
   const gatewayBefore = await api(gatewayPath);
   assert.equal(gatewayBefore.effective.plugins.runtime.entries[0].enabled, true);
+  assert.equal(gatewayBefore.origins.find(origin => origin.path === '/plugins/runtime/entries').source_key, 'gateway_local_mutable_override');
 
   result.phase = 'defaults';
   await selectPluginScope(page, 'defaults');
@@ -159,7 +160,7 @@ try {
 
   result.phase = 'gateway-disable';
   await beginBatch(false, 'gateway-preference', 'workspace-preference（workspace）、workspace-required（workspace）');
-  await confirmBatch(false, 'gateway_mutable_override');
+  await confirmBatch(false);
   await readResults('gateway', ['gateway-preference']);
   assert.equal((await api(gatewayPath)).effective.plugins.runtime.entries[0].enabled, false);
 

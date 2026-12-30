@@ -13,6 +13,7 @@ const categories = [
   { id: 'voice', icon: 'mic', label: 'voice.settings.title', scopes: ['backend', 'workspace'], groups: [] },
   { id: 'modelPlans', icon: 'layers', label: 'workbench.settings.modelPlans', scopes: ['backend', 'workspace'], groups: [] },
   { id: 'agents', icon: 'hubot', label: 'configuration.entities.agentsTitle', scopes: ['backend', 'workspace'], groups: ['agents', 'default_agent', ...agentSharedGroups] },
+  { id: 'channels', icon: 'comment-discussion', label: 'channels.title', scopes: ['gateway'], groups: [] },
   { id: 'plugins', icon: 'extensions', label: 'settings.category.plugins', scopes: ['gateway', 'workspace'], groups: ['plugins'] },
   { id: 'vault', icon: 'key', label: 'settings.category.vault', scopes: ['gateway', 'backend', 'workspace'], groups: [] },
   { id: 'userData', icon: 'account', label: 'settings.category.userData', scopes: ['gateway'], groups: [] },

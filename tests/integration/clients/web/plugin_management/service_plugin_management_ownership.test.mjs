@@ -246,6 +246,36 @@ test('插件配置来源允许自定义父链，工作区开关不选择共享�
     .rejects.toThrow(t('plugins.noWritableScopeSource'));
 });
 
+test('Gateway 绑定首次写本机覆盖，已有插件列表随实际来源，不再弹出来源选择', async () => {
+  const edit = localizedFunction([
+    configurationDeclaration('settingsSourceScope', sourceOwnerPath, sourceOwnerSource),
+    ...['bindingsAt', 'bindingSource', 'readBindingDocument', 'pluginEditDocument'].map(name => configurationDeclaration(name)),
+    'return pluginEditDocument;',
+  ].join('\n'))();
+  const sources = [{ source_key: 'base', layer: 'inline', precedence: 0 },
+    { source_key: 'shared', layer: 'user', precedence: 1 }, { source_key: 'local', layer: 'user_local', precedence: 2 }];
+  const reads = [];
+  const select = (origin, entries) => {
+    reads.length = 0;
+    const owner = { target: { gateway_id: 'gateway-a' }, async read(key) {
+      reads.push(key);
+      return { source_key: key, source_effective: { plugins: { runtime: { entries } } },
+        origins: [{ path: '/plugins/runtime/entries', source_key: origin }] };
+    } };
+    return edit(owner, sources, 'gateway', ['plugins', 'runtime', 'entries'], 'gateway', {}, {}, new AbortController().signal);
+  };
+  expect((await select('base', [])).source_key).toBe('local');
+  expect(reads).toEqual(['local']);
+  const existing = [{ plugin_id: 'other', enabled: false }];
+  expect((await select('shared', existing)).source_key).toBe('shared');
+  expect(reads).toEqual(['local', 'shared']);
+  expect((await select('local', existing)).source_key).toBe('local');
+  expect(reads).toEqual(['local']);
+  for (const origin of ['base', 'missing']) {
+    await expect(select(origin, existing)).rejects.toThrow(t('plugins.bindingSourceMissing'));
+  }
+});
+
 test('安装入口只为当前原生 Gateway 提供本机包，远端只提供自有来源与原操作查询', async () => {
   for (const native of [true, false]) {
     const calls = [], menus = [];
@@ -731,13 +761,15 @@ function runtimeScope(workspaceId, gatewayId = 'gateway-original') {
 }
 const snapshot = { plugins: [], configured_bindings: [], workspace_configurations: [] };
 
-test('管理初始化等同一状态流首快照，后续投影更新；释放后迟到帧不可覆盖', async () => {
-  const { state, streams, errors, rendered } = runtimeScope();
+test('管理初始化等同一状态流首快照，释放后忽略迟到帧和批量回执触发的刷新', async () => {
+  const { state, streams, errors, rendered, reads } = runtimeScope();
   const initial = state.load(); expect(state.runtime).toBeUndefined(); expect(streams).toHaveLength(1);
   streams[0].next(snapshot); await initial; expect(state.runtime).toBe(snapshot);
   const next = { ...snapshot, workspace_configurations: [{ workspace_id: 'a', state: 'waiting' }] };
   streams[0].next(next); expect(state.runtime).toBe(next);
   state.dispose(); expect(streams[0].signal.aborted).toBe(true);
+  await state.refreshBindings();
+  expect(reads).toHaveLength(1);
   streams[0].next(snapshot); expect(state.runtime).toBe(next); expect(rendered.at(-1)).toBe(next); expect(errors).toEqual([]);
 });
 
@@ -884,11 +916,11 @@ test.each([
     } }; },
   };
   const saveSourceEdit = localizedFunction(`${configurationDeclaration('saveSourceEdit')}\nreturn saveSourceEdit;`)();
-  const manage = localizedFunction('ConfigurationSourceOwner', 'chooseSource', 'sameBinding', 'bindingsAt', 'sourceBaseline',
+  const manage = localizedFunction('ConfigurationSourceOwner', 'pluginEditDocument', 'sameBinding', 'bindingsAt', 'sourceBaseline',
     'saveSourceEdit', 'privateParameterLocation', 'privateParameterStatus', 'updateJsonc', 'gateway',
     'gatewayWorkspaceRequestHeaders', 'targetHeader', 'notification',
     `${configurationDeclaration('manageConfig')}\nreturn manageConfig;`)(
-    class { constructor() { return owner; } }, async () => ({ source_key: 'gateway-source-original' }),
+    class { constructor() { return owner; } }, async (...args) => owner.read('gateway-source-original', undefined, args.at(-1)),
     (a, b) => a.package_id === b.package_id && a.plugin_id === b.plugin_id, () => [], () => ({}), saveSourceEdit,
     () => ({ path: ['credential'], current: undefined }), () => '秘密值已隐藏', () => '{"credential":{"kind":"plugin_secret"}}',
     { async request(path, options) {

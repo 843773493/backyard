@@ -193,12 +193,7 @@ async def test_channel_plugin_uninstall_preserves_owned_state_until_explicit_cle
     created_private_inputs = set(private_inputs_saved) - set(private_inputs_before)
     assert len(created_private_inputs) == 1
 
-    snapshot = await _mutate_fixture_account(
-        case,
-        snapshot,
-        account_id,
-        "start",
-    )
+    assert account["connect_enabled"] is True
     started_account = next(
         item
         for item in cast(list[dict[str, object]], snapshot["accounts"])

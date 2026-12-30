@@ -25,7 +25,7 @@ registerAction2(class extends Action2 {
     const commands = accessor.get(ICommandService);
     await workspaceContext.ensureGatewayReady();
     await commands.executeCommand('backyard.settings.openTarget', target ?? managementGateway('settings'),
-      { source_scope: 'gateway' }, { settingsCategory: 'plugins', managementPage: 'channels',
+      { source_scope: 'gateway' }, { settingsCategory: 'channels', managementPage: 'channels',
         revealChannelAccount: accountId ? { id: accountId } : undefined });
   }
 });

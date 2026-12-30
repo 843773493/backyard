@@ -120,9 +120,14 @@ export class PluginScope extends Disposable {
     await Promise.all([observe, this.refreshBindings()]);
   }
   async refreshBindings(): Promise<void> {
+    // 切换范围会销毁旧列表，但已提交的批量操作仍要展示原目标的回执。
+    const { signal } = this.controller;
+    if (signal.aborted) return;
     const revision = ++this.revision;
-    const state = await readPluginBindingState(this.scope, this.workspace ?? this.target, this.controller.signal);
-    if (revision !== this.revision || this.controller.signal.aborted) return;
+    const state = await readPluginBindingState(this.scope, this.workspace ?? this.target, signal).catch(error => {
+      if (!signal.aborted) throw error;
+    });
+    if (!state || revision !== this.revision || signal.aborted) return;
     this.bindings = state.desired;
     this.activeBindings = state.active;
     this.restartRequired = state.restartRequired;

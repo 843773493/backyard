@@ -1,4 +1,4 @@
-"""真实发行通道 ZIP 的离线目录、显式安装与运行归属。"""
+"""用独立通道 ZIP 构造可选制品，验证显式安装与运行归属。"""
 
 import hashlib
 import json
@@ -14,7 +14,11 @@ import pytest
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.gateway_config import write_source_launcher_manifest
-from tests.support.plugin_package import install_plugin, native_plugin_target
+from tests.support.plugin_package import (
+    install_plugin,
+    native_plugin_target,
+    plugin_uninstall_payload,
+)
 
 
 @pytest.fixture
@@ -116,11 +120,13 @@ def test_optional_channels_are_only_installed_and_enabled_explicitly(
             "proof.channel-fixture", manifest["package_id"]}
     configure(False)
     for version in ("0.9.0", "1.0.0"):
-        post("uninstall", package_id="proof.channel-fixture", package_version=version)
+        post("uninstall", **plugin_uninstall_payload(
+            post("inventory"), package_id="proof.channel-fixture", package_version=version,
+        ))
     restart()
     assert not post("status")["configured_bindings"][0]["enabled"]
     configure(None)
-    post("uninstall", **identity)
+    post("uninstall", **plugin_uninstall_payload(post("inventory"), **identity))
     restart()
     assert post("inventory") == inventory
     assert not post("status")["plugins"]

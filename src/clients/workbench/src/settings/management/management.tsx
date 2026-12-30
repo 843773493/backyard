@@ -43,12 +43,24 @@ import { selectPluginTheme } from '../../extensions/packages/pluginThemes.js';
 import { t } from '../../../../shared/core/i18n/index.js';
 import { getGatewayMaintenanceStatus, retryGatewayMaintenanceUnit, setGatewayMaintenancePaused } from '../../../../web/src/gatewayApi.js';
 import { MaintenanceSettings } from '../../../../web/src/components/settings/MaintenanceSettings.js';
+import { installedPluginGroups } from '../../extensions/packages/pluginInventory.js';
+import { enableChannelPlugin } from '../sources/pluginConfiguration.js';
+import type { ChannelPluginActions } from '../../../../web/src/components/workspace/gateway/channels/GatewayChannelsPanel.js';
 import appearanceStyles from './appearanceSettings.css?text';
 import catalogStyles from '../models/compactionPolicyCatalog.css?text';
 import styles from './management.css?text';
 import './management.css';
 
-const pageCategory = { userData: 'userData', vault: 'vault', connections: 'connections', credentials: 'connections', appearance: 'client', notifications: 'client', updates: 'updates', channels: 'plugins', network: 'network', auxiliaryWindows: 'auxiliaryWindows', maintenance: 'runtime' } as const;
+const channelPlugins: ChannelPluginActions = {
+  enable: enableChannelPlugin,
+  installed: inventory => installedPluginGroups(inventory, [], 'gateway').flatMap(group => group.plugins.flatMap(({ plugin, manifest }) =>
+    (plugin.contributes?.channels ?? []).map(({ id, ...channel }) => ({
+      ...channel, runtime_state: 'installed', bundled: manifest.version === group.bundledVersion,
+      identity: { package_id: manifest.package_id, package_version: manifest.version, plugin_id: plugin.id, provider_id: id },
+    })))),
+};
+
+const pageCategory = { userData: 'userData', vault: 'vault', connections: 'connections', credentials: 'connections', appearance: 'client', notifications: 'client', updates: 'updates', channels: 'channels', network: 'network', auxiliaryWindows: 'auxiliaryWindows', maintenance: 'runtime' } as const;
 const pageTitle = { vault: 'settings.category.vault', connections: 'gateway.control.connections', credentials: 'gateway.control.connectionsAndCredentials',
   appearance: 'settings.client.appearance', notifications: 'settings.notifications.title', updates: 'settings.updateSource.title',
   channels: 'channels.title', network: 'settings.category.network', auxiliaryWindows: 'workbench.auxiliaryWindows.title',
@@ -160,7 +172,7 @@ export class SettingsManagementView extends Disposable {
     this.page = searching ? undefined : category === 'updates' ? 'updates'
       : category === 'client' ? (request.settingsSection === 'notifications' ? 'notifications'
         : isAppearanceSection(request.settingsSection) ? 'appearance' : undefined)
-      : category === 'network' || category === 'vault' || category === 'auxiliaryWindows' || category === 'userData' ? (source ? category : undefined)
+      : category === 'channels' || category === 'network' || category === 'vault' || category === 'auxiliaryWindows' || category === 'userData' ? (source ? category : undefined)
       : request.managementPage ?? (restored ? restored.page ?? undefined : defaultPage);
     this.restoreAppearance = this.page === 'appearance' ? restored?.appearance : undefined;
     if (this.page && pageCategory[this.page] !== category) this.page = undefined;
@@ -227,7 +239,6 @@ export class SettingsManagementView extends Disposable {
       this.page = page; this.dialog = undefined; this.updateActions(); this.render();
     };
     const pages: ManagementPage[] = this.category === 'connections' ? ['connections', 'credentials']
-      : this.category === 'plugins' && this.source && !this.source.location.workspace_id ? ['channels']
       : this.category === 'runtime' ? ['maintenance'] : [];
     const pageActions = pages.map(page => action('settings.management.' + page, t(pageTitle[page]),
       page === 'credentials' ? 'shield' : page === 'maintenance' ? 'tools' : 'plug', () => openPage(page)));
@@ -245,7 +256,7 @@ export class SettingsManagementView extends Disposable {
         try { if (this.page === 'connections') await this.updateWorkspaceDirectory(); }
         finally { this.revision++; this.render(); }
       }));
-      actions.push(action('settings.management.configuration', t('settings.management.configuration'), 'settings-gear', () => {
+      if (this.page !== 'channels') actions.push(action('settings.management.configuration', t('settings.management.configuration'), 'settings-gear', () => {
         this.page = undefined; this.dialog = undefined; this.updateActions(); this.render();
       }));
     }
@@ -378,7 +389,7 @@ export class SettingsManagementView extends Disposable {
         if (!target) throw new Error(t('gateway.connections.ownerUnavailable'));
         await this.commands.executeCommand('backyard.gateway.diagnostics', target);
       })}
-      revealChannelAccount={this.request.revealChannelAccount}
+      channelPlugins={channelPlugins} revealChannelAccount={this.request.revealChannelAccount}
       onInstallPlugins={() => this.run(() => this.commands.executeCommand('backyard.plugins.openGateway', location))}
       onOpenChannelThread={target => this.commands.executeCommand<void>('backyard.channels.openThread', target, location?.gateway_connection_id)}
     /></WarmConfirmProvider>);

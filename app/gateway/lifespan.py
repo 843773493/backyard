@@ -343,6 +343,7 @@ async def _lifespan_owned(
         await runtime_observation.apply(settings, config.revision)
         await instance_resources.apply(settings.statistics)
         await service_plugins.apply(config.payload, config.revision)
+        channel_service.on_bindings_applied()
         maintenance.schedule("bundled_plugin_retention")
 
     def apply_source_config(candidate: GatewayConfig, previous: GatewayConfig) -> None:

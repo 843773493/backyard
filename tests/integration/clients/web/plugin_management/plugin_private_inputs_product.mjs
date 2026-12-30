@@ -1,4 +1,4 @@
-import { waitForPluginWorkbench, pluginDetailAction, selectPluginScope, pluginScopeAction, selectPluginWorkspace, selectPluginSource } from '../../../../support/workbench/service_plugin_controls.mjs';
+import { activatePluginWorkspace, waitForPluginWorkbench, pluginDetailAction, selectPluginScope, pluginScopeAction, selectPluginWorkspace, selectPluginSource } from '../../../../support/workbench/service_plugin_controls.mjs';
 import { observeRealtime } from '../../../../support/workbench/realtime.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -100,10 +100,10 @@ try {
     await view.getByRole('listitem', { name, exact: true }).click();
     await expect(page.locator('.service-plugin-editor:visible')).toBeVisible();
   };
-  const enable = async (scope, name, source, confirm) => {
+  const enable = async (scope, name, confirm) => {
     await openPlugin(scope, name);
     await details.getByRole('button', { name: '启用此范围', exact: true }).click();
-    await selectPluginSource(page, source); await pick(confirm); await expect(quick).not.toBeVisible();
+    await pick(confirm); await expect(quick).not.toBeVisible();
   };
   const openSecret = async (scope, name, source, pointer) => {
     await openPlugin(scope, name);
@@ -138,7 +138,7 @@ try {
   });
   result.phase = 'install';
   const sourceGateway = 'gateway_mutable_override', sourceWorkspace = 'workspace_root_mutable_override';
-  await enable('gateway', 'Gateway 私有输入探针', sourceGateway, '确认保存Gateway插件绑定');
+  await enable('gateway', 'Gateway 私有输入探针', '确认保存Gateway插件绑定');
   const cancelled = await openSecret('gateway', 'Gateway 私有输入探针', sourceGateway);
   const privateCount = privateWriteCount, configCount = configWriteCount;
   await cancelled.fill('cancelled-secret-sentinel'); await cancelled.press('Escape'); await expect(quick).not.toBeVisible();
@@ -150,7 +150,7 @@ try {
   result.phase = 'save-gateway-secret';
   const gatewaySecret = secretValues[0];
   await setSecret('gateway', 'Gateway 私有输入探针', sourceGateway, gatewaySecret, '/service-plugins/private-inputs');
-  await enable('workspace', '工作区私有输入探针', sourceWorkspace, '确认保存工作区插件绑定');
+  await enable('workspace', '工作区私有输入探针', '确认保存工作区插件绑定');
   result.phase = 'save-workspace-secret';
   const workspaceSecret = secretValues[1];
   await setSecret('workspace', '工作区私有输入探针', sourceWorkspace, workspaceSecret, '/config/plugin-private-inputs');
@@ -224,6 +224,9 @@ try {
     throw new Error(`插件未进入预期状态 ${plugin}: ${JSON.stringify(last)}`);
   };
   const gatewayReady = await waitStatus('gateway-probe', undefined, item => item.state === 'ready');
+  const sleeping = await waitStatus('workspace-probe', active.workspace_id, item => item.state === 'sleeping');
+  assert.equal(sleeping.instance, null);
+  await activatePluginWorkspace(input.baseUrl, api, active);
   const workspaceReady = await waitStatus('workspace-probe', active.workspace_id, item => item.state === 'ready');
   const call = async (item, workspaceId) => {
     const b = item.binding, instance = item.instance;
@@ -329,7 +332,7 @@ try {
 
   await openPlugin('gateway', 'Gateway 私有输入探针');
   await details.getByRole('button', { name: '停用此范围', exact: true }).click();
-  await selectPluginSource(page, sourceGateway); await pick('确认保存Gateway插件绑定'); await expect(quick).not.toBeVisible();
+  await pick('确认保存Gateway插件绑定'); await expect(quick).not.toBeVisible();
   const stopped = await waitStatus('gateway-probe', undefined, item => item.state === 'stopped' && !item.binding.enabled);
   assert.equal(stopped.log_id, gatewayRestart.log_id);
   assert.equal(stopped.instance, null);

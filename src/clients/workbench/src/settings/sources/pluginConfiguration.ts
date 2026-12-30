@@ -1,12 +1,14 @@
 import { t } from '../../../../shared/core/i18n/index.js';
 import { applyEdits, setProperty } from '../../../upstream/src/vs/base/common/jsonEdit.js';
 import { parse, parseTree, type ParseError } from '../../../upstream/src/vs/base/common/json.js';
-import type { CancellationToken } from '../../../upstream/src/vs/base/common/cancellation.js';
+import { CancellationToken } from '../../../upstream/src/vs/base/common/cancellation.js';
 import { IQuickInputService } from '../../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { INotificationService } from '../../../upstream/src/vs/platform/notification/common/notification.js';
 import { IDialogService } from '../../../upstream/src/vs/platform/dialogs/common/dialogs.js';
 import type { ServicesAccessor } from '../../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import type { PluginBinding, PluginTarget, PluginPrivateInputReference, PluginPrivateInputWriteRequest } from '@backyard/protocol/json/gateway/v2/service_plugin';
+import type { ChannelProviderIdentity } from '@backyard/protocol/json/gateway/v2/channels';
+import { getChannelSnapshot } from '../../../../web/src/api/gateway/channels.js';
 import { gatewayWorkspaceRequestHeaders } from '../../../../web/src/api/http.js';
 import type { GatewayRequestTarget, GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import { gateway } from '../../workspace/agentApi.js';
@@ -49,9 +51,15 @@ function bindingJsonc(document: ConfigDocument, path: string[], edit: BindingEdi
   const { fromVersion, followBundled, ...binding } = edit;
   const updated = sourceBindings(document, path).slice();
   const index = updated.findIndex(item => sameBinding(item, binding));
-  const current = bindingsAt(document.source_effective, path).find(item => sameBinding(item, binding));
+  const entries = bindingsAt(document.source_effective, path);
+  // 批量启停逐次读取最新文档，期间来源发生变化时不能在旧层创建覆盖列表。
+  const gatewayBindings = !('workspace_id' in document) && path[1] === 'runtime';
+  if ((enabled === 'preserve' || gatewayBindings) && entries.length && bindingSource(document, path) !== document.source_key) {
+    throw new Error(t('plugins.bindingSourceMissing'));
+  }
+  const current = entries.find(item => sameBinding(item, binding));
   if (enabled === 'preserve') {
-    if (index < 0 || !current || bindingSource(document, path) !== document.source_key) throw new Error(t('plugins.bindingSourceMissing'));
+    if (index < 0 || !current) throw new Error(t('plugins.bindingSourceMissing'));
     const expectedVersion = fromVersion ?? (binding.pinned !== undefined ? binding.package_version : undefined);
     if (expectedVersion !== undefined && current.package_version !== expectedVersion) {
       throw new Error(t('plugins.bindingVersionChanged', binding.package_id, binding.plugin_id, current.package_version, expectedVersion));
@@ -158,16 +166,23 @@ async function readBindingDocument(owner: ConfigurationSourceOwner, sources: Sou
   return owner.read(source.source_key, undefined, signal);
 }
 
-async function chooseBindingSource(owner: ConfigurationSourceOwner, sources: Source[], scope: Scope,
-  path: string[], enabled: boolean | null | 'preserve', quickInput: IQuickInputService | undefined, token: CancellationToken,
-  signal: AbortSignal): Promise<Source | undefined> {
-  const title = scope === 'workspace' ? t('plugins.chooseWorkspaceSource') : t('plugins.chooseGatewaySource');
-  if (enabled !== 'preserve') return chooseSource(quickInput, sources, scope, owner.target, title, token);
-  const key = bindingSource(await readBindingDocument(owner, sources, signal), path);
-  const source = sources.find(source => source.source_key === key && key && source.layer !== 'inline'
+async function pluginEditDocument(owner: ConfigurationSourceOwner, sources: Source[], scope: Scope,
+  path: string[], selection: 'manual' | 'origin' | 'gateway', quickInput: IQuickInputService | undefined,
+  token: CancellationToken, signal: AbortSignal): Promise<ConfigDocument | undefined> {
+  if (selection === 'manual') {
+    const title = scope === 'workspace' ? t('plugins.chooseWorkspaceSource') : t('plugins.chooseGatewaySource');
+    const source = await chooseSource(quickInput, sources, scope, owner.target, title, token);
+    return source?.source_key ? owner.read(source.source_key, undefined, signal) : undefined;
+  }
+  const document = await readBindingDocument(owner, sources, signal);
+  // entries 按整个数组覆盖。新增插件也要沿用已有列表的来源，避免遮蔽其它插件。
+  const key = selection === 'gateway' && !bindingsAt(document.source_effective, path).length
+    ? sources.find(source => source.layer === 'user_local')?.source_key ?? document.source_key
+    : bindingSource(document, path);
+  const source = sources.find(source => source.source_key === key && source.layer !== 'inline'
     && source.layer !== 'runtime_override' && settingsSourceScope(owner.target, source) === (scope === 'workspace' ? 'workspace' : 'gateway'));
-  if (!source) throw new Error(t('plugins.bindingSourceMissing'));
-  return source;
+  if (!source?.source_key) throw new Error(t('plugins.bindingSourceMissing'));
+  return key === document.source_key ? document : owner.read(source.source_key, undefined, signal);
 }
 
 type SourceSaveResult = { document: SourceDocument } | { error: Error };
@@ -211,11 +226,12 @@ export async function setPluginBindings(scope: Scope, target: PluginTarget, work
   check();
   const owner = new ConfigurationSourceOwner(scope === 'workspace' ? workspace! : target);
   const path = scope === 'defaults' ? ['plugins', 'workspace_defaults', 'entries'] : ['plugins', 'runtime', 'entries'];
-  let selected: Source | undefined;
+  let selected: ConfigDocument | undefined;
   try {
     const listed = await owner.list(signal);
     check();
-    selected = await chooseBindingSource(owner, listed.sources, scope, path, enabled, quickInput, token, signal);
+    selected = await pluginEditDocument(owner, listed.sources, scope, path,
+      enabled === 'preserve' ? 'origin' : scope === 'gateway' ? 'gateway' : 'manual', quickInput, token, signal);
     check();
   } catch (error) {
     return bindings.map(binding => ({ binding, configuration: new Error(t('plugins.notSubmitted', errorMessage(error)), { cause: error }) }));
@@ -234,7 +250,7 @@ export async function setPluginBindings(scope: Scope, target: PluginTarget, work
     }
     let intent: ReturnType<ConfigurationSourceOwner['intent']>;
     try {
-      const document = await owner.read(selected.source_key, undefined, signal);
+      const document = index === 0 ? selected : await owner.read(selected.source_key, undefined, signal);
       check();
       if (!document.writable) throw new Error(t('plugins.sourceReadOnly', selected.source_key));
       const jsonc = batch.reduce((text, binding) => bindingJsonc({ ...document, jsonc: text }, path, binding, enabled), document.jsonc);
@@ -259,6 +275,38 @@ export async function setPluginBindings(scope: Scope, target: PluginTarget, work
   return results;
 }
 
+// 注册仅可启用用户选中的版本。取消时以启用回执为基线，不能覆盖另一窗口的新配置。
+export async function enableChannelPlugin(target: PluginTarget, identity: ChannelProviderIdentity, bundled: boolean, signal: AbortSignal) {
+  const owner = new ConfigurationSourceOwner(target);
+  const path = ['plugins', 'runtime', 'entries'];
+  const { sources } = await owner.list(signal);
+  const before = await pluginEditDocument(owner, sources, 'gateway', path, 'gateway', undefined, CancellationToken.None, signal);
+  if (!before?.source_key || !before.writable) throw new Error(t('plugins.noWritableScopeSource'));
+  const { package_id, plugin_id, package_version } = identity;
+  const current = bindingsAt(before.source_effective, path).find(binding => sameBinding(binding, identity));
+  if (current?.enabled) return;
+  const jsonc = bindingJsonc(before, path, { package_id, plugin_id, package_version, enabled: true, followBundled: !current && bundled }, true);
+  const save = async (document: ConfigDocument, text: string, cancel?: AbortSignal) => {
+    const intent = owner.intent(before.source_key!, text, sourceBaseline(document));
+    await owner.preflight(intent, cancel);
+    cancel?.throwIfAborted();
+    const saved = await saveSourceEdit(owner, intent);
+    if ('error' in saved) throw saved.error;
+    if (!saved.document.edit?.source_saved || saved.document.edit.state === 'rejected' || saved.document.edit.state === 'recovery_required') {
+      throw new Error(sourceStatus(saved.document));
+    }
+    return saved.document;
+  };
+  const enabled = await save(before, jsonc, signal);
+  return async () => {
+    const latest = await getChannelSnapshot(target);
+    const owns = (provider?: ChannelProviderIdentity) => provider?.package_id === package_id && provider.plugin_id === plugin_id;
+    if (latest.accounts.some(account => owns(account.provider))
+      || latest.flows.some(flow => owns(flow.provider) && ['waiting', 'save_ready'].includes(flow.status))) return;
+    await save(enabled, before.jsonc);
+  };
+}
+
 export async function manageConfig(scope: Scope, gatewayTarget: PluginTarget, workspaceTarget: GatewayWorkspaceRequestTarget | undefined,
   quickInput: IQuickInputService, notification: INotificationService, binding: BindingEdit, enabled: boolean | null | 'preserve',
   editParameters: boolean, privateParameter: PrivateParameter | undefined, check: () => void, token: CancellationToken, signal: AbortSignal): Promise<void> {
@@ -268,22 +316,19 @@ export async function manageConfig(scope: Scope, gatewayTarget: PluginTarget, wo
   const owner = new ConfigurationSourceOwner(scope === 'workspace' ? workspaceTarget! : gatewayTarget);
   const listed = await owner.list(signal);
   check();
-  const selected = (binding.pinned !== undefined || binding.followBundled) && enabled === 'preserve'
-    ? await chooseBindingSource(owner, listed.sources, scope, path, enabled, quickInput, token, signal)
-    : await chooseSource(quickInput, listed.sources, scope, owner.target,
-      scope === 'workspace' ? t('plugins.chooseWorkspaceSource') : t('plugins.chooseGatewaySource'), token);
+  const selection = editParameters || privateParameter ? 'manual'
+    : scope === 'gateway' ? 'gateway'
+    : (binding.pinned !== undefined || binding.followBundled) && enabled === 'preserve' ? 'origin' : 'manual';
+  const document = await pluginEditDocument(owner, listed.sources, scope, path, selection, quickInput, token, signal);
   check();
-  if (!selected) return;
-  const source = selected;
-  const document = await owner.read(source.source_key!, undefined, signal);
-  check();
+  if (!document) return;
   if (privateParameter || editParameters) {
     const bound = bindingsAt(document.source_effective, ['plugins', 'runtime', 'entries']).find(item => sameBinding(item, binding));
     if (bound && bound.package_version !== binding.package_version) {
       throw new Error(t('plugins.parameterVersionMismatch', bound.package_version, binding.package_version));
     }
   }
-  if (!document.writable) throw new Error(t('plugins.readOnlyNoChanges', source.source_key));
+  if (!document.writable) throw new Error(t('plugins.readOnlyNoChanges', document.source_key));
   let jsonc: string;
   let privateInputConfirmed = false;
   if (privateParameter) {
@@ -312,7 +357,7 @@ export async function manageConfig(scope: Scope, gatewayTarget: PluginTarget, wo
     let storedValue: unknown;
     if (!action.clear) {
       const stringInput = privateParameter.schema.type === 'string';
-      const text = await quickInput.input({ title: stringInput ? t('plugins.enterSecret') : t('plugins.enterSecretJson'), prompt: `${gatewayTarget.gateway_id}${workspaceTarget ? ` · ${workspaceTarget.workspace_id}` : ''} · ${source.source_key}`,
+      const text = await quickInput.input({ title: stringInput ? t('plugins.enterSecret') : t('plugins.enterSecretJson'), prompt: `${gatewayTarget.gateway_id}${workspaceTarget ? ` · ${workspaceTarget.workspace_id}` : ''} · ${document.source_key}`,
         password: true, validateInput: async value => {
           if (stringInput) return null;
           try { JSON.parse(value); return null; } catch { return t('plugins.secretJsonRequired'); }
@@ -321,14 +366,14 @@ export async function manageConfig(scope: Scope, gatewayTarget: PluginTarget, wo
       if (text === undefined) return;
       storedValue = stringInput ? text : JSON.parse(text);
       const accepted = await quickInput.pick([{ label: t('plugins.cancel') }, { label: t('plugins.confirmSecret'), save: true,
-        description: `${gatewayTarget.gateway_id}${workspaceTarget ? ` · ${workspaceTarget.workspace_id}` : ''} · ${source.source_key} · ${binding.package_id}@${binding.package_version}/${binding.plugin_id}${privateParameter.pointer}` }],
+        description: `${gatewayTarget.gateway_id}${workspaceTarget ? ` · ${workspaceTarget.workspace_id}` : ''} · ${document.source_key} · ${binding.package_id}@${binding.package_version}/${binding.plugin_id}${privateParameter.pointer}` }],
       { title: t('plugins.confirmSecretTarget') }, token);
       check();
       if (!accepted?.save) return;
       const writeTarget: PluginPrivateInputWriteRequest = { gateway_id: gatewayTarget.gateway_id, ...(gatewayTarget.gateway_connection_id
         ? { gateway_connection_id: gatewayTarget.gateway_connection_id } : {}),
         ...(workspaceTarget ? { workspace_id: workspaceTarget.workspace_id } : {}), package_id: binding.package_id,
-        plugin_id: binding.plugin_id, package_version: binding.package_version, source_key: source.source_key!,
+        plugin_id: binding.plugin_id, package_version: binding.package_version, source_key: document.source_key,
         parameter_pointer: privateParameter.pointer, value: storedValue };
       const privatePath = workspaceTarget
         ? `/api/v1/workspaces/${encodeURIComponent(workspaceTarget.workspace_id)}/config/plugin-private-inputs`
@@ -359,7 +404,7 @@ export async function manageConfig(scope: Scope, gatewayTarget: PluginTarget, wo
     if (!operation) return;
     let values: unknown;
     if (!operation.remove) {
-      const text = await quickInput.input({ title: t('plugins.editJsonObject'), prompt: `${gatewayTarget.gateway_id}${workspaceTarget ? ` · ${workspaceTarget.workspace_id}` : ''} · ${source.source_key}`,
+      const text = await quickInput.input({ title: t('plugins.editJsonObject'), prompt: `${gatewayTarget.gateway_id}${workspaceTarget ? ` · ${workspaceTarget.workspace_id}` : ''} · ${document.source_key}`,
         value: JSON.stringify(current ?? {}), validateInput: async value => {
           try { const parsed = JSON.parse(value); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? null : t('plugins.jsonObjectRequired'); }
           catch { return t('plugins.validJsonRequired'); }
@@ -374,7 +419,7 @@ export async function manageConfig(scope: Scope, gatewayTarget: PluginTarget, wo
   }
   if (jsonc === document.jsonc) return;
   if (!privateInputConfirmed) check();
-  const intent = owner.intent(source.source_key!, jsonc, sourceBaseline(document));
+  const intent = owner.intent(document.source_key, jsonc, sourceBaseline(document));
   const change = privateParameter ? t('plugins.changeSecret') : editParameters ? t('plugins.changeParameters')
     : binding.followBundled && enabled === 'preserve' ? t('plugins.followBundled')
     : binding.pinned !== undefined ? t(binding.pinned ? 'plugins.pinVersion' : 'plugins.unpinVersion') : scope === 'defaults'

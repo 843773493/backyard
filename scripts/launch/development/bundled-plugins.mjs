@@ -6,7 +6,9 @@ import { buildPluginSdk } from "../../plugins/build-sdk.mjs";
 import { pluginDirectoryDigest } from "../../plugins/artifact-directory.mjs";
 import { buildDeveloperToolsDirectory, developerToolsSourceDigest } from "../../plugins/pack-developer-tools.mjs";
 import { buildCuaDriverDirectory } from "../../plugins/pack-cua-driver.mjs";
+import { buildGatewayChannelsDirectory } from "../../plugins/pack-gateway-channels.mjs";
 import { CUA_FILES } from "../../../plugins/cua-driver/assemble.mjs";
+import { GATEWAY_CHANNEL_FILES } from "../../../plugins/gateway-channels/assemble.mjs";
 import { ALPINE_LAKE_FILES, buildAlpineLakeDirectory } from "../../../plugins/alpine-lake/assemble.mjs";
 import { TEAM_FILES, buildTeamDirectory } from "../../../plugins/team/assemble.mjs";
 
@@ -46,6 +48,7 @@ print(json.dumps({'system_baseline': baseline, 'python': {'version': platform.py
   const bunVersion = Bun.spawnSync([bunExecutable, "--version"], { stdout: "pipe", stderr: "pipe" });
   if (bunVersion.exitCode !== 0) throw new Error(`内置插件 Bun 探测失败: ${bunVersion.stderr.toString()}`);
   hash.update(bunVersion.stdout);
+  const channelHash = hash.copy();
   hash.update(developerToolsSourceDigest(projectRoot));
   for (const file of ["scripts/plugins/pack-developer-tools.mjs", "scripts/plugins/build-sdk.mjs", "scripts/plugins/artifact-directory.mjs", "scripts/launch/development/bundled-plugins.mjs"]) {
     hash.update(file).update(readFileSync(path.join(projectRoot, file)));
@@ -57,6 +60,14 @@ print(json.dumps({'system_baseline': baseline, 'python': {'version': platform.py
     console.log("[dev] 构建内置开发工具完整目录（未变依赖复用）");
     return buildDeveloperToolsDirectory({ projectRoot, output, target, sdk, bunExecutable, nodeExecutable });
   });
+  for (const file of [
+    ...[...GATEWAY_CHANNEL_FILES, "assemble.mjs"].map(file => `plugins/gateway-channels/${file}`),
+    "scripts/plugins/pack-gateway-channels.mjs", "scripts/plugins/prepare-bun-dependencies.mjs",
+    "scripts/plugins/artifact-directory.mjs", "scripts/launch/development/bundled-plugins.mjs",
+  ]) channelHash.update(file).update(readFileSync(path.join(projectRoot, file)));
+  const channelDirectory = path.join(projectRoot, "out/development-runtime/bundled-plugins", "gateway-channels", channelHash.digest("hex"));
+  const channels = await prepareDirectory(channelDirectory, output =>
+    buildGatewayChannelsDirectory({ projectRoot, output, target, sdk, bunExecutable, nodeExecutable }));
   // 主题独立按内容复用，修改图片不重建开发工具或安装依赖。
   const themeHash = createHash("sha256");
   for (const file of [...ALPINE_LAKE_FILES.map(file => `plugins/alpine-lake/${file}`), "plugins/alpine-lake/assemble.mjs", "scripts/plugins/artifact-directory.mjs", "scripts/launch/development/bundled-plugins.mjs"]) {
@@ -87,5 +98,5 @@ print(json.dumps({'system_baseline': baseline, 'python': {'version': platform.py
   const cuaDirectory = path.join(projectRoot, "out/development-runtime/bundled-plugins", "cua-driver", cuaHash.digest("hex"));
   const cua = await prepareDirectory(cuaDirectory, output =>
     buildCuaDriverDirectory({ projectRoot, output, target: pythonTarget, sdk: pythonSdk, pythonExecutable, uvExecutable }));
-  return [developerTools, cua, theme, team];
+  return [developerTools, cua, theme, team, channels];
 }

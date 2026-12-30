@@ -13,6 +13,7 @@ export interface ChannelRegistration {
   method: string;
   accountId?: string;
   flowId?: string;
+  release?: () => Promise<void>;
 }
 
 export default function ChannelRegistrationDialog({ selection, target, snapshot, mutate, onClose, sourceKey, onSourceChange }: {
@@ -55,12 +56,13 @@ export default function ChannelRegistrationDialog({ selection, target, snapshot,
       if (flow && ['waiting', 'save_ready'].includes(flow.status)) {
         await mutate(signal => changeChannelRegistration({ target, action: 'cancel', flow_id: flow.flow_id, credentials: {} }, signal));
       }
+      await selection.release?.();
       onClose();
     } catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
   };
   return <WarmActionDialog open title={`${selection.provider.name} · ${t(selection.accountId ? 'channels.replaceCredentials' : 'channels.add')}`}
-    problem={error || flow?.failure?.message} description={t('channels.savedDisconnected')} busy={busy} closeOnConfirm={false}
+    problem={error || flow?.failure?.message} description={t(selection.accountId ? 'channels.keepConnection' : 'channels.autoConnect')} busy={busy} closeOnConfirm={false}
     confirmText={t(credentials ? 'channels.continue' : retry ? 'channels.retryAuthorization' : 'channels.save')}
     confirmDisabled={credentials ? fields.some(field => field.required && !(field.secret ? inputs[field.key] : inputs[field.key]?.trim())) : retry ? false : flow?.status !== 'save_ready' || !sourceKey}
     onClose={() => void close()} onConfirm={async () => {
@@ -79,7 +81,7 @@ export default function ChannelRegistrationDialog({ selection, target, snapshot,
         </label>)}
       </div> : <>
         <ol className="gateway-channel-steps" aria-label={t('channels.authorizationSteps')}>
-          <li data-active={flow?.status !== 'save_ready'}>{t('channels.authorize')}</li><li data-active={flow?.status === 'save_ready'}>{t('channels.saveAccount')}</li><li>{t('channels.startAccount')}</li>
+          <li data-active={flow?.status !== 'save_ready'}>{t('channels.authorize')}</li><li data-active={flow?.status === 'save_ready'}>{t('channels.saveAccount')}</li>{!selection.accountId && <li>{t('channels.startAccount')}</li>}
         </ol>
         <div className="gateway-channel-authorization" role="status">
           {busy ? <span>{t('channels.preparing')}</span> : <>

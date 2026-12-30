@@ -482,6 +482,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
     { package_id: "backyard.cua-driver", package_version: fixturePluginVersion, archive: "application/resources/plugins/cua-driver.zip" },
     { package_id: themeManifest.package_id, package_version: themeVersion, archive: themeArchive },
     { package_id: "backyard.team", package_version: fixturePluginVersion, archive: "application/resources/plugins/team.zip" },
+    { package_id: "backyard.gateway-channels", package_version: fixturePluginVersion, archive: "application/resources/plugins/gateway-channels.zip" },
   ]);
   const defaults = JSON.parse(fs.readFileSync(path.join(runtimePackageRoot, "application/configs/gateway.jsonc"), "utf8"));
   assert.deepEqual(defaults.settings.gateway.plugins.workspace_defaults.entries, mode === "linux" ? [
@@ -499,9 +500,7 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
   assert.equal(fs.readFileSync(nodeExecutable, "utf8"), "fixture-node");
   assert.equal(fs.readFileSync(path.join(runtimePackageRoot, "node/LICENSE"), "utf8"), "fixture-license");
   assert.deepEqual(downloadCalls, mode === "linux" ? ["linux-python", "linux-node"] : ["windows-python", "windows-node"]);
-  assert.equal(runtimeManifest.optional_plugins.length, 1);
-  assert.equal(runtimeManifest.optional_plugins[0].archive, "application/resources/plugins/gateway-channels.zip");
-  assert.match(runtimeManifest.optional_plugins[0].digest, /^sha256:[a-f0-9]{64}$/);
+  assert.deepEqual(runtimeManifest.optional_plugins, []);
   const expectedPluginOptions = ["developer-tools", "cua-driver", "mcp-stdio", "team", "gateway-channels"].map(name => [name, {
     projectRoot: fixtureRoot, output: path.join(runtimePackageRoot, "application/resources/plugins", `${name}.zip`),
     target: expectedTarget, bundled: true,

@@ -37,7 +37,8 @@ try {
     page.locator('.settings-editor:visible').getByRole('button', { name: /^运行目标 · / }), name);
   const text = page => page.locator('.editor-instance:visible .monaco-editor .view-lines').last();
   const tab = page => page.locator('.tabs-container .tab.active:visible').last();
-  const modal = page => page.locator('.monaco-dialog-box[role="dialog"]');
+  const modalSelector = '.monaco-dialog-box[role="dialog"]';
+  const modal = page => page.locator(modalSelector);
   const replace = async (page, content) => {
     await page.bringToFront();
     await text(page).click(); await page.keyboard.press('Control+Home'); await page.keyboard.press('Control+A');
@@ -307,9 +308,20 @@ try {
     await quick.locator('.monaco-list-row').filter({ hasText: '远端同步 Agent' }).locator('label').click();
     const previewStart = performance.now();
     await quick.locator('.quick-input-action:visible .monaco-button').click();
-    await expect(modal(pageA)).toContainText('新增 远端同步 Agent (remote-sync-agent)');
-    await expect(modal(pageA).getByRole('button', { name: '加入草稿' })).toBeEnabled();
-    result.importSamples.push({ cssClass, catalogMs, previewMs: performance.now() - previewStart });
+    // 按浏览器绘制帧观察就绪，避免把断言轮询的退避时间混入交互耗时。预算仍计至全部断言通过。
+    const addition = '新增 远端同步 Agent (remote-sync-agent)';
+    const action = '加入草稿';
+    await pageA.waitForFunction(({ selector, addition, action }) => {
+      const dialog = document.querySelector(selector);
+      return dialog?.innerText.includes(addition) && [...dialog.querySelectorAll('[role="button"],button')].some(
+        button => button.innerText.includes(action) && button.checkVisibility() && !button.matches(':disabled,[aria-disabled="true"]'));
+    }, { selector: modalSelector, addition, action });
+    const frameMs = performance.now() - previewStart;
+    await expect(modal(pageA)).toContainText(addition);
+    const apply = modal(pageA).getByRole('button', { name: action });
+    await expect(apply).toBeVisible();
+    await expect(apply).toBeEnabled();
+    result.importSamples.push({ cssClass, catalogMs, frameMs, previewMs: performance.now() - previewStart });
     await expect(modal(pageA)).toContainText('工作区专属设置 · .bkyd/workspace.jsonc');
     await expect(modal(pageA)).not.toContainText('mutable_override');
     await expect(modal(pageA)).toContainText('API 密钥、环境变量凭据引用、OAuth 登录');

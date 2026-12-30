@@ -719,7 +719,9 @@ async def test_detached_copies_keep_full_tool_output_after_source_deletion(
     result = next(item for item in items if item.semantic_kind == "tool_result" and
                   item.item_id in members and item.payload.get("name") == "run_code")
     assert "tool_output" in result.payload["artifact"]
-    calls = result.payload["artifact"]["calls"]
+    actual, = (item for item in items if item.semantic_kind == "tool_result" and
+               item.producer_ref["producer_kind"] == "tool" and item.payload.get("name") == "run_code")
+    calls = actual.payload["artifact"]["calls"]
     assert "key" in calls and len(calls["outputs"]) == 2
     runtime = case.container.rollout_checkpoint_runtime
     tasks = case.container.background_task_registry
@@ -729,6 +731,24 @@ async def test_detached_copies_keep_full_tool_output_after_source_deletion(
     assert len(before) == 4, before
     legacy = outputs / ("tool_" + "0" * 24 + ".txt")
     legacy.write_bytes(b"unregistered")
+    tail = (await case.client.post(f"{source_path}/history", json={"direction": "tail"})).raise_for_status().json()["data"]
+    binding = {key: tail[key] for key in ("source_view_id", "source_view_revision")}
+    query = {"turn_ids": [original["turn_id"]], **binding}
+    outline = (await case.client.post(f"{source_path}/history", json={**query, "include": ["activity_outline"]})).raise_for_status()
+    normal = next(part for part in outline.json()["data"]["items"][0]["response_items"]
+                  if part["kind"] == "tool_result" and part["tool_name"] != "run_code")
+    selected = {**query, "item_ids": [normal["id"]], "include": ["tool_result"]}
+    original_result = next(item for item in items if item.item_id == normal["id"])
+    uri = original_result.payload["artifact"]["tool_output"]["read_path"]
+    output = outputs / uri.rsplit("/", 1)[1]
+    original_bytes = output.read_bytes()
+    try:
+        output.write_bytes(b"changed")
+        stale = (await case.client.post(f"{source_path}/history", json=selected)).raise_for_status()
+        detail = stale.json()["data"]["items"][0]["response_items"][0]
+        assert detail["tool_detail_state"] == "expired" and detail["status"] == normal["status"]
+    finally:
+        output.write_bytes(original_bytes)
     admission = runtime.saver.execution_admission_for_job(session, thread_id=thread, job_id=accepted["job_id"])
     # 复用真实执行身份，在独立进程分别模拟暂存后、原子发布后退出，以及发布失败和并发重入。
     publisher = """

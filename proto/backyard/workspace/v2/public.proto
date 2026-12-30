@@ -4242,6 +4242,8 @@ message TurnResponseItemDTO {
   // 同一历史视图中的真实派发次序，用于同一展示边界内的来源标记排序。
   optional int64 context_call_order = 36;
   ToolExecutionSummaryDTO tool_execution = 29;
+  // 仅在定点读取工具详情后提供，不改变工具执行结论。
+  optional string tool_detail_state = 38;
   // 原回执的结果 marker；与声明完成和执行起止分开，缺失不表示成功。
   optional string tool_outcome = 30;
   // 单个非文本输出块的按需正文；摘要只交付 carrier_type，不携带媒体数据。

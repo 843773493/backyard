@@ -208,6 +208,7 @@ class TurnResponseItemDTO(BaseModel):
     activity_timing: ActivityTiming | None = None
     started_at: datetime | None = None
     tool_execution: ToolExecutionSummaryDTO | None = None
+    tool_detail_state: Literal["expired", "not_retained", "limited"] | None = None
     tool_outcome: Literal["success", "failure", "cancelled", "unknown"] | None = None
     arguments: str | None = Field(default=None, max_length=65536)
     result: str | None = Field(default=None, max_length=65536)

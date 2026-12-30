@@ -18364,6 +18364,13 @@ export declare type TurnResponseItemDTO = Message<"backyard.workspace.v2.TurnRes
   toolExecution?: ToolExecutionSummaryDTO | undefined;
 
   /**
+   * 仅在定点读取工具详情后提供，不改变工具执行结论。
+   *
+   * @generated from field: optional string tool_detail_state = 38;
+   */
+  toolDetailState?: string | undefined;
+
+  /**
    * 原回执的结果 marker；与声明完成和执行起止分开，缺失不表示成功。
    *
    * @generated from field: optional string tool_outcome = 30;

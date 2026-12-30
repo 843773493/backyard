@@ -4349,6 +4349,10 @@ export interface TurnResponseItemDTO {
   tool_execution:
     | ToolExecutionSummaryDTO
     | undefined;
+  /** 仅在定点读取工具详情后提供，不改变工具执行结论。 */
+  tool_detail_state?:
+    | string
+    | undefined;
   /** 原回执的结果 marker；与声明完成和执行起止分开，缺失不表示成功。 */
   tool_outcome?:
     | string
@@ -33293,6 +33297,7 @@ function createBaseTurnResponseItemDTO(): TurnResponseItemDTO {
     context_cursor: undefined,
     context_call_order: undefined,
     tool_execution: undefined,
+    tool_detail_state: undefined,
     tool_outcome: undefined,
     content: undefined,
     ui: undefined,
@@ -33355,6 +33360,7 @@ export const TurnResponseItemDTO: MessageFns<TurnResponseItemDTO> = {
       tool_execution: isSet(object.tool_execution)
         ? ToolExecutionSummaryDTO.fromJSON(object.tool_execution)
         : undefined,
+      tool_detail_state: isSet(object.tool_detail_state) ? globalThis.String(object.tool_detail_state) : undefined,
       tool_outcome: isSet(object.tool_outcome) ? globalThis.String(object.tool_outcome) : undefined,
       content: isObject(object.content) ? object.content : undefined,
       ui: isSet(object.ui) ? ToolUi.fromJSON(object.ui) : undefined,
@@ -33458,6 +33464,9 @@ export const TurnResponseItemDTO: MessageFns<TurnResponseItemDTO> = {
     if (message.tool_execution !== undefined) {
       obj.tool_execution = ToolExecutionSummaryDTO.toJSON(message.tool_execution);
     }
+    if (message.tool_detail_state !== undefined) {
+      obj.tool_detail_state = message.tool_detail_state;
+    }
     if (message.tool_outcome !== undefined) {
       obj.tool_outcome = message.tool_outcome;
     }
@@ -33518,6 +33527,7 @@ export const TurnResponseItemDTO: MessageFns<TurnResponseItemDTO> = {
     message.tool_execution = (object.tool_execution !== undefined && object.tool_execution !== null)
       ? ToolExecutionSummaryDTO.fromPartial(object.tool_execution)
       : undefined;
+    message.tool_detail_state = object.tool_detail_state ?? undefined;
     message.tool_outcome = object.tool_outcome ?? undefined;
     message.content = object.content ?? undefined;
     message.ui = (object.ui !== undefined && object.ui !== null) ? ToolUi.fromPartial(object.ui) : undefined;

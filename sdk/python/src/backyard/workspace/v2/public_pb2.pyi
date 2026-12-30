@@ -7124,7 +7124,7 @@ class ToolExecutionSummaryDTO(_message.Message):
     def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., turn_stream_id: _Optional[str] = ..., tool_invocation_id: _Optional[str] = ..., tool_attempt_id: _Optional[str] = ..., tool_execution_id: _Optional[str] = ..., started_seq: _Optional[int] = ..., started_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., execution_completed_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., status: _Optional[str] = ..., outcome: _Optional[str] = ...) -> None: ...
 
 class TurnResponseItemDTO(_message.Message):
-    __slots__ = ("id", "kind", "projection", "status", "source", "text", "carrier_type", "tool_call_id", "tool_name", "arguments", "result", "truncated", "final", "outcome_unknown", "completion_reason", "partial", "context_kind", "context_source_id", "context_model_call_id", "context_before_item_id", "context_content_ref", "context_source_revision", "context_source_tracking_at_seal", "context_content_length", "context_availability", "context_anchor", "context_anchor_ordinal", "context_plan_ordinal", "context_cursor", "context_call_order", "tool_execution", "tool_outcome", "content", "ui", "activity_timing", "started_at")
+    __slots__ = ("id", "kind", "projection", "status", "source", "text", "carrier_type", "tool_call_id", "tool_name", "arguments", "result", "truncated", "final", "outcome_unknown", "completion_reason", "partial", "context_kind", "context_source_id", "context_model_call_id", "context_before_item_id", "context_content_ref", "context_source_revision", "context_source_tracking_at_seal", "context_content_length", "context_availability", "context_anchor", "context_anchor_ordinal", "context_plan_ordinal", "context_cursor", "context_call_order", "tool_execution", "tool_detail_state", "tool_outcome", "content", "ui", "activity_timing", "started_at")
     ID_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
     PROJECTION_FIELD_NUMBER: _ClassVar[int]
@@ -7156,6 +7156,7 @@ class TurnResponseItemDTO(_message.Message):
     CONTEXT_CURSOR_FIELD_NUMBER: _ClassVar[int]
     CONTEXT_CALL_ORDER_FIELD_NUMBER: _ClassVar[int]
     TOOL_EXECUTION_FIELD_NUMBER: _ClassVar[int]
+    TOOL_DETAIL_STATE_FIELD_NUMBER: _ClassVar[int]
     TOOL_OUTCOME_FIELD_NUMBER: _ClassVar[int]
     CONTENT_FIELD_NUMBER: _ClassVar[int]
     UI_FIELD_NUMBER: _ClassVar[int]
@@ -7192,12 +7193,13 @@ class TurnResponseItemDTO(_message.Message):
     context_cursor: str
     context_call_order: int
     tool_execution: ToolExecutionSummaryDTO
+    tool_detail_state: str
     tool_outcome: str
     content: _struct_pb2.Struct
     ui: _tool_ui_pb2.ToolUi
     activity_timing: _tool_ui_pb2.ActivityTiming
     started_at: _timestamp_pb2.Timestamp
-    def __init__(self, id: _Optional[str] = ..., kind: _Optional[str] = ..., projection: _Optional[str] = ..., status: _Optional[str] = ..., source: _Optional[_Union[TurnResponseSourceDTO, _Mapping]] = ..., text: _Optional[str] = ..., carrier_type: _Optional[str] = ..., tool_call_id: _Optional[str] = ..., tool_name: _Optional[str] = ..., arguments: _Optional[str] = ..., result: _Optional[str] = ..., truncated: _Optional[bool] = ..., final: _Optional[bool] = ..., outcome_unknown: _Optional[bool] = ..., completion_reason: _Optional[str] = ..., partial: _Optional[bool] = ..., context_kind: _Optional[str] = ..., context_source_id: _Optional[str] = ..., context_model_call_id: _Optional[str] = ..., context_before_item_id: _Optional[str] = ..., context_content_ref: _Optional[_Union[ContextContentReferenceDTO, _Mapping]] = ..., context_source_revision: _Optional[str] = ..., context_source_tracking_at_seal: _Optional[str] = ..., context_content_length: _Optional[int] = ..., context_availability: _Optional[str] = ..., context_anchor: _Optional[str] = ..., context_anchor_ordinal: _Optional[int] = ..., context_plan_ordinal: _Optional[int] = ..., context_cursor: _Optional[str] = ..., context_call_order: _Optional[int] = ..., tool_execution: _Optional[_Union[ToolExecutionSummaryDTO, _Mapping]] = ..., tool_outcome: _Optional[str] = ..., content: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., ui: _Optional[_Union[_tool_ui_pb2.ToolUi, _Mapping]] = ..., activity_timing: _Optional[_Union[_tool_ui_pb2.ActivityTiming, _Mapping]] = ..., started_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+    def __init__(self, id: _Optional[str] = ..., kind: _Optional[str] = ..., projection: _Optional[str] = ..., status: _Optional[str] = ..., source: _Optional[_Union[TurnResponseSourceDTO, _Mapping]] = ..., text: _Optional[str] = ..., carrier_type: _Optional[str] = ..., tool_call_id: _Optional[str] = ..., tool_name: _Optional[str] = ..., arguments: _Optional[str] = ..., result: _Optional[str] = ..., truncated: _Optional[bool] = ..., final: _Optional[bool] = ..., outcome_unknown: _Optional[bool] = ..., completion_reason: _Optional[str] = ..., partial: _Optional[bool] = ..., context_kind: _Optional[str] = ..., context_source_id: _Optional[str] = ..., context_model_call_id: _Optional[str] = ..., context_before_item_id: _Optional[str] = ..., context_content_ref: _Optional[_Union[ContextContentReferenceDTO, _Mapping]] = ..., context_source_revision: _Optional[str] = ..., context_source_tracking_at_seal: _Optional[str] = ..., context_content_length: _Optional[int] = ..., context_availability: _Optional[str] = ..., context_anchor: _Optional[str] = ..., context_anchor_ordinal: _Optional[int] = ..., context_plan_ordinal: _Optional[int] = ..., context_cursor: _Optional[str] = ..., context_call_order: _Optional[int] = ..., tool_execution: _Optional[_Union[ToolExecutionSummaryDTO, _Mapping]] = ..., tool_detail_state: _Optional[str] = ..., tool_outcome: _Optional[str] = ..., content: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., ui: _Optional[_Union[_tool_ui_pb2.ToolUi, _Mapping]] = ..., activity_timing: _Optional[_Union[_tool_ui_pb2.ActivityTiming, _Mapping]] = ..., started_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
 
 class TurnMessageGroupSourceDTO(_message.Message):
     __slots__ = ("message_group_id", "ordinal", "size")

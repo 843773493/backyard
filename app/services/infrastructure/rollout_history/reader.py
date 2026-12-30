@@ -85,6 +85,7 @@ from app.services.infrastructure.rollout_history.snapshot import (
     IndexedTurnSpan,
 )
 from app.services.infrastructure.rollout_history.tool_result import (
+    ToolOutputChangedError,
     read_program_evidence,
     read_tool_result_output,
 )
@@ -795,6 +796,7 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             turn_ids=[context_turn_id] if context_turn_id else [span.turn_id for span in spans],
             execution_ids=[] if context_turn_id else list(dict.fromkeys(entry.execution_id for entry in internal_entries)),
             anchor_context=anchor_context, target=target, segment=segment)
+        remaining_output_bytes = max(0, budget.limits.bytes - budget.bytes_used)
         # 先为窗口末端分配正文预算，避免旧回复耗尽预算后截空最新回复。
         # DTO 仍按请求的原顺序返回。
         for span in reversed(spans):
@@ -826,6 +828,26 @@ class RolloutHistoryReader(HistoryPageReadMixin):
                 if detail_ids:
                     canonical = [projection["selected_items"][item_id] for item_id in detail_ids]
                     detail.response_items = enrich_selected_items(detail.response_items, canonical, include=frozenset(include))
+                    for part in detail.response_items:
+                        if part.kind != "tool_result" or part.projection != "detail":
+                            continue
+                        item = projection["selected_items"][part.source.item_id]
+                        try:
+                            output = read_tool_result_output(item, self._tool_outputs, remaining_output_bytes, snapshot=snapshot)
+                        except (FileNotFoundError, ToolOutputChangedError):
+                            part.tool_detail_state = "expired"
+                            continue
+                        if output is None:
+                            if "content" not in item.payload:
+                                part.tool_detail_state = "not_retained"
+                            continue
+                        text, size = output
+                        if text is not None:
+                            remaining_output_bytes -= size
+                        if text is None or len(text) > budget.limits.item_chars:
+                            part.tool_detail_state = "limited"
+                        else:
+                            part.text = part.result = text
             detail.response_items.extend(notices.get(span.turn_id, ()))
             if activity_limit is None and item_ids is None:
                 summaries.append(summary(

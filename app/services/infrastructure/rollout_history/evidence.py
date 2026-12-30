@@ -10,6 +10,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.execution_identity import get_current_gateway_id
+from app.core.resource_uri import thread_resource_uri
 from app.domain.itemized.derived_execution import BoundedDerivedText, DerivedTextField
 from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.history_evidence import (
@@ -273,6 +275,9 @@ def read_evidence(
         projected = canonical_projection_content(item)
         if projected and (item.source_manifest is None or item.source_manifest.protection == "public"):
             items.append(HistoryEvidenceItem(
+                item_uri=thread_resource_uri(reader.workspace_id, session_id, thread_id,
+                                             gateway_authority=get_current_gateway_id(), item_id=item_id)
+                if item.semantic_kind == "tool_result" else None,
                 item_id=item_id, version=str(item.item_sequence), created_at=datetime.fromisoformat(item.created_at), text=projected,
                 role="user" if item.semantic_kind == "user_input" else "tool" if item.semantic_kind == "tool_result" else "assistant",
             ))

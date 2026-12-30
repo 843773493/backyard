@@ -81,9 +81,7 @@ async def test_run_code_dispatches_through_the_registered_tool_node(program_pool
 
     assert result.status != "error"
     assert calls == [7]
-    assert '"status": "success"' in result.content
-    assert '"tool_name": "lookup"' in result.content
-    assert '"result": {"value": 7}' in result.content
+    assert json.loads(result.content) == {"status": "success", "result": {"value": 7}}
 
 
 async def test_run_code_marks_confirmation_required_calls_not_started(program_pool):
@@ -111,8 +109,8 @@ async def test_run_code_marks_confirmation_required_calls_not_started(program_po
         request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert '"status": "error"' in result.content
-    assert '"code": "permission_denied"' in result.content
+    assert json.loads(result.content)["status"] == "error"
+    assert json.loads(result.content)["error"]["affected"][0]["error"]["code"] == "permission_denied"
 
 
 async def test_run_code_applies_confirmation_policy_to_dynamic_mcp_target(program_pool):
@@ -147,7 +145,7 @@ async def test_run_code_applies_confirmation_policy_to_dynamic_mcp_target(progra
         request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert '"code": "permission_denied"' in result.content
+    assert json.loads(result.content)["error"]["affected"][0]["error"]["code"] == "permission_denied"
     assert "需要显式人工确认" in result.content
     assert calls == []
 
@@ -190,8 +188,7 @@ async def test_parallel_dispatch_is_limited_to_explicit_safe_reads(program_pool)
     )
 
     assert peak == 2
-    assert '"sequence": 0' in result.content
-    assert '"sequence": 1' in result.content
+    assert [item["sequence"] for item in json.loads(result.content)["result"]] == [0, 1]
 
 
 async def test_parallel_read_results_keep_input_order_when_completion_is_reversed(program_pool):
@@ -232,8 +229,9 @@ async def test_parallel_read_results_keep_input_order_when_completion_is_reverse
     )
 
     assert completions == [2, 1]
-    assert '"result": [{"operation_id":' in result.content
-    assert result.content.index('"sequence": 0') < result.content.index('"sequence": 1')
+    children = json.loads(result.content)["result"]
+    assert [item["sequence"] for item in children] == [0, 1]
+    assert len({item["operation_id"] for item in children}) == 2
 
 
 async def test_programmatic_reads_wait_for_an_in_flight_parent_write(program_pool):
@@ -303,6 +301,10 @@ async def test_repeated_same_argument_subcalls_get_distinct_stable_operation_ids
     events = []
 
     class Sink:
+        async def bind_program_calls(self, model_id, parent_id, records):
+            assert "private-secret" not in json.dumps(records)
+            assert [item["sequence"] for item in records] == list(range(len(records)))
+
         async def prepare_tool_execution(self, _model_call_id):
             return None
 
@@ -345,13 +347,17 @@ async def test_repeated_same_argument_subcalls_get_distinct_stable_operation_ids
     assert [event[2] for event in started] == [0, 1]
     assert len({event[3] for event in started}) == 2
     assert started[0][3].startswith("cop_") and started[1][3].startswith("cop_")
-    assert '"status": "success"' in result.content
+    assert json.loads(result.content)["status"] == "success"
 
 
 async def test_same_parent_tool_call_id_in_later_model_call_gets_new_subcall_identity(program_pool):
     events = []
 
     class Sink:
+        async def bind_program_calls(self, model_id, parent_id, records):
+            assert "private-secret" not in json.dumps(records)
+            assert [item["sequence"] for item in records] == list(range(len(records)))
+
         async def prepare_tool_execution(self, _model_call_id):
             return None
 
@@ -441,7 +447,7 @@ async def test_parallel_writes_use_one_execution_slot(program_pool):
         request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert '"status": "success"' in result.content
+    assert json.loads(result.content)["status"] == "success"
     assert peak == 1
     assert writes == [1, 2]
 
@@ -557,7 +563,7 @@ async def test_read_slot_limit_is_shared_by_nested_parents_and_ordinary_call(pro
     )
     assert json.loads(ordinary.content) == {"status": "success", "result": "99"}
 
-    assert all('"status": "success"' in result.content for result in results)
+    assert all(json.loads(result.content)["status"] == "success" for result in results)
     assert peak == 10
 
 
@@ -605,8 +611,8 @@ async def test_disabled_tool_is_not_started_and_parallel_child_cancellation_is_p
         request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert '"status": "partial"' in result.content
-    assert '"code": "aborted"' in result.content
+    assert json.loads(result.content)["status"] == "partial"
+    assert json.loads(result.content)["error"]["affected"][0]["error"]["code"] == "aborted"
     assert calls == [1]
 
 
@@ -619,6 +625,10 @@ async def test_parent_cancellation_records_every_started_parallel_child_terminal
     events = []
 
     class Sink:
+        async def bind_program_calls(self, model_id, parent_id, records):
+            assert "private-secret" not in json.dumps(records)
+            assert [item["sequence"] for item in records] == list(range(len(records)))
+
         async def prepare_tool_execution(self, _model_call_id):
             return None
 
@@ -719,7 +729,7 @@ async def test_pause_between_programmatic_calls_blocks_the_next_child_until_resu
         pause.resume()
         result = await asyncio.wait_for(task, timeout=1)
 
-    assert '"status": "success"' in result.content
+    assert json.loads(result.content)["status"] == "success"
     assert calls == [1, 2]
 
 
@@ -754,7 +764,7 @@ async def test_policy_disabled_registered_tool_is_not_executed(program_pool):
         request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert '"code": "permission_denied"' in result.content
+    assert json.loads(result.content)["error"]["affected"][0]["error"]["code"] == "permission_denied"
     assert calls == []
 
 
@@ -762,6 +772,10 @@ async def test_subcall_events_and_settings_receipt_keep_only_public_fields(progr
     events = []
 
     class Sink:
+        async def bind_program_calls(self, model_id, parent_id, records):
+            assert "private-secret" not in json.dumps(records)
+            assert [item["sequence"] for item in records] == list(range(len(records)))
+
         async def prepare_tool_execution(self, _model_call_id):
             return None
 
@@ -806,8 +820,8 @@ async def test_subcall_events_and_settings_receipt_keep_only_public_fields(progr
     finally:
         reset_current_model_delta_sink(sink_token)
 
-    assert '"operation_id": "settings-op-1"' in result.content
-    assert '"state": "saved"' in result.content
+    receipt = json.loads(result.content)["result"]
+    assert receipt["operation_id"] == "settings-op-1" and receipt["state"] == "saved"
     assert "private-secret" not in result.content
     assert [event[6] for event in events] == ["running", "submitting", "succeeded"]
     assert all(event[0] == "019bca51-0199-7381-8b63-e9d44c0e94f5" for event in events)
@@ -849,8 +863,7 @@ async def test_invalid_child_arguments_do_not_enter_tool_body(program_pool):
         request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert '"status": "error"' in result.content
-    assert '"status": "error"' in result.content
+    assert json.loads(result.content)["status"] == "error"
     assert calls == []
 
 
@@ -886,8 +899,8 @@ async def test_mixed_media_child_result_does_not_copy_image_payload_into_program
         request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert '"text": "caption"' in result.content
-    assert '"omitted": true' in result.content
+    caption, media = json.loads(result.content)["result"]
+    assert caption["text"] == "caption" and media["omitted"] is True
     assert secret_image not in result.content
 
 
@@ -943,7 +956,7 @@ async def test_programmatic_mcp_same_tool_name_routes_to_each_frozen_gateway_tar
         request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert '"result": ["alpha", "beta"]' in result.content
+    assert json.loads(result.content)["result"] == ["alpha", "beta"]
     assert calls == [("alpha", "x"), ("beta", "x")]
 
 
@@ -994,7 +1007,7 @@ async def test_programmatic_mcp_replacement_does_not_fall_back_and_invalid_param
         request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert '"status": "error"' in result.content
+    assert json.loads(result.content)["status"] == "error"
     assert "连接身份不一致" in result.content
     assert calls == []
 
@@ -1025,7 +1038,7 @@ async def test_programmatic_mcp_replacement_does_not_fall_back_and_invalid_param
         valid_request, lambda child: valid_node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert '"status": "error"' in invalid_result.content
+    assert json.loads(invalid_result.content)["status"] == "error"
     assert "issues" in invalid_result.content
     assert calls == []
 
@@ -1078,7 +1091,7 @@ async def test_two_programmatic_parents_serialize_writes_and_unknown_effects(pro
         execute("orchestration-b", ["workspace/real.txt"]),
     )
 
-    assert all('"status": "success"' in result.content for result in results)
+    assert all(json.loads(result.content)["status"] == "success" for result in results)
     assert peak == 1
     assert sorted(writes) == ["workspace/alias.txt", "workspace/real.txt", "workspace/real.txt"]
 
@@ -1150,7 +1163,7 @@ async def test_two_programs_serialize_file_path_and_uri_alias_writes(program_poo
             execute("parent-a", ["same.txt", uri]),
             execute("parent-b", [uri]),
         )
-        assert all('"status": "success"' in result.content for result in results)
+        assert all(json.loads(result.content)["status"] == "success" for result in results)
         assert peak == 1
         assert len(writes) == 3 and all(path == uri for path, _ in writes)
         assert target.read_text(encoding="utf-8") in {value for _, value in writes}

@@ -27,16 +27,25 @@ def failure_result(code: str, message: str, result: object = None, *, partial: b
 def program_result(calls: list[dict], value: object, error: str | None = None) -> dict:
     """程序的退出状态不能覆盖已登记操作的执行结论。"""
     ordered = sorted(calls, key=lambda call: call["sequence"])
-    unknown = [call["operation_id"] for call in ordered
+    failures = [call for call in ordered if call["status"] != "success"]
+    if error is None and not failures:
+        return {"status": "success", "result": value}
+    unknown = [call["operation_id"] for call in failures
                if call.get("error", {}).get("code") == "tool_outcome_unknown"]
-    if error is None and all(call["status"] == "success" for call in ordered):
-        return {"status": "success", "result": value, "calls": ordered}
-    reason = error or "有子操作未成功，请逐项检查 calls 中的原操作和错误。"
+    reason = error or "子操作未全部成功。"
     if unknown:
         reason += f" 操作 {', '.join(unknown)} 的结果尚未确认，请按原身份核实，不要重跑程序。"
-    return {**failure_result("tool_outcome_unknown" if unknown else "program_error" if error else "subcall_error",
-                             reason, value, partial=any(call["status"] in {"success", "partial"} for call in ordered)),
-            "calls": ordered}
+    result = failure_result("tool_outcome_unknown" if unknown else "program_error" if error else "subcall_error",
+                            reason, value, partial=any(call["status"] in {"success", "partial"} for call in ordered))
+    result["error"]["succeeded"] = len(ordered) - len(failures)
+    result["error"]["affected"] = [
+        {key: call[key] for key in ("sequence", "operation_id", "target", "tool_name", "error", "receipt") if key in call}
+        for call in failures
+    ]
+    confirmed = [call["receipt"] for call in ordered if call["status"] == "success" and call.get("receipt")]
+    if confirmed:
+        result["error"]["confirmed"] = confirmed
+    return result
 
 
 def tool_result_content_text(content: object) -> str:
@@ -64,6 +73,7 @@ class ToolResultCompletion:
     tool_outcome: Literal["success", "failure", "cancelled", "unknown"]
     artifact: object = None
     tool_execution: ToolExecutionEvidence | None = None
+    program_calls: list[dict] | None = None
 
     def __post_init__(self) -> None:
         for name in ("model_call_id", "tool_call_id", "tool_invocation_id", "tool_attempt_id", "tool_name"):

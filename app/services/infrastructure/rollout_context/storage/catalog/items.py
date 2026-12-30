@@ -75,7 +75,10 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_optional_text,
     strict_text,
 )
-from app.services.infrastructure.tool_output_store import HistoricalToolOutput
+from app.services.infrastructure.tool_output_store import (
+    HistoricalToolOutput,
+    program_dependencies,
+)
 
 FrozenForkItem = tuple[CanonicalItemRecord, tuple[str, str]]
 
@@ -257,6 +260,11 @@ class RolloutItemsMixin:
         self._insert_item_projection(connection, item, commit_recorded_at, item_preview(item, jsonl_length))
         self._insert_canonical_relations(connection, item)
         if item.semantic_kind == SemanticKind.TOOL_RESULT:
+            for ordinal, ref in enumerate(program_dependencies(item.payload)):
+                connection.execute(
+                    "INSERT INTO item_resource_references VALUES (?, ?, 'program_output', ?)",
+                    (item.item_id, ordinal, f"{ref.uri}#{ref.byte_count}:{ref.sha256}"),
+                )
             output = HistoricalToolOutput.from_payload(item.payload)
             if output is not None:
                 connection.execute(

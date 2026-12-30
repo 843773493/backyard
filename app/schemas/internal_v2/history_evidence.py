@@ -4,13 +4,25 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    model_validator,
+)
+
+from app.schemas.internal_v2.message_stream import TranscriptHistoryVersionDTO
 
 
 class HistoryEvidenceRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    mode: Literal["recent", "time_range"]
+    mode: Literal["recent", "time_range", "program_calls"]
+    item_uri: str | None = Field(default=None, min_length=1, max_length=2048)
+    sequence: int | None = Field(default=None, ge=0, lt=100, strict=True)
+    expected_version: TranscriptHistoryVersionDTO | None = None
     start: AwareDatetime | None = None
     end: AwareDatetime | None = None
     limit: int = Field(default=32, ge=1, le=64)
@@ -19,6 +31,14 @@ class HistoryEvidenceRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_range(self) -> HistoryEvidenceRequest:
+        if self.mode == "program_calls":
+            if not self.item_uri or self.start or self.end or self.include_tool_results:
+                raise ValueError("编排明细需要父结果 Item URI，不接受时间范围或其他工具正文")
+            if self.cursor and self.sequence is not None:
+                raise ValueError("按序号选读不接受列表续点")
+            return self
+        if self.item_uri is not None or self.sequence is not None or self.expected_version is not None:
+            raise ValueError("仅编排明细可按父结果和原序号读取")
         if self.mode == "time_range":
             if self.start is None or self.end is None or self.start >= self.end:
                 raise ValueError("时间取材需要有效的半开区间")
@@ -28,6 +48,7 @@ class HistoryEvidenceRequest(BaseModel):
 
 
 class HistoryEvidenceItem(BaseModel):
+    item_uri: str | None = None
     item_id: str
     version: str
     created_at: AwareDatetime
@@ -46,6 +67,10 @@ class HistoryEvidenceBoundaryStatus(BaseModel):
 
 
 class HistoryEvidencePage(BaseModel):
+    program_calls: tuple[dict[str, JsonValue], ...] = ()
+    detail_state: Literal["available", "not_retained", "expired", "limited"] | None = None
+    detail_reason: str | None = None
+    version: TranscriptHistoryVersionDTO | None = None
     input_id: str
     boundary: str | None = None
     next_cursor: str | None = None

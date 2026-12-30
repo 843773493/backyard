@@ -32,6 +32,10 @@ from app.services.infrastructure.rollout_context.storage.catalog.message_search 
     message_search_candidates,
     tool_result_metadata,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.tool_result_identity import (
+    _same_tool_result_payload,
+    _select_existing_tool_result,
+)
 from app.services.infrastructure.rollout_context.storage.primitives import (
     ContextTurnItemWindow,
     HistorySnapshotBounds,
@@ -195,6 +199,20 @@ class RolloutContextReader:
             item_ids=item_ids,
             snapshot=snapshot, max_item_bytes=max_item_bytes,
         )
+
+    def read_result_attempt(
+        self, snapshot: RolloutReadSnapshot, chain: ContextChain, result: CanonicalItemRecord,
+    ) -> CanonicalItemRecord:
+        """历史行可能引用图消息。只关联同一可见范围内、正文一致的实际工具结果。"""
+        if result.producer_ref["producer_kind"] != "provider":
+            return result
+        row = _select_existing_tool_result(snapshot.connection, result, attempt_only=True)
+        if row is None or self.inspect_item_metadata(snapshot, chain, item_id=row[0], message_id=None) is None:
+            return result
+        attempt, = self.read_canonical_items(snapshot, item_ids=[row[0]], max_item_bytes=8 * 1024**2)
+        if attempt.producer_ref["producer_kind"] != "tool" or not _same_tool_result_payload(attempt, result):
+            raise ValueError("工具结果与实际执行记录不一致")
+        return attempt
 
     def read_available_items(
         self, snapshot: RolloutReadSnapshot, *, item_ids: Iterable[str],

@@ -116,7 +116,16 @@ def _same_tool_result_payload(first: CanonicalItemRecord, second: CanonicalItemR
     if "invoke_extension_tool" in {left.get("name"), right.get("name")}:
         left.pop("name", None)
         right.pop("name", None)
-    # attempt 与 request 都保留原始正文和 artifact，不能仅凭相同可见文本吞掉媒体冲突。
+    # 编排明细只随真实 attempt 提交。普通正文、媒体和同类载体仍须逐一相符。
+    if {first.producer_ref["producer_kind"], second.producer_ref["producer_kind"]} == {"tool", "provider"}:
+        actual = left if first.producer_ref["producer_kind"] == "tool" else right
+        artifact = actual.get("artifact")
+        if actual.get("name") == "run_code" and isinstance(artifact, Mapping) and "calls" in artifact:
+            remaining = {key: value for key, value in artifact.items() if key != "calls"}
+            if remaining:
+                actual["artifact"] = remaining
+            else:
+                del actual["artifact"]
     return left == right
 
 
@@ -140,6 +149,7 @@ def _tool_result_identity(
 def _select_existing_tool_result(
     connection: sqlite3.Connection,
     item: CanonicalItemRecord,
+    *, attempt_only: bool = False,
 ) -> sqlite3.Row | None:
     """按同一 Turn、ModelCall 与规范化 provider call identity 选择既有结果。
 
@@ -174,6 +184,8 @@ def _select_existing_tool_result(
             provider_tool_call_id(identity, existing_raw_tool_call_id)
             != normalized_tool_call_id
         ):
+            continue
+        if attempt_only and identity.projection_message_id is not None:
             continue
         scoped_candidates.append(row)
         if (identity.projection_message_id is not None) == incoming_request:

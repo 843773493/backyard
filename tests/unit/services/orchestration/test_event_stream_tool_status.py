@@ -68,7 +68,7 @@ def test_program_result_uses_ordered_evidence_even_when_clipped(statuses, raised
     })
     projected = model_tool_message(message)
     value = json.loads(projected.content)
-    assert value["status"] == expected and value["calls"] == calls
+    assert value["status"] == expected and "calls" not in value
     assert value["result"] == "正文已裁剪" and projected.artifact == {"tool_output": {"read_path": "source"}}
     if "error" in statuses:
         assert value["error"]["code"] == "tool_outcome_unknown" and "op-0" in value["error"]["message"]
@@ -100,3 +100,19 @@ async def test_request_first_completion_preserves_declared_failure(tool_status_r
     assert completion.tool_outcome == "failure"
     assert completion.content == content
     assert completion.tool_call_id == "model_declared_failure:tool-call:call_failure"
+
+
+def test_program_model_returns_only_selection_even_for_one_hundred_calls():
+    calls = [{"sequence": i, "operation_id": f"op-{i}", "status": "success", "result": {"private": i}}
+             for i in range(100)]
+    for selected in (100, {"calls": ["用户定义"]}):
+        message = ToolMessage(content=json.dumps(selected), tool_call_id="parent", name="run_code",
+                              artifact=ProgramReport(calls))
+        assert json.loads(model_tool_message(message).content) == {"status": "success", "result": selected}
+    calls[23].update(status="error", error={"code": "tool_outcome_unknown", "message": "核查原操作"})
+    projected = json.loads(model_tool_message(message).content)
+    assert projected["status"] == "partial"
+    assert projected["error"]["affected"] == [{
+        "sequence": 23, "operation_id": "op-23", "error": calls[23]["error"],
+    }]
+    assert projected["error"]["succeeded"] == 99 and "calls" not in projected

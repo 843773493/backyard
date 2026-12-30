@@ -847,6 +847,9 @@ def _apply_activity_event(
         activity["status"] = "completed"
     elif event_type == "activity.failed":
         activity["status"] = str(payload.get("status") or "failed")
+    # 子项只更新所属编排行，不能抢占独立活动或父工具的状态。
+    if activity.get("kind") == "program.call":
+        return
     _set_active_state(
         state,
         {

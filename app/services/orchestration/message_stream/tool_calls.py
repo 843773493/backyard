@@ -41,6 +41,7 @@ class ActiveToolExecution:
     tool_name: str
     evidence: ToolExecutionEvidence | None = None
     ui: ToolUi | None = None
+    program_calls: list[dict] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,7 +158,14 @@ class MessageStreamToolCallsMixin:
                 f"expected={expected_attempt} actual={actual_attempt}"
             )
 
-    async def interrupted_program(self, model_call_id: str, parent_call_id: str) -> str | None:
+    async def bind_program_calls(self, model_call_id: str, parent_call_id: str, calls: list[dict]) -> None:
+        attempt = await self._program_attempt(model_call_id, parent_call_id)
+        active = self._active_tool_executions[attempt]
+        if active.program_calls is not None:
+            raise RuntimeError("编排明细已交接")
+        self._active_tool_executions[attempt] = replace(active, program_calls=calls)
+
+    async def interrupted_program(self, model_call_id: str, parent_call_id: str) -> list[dict] | None:
         if self.writer is None:
             return None
         return await self.writer.interrupted_program(await self._program_attempt(model_call_id, parent_call_id))
@@ -179,6 +187,16 @@ class MessageStreamToolCallsMixin:
             attempt = await self._program_attempt(model_call_id, parent_call_id)
         await self.writer.record_subcall(attempt, sequence, operation_id, tool_name, target, status,
                                          settings_key, settings_ack)
+        if status == "submitting" or self.activities is None or self._active_tool_executions[attempt].tool_name != "run_code":
+            return
+        detail = {"attempt": attempt, "sequence": sequence, "tool_name": (target or tool_name)[:256], "state": status}
+        if status == "running":
+            await self.activities.started(activity_id=operation_id, kind="program.call", scope_ref=attempt, detail=detail)
+        elif status == "succeeded":
+            await self.activities.completed(activity_id=operation_id, kind="program.call", detail=detail)
+        else:
+            outcome = {"unknown": "outcome_unknown", "cancelled": "user_interrupt"}.get(status, "provider_error")
+            await self.activities.failed(activity_id=operation_id, kind="program.call", outcome=outcome, detail=detail)
 
     async def _call_attempt(self, model_call_id: str, parent_call_id: str) -> tuple[str, str]:
         raw = provider_tool_call_id(ItemProjectionIdentity(model_call_id=model_call_id), parent_call_id)
@@ -555,6 +573,7 @@ class MessageStreamToolCallsMixin:
                     tool_invocation_id=tool_invocation_id, tool_attempt_id=tool_execution_id,
                     tool_name=tool_name,
                     content=result, artifact=artifact, tool_outcome=result_outcome,
+                    program_calls=active.program_calls if active is not None else None,
                     tool_execution=evidence,
                 )
                 try:

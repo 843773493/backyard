@@ -644,7 +644,7 @@ class MessageStreamWriter:
             size = self._store._cached_stream_size_bytes(retained)
             await queue.submit(after_commit, size)
 
-    async def interrupted_program(self, attempt: str) -> str | None:
+    async def interrupted_program(self, attempt: str) -> list[dict] | None:
         return await self._store.interrupted_program(self.session_id, self.turn_stream_id, attempt)
 
     async def record_subcall(
@@ -2538,7 +2538,7 @@ class MessageStreamStore:
         # 提交整体替换缓存状态；线程复制捕获的版本，不阻塞事件循环或重复复制控制帧。
         return await asyncio.to_thread(snapshot_projection, self._cached_state(turn_stream_id))
 
-    async def interrupted_program(self, session_id: str, stream_id: str, attempt: str, *, direct: bool = False) -> str | None:
+    async def interrupted_program(self, session_id: str, stream_id: str, attempt: str) -> list[dict] | None:
         calls = await run_sync_shielded(self._stream_index(session_id).pending_subcalls, stream_id, attempt)
         if not calls:
             return None
@@ -2569,6 +2569,11 @@ class MessageStreamStore:
                         "not_started": "tool_not_started"}.get(status, "tool_error")
                 call.update(status="partial" if status == "partial" else "error",
                             error={"code": code, "message": "程序中断，请核对原操作和回执，不要重发。"})
+            call["unavailable"] = "interrupted"
+        return calls
+
+    @staticmethod
+    def _recovered_result(calls: list[dict], *, direct: bool) -> str:
         if direct:
             call, = calls
             receipt = call["receipt"]
@@ -2607,17 +2612,18 @@ class MessageStreamStore:
         for attempt in state["tool_executions"]:
             if attempt["status"] != "running":
                 continue
-            program = None
+            program = calls = None
             if attempt.get("tool_name") in {"run_code", "apply_settings"}:
-                program = await self.interrupted_program(
-                    session_id, stream_id, attempt["tool_execution_id"], direct=attempt["tool_name"] == "apply_settings",
-                )
+                calls = await self.interrupted_program(session_id, stream_id, attempt["tool_execution_id"])
+                if calls:
+                    program = self._recovered_result(calls, direct=attempt["tool_name"] == "apply_settings")
             completion = ToolResultCompletion(
                 model_call_id=attempt.get("model_call_id"),
                 tool_call_id=attempt.get("tool_call_id"),
                 tool_invocation_id=attempt.get("tool_invocation_id"),
                 tool_attempt_id=attempt.get("tool_attempt_id"),
                 tool_name=attempt.get("tool_name"), content=program or RECOVERED_TOOL_RESULT_UNKNOWN,
+                program_calls=calls if attempt["tool_name"] == "run_code" else None,
                 tool_outcome="unknown",
                 tool_execution=replace(
                     ToolExecutionEvidence.from_started_snapshot(state, attempt),

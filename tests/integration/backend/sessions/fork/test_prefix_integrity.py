@@ -666,6 +666,11 @@ async def test_detached_copies_keep_full_tool_output_after_source_deletion(
     thread = await case.container.session_service.resolve_main_thread(session)
     await case.plan(session, [
         _tool_reply("invoke_extension_tool", {"tool_name": "large_test_output", "arguments": {}}, "large-output"),
+        _tool_reply("run_code", {"code": (
+            'for i in range(2):\n'
+            '    await call("invoke_extension_tool", {"tool_name": "large_test_output", "arguments": {}})\n'
+            '"parent-output" * 5100'
+        )}, "program-outputs"),
         {"content": "原工具执行完成"},
     ])
     accepted = await _send(case, session, "运行大输出工具")
@@ -676,7 +681,57 @@ async def test_detached_copies_keep_full_tool_output_after_source_deletion(
     assert source.status_code == 200, source.text
     (original,) = source.json()["data"]["items"]
 
-    async def copy(source_session: str, source_thread: str, mode: str, key: str) -> tuple[str, str]:
+    async def check_program(path: str, uri: str | None = None) -> str:
+        if uri is None:
+            response = await case.client.post(f"{path}/history/evidence", json={
+                "mode": "recent", "include_tool_results": True,
+            })
+            assert response.status_code == 200, response.text
+            results = [item for item in response.json()["data"]["items"] if item["role"] == "tool"]
+            assert len(results) == 2
+            uri = results[-1]["item_uri"]
+        refs = []
+        for sequence in range(2):
+            response = await case.client.post(f"{path}/history/evidence", json={
+                "mode": "program_calls", "item_uri": uri, "sequence": sequence,
+            })
+            assert response.status_code == 200, response.text
+            data = response.json()["data"]
+            assert data["detail_state"] == "available", data.get("detail_reason")
+            (record,) = data["program_calls"]
+            assert record["full_output"] == LARGE_TEST_OUTPUT
+            refs.append(record["result_ref"]["read_path"])
+        assert refs[0] != refs[1]
+        return uri
+
+    result_uri = await check_program(source_path)
+    storage = case.container.checkpointer._storage.storage
+    members = dict(case.sql(session, thread, _HEAD_MEMBERS_SQL))
+    items = storage.read_items(session, thread)
+    call = next(item for item in items if item.semantic_kind == "tool_call" and
+                item.item_id in members and normalized_tool_call_ids(item) == {"program-outputs"})
+    result = next(item for item in items if item.semantic_kind == "tool_result" and
+                  item.item_id in members and item.payload.get("name") == "run_code")
+    assert "tool_output" in result.payload["artifact"]
+    calls = result.payload["artifact"]["calls"]
+    assert "key" in calls and len(calls["outputs"]) == 2
+    for detached in (False, True):
+        for anchor in (call, result):
+            target_thread = await _fork_exact_tool(
+                case, deadlines, session, thread, members[anchor.item_id], anchor.item_id,
+                f"program-{anchor.semantic_kind}-{detached}", independent_copy=detached,
+            )
+            target_path = f"/api/v1/sessions/{session}/threads/{target_thread}"
+            if anchor is result:
+                await check_program(target_path, result_uri.replace(thread, target_thread))
+            else:
+                blocked = await case.client.post(f"{target_path}/history/evidence", json={
+                    "mode": "program_calls", "item_uri": result_uri.replace(thread, target_thread),
+                })
+                assert blocked.status_code == 404, blocked.text
+                assert not (storage.root(session, thread_id=target_thread) / "program-details" / calls["key"]).exists()
+
+    async def copy_response(source_session: str, source_thread: str, mode: str, key: str) -> httpx.Response:
         response = await case.client.get(f"/api/v1/sessions/{source_session}/fork-source-point", params={
             "thread_id": source_thread, "mode": mode,
         })
@@ -690,6 +745,10 @@ async def test_detached_copies_keep_full_tool_output_after_source_deletion(
             "source_view_revision": point["source_view_revision"], "anchor_item_id": point["anchor_item_id"],
         }), "复制含完整工具输出的前缀")
         deadline.complete()
+        return response
+
+    async def copy(source_session: str, source_thread: str, mode: str, key: str) -> tuple[str, str]:
+        response = await copy_response(source_session, source_thread, mode, key)
         assert response.status_code == 200, response.text
         target = response.json()["data"]
         return target["session"]["session_id"], target["thread_id"]
@@ -697,6 +756,14 @@ async def test_detached_copies_keep_full_tool_output_after_source_deletion(
     targets = [await copy(session, thread, mode, f"copy-large-tool-{mode}")
                for mode in ("full_rollout_copy", "last_completed_turn_fork")]
 
+    details = storage.root(session, thread_id=thread) / "program-details" / calls["key"]
+    details.unlink()
+    expired = await case.client.post(f"{source_path}/history/evidence", json={
+        "mode": "program_calls", "item_uri": result_uri,
+    })
+    assert expired.json()["data"]["detail_state"] == "expired"
+    rejection = await copy_response(session, thread, "last_completed_turn_fork", "copy-lost-program")
+    assert rejection.is_error and "source-mismatch" in rejection.text, rejection.text
     source_node = case.container.session_service.path_resolver.resolve_session_node(session)
     case.client.headers["X-Backyard-Navigation-Actor"] = "user:fork-test"
     deletion = await submit_navigation_operation(case.client, "delete_session", target_node_id=session,
@@ -707,6 +774,7 @@ async def test_detached_copies_keep_full_tool_output_after_source_deletion(
     targets.append(await copy(parent, parent_thread, "last_completed_turn_fork", "recopy-large-tool"))
     for target, target_thread in targets:
         path = f"/api/v1/sessions/{target}/threads/{target_thread}"
+        await check_program(path)
         result = await case.client.post(f"{path}/history/search", json=payload)
         assert result.status_code == 200, result.text
         assert result.json()["data"]["items"] == [original]

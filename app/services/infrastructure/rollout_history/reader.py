@@ -85,6 +85,7 @@ from app.services.infrastructure.rollout_history.snapshot import (
     IndexedTurnSpan,
 )
 from app.services.infrastructure.rollout_history.tool_result import (
+    read_program_evidence,
     read_tool_result_output,
 )
 from app.services.infrastructure.tool_output_store import ToolOutputStore
@@ -118,6 +119,9 @@ class RolloutHistoryReader(HistoryPageReadMixin):
         self._snapshots = IndexedHistorySnapshots(context_reader)
 
     def read_evidence(self, session_id: str, thread_id: str, request: HistoryEvidenceRequest) -> HistoryEvidencePage:
+        if request.mode == "program_calls":
+            with self._snapshots.view(session_id, thread_id) as view:
+                return read_program_evidence(view, session_id, request, self._tool_outputs)
         indexed = self._snapshots.read(session_id, thread_id)
         with indexed.snapshot if indexed is not None else nullcontext():
             return read_evidence(self._context_reader, indexed, request, session_id=session_id, thread_id=thread_id)

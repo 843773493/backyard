@@ -132,14 +132,14 @@ class CanonicalItemSink:
         queue = current_execution_writes()
         if queue is not None:
             declarations = queue.selection.tool_declarations(completion.model_call_id)
-            if declarations and completion.tool_outcome != "unknown":
+            if declarations and completion.tool_outcome != "unknown" and completion.program_calls is None:
                 name = declared_tool_name(admission, completion.model_call_id, completion.tool_call_id, declarations)
                 existing = queue.selection.known_items_by_id.get(completion.item_id)
                 frozen = freeze_tool_result(
                     admission, completion, name, created_at=existing.created_at if existing else None,
                 )
                 return (await self._submit((frozen,), context_selected=True))[0]
-            # 冷恢复及未知终态须先核对已进入提交序列的真实结果。
+            # 编排明细由原写锁内的制品 owner 发布。冷恢复及未知终态也须核对已提交结果。
             await queue.flush()
 
         def commit() -> CanonicalItemRecord:

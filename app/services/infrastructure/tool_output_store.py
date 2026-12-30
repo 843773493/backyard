@@ -56,6 +56,14 @@ class HistoricalToolOutput:
     byte_count: int
     sha256: str
 
+    def __post_init__(self) -> None:
+        if type(self.byte_count) is not int or self.byte_count < 0:
+            raise ValueError("工具结果输出引用缺少有效字节量")
+        if not isinstance(self.sha256, str) or not regex.fullmatch("[0-9a-f]{64}", self.sha256):
+            raise ValueError("工具结果输出引用缺少有效内容摘要")
+        if not isinstance(self.uri, str):
+            raise TypeError("工具结果输出引用缺少资源 URI")
+
     @classmethod
     def from_payload(cls, payload: object) -> HistoricalToolOutput | None:
         artifact = payload.get("artifact") if isinstance(payload, Mapping) else None
@@ -65,25 +73,95 @@ class HistoricalToolOutput:
         if not isinstance(reference, Mapping):
             raise TypeError("canonical 工具结果的完整输出引用格式无效")
         uri, byte_count, digest = reference["read_path"], reference["byte_count"], reference["content_sha256"]
-        if type(byte_count) is not int or byte_count < 0:
-            raise ValueError("工具结果输出引用缺少有效字节量")
-        if not isinstance(digest, str) or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
-            raise ValueError("工具结果输出引用缺少有效内容摘要")
-        if not isinstance(uri, str):
-            raise TypeError("工具结果输出引用缺少资源 URI")
         return cls(uri, byte_count, digest)
 
     @property
     def frozen_path(self) -> Path:
+        if self.uri.startswith("program-details:"):
+            key = self.uri.removeprefix("program-details:")
+            if not regex.fullmatch("[0-9a-f]{64}", key):
+                raise ValueError("编排明细键无效")
+            return Path("program-details") / key
         return Path("tool-results") / f"{self.sha256}.txt"
 
     def local_filename(self, workspace_id: str, session_id: str) -> str | None:
+        if self.uri.startswith("program-details:"):
+            return None
         parsed = parse_session_artifact_uri(self.uri, local_gateway_id=get_current_gateway_id())
         if parsed.session_artifact_kind != "tool-results":
             raise ValueError("工具结果输出引用必须指向工具产物")
         if parsed.gateway_authority is None and parsed.scope_id == workspace_id and parsed.tail_segments[0] == session_id:
             return parsed.tail_segments[2]
         return None
+
+
+def _valid_sequences(calls: list[dict]) -> bool:
+    last = -1
+    for call in calls:
+        if not isinstance(call, dict) or type(call.get("sequence")) is not int or not last < call["sequence"] < 100:
+            return False
+        last = call["sequence"]
+    return True
+
+
+def store_program_calls(root: Path, attempt: str, calls: list[dict]) -> dict:
+    """在父 Item 的写锁内发布整份明细，独立于可直接打开的工具正文目录。"""
+    ordered = sorted(calls, key=lambda call: call["sequence"])
+    if not _valid_sequences(ordered):
+        raise ValueError("编排明细序号重复或超过上限")
+    text = json.dumps(ordered, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    data = text.encode("utf-8")
+    summary = {"version": 1, "count": len(ordered),
+               "failed": sum(call["status"] != "success" for call in ordered)}
+    dependencies = {}
+    for call in ordered:
+        if ref := call.get("result_ref"):
+            output = HistoricalToolOutput.from_payload({"artifact": {"tool_output": ref}})
+            dependencies[output.uri] = ref
+    if dependencies:
+        summary["outputs"] = list(dependencies.values())
+    if len(data) <= DEFAULT_MAX_OUTPUT_BYTES and _line_count(text) <= DEFAULT_MAX_OUTPUT_LINES:
+        return {**summary, "items": ordered}
+    key = hashlib.sha256(attempt.encode()).hexdigest()
+    path = native_io_path(root / "program-details" / key)
+    if path.parent.is_symlink() or path.is_symlink():
+        raise PermissionError("编排明细不能使用符号链接")
+    _write_exact_output(path, data, f"program-details:{key}")
+    return {**summary, "key": key, "byte_count": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def program_dependencies(payload: Mapping) -> Iterator[HistoricalToolOutput]:
+    artifact = payload.get("artifact")
+    calls = artifact.get("calls") if isinstance(artifact, Mapping) else None
+    if payload.get("name") != "run_code" or not isinstance(calls, Mapping) or calls.get("version") != 1:
+        return
+    if "key" in calls:
+        yield HistoricalToolOutput("program-details:" + calls["key"], calls["byte_count"], calls["sha256"])
+    for ref in calls.get("outputs", ()):
+        yield HistoricalToolOutput.from_payload({"artifact": {"tool_output": ref}})
+
+
+def read_program_calls(root: Path, calls: Mapping) -> list[dict]:
+    if not isinstance(calls, Mapping) or calls.get("version") != 1:
+        raise ValueError("无法识别编排明细版本")
+    if "items" in calls:
+        items = calls["items"]
+    else:
+        ref = HistoricalToolOutput("program-details:" + calls["key"], calls["byte_count"], calls["sha256"])
+        # 受限程序中间数据为 8 MiB，另留序号、回执和转义开销。损坏的长度不能放大读取。
+        if ref.byte_count > 16 * 1024**2:
+            raise ValueError("编排明细超出读取上限")
+        path = native_io_path(root / ref.frozen_path)
+        if path.parent.is_symlink() or path.is_symlink():
+            raise ValueError("编排明细不能使用符号链接")
+        with path.open("rb") as stream:
+            data = stream.read(ref.byte_count + 1)
+        if len(data) != ref.byte_count or hashlib.sha256(data).hexdigest() != ref.sha256:
+            raise ValueError("编排明细的长度或内容已变化")
+        items = json.loads(data)
+    if not isinstance(items, list) or len(items) != calls.get("count") or not _valid_sequences(items):
+        raise ValueError("编排明细与父结果记录数量不一致")
+    return items
 
 
 class ToolOutputStore:
@@ -304,15 +382,16 @@ def _write_exact_output(path: Path, content: bytes, resource_uri: str) -> None:
         return
 
     temporary_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    with temporary_path.open("xb") as handle:
-        handle.write(content)
-        handle.flush()
-        os.fsync(handle.fileno())
     try:
-        os.link(temporary_path, path)
-    except FileExistsError:
-        if not _file_matches_bytes(path, content):
-            raise RuntimeError(f"同一 tool_call_id 对应的工具输出发生变化: {resource_uri}")
+        with temporary_path.open("xb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(temporary_path, path)
+        except FileExistsError:
+            if not _file_matches_bytes(path, content):
+                raise RuntimeError(f"同一 tool_call_id 对应的工具输出发生变化: {resource_uri}")
     finally:
         temporary_path.unlink(missing_ok=True)
 

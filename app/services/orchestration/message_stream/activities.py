@@ -111,6 +111,11 @@ class ActivityHandlerRegistry:
 
     def _register_builtin_handlers(self) -> None:
         self.register(
+            kind="program.call",
+            handler=SafeDetailActivityHandler(frozenset({"attempt", "sequence", "tool_name", "state"})),
+            capabilities=ActivityCapabilities(detail=True, progress=True),
+        )
+        self.register(
             kind="context.compaction",
             handler=SafeDetailActivityHandler(
                 frozenset({"phase", "summarized_message_count", "retained_message_count"})
@@ -243,6 +248,7 @@ class ActivityRuntime:
         kind: str,
         outcome: str = "success",
         summary: str | None = None,
+        detail: Mapping[str, object] | None = None,
     ) -> dict[str, object] | None:
         if outcome not in {
             "success",
@@ -259,6 +265,8 @@ class ActivityRuntime:
         }
         if summary is not None:
             payload["summary"] = summary
+        if detail is not None:
+            payload["detail"] = dict(detail)
         return await self.writer.emit("activity.completed", self._normalize(kind, payload))
 
     async def failed(

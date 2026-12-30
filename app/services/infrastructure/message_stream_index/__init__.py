@@ -72,7 +72,7 @@ def _failed_activity_rows(state: Mapping[str, Any], activity_id: str | None = No
     for position, activity in enumerate(state["activities"]):
         if activity_id is not None and activity["activity_id"] != activity_id:
             continue
-        if activity["kind"] == "context.compaction" or activity["status"] not in {"failed", "unknown"}:
+        if activity["kind"] in {"context.compaction", "program.call"} or activity["status"] not in {"failed", "unknown"}:
             continue
         # 主执行已呈现同一终态，仍保留此前独立失败。
         if state["stream_status"] == "failed" and activity.get("completion_reason") == "execution_lost":

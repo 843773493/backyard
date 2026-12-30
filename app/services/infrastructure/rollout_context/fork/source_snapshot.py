@@ -40,7 +40,7 @@ from app.services.infrastructure.tool_output_store import HistoricalToolOutput
 
 PREFIX_CONTROL_NAME = "prefix-control.json"
 EXPORT_ROLLOUT_SOURCES = "rollout-sources"
-_COPIED_SEPARATELY = frozenset((*SQLITE_COPY_FILES, "context-plan-details", "rollout.jsonl", "tool-results"))
+_COPIED_SEPARATELY = frozenset((*SQLITE_COPY_FILES, "context-plan-details", "rollout.jsonl", "tool-results", "program-details"))
 
 _PRIVATE_SOURCE_FILES = frozenset(
     {
@@ -381,17 +381,27 @@ def capture_tool_outputs(
     workspace_id: str, session_node: Path | None, source_rollout: Path, destination: Path,
 ) -> tuple[ForkSnapshotFile, ...]:
     """按冻结索引定位选中 Item 的独立产物，读取 JSONL 的工作留给正文复制。"""
-    copied: dict[str, int] = {}
+    def dependencies():
+        for row in connection.execute(f"SELECT uri,byte_count,sha256 FROM {table}.item_tool_output_refs ORDER BY item_id"):
+            yield HistoricalToolOutput(*row)
+        for (locator,) in connection.execute(
+            f"SELECT resource_uri FROM {table}.item_resource_references WHERE resource_kind='program_output' "
+            "ORDER BY item_id, reference_ordinal"
+        ):
+            uri, coordinate = locator.rsplit("#", 1)
+            size, digest = coordinate.split(":")
+            yield HistoricalToolOutput(uri, int(size), digest)
+
+    copied: dict[Path, tuple[int, str]] = {}
     files: list[ForkSnapshotFile] = []
-    for row in connection.execute(f"SELECT uri,byte_count,sha256 FROM {table}.item_tool_output_refs ORDER BY item_id"):
-        output = HistoricalToolOutput(*row)
+    for output in dependencies():
         filename = output.local_filename(workspace_id, source_session_id) if session_node is not None else None
-        prior = copied.get(output.sha256)
+        relative = output.frozen_path
+        prior = copied.get(relative)
         if prior is not None:
-            if prior != output.byte_count:
+            if prior != (output.byte_count, output.sha256):
                 raise ValueError("source-mismatch: 工具输出摘要对应的字节量不一致")
             continue
-        relative = output.frozen_path
         source = native_io_path(
             session_node / "tool-results" / filename if session_node is not None and filename else source_rollout / relative
         )
@@ -410,7 +420,7 @@ def capture_tool_outputs(
                 if remaining or reader.read(1) or digest.hexdigest() != output.sha256:
                     raise ValueError(f"source-mismatch: 工具输出已变化: uri={output.uri}")
         files.append(ForkSnapshotFile(relative.as_posix(), output.byte_count, output.sha256))
-        copied[output.sha256] = output.byte_count
+        copied[relative] = (output.byte_count, output.sha256)
 
     return tuple(files)
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import json
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -12,8 +13,12 @@ import pytest
 from langchain_core.messages import ToolMessage
 
 from app.services.infrastructure.tool_output_store import (
+    DEFAULT_MAX_OUTPUT_BYTES,
+    DEFAULT_MAX_OUTPUT_LINES,
     ToolOutputStore,
     extract_tool_output_reference,
+    read_program_calls,
+    store_program_calls,
 )
 
 
@@ -120,3 +125,29 @@ def test_missing_output_reports_the_same_uri_without_recreating_data(stored_outp
     assert stored_output.uri in str(caught.value)
     assert str(stored_output.directory) not in str(caught.value)
     assert not stored_output.path.exists()
+
+
+def test_program_detail_byte_and_line_limits_are_independent(tmp_path):
+    entry = {"sequence": 0, "status": "success", "result": ""}
+    overhead = len(json.dumps([entry], separators=(",", ":")).encode())
+    entry["result"] = "中" + "x" * (DEFAULT_MAX_OUTPUT_BYTES - overhead - 3)
+    assert store_program_calls(tmp_path, "inline", [entry])["items"] == [entry]
+    entry["result"] += "x"
+    ref = store_program_calls(tmp_path, "outside", [entry])
+    assert ref["byte_count"] == DEFAULT_MAX_OUTPUT_BYTES + 1 and "items" not in ref
+    assert read_program_calls(tmp_path, ref) == [entry]
+    assert store_program_calls(tmp_path, "outside", [entry]) == ref
+    assert len(list((tmp_path / "program-details").iterdir())) == 1
+    entry["result"] += "y"
+    with pytest.raises(RuntimeError, match="发生变化"):
+        store_program_calls(tmp_path, "outside", [entry])
+    other = store_program_calls(tmp_path, "different-attempt", [entry])
+    assert other["key"] != ref["key"]
+    data = tmp_path / "program-details" / ref["key"]
+    data.write_bytes(b"x" * ref["byte_count"])
+    with pytest.raises(ValueError, match="变化"):
+        read_program_calls(tmp_path, ref)
+    entry["result"] = "\u2028" * (DEFAULT_MAX_OUTPUT_LINES - 1)
+    assert store_program_calls(tmp_path, "lines", [entry])["items"] == [entry]
+    entry["result"] += "\u2028"
+    assert "key" in store_program_calls(tmp_path, "extra-line", [entry])

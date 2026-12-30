@@ -42,6 +42,7 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
     strict_text,
 )
+from app.services.infrastructure.tool_output_store import store_program_calls
 
 PrecedingWrites = Callable[[sqlite3.Connection], None]
 
@@ -260,6 +261,14 @@ class CanonicalItemCommitMixin:
                 if outcome not in {"success", "failure", "cancelled", "unknown"} or payload.get("execution_confirmed") is not (outcome != "unknown"):
                     raise RuntimeError("request result carrier 缺少明确工具结局/执行确认")
                 completion = replace(completion, content=payload["content"], artifact=payload.get("artifact"), tool_outcome=outcome)
+            if completion.program_calls is not None:
+                if tool_name != "run_code":
+                    raise RuntimeError("编排明细不属于普通工具")
+                calls = store_program_calls(
+                    self._storage.root(session_id, checkpoint_ns, thread_id=thread_id),
+                    completion.tool_attempt_id, completion.program_calls,
+                )
+                completion = replace(completion, artifact={**(completion.artifact or {}), "calls": calls})
             result_item = freeze_tool_result(
                 admission, completion, tool_name, created_at=existing.created_at if existing is not None else None,
             )

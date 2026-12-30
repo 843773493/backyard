@@ -22,6 +22,9 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from h2.config import H2Configuration
+from h2.connection import H2Connection
+from h2.events import StreamEnded
 
 from app.agents.providers.provider_http_client import build_provider_openai_client
 from app.agents.providers.wire_finalize import chat_wire_params, finalize_chat_wire
@@ -216,7 +219,17 @@ async def test_environment_no_proxy_bypasses_real_proxy_socket(
 
 
 @pytest.fixture
-def https_origin_and_proxy(request: pytest.FixtureRequest):
+def stream_connections():
+    return []
+
+
+@pytest.fixture
+def alpn_protocols():
+    return ["http/1.1"]
+
+
+@pytest.fixture
+def https_origin_and_proxy(request: pytest.FixtureRequest, stream_connections, alpn_protocols):
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     ports = integration_ports_for_file(Path(request.node.path))
     certificates = context.artifacts_dir / "tls"
@@ -251,8 +264,37 @@ def https_origin_and_proxy(request: pytest.FixtureRequest):
     subprocess.run(["openssl", "rehash", str(ca_directory)], check=True, timeout=5)
     upstream_requests = []
     connect_requests = []
+    interaction = load_scenario(Path.cwd() / "tests/fixtures/model_stream", "basic-text").cassette.interactions[0]
+    codec = get_protocol_codec(interaction.protocol)
+    stream = b"".join(codec.encode(frame) for frame in interaction.response.frames)
 
     class Upstream(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def handle(self):
+            if self.connection.selected_alpn_protocol() != "h2":
+                return super().handle()
+            h2 = H2Connection(config=H2Configuration(client_side=False))
+            h2.initiate_connection()
+            self.connection.sendall(h2.data_to_send())
+            while data := self.connection.recv(65536):
+                for event in h2.receive_data(data):
+                    if isinstance(event, StreamEnded):
+                        stream_connections.append(("h2", self.client_address))
+                        h2.send_headers(event.stream_id, [(":status", "200"), ("content-type", "text/event-stream")])
+                        h2.send_data(event.stream_id, stream, end_stream=True)
+                self.connection.sendall(h2.data_to_send())
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            stream_connections.append((self.connection.selected_alpn_protocol(), self.client_address))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            # [DONE] 后仍有独立的 HTTP 结束块，下一次请求必须能复用此连接。
+            self.wfile.write(b"%x\r\n" % len(stream) + stream + b"\r\n0\r\n\r\n")
+
         def do_GET(self):
             upstream_requests.append(self.path)
             payload = b'{"data":[{"id":"upstream-model"}]}'
@@ -285,6 +327,7 @@ def https_origin_and_proxy(request: pytest.FixtureRequest):
             pass
 
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.set_alpn_protocols(alpn_protocols)
     tls.load_cert_chain(certificate_file, key_file)
     origin = ThreadingHTTPServer(("127.0.0.1", ports.port("https-origin")), Upstream)
     origin.socket = tls.wrap_socket(origin.socket, server_side=True)
@@ -292,6 +335,34 @@ def https_origin_and_proxy(request: pytest.FixtureRequest):
         stack.enter_context(running_http_server(origin))
         proxy = stack.enter_context(running_http_server(ThreadingHTTPServer(("127.0.0.1", ports.port("https-proxy")), Proxy)))
         yield f"https://127.0.0.1:{origin.server_port}/v1", f"http://127.0.0.1:{proxy.server_port}", ca_file, ca_directory, upstream_requests, connect_requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("alpn_protocols,asynchronous", [
+    (["h2", "http/1.1"], True), (["h2", "http/1.1"], False), (["http/1.1"], True),
+], ids=["h2-async", "h2-sync", "h1-async"])
+@pytest.mark.parametrize("proxied", [False, True])
+async def test_streaming_model_reuses_negotiated_tls_connection(
+    https_origin_and_proxy, stream_connections, proxied, monkeypatch, alpn_protocols, asynchronous,
+):
+    origin, proxy, ca_file, _, _, tunnels = https_origin_and_proxy
+    monkeypatch.setenv("SSL_CERT_FILE", str(ca_file))
+    routes = ProxyRoutes.from_configuration(ExplicitProxy(url=proxy) if proxied else DirectProxy())
+    model = build_model_from_provider(provider={
+        "provider_id": "test", "model_id": "test", "model": "fixture-chat",
+        "endpoint": origin, "api_key": "test-key", "custom_llm_provider": "openai",
+        "api_mode": {"protocol": "chat_completions", "streaming": True}, "proxy_routes": routes,
+    }, request_overrides={}, invocation_purpose="model_test")
+    try:
+        for _ in range(2):
+            chunks = [chunk async for chunk in model.astream("hi")] if asynchronous else list(model.stream("hi"))
+            assert "".join(chunk.text for chunk in chunks) == "基础回放"
+    finally:
+        await model.aclose()
+    assert len(tunnels) == int(proxied)
+    first, second = stream_connections
+    assert first[0] == alpn_protocols[0]
+    assert second == first
 
 
 @pytest.mark.asyncio

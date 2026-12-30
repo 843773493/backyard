@@ -44,7 +44,15 @@ def encode_responses_payload(
     """只在构造 Responses 请求时加载官方编码器，不在按其他协议执行或读取配置时预载。"""
     from langchain_openai.chat_models.base import _construct_responses_api_payload
 
-    return _construct_responses_api_payload(messages, parameters)
+    if parameters.get("stop") is not None:
+        raise ValueError("Responses API 不支持 stop 参数")
+    # 历史已按目标能力和来源完成投影。store 只控制服务端存储，
+    # 不让 SDK 再按 store=False 丢弃可重放的摘要。
+    store = parameters.pop("store", None) if messages else None
+    body = _construct_responses_api_payload(messages, parameters)
+    if store is not None:
+        body["store"] = store
+    return body
 
 
 def provider_model_capacity(

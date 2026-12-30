@@ -54,6 +54,9 @@ try:
 except PackageNotFoundError:
     _LITELLM_VERSION = None
 
+# 工具执行间隙允许复用模型连接，保留 HTTPX 原有的池容量。
+_MODEL_HTTP_LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=60.0)
+
 # 单次大正文走小批检查。投影首次冷建可接纳密集工具组，命中后只检查增量和外层。
 # Unicode 码点按最多 6 字节计。前缀保留原 2 MiB 结构预算，字符串另计引号和分隔符。
 _MAX_JSON_VALUES = 4096
@@ -141,7 +144,7 @@ _RESPONSES_PARAMS = _SDK_PARAMS | {
 
 def _verified_versions() -> tuple[str, ...] | None:
     """全量快速编码和前缀拼接只接管同一组已核对过实收字节的 SDK。"""
-    verified = ("1.115.1", "2.37.0", "0.28.1", "2.46.4")
+    verified = ("1.116.0", "3.76.1", "0.28.1", "2.46.4")
     versions = (_LITELLM_VERSION, openai.__version__, httpx.__version__, pydantic_core.__version__)
     return verified if versions == verified else None
 
@@ -424,36 +427,42 @@ def _provider_tls_context() -> SSLContext:
     # 未显式配置证书时，HTTPX 与辅助服务都使用 certifi 默认信任链。
     if os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR"):
         return httpx.create_ssl_context(trust_env=True)
-    return auxiliary_service_tls_context()
+    return auxiliary_service_tls_context(http2=True)
 
 
 def _async_client_factory(*, routes: ProxyRoutes, auth: httpx.Auth | None) -> Callable[[], httpx.AsyncClient]:
     verify = _provider_tls_context()
 
+    def transport(proxy: httpx.Proxy | None = None) -> httpx.AsyncBaseTransport:
+        # 直连与 CONNECT 隧道都由 TLS 协商协议，保留 HTTP/1.1，不重发请求。
+        return model_stream_async_transport(
+            lambda: httpx.AsyncHTTPTransport(
+                proxy=proxy, verify=verify, trust_env=False, http2=True, limits=_MODEL_HTTP_LIMITS,
+            ),
+        )
+
     def create_client() -> httpx.AsyncClient:
         # 默认出口及各代理出口都经过同一录放 owner；重试各自持有新池。
-        transport = model_stream_async_transport(lambda: httpx.AsyncHTTPTransport(verify=verify, trust_env=False))
-        mounts = {
-            pattern: None if proxy is None else model_stream_async_transport(
-                lambda proxy=proxy: httpx.AsyncHTTPTransport(proxy=proxy, verify=verify, trust_env=False),
-            ) for pattern, proxy in routes.routes
-        }
+        mounts = {pattern: None if proxy is None else transport(proxy) for pattern, proxy in routes.routes}
         return _ProviderAsyncClient(event_hooks={"request": [observe_async_send], "response": [_async_response, observe_async_response]},
-                                transport=transport, trust_env=False, verify=verify, mounts=mounts, auth=auth)
+                                transport=transport(), trust_env=False, verify=verify, mounts=mounts, auth=auth)
 
     return create_client
 
 
 def _sync_client(*, routes: ProxyRoutes, auth: httpx.Auth | None) -> httpx.Client:
     verify = _provider_tls_context()
-    transport = model_stream_sync_transport(lambda: httpx.HTTPTransport(verify=verify, trust_env=False))
-    mounts = {
-        pattern: None if proxy is None else model_stream_sync_transport(
-            lambda proxy=proxy: httpx.HTTPTransport(proxy=proxy, verify=verify, trust_env=False),
-        ) for pattern, proxy in routes.routes
-    }
+
+    def transport(proxy: httpx.Proxy | None = None) -> httpx.BaseTransport:
+        return model_stream_sync_transport(
+            lambda: httpx.HTTPTransport(
+                proxy=proxy, verify=verify, trust_env=False, http2=True, limits=_MODEL_HTTP_LIMITS,
+            ),
+        )
+
+    mounts = {pattern: None if proxy is None else transport(proxy) for pattern, proxy in routes.routes}
     return _ProviderClient(event_hooks={"request": [observe_send], "response": [_response, observe_response]},
-                       transport=transport, trust_env=False, verify=verify, mounts=mounts, auth=auth)
+                       transport=transport(), trust_env=False, verify=verify, mounts=mounts, auth=auth)
 
 
 def build_provider_http_handler(*, is_async: bool, routes: ProxyRoutes, no_auth: bool) -> AsyncHTTPHandler | HTTPHandler:

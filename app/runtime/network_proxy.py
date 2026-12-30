@@ -101,8 +101,8 @@ class ProxyRoutes:
                 return proxy
         return None
 
-    def async_mounts(self, *, verify: SSLContext) -> dict[str, httpx.AsyncBaseTransport | None]:
-        return {pattern: None if proxy is None else httpx.AsyncHTTPTransport(proxy=proxy, verify=verify, trust_env=False)
+    def async_mounts(self, *, verify: SSLContext, http2: bool = False) -> dict[str, httpx.AsyncBaseTransport | None]:
+        return {pattern: None if proxy is None else httpx.AsyncHTTPTransport(proxy=proxy, verify=verify, trust_env=False, http2=http2)
                 for pattern, proxy in self.routes}
 
     def sync_mounts(self, *, verify: SSLContext) -> dict[str, httpx.BaseTransport | None]:

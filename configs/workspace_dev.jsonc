@@ -347,6 +347,11 @@
     "provider.hyf_newapi": {
       "extends": "context:workspace",
       "settings": {
+        "network": {
+          "proxy": {
+            "mode": "direct"
+          }
+        },
         "model_options": {
           "endpoint": "https://newapi.hyf2333.top/v1",
           "custom_llm_provider": "openai",

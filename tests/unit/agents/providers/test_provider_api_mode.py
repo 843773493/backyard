@@ -824,6 +824,19 @@ def test_responses_payload_final_boundary_drops_reintroduced_reasoning_content(
     assert "content" not in payload["input"][0]
 
 
+def test_responses_stateless_replay_preserves_summary_and_explicit_tool_options(direct_proxy_routes):
+    model = build_model_from_provider(_provider("responses", direct_proxy_routes), {}, invocation_purpose="tool_test")
+    reasoning = {"type": "reasoning", "summary": [{"type": "summary_text", "text": "已完成检查"}]}
+    tools = [{"type": "function", "name": "read"}, {"type": "function", "name": "edit", "strict": True}]
+    history = [AIMessage(content=[reasoning]), HumanMessage(content="继续")]
+    payload = model._responses_payload(history, None, {"tools": tools})
+    assert payload["store"] is False
+    assert payload["input"][0] == reasoning
+    assert payload["tools"] == tools
+    with pytest.raises(ValueError, match="stop"):
+        model._responses_payload(history, None, {"stop": ["END"]})
+
+
 def test_responses_history_drops_unportable_provider_reasoning_id(direct_proxy_routes):
     from langchain_core.messages import AIMessage, HumanMessage
 
@@ -1284,7 +1297,6 @@ def test_responses_payload_converts_image_and_replays_encrypted_reasoning(direct
     assert payload["input"][2] == {
         "type": "message",
         "role": "assistant",
-        "id": None,
         "content": [
             {
                 "type": "output_text",

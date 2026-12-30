@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from unittest.mock import patch
 
 import httpx
 import openai
@@ -12,6 +13,7 @@ from pydantic import BaseModel
 
 from app.agents.providers import provider_http_client as provider
 from app.domain.itemized.hashing import freeze_item_value
+from app.runtime.network_proxy import ProxyRoutes
 
 _URL = "https://provider.invalid/v1"
 _TEXT = '中文🚀\n{"name":"C:\\文件"}\t' * 16000
@@ -216,12 +218,29 @@ async def test_retry_reuses_original_route_and_encodes_once_per_send(monkeypatch
         await owner.client.aclose()
 
 
+async def test_model_transports_keep_idle_connections_for_one_minute():
+    proxy = httpx.Proxy("http://proxy.invalid")
+    routes = ProxyRoutes((("https://", proxy),))
+    expected = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=60.0)
+    with (
+        patch.object(httpx, "HTTPTransport", wraps=httpx.HTTPTransport) as sync_transport,
+        patch.object(httpx, "AsyncHTTPTransport", wraps=httpx.AsyncHTTPTransport) as async_transport,
+    ):
+        provider._sync_client(routes=routes, auth=None).close()
+        await provider._async_client_factory(routes=routes, auth=None)().aclose()
+    for transport in (sync_transport, async_transport):
+        assert {call.kwargs["proxy"]: call.kwargs["limits"] for call in transport.call_args_list} == {
+            None: expected, proxy: expected,
+        }
+
+
 def test_provider_tls_respects_certificate_overrides(monkeypatch: pytest.MonkeyPatch, tmp_path):
     monkeypatch.delenv("SSL_CERT_FILE", raising=False)
     monkeypatch.delenv("SSL_CERT_DIR", raising=False)
-    assert provider._provider_tls_context() is provider.auxiliary_service_tls_context()
-    monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path))
+    assert provider._provider_tls_context() is provider.auxiliary_service_tls_context(http2=True)
     assert provider._provider_tls_context() is not provider.auxiliary_service_tls_context()
+    monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path))
+    assert provider._provider_tls_context() is not provider.auxiliary_service_tls_context(http2=True)
     monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "missing.pem"))
     with pytest.raises(FileNotFoundError):
         provider._provider_tls_context()

@@ -17,8 +17,10 @@ async def transcribe_recording(model: dict, recording: BytesIO) -> str:
     key = model["api_key"]
     if not key:
         raise ValueError("听写模型未配置有效凭据")
-    verify = auxiliary_service_tls_context()
-    async with httpx.AsyncClient(verify=verify, trust_env=False, mounts=routes.async_mounts(verify=verify)) as http:
+    verify = auxiliary_service_tls_context(http2=True)
+    async with httpx.AsyncClient(
+        verify=verify, trust_env=False, http2=True, mounts=routes.async_mounts(verify=verify, http2=True),
+    ) as http:
         client = AsyncOpenAI(base_url=model["endpoint"], api_key=key, http_client=http, max_retries=0,
                              default_headers=model.get("request_options", {}).get("default_headers"))
         try:

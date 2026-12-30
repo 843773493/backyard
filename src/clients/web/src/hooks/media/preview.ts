@@ -1,5 +1,5 @@
-import { onGatewayTokenInvalidated } from "../../api/http";
-import { canReusePreview, onConnectionInvalidated } from "../../api/gateway/connectionDirectory";
+import { onWorkspaceAccessInvalidated } from "../../api/http";
+import { canReusePreview } from "../../api/gateway/connectionDirectory";
 import { workspaceRequestTargetFromKey } from "../../api/workspaceIdentity";
 import { t } from "../../../../shared/core/i18n/index.js";
 
@@ -21,13 +21,6 @@ const cache = new Map<string, { blob: Blob; release: () => void }>();
 let running = 0;
 let bytes = 0;
 
-function observeAccess(port: number, workspace: string | null | undefined, revoke: () => void) {
-  const target = workspace ? workspaceRequestTargetFromKey(workspace) : undefined;
-  const releaseToken = onGatewayTokenInvalidated(port, reason => { if (reason !== "refresh") revoke(); });
-  const releaseRoute = target && onConnectionInvalidated(port, target, revoke);
-  return () => { releaseToken(); releaseRoute?.(); };
-}
-
 /** 每个展示者拥有独立 URL。内联数据直接展示，不交给 URL 回收。 */
 export function previewLifetime(port: number, workspace: string | null | undefined, revoked: (error: Error) => void) {
   const controller = new AbortController();
@@ -37,7 +30,7 @@ export function previewLifetime(port: number, workspace: string | null | undefin
     for (const url of urls) URL.revokeObjectURL(url);
     urls.clear();
   };
-  const release = observeAccess(port, workspace, () => {
+  const release = onWorkspaceAccessInvalidated(port, workspace, () => {
     if (controller.signal.aborted) return;
     clear();
     revoked(new Error(t("workspace.markdown.image.identityChanged")));
@@ -95,7 +88,7 @@ export function loadThumbnail(port: number, workspace: string | null | undefined
         controller.signal.throwIfAborted();
         if (blob.size <= MAX_BYTES && reusable()) {
           let denied = false;
-          const release = observeAccess(port, workspace, () => { denied = true; evict(key); });
+          const release = onWorkspaceAccessInvalidated(port, workspace, () => { denied = true; evict(key); });
           if (denied) release();
           else {
             cache.set(key, { blob, release });

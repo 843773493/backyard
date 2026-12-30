@@ -6,6 +6,7 @@ import React from "react";
 import { deriveToolRowDisplay, type McpToolReference } from "../../state/display/toolDisplay";
 import type { TimelineItem } from "../../state/timeline/timelineTypes";
 import MarkdownContent from "./MarkdownContent";
+import { DetailStatus, detailFailure, ProgramCalls, type CallDisplay } from "./ProgramCalls";
 import { errorMessage } from "../../utils/errorMessage";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { MessageSearchLocation, MessageSearchLocationContext } from "./messageSearchLocation";
@@ -92,7 +93,7 @@ function ToolRow({
   const loadingVisible = useDelayedBusy(loading);
   const [downloading, setDownloading] = React.useState(false);
   const [downloadError, setDownloadError] = React.useState<string | null>(null);
-  const [error, setError] = React.useState<string | null>(null);
+  const [error, setError] = React.useState<ReturnType<typeof detailFailure> | null>(null);
   React.useEffect(() => { if (containsTarget) { setError(null); setOpen(true); } }, [navigationTarget, containsTarget, setOpen]);
   const fileReferences = useWorkspaceFileReferenceContext();
   const hasMaterializedDetails = Boolean(
@@ -128,17 +129,18 @@ function ToolRow({
     if (!open || loading || error || !canLoadDetails || !onLoadDetails || locatedItemId) return;
     setLoading(true);
     const report = watchDetailFailure?.((exactSource ? [exactSource] : item.responseSources ?? []).map(part => responseNode(part)));
-    void onLoadDetails(exactSource?.source.item_id).catch(cause => { setError(errorMessage(cause)); report?.(cause); })
+    void onLoadDetails(exactSource?.source.item_id).catch(cause => { setError(detailFailure(cause)); report?.(cause); })
       .finally(() => setLoading(false));
   }, [open, exactSource, locatedItemId, canLoadDetails, onLoadDetails, error]);
   const handleClick = () => { if (open && containsTarget) close(); setError(null); setOpen(!open); };
 
   const resultSource = item.responseSources?.find(part => part.kind === "tool_result");
+  const program = item.toolName === "run_code";
   const inputTarget = () => responseItemTarget(item, "tool_call");
   const resultTarget = () => responseItemTarget(item, "tool_result");
   const inputMenu = useChatItemMenu(() => responseItemMenuActions(item, onForkItem, "tool_call"), Boolean(inputSource), inputTarget);
   const resultMenu = useChatItemMenu(() => responseItemMenuActions(item, onForkItem, "tool_result"), Boolean(resultSource), resultTarget);
-  return (
+  const render = (calls: CallDisplay) => (
     <section {...parameterTrigger} ref={element => { focus.root.current = element; locateRef(element); parameterAnchor.current = element; }} data-tool-result-item-id={locatedToolId} className={`chat-tool-row ${status.className}`} data-response-sources={item.responseSources ? JSON.stringify(item.responseSources) : undefined}>
       {parameterOverlay}
       <div className="chat-tool-actions">
@@ -154,7 +156,7 @@ function ToolRow({
         >
           <span className={`codicon ${loadingVisible ? "codicon-loading codicon-modifier-spin" : status.icon}`} aria-hidden="true" />
           <span className="chat-tool-label">{status.label}</span>
-          {!download || !fileReferences ? <span className="chat-tool-preview">{previewText}</span> : null}
+          {!download || !fileReferences ? <span className="chat-tool-preview">{calls.summary ?? previewText}</span> : null}
           {hasDetails ? (
             <span
               className={`codicon ${open ? "codicon-chevron-down" : "codicon-chevron-right"}`}
@@ -162,6 +164,7 @@ function ToolRow({
             />
           ) : null}
         </TooltipButton>
+        {error ? <DetailStatus issue={error} retry={() => setError(null)} /> : calls.status}
         {download && fileReferences ? <TooltipButton type="button" className="chat-file-reference chat-tool-download"
           tooltip={downloadError ? failureSummary(downloadError) : downloadLabel} aria-label={downloadLabel} aria-invalid={!!downloadError}
           disabled={downloading} aria-busy={downloading} onClick={async () => {
@@ -184,9 +187,7 @@ function ToolRow({
       {open ? (
         <div className="chat-tool-details">
           {locatedItemId ? <MessageSearchLocation itemId={locatedItemId} /> : null}
-          {error ? (
-            <div className="chat-inline-error failure-summary bkyd-error-notice" role="alert">{failureSummary(error)}</div>
-          ) : null}
+          {calls.content}
           {detailsContent && (inputSource || detailsContent.input) ? <div {...inputMenu} {...nodeAttributes(inputSource ? responseNode(inputSource,"tool_input") : nodeKey({kind: "stream", id: item.id}, "tool_input"), key)}
             data-transcript-pending={inputSource?.projection === "summary" ? loading ? "loading" : "true" : undefined}>
             <TranscriptCodeMenuContext.Provider value={inputSource ? {
@@ -216,6 +217,10 @@ function ToolRow({
       ) : null}
     </section>
   );
+  const view = resultSource?.source.fork_point;
+  return program ? <ProgramCalls view={view && `${view.view_id}:${view.view_revision}`} attempt={item.toolAttemptId} itemId={resultSource?.source.item_id} open={open}>
+    {render}
+  </ProgramCalls> : render({});
 }
 
 export default React.memo(ToolRow);

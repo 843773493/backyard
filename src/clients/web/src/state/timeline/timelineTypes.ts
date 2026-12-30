@@ -52,6 +52,7 @@ export type TimelineItem = {
       id: string;
       toolName: string;
       toolCallId?: string;
+      toolAttemptId?: string;
       inputText: string;
       resultText: string;
       timestamp: string | null;

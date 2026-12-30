@@ -113,6 +113,7 @@ export function upsertActivity(
   state.activities = existingActivity
     ? state.activities.map((item) => item === existingActivity ? updated : item)
     : [...state.activities, updated];
+  if (activity.kind === "program.call") return;
   state.activeState = {
     kind: "activity",
     phase: activity.status,

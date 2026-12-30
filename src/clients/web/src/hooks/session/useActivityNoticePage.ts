@@ -15,7 +15,7 @@ export function useActivityNoticePage(owner: ThreadNoticeOwner | undefined, turn
   // 持久终态已可读时，即使对话仍保留流对象，提醒也交给历史页继续观察。
   const streamId = scope && !historyReady ? stream?.turnStreamId : undefined;
   const liveItems = useMemo(() => streamId ? (stream?.activities ?? []).slice().reverse().flatMap(activity =>
-    activity.kind !== "context.compaction" && (activity.status === "failed" || activity.status === "unknown")
+    activity.kind !== "context.compaction" && activity.kind !== "program.call" && (activity.status === "failed" || activity.status === "unknown")
       && !(stream?.streamStatus === "failed" && activity.settled_by_stream_failure)
       ? [{ notice_id: `activity:${streamId}:${activity.activity_id}`, kind: activity.kind, status: activity.status,
         message: activity.summary ?? activity.detail_error }]

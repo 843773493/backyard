@@ -19,6 +19,7 @@ import { renderProcessRows, transcriptScrollerSelector } from "../TranscriptProc
 import MarkdownContent from "../MarkdownContent";
 import ContextNotice from "../ContextNotice";
 import ToolRow from "../ToolRow";
+import { ProgramActivityContext } from "../ProgramCalls";
 import { errorMessage } from "../../../utils/errorMessage";
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import type { LoadTurnDetails } from "../../../api/session/sessionTurnHistory";
@@ -554,7 +555,7 @@ export function TurnActivitySummary({ conversation, groups, usage, showRawDetail
       && (conversation.messageStream?.terminalOutcome !== "completed" || hasFinal)
     || TERMINAL_TURN_STATUSES.has(turnStatus) && (!succeeded || conversation.displayMode === "history" || hasFinal);
   const terminalActivities = settled ? conversation.messageStream?.activities?.filter(activity =>
-    activity.status === "completed" || activity.status === "failed" || activity.status === "unknown") : undefined;
+    activity.kind !== "program.call" && (activity.status === "completed" || activity.status === "failed" || activity.status === "unknown")) : undefined;
   const activityItems = activityItemsForConversation(conversation);
   const root = conversation.rootLogicalItemOrdinal;
   // 紧跟原始用户输入的独立标记不属于思考折叠。只按 owner 给出的边界取前缀，
@@ -570,7 +571,7 @@ export function TurnActivitySummary({ conversation, groups, usage, showRawDetail
     } else break;
     openingCount++;
   }
-  return <>{opening}<ProcessActivity process={{ kind: conversation.turnId ? "turn" : "stream", id: conversation.turnId ?? conversation.conversationId }} settled={settled}
+  return <ProgramActivityContext.Provider value={conversation.messageStream?.activities}>{opening}<ProcessActivity process={{ kind: conversation.turnId ? "turn" : "stream", id: conversation.turnId ?? conversation.conversationId }} settled={settled}
     activityItems={activityItems} terminalActivities={terminalActivities}
     itemRunning={conversation.messageStream?.connectionStatus === "connected"
       && conversation.messageStream.streamStatus === "open"
@@ -589,5 +590,5 @@ export function TurnActivitySummary({ conversation, groups, usage, showRawDetail
       sessionId={conversation.sessionId} media={supplementalMedia}
       onForkItem={conversation.sourceViewId ? onForkItem : undefined} />}
     binding={conversation.sourceViewId && conversation.sourceViewRevision !== undefined ? { sourceViewId: conversation.sourceViewId, sourceViewRevision: conversation.sourceViewRevision } : undefined}
-    loadDetails={onLoadTurnDetails} showRawDetails={showRawDetails} onForkItem={onForkItem} /></>;
+    loadDetails={onLoadTurnDetails} showRawDetails={showRawDetails} onForkItem={onForkItem} /></ProgramActivityContext.Provider>;
 }

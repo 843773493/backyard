@@ -892,6 +892,28 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   gap: 8px;
 }
 
+.chat-tool-actions .chat-tool-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-tool-detail-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  color: var(--bkyd-text-muted);
+  white-space: nowrap;
+}
+
+.chat-program-calls {
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--bkyd-border);
+}
+
 .chat-tool-actions .chat-tool-summary {
   flex: 1;
   min-width: 0;

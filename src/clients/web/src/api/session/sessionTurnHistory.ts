@@ -7,7 +7,8 @@ import type {
   TurnHistoryPage,
 } from "../../types/backend";
 import type { ContextNoticeAnchorDTO, TurnMessageSearchRequest, TurnMessageSearchResultsDTO, TurnMessageReferenceDTO, TurnMessageLocationDTO, TurnToolResultDTO, TurnMessageMatchDTO, ThreadItemLocationDTO } from "@backyard/protocol/json/workspace/v2/public";
-import type { ThreadItemInspectionDTO, ThreadItemInspectionRequest } from "@backyard/protocol/json/workspace/v2/public";
+import { catalogResourceUri, workspaceOwnerFromKey } from "../workspaceIdentity";
+import type { HistoryEvidencePage, HistoryEvidenceRequest, ThreadItemInspectionDTO, ThreadItemInspectionRequest } from "@backyard/protocol/json/workspace/v2/public";
 import {
   HttpRequestError,
   requestJson,
@@ -16,8 +17,9 @@ import {
 } from "../http";
 
 const SESSION_TURN_HISTORY_TIMEOUT_MS = 10_000;
-type FrozenHistoryRead = { controller: AbortController; promise: Promise<TurnHistoryPage>; readers: number };
-const frozenHistoryReads = new Map<string, FrozenHistoryRead>();
+type FrozenHistoryRead<T> = { controller: AbortController; promise: Promise<T>; readers: number };
+const frozenHistoryReads = new Map<string, FrozenHistoryRead<TurnHistoryPage>>();
+const programReads = new Map<string, FrozenHistoryRead<HistoryEvidencePage>>();
 
 export type TurnItemNavigation = ThreadItemLocationDTO;
 export type TurnNavigationTarget = TurnMessageMatchDTO | TurnToolResultDTO | TurnItemNavigation;
@@ -197,28 +199,69 @@ export async function loadSessionHistory(
     signal.throwIfAborted();
     // 同一历史页或已提交 Item 可以由多个可见编辑器共同读取，每个调用方独立撤销。
     const key = JSON.stringify([port, workspaceId, path, body]);
-    let active = frozenHistoryReads.get(key);
-    if (!active) {
-      const controller = new AbortController();
-      const pending = { controller, promise: read(controller.signal), readers: 0 };
-      active = pending;
-      frozenHistoryReads.set(key, pending);
-    }
-    const shared = active;
-    shared.readers++;
-    try {
-      return await new Promise<TurnHistoryPage>((resolve, reject) => {
-        const abort = () => reject(signal.reason);
-        signal.addEventListener("abort", abort, { once: true });
-        void shared.promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-      });
-    } finally {
-      if (--shared.readers === 0) {
-        frozenHistoryReads.delete(key);
-        shared.controller.abort();
-      }
-    }
+    return await shareHistoryRead(frozenHistoryReads, key, read, signal);
   } catch (error) {
     mapTurnCursorError(error);
+  }
+}
+
+
+async function shareHistoryRead<T>(reads: Map<string, FrozenHistoryRead<T>>, key: string,
+  read: (signal: AbortSignal) => Promise<T>, signal: AbortSignal): Promise<T> {
+  let active = reads.get(key);
+  if (!active) {
+    const controller = new AbortController();
+    const pending = { controller, promise: read(controller.signal), readers: 0 };
+    active = pending;
+    reads.set(key, pending);
+  }
+  const shared = active;
+  shared.readers++;
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      void shared.promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+    });
+  } finally {
+    if (--shared.readers === 0) {
+      reads.delete(key);
+      shared.controller.abort();
+    }
+  }
+}
+
+export interface ProgramHistoryOwner {
+  apiPort: number; workspaceId: string; sessionId: string; threadId: string; itemId: string; view?: string;
+}
+
+export async function readProgramCalls(owner: ProgramHistoryOwner, signal: AbortSignal,
+  sequence?: number, version?: HistoryEvidenceRequest["expected_version"]): Promise<HistoryEvidencePage> {
+  const { apiPort, workspaceId, sessionId, threadId, itemId } = owner;
+  const session = catalogResourceUri(workspaceOwnerFromKey(workspaceId), "session", sessionId);
+  const path = `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/history/evidence`;
+  const item = encodeURIComponent(itemId).replace(/[!'()*]/g, character =>
+    "%" + character.charCodeAt(0).toString(16).toUpperCase());
+  const request: HistoryEvidenceRequest = {
+    mode: "program_calls", item_uri: `${session}/threads/${threadId}/items/${item}`, sequence,
+    expected_version: version, limit: 64,
+  };
+  const rows: HistoryEvidencePage["program_calls"] = [];
+  for (;;) {
+    signal.throwIfAborted();
+    const body = JSON.stringify(request);
+    const page = await shareHistoryRead(programReads, JSON.stringify([apiPort, workspaceId, path, owner.view, body]), async active =>
+      unwrapApiData(await requestJson<APIResponse<HistoryEvidencePage>>(apiPort, path, {
+        method: "POST", body, headers: workspaceHeader(workspaceId), signal: active,
+        timeoutMs: SESSION_TURN_HISTORY_TIMEOUT_MS,
+      })), signal);
+    if (page.detail_state !== "available") return page;
+    rows.push(...page.program_calls);
+    if (!page.next_cursor) return { ...page, program_calls: rows };
+    if (page.next_cursor === request.cursor || !page.program_calls.length || rows.length >= 100) {
+      throw new Error("编排明细续页未推进或超过子操作上限");
+    }
+    request.expected_version = page.version;
+    request.cursor = page.next_cursor;
   }
 }

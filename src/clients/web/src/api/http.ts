@@ -314,6 +314,14 @@ export function onGatewayTokenInvalidated(port: number, listener: (reason: Gatew
   };
 }
 
+/** 允许复用只读展示的范围，由原凭据和连接登记共同约束。 */
+export function onWorkspaceAccessInvalidated(port: number, workspace: string | null | undefined, revoke: () => void) {
+  const target = workspace ? workspaceRequestTargetFromKey(workspace) : undefined;
+  const releaseToken = onGatewayTokenInvalidated(port, reason => { if (reason !== "refresh") revoke(); });
+  const releaseRoute = target && onConnectionInvalidated(port, target, revoke);
+  return () => { releaseToken(); releaseRoute?.(); };
+}
+
 export function invalidateGatewayToken(port: number, reason: GatewayTokenInvalidationReason = "invalidated", expected?: Promise<string>): void {
   if (expected && gatewayTokenByPort.get(port) !== expected) return;
   if (reason === "invalidated") identityGeneration.set(port, (identityGeneration.get(port) ?? 0) + 1);

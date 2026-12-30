@@ -597,3 +597,22 @@ async def test_record_rejects_invalid_utf8_event_frame(tmp_path: Path) -> None:
     assert json.loads(transport.incomplete_artifacts[0].read_text())["reason"] == 'UnicodeDecodeError'
 
     assert len(tuple(tmp_path.glob("basic-text-*.incomplete.json"))) == 1
+
+
+@pytest.mark.asyncio
+async def test_replay_stream_has_one_cursor_per_response(tmp_path: Path) -> None:
+    cassette = _sequence_cassette()
+    transport = ModelStreamHTTPTransport(
+        scenario=StreamScenario("sequence-test", Path("<memory>"), cassette, None, {}),
+        mode="replay", replay_policy="call_identity", artifact_root=tmp_path,
+    )
+    request = httpx.Request("POST", "https://provider.example/v1/chat/completions",
+                            json={"model": "test-model", "stream": True})
+    with replay_model_call(_call_identity(1, 0)):
+        response = await transport.handle_async_request(request)
+        stream = response.stream
+        first = await anext(aiter(stream))
+        rest = [chunk async for chunk in stream]
+        assert first not in rest and rest
+        assert [chunk async for chunk in stream] == []
+        await response.aclose()

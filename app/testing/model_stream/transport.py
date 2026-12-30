@@ -37,7 +37,8 @@ class _ReplayByteStream(httpx.AsyncByteStream, httpx.SyncByteStream):
         self, frames: tuple[StreamFrame, ...], codec: StreamProtocolCodec,
         model_call_id: str | None, attempt: Attempt | None,
     ) -> None:
-        self._frames = frames
+        self._frames = enumerate(frames)
+        self._frame_count = len(frames)
         self._codec = codec
         self._model_call_id = model_call_id
         self._attempt = attempt
@@ -50,24 +51,24 @@ class _ReplayByteStream(httpx.AsyncByteStream, httpx.SyncByteStream):
         return chunk
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
-        for index, frame in enumerate(self._frames):
+        for index, frame in self._frames:
             if self._closed:
                 return
             if self._model_call_id is not None:
                 await observe_phase(self._model_call_id, f"model.response_frame/{index}",
-                                    details={"frameCount": len(self._frames)})
+                                    details={"frameCount": self._frame_count})
             yield self._encode(frame)
 
     async def aclose(self) -> None:
         self._closed = True
 
     def __iter__(self) -> Iterator[bytes]:
-        for index, frame in enumerate(self._frames):
+        for index, frame in self._frames:
             if self._closed:
                 return
             if self._model_call_id is not None:
                 observe_phase_sync(self._model_call_id, f"model.response_frame/{index}",
-                                   details={"frameCount": len(self._frames)})
+                                   details={"frameCount": self._frame_count})
             yield self._encode(frame)
 
     def close(self) -> None:

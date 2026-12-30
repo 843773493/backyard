@@ -5021,6 +5021,66 @@ message ContextContentReferenceDTO {
   optional int64 item_sequence = 9;
 }
 
+message TranscriptHistoryVersionDTO {
+  int64 projection_epoch = 1;
+  int64 history_view_revision = 2;
+}
+
+// 显式选读编排明细。未选序号时只投影子项摘要，读取不授予原操作权限。
+message ProgramCallEvidence {
+  int32 sequence = 1;
+  string operation_id = 2;
+  string tool_name = 3;
+  optional string target = 4;
+  string status = 5;
+  optional double elapsed_ms = 6;
+  optional string unavailable = 7;
+  optional google.protobuf.Struct arguments = 8;
+  google.protobuf.Value result = 9;
+  optional google.protobuf.Struct error = 10;
+  optional google.protobuf.Struct receipt = 11;
+  optional google.protobuf.Struct result_ref = 12;
+  optional string full_output = 13;
+}
+
+message HistoryEvidenceRequest {
+  string mode = 1;
+  optional string item_uri = 2;
+  optional int32 sequence = 3;
+  optional TranscriptHistoryVersionDTO expected_version = 4;
+  optional google.protobuf.Timestamp start = 5;
+  optional google.protobuf.Timestamp end = 6;
+  optional int32 limit = 7;
+  optional string cursor = 8;
+  optional bool include_tool_results = 9;
+}
+
+message HistoryEvidenceItem {
+  string item_id = 1;
+  string version = 2;
+  google.protobuf.Timestamp created_at = 3;
+  string role = 4;
+  string text = 5;
+  optional string item_uri = 6;
+}
+
+message HistoryEvidencePage {
+  string input_id = 1;
+  optional string boundary = 2;
+  optional string next_cursor = 3;
+  bool complete = 4;
+  repeated HistoryEvidenceItem items = 5;
+  repeated string oversized_item_ids = 6;
+  repeated string incomplete_summary_ids = 7;
+  bool compaction_coverage_limited = 8;
+  int32 scanned_candidates = 9;
+  int64 read_bytes = 10;
+  repeated ProgramCallEvidence program_calls = 11;
+  optional string detail_state = 12;
+  optional string detail_reason = 13;
+  optional TranscriptHistoryVersionDTO version = 14;
+}
+
 message ThreadItemInspectionRequest {
   optional string item_id = 1;
   optional string message_id = 2;

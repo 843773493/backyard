@@ -8433,6 +8433,114 @@ class ContextContentReferenceDTO(_message.Message):
     item_sequence: int
     def __init__(self, kind: _Optional[str] = ..., item_id: _Optional[str] = ..., session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., assembly_id: _Optional[str] = ..., contribution_id: _Optional[str] = ..., execution_id: _Optional[str] = ..., item_sequence: _Optional[int] = ...) -> None: ...
 
+class TranscriptHistoryVersionDTO(_message.Message):
+    __slots__ = ("projection_epoch", "history_view_revision")
+    PROJECTION_EPOCH_FIELD_NUMBER: _ClassVar[int]
+    HISTORY_VIEW_REVISION_FIELD_NUMBER: _ClassVar[int]
+    projection_epoch: int
+    history_view_revision: int
+    def __init__(self, projection_epoch: _Optional[int] = ..., history_view_revision: _Optional[int] = ...) -> None: ...
+
+class ProgramCallEvidence(_message.Message):
+    __slots__ = ("sequence", "operation_id", "tool_name", "target", "status", "elapsed_ms", "unavailable", "arguments", "result", "error", "receipt", "result_ref", "full_output")
+    SEQUENCE_FIELD_NUMBER: _ClassVar[int]
+    OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
+    TOOL_NAME_FIELD_NUMBER: _ClassVar[int]
+    TARGET_FIELD_NUMBER: _ClassVar[int]
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    ELAPSED_MS_FIELD_NUMBER: _ClassVar[int]
+    UNAVAILABLE_FIELD_NUMBER: _ClassVar[int]
+    ARGUMENTS_FIELD_NUMBER: _ClassVar[int]
+    RESULT_FIELD_NUMBER: _ClassVar[int]
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    RECEIPT_FIELD_NUMBER: _ClassVar[int]
+    RESULT_REF_FIELD_NUMBER: _ClassVar[int]
+    FULL_OUTPUT_FIELD_NUMBER: _ClassVar[int]
+    sequence: int
+    operation_id: str
+    tool_name: str
+    target: str
+    status: str
+    elapsed_ms: float
+    unavailable: str
+    arguments: _struct_pb2.Struct
+    result: _struct_pb2.Value
+    error: _struct_pb2.Struct
+    receipt: _struct_pb2.Struct
+    result_ref: _struct_pb2.Struct
+    full_output: str
+    def __init__(self, sequence: _Optional[int] = ..., operation_id: _Optional[str] = ..., tool_name: _Optional[str] = ..., target: _Optional[str] = ..., status: _Optional[str] = ..., elapsed_ms: _Optional[float] = ..., unavailable: _Optional[str] = ..., arguments: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., result: _Optional[_Union[_struct_pb2.Value, _Mapping]] = ..., error: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., receipt: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., result_ref: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., full_output: _Optional[str] = ...) -> None: ...
+
+class HistoryEvidenceRequest(_message.Message):
+    __slots__ = ("mode", "item_uri", "sequence", "expected_version", "start", "end", "limit", "cursor", "include_tool_results")
+    MODE_FIELD_NUMBER: _ClassVar[int]
+    ITEM_URI_FIELD_NUMBER: _ClassVar[int]
+    SEQUENCE_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_VERSION_FIELD_NUMBER: _ClassVar[int]
+    START_FIELD_NUMBER: _ClassVar[int]
+    END_FIELD_NUMBER: _ClassVar[int]
+    LIMIT_FIELD_NUMBER: _ClassVar[int]
+    CURSOR_FIELD_NUMBER: _ClassVar[int]
+    INCLUDE_TOOL_RESULTS_FIELD_NUMBER: _ClassVar[int]
+    mode: str
+    item_uri: str
+    sequence: int
+    expected_version: TranscriptHistoryVersionDTO
+    start: _timestamp_pb2.Timestamp
+    end: _timestamp_pb2.Timestamp
+    limit: int
+    cursor: str
+    include_tool_results: bool
+    def __init__(self, mode: _Optional[str] = ..., item_uri: _Optional[str] = ..., sequence: _Optional[int] = ..., expected_version: _Optional[_Union[TranscriptHistoryVersionDTO, _Mapping]] = ..., start: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., end: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., limit: _Optional[int] = ..., cursor: _Optional[str] = ..., include_tool_results: _Optional[bool] = ...) -> None: ...
+
+class HistoryEvidenceItem(_message.Message):
+    __slots__ = ("item_id", "version", "created_at", "role", "text", "item_uri")
+    ITEM_ID_FIELD_NUMBER: _ClassVar[int]
+    VERSION_FIELD_NUMBER: _ClassVar[int]
+    CREATED_AT_FIELD_NUMBER: _ClassVar[int]
+    ROLE_FIELD_NUMBER: _ClassVar[int]
+    TEXT_FIELD_NUMBER: _ClassVar[int]
+    ITEM_URI_FIELD_NUMBER: _ClassVar[int]
+    item_id: str
+    version: str
+    created_at: _timestamp_pb2.Timestamp
+    role: str
+    text: str
+    item_uri: str
+    def __init__(self, item_id: _Optional[str] = ..., version: _Optional[str] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., role: _Optional[str] = ..., text: _Optional[str] = ..., item_uri: _Optional[str] = ...) -> None: ...
+
+class HistoryEvidencePage(_message.Message):
+    __slots__ = ("input_id", "boundary", "next_cursor", "complete", "items", "oversized_item_ids", "incomplete_summary_ids", "compaction_coverage_limited", "scanned_candidates", "read_bytes", "program_calls", "detail_state", "detail_reason", "version")
+    INPUT_ID_FIELD_NUMBER: _ClassVar[int]
+    BOUNDARY_FIELD_NUMBER: _ClassVar[int]
+    NEXT_CURSOR_FIELD_NUMBER: _ClassVar[int]
+    COMPLETE_FIELD_NUMBER: _ClassVar[int]
+    ITEMS_FIELD_NUMBER: _ClassVar[int]
+    OVERSIZED_ITEM_IDS_FIELD_NUMBER: _ClassVar[int]
+    INCOMPLETE_SUMMARY_IDS_FIELD_NUMBER: _ClassVar[int]
+    COMPACTION_COVERAGE_LIMITED_FIELD_NUMBER: _ClassVar[int]
+    SCANNED_CANDIDATES_FIELD_NUMBER: _ClassVar[int]
+    READ_BYTES_FIELD_NUMBER: _ClassVar[int]
+    PROGRAM_CALLS_FIELD_NUMBER: _ClassVar[int]
+    DETAIL_STATE_FIELD_NUMBER: _ClassVar[int]
+    DETAIL_REASON_FIELD_NUMBER: _ClassVar[int]
+    VERSION_FIELD_NUMBER: _ClassVar[int]
+    input_id: str
+    boundary: str
+    next_cursor: str
+    complete: bool
+    items: _containers.RepeatedCompositeFieldContainer[HistoryEvidenceItem]
+    oversized_item_ids: _containers.RepeatedScalarFieldContainer[str]
+    incomplete_summary_ids: _containers.RepeatedScalarFieldContainer[str]
+    compaction_coverage_limited: bool
+    scanned_candidates: int
+    read_bytes: int
+    program_calls: _containers.RepeatedCompositeFieldContainer[ProgramCallEvidence]
+    detail_state: str
+    detail_reason: str
+    version: TranscriptHistoryVersionDTO
+    def __init__(self, input_id: _Optional[str] = ..., boundary: _Optional[str] = ..., next_cursor: _Optional[str] = ..., complete: _Optional[bool] = ..., items: _Optional[_Iterable[_Union[HistoryEvidenceItem, _Mapping]]] = ..., oversized_item_ids: _Optional[_Iterable[str]] = ..., incomplete_summary_ids: _Optional[_Iterable[str]] = ..., compaction_coverage_limited: _Optional[bool] = ..., scanned_candidates: _Optional[int] = ..., read_bytes: _Optional[int] = ..., program_calls: _Optional[_Iterable[_Union[ProgramCallEvidence, _Mapping]]] = ..., detail_state: _Optional[str] = ..., detail_reason: _Optional[str] = ..., version: _Optional[_Union[TranscriptHistoryVersionDTO, _Mapping]] = ...) -> None: ...
+
 class ThreadItemInspectionRequest(_message.Message):
     __slots__ = ("item_id", "message_id", "operation", "content_ref")
     ITEM_ID_FIELD_NUMBER: _ClassVar[int]

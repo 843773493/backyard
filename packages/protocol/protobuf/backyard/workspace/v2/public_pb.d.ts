@@ -21639,6 +21639,283 @@ export declare type ContextContentReferenceDTO = Message<"backyard.workspace.v2.
 export declare const ContextContentReferenceDTOSchema: GenMessage<ContextContentReferenceDTO>;
 
 /**
+ * @generated from message backyard.workspace.v2.TranscriptHistoryVersionDTO
+ */
+export declare type TranscriptHistoryVersionDTO = Message<"backyard.workspace.v2.TranscriptHistoryVersionDTO"> & {
+  /**
+   * @generated from field: int64 projection_epoch = 1;
+   */
+  projectionEpoch: bigint;
+
+  /**
+   * @generated from field: int64 history_view_revision = 2;
+   */
+  historyViewRevision: bigint;
+};
+
+/**
+ * Describes the message backyard.workspace.v2.TranscriptHistoryVersionDTO.
+ * Use `create(TranscriptHistoryVersionDTOSchema)` to create a new message.
+ */
+export declare const TranscriptHistoryVersionDTOSchema: GenMessage<TranscriptHistoryVersionDTO>;
+
+/**
+ * 显式选读编排明细。未选序号时只投影子项摘要，读取不授予原操作权限。
+ *
+ * @generated from message backyard.workspace.v2.ProgramCallEvidence
+ */
+export declare type ProgramCallEvidence = Message<"backyard.workspace.v2.ProgramCallEvidence"> & {
+  /**
+   * @generated from field: int32 sequence = 1;
+   */
+  sequence: number;
+
+  /**
+   * @generated from field: string operation_id = 2;
+   */
+  operationId: string;
+
+  /**
+   * @generated from field: string tool_name = 3;
+   */
+  toolName: string;
+
+  /**
+   * @generated from field: optional string target = 4;
+   */
+  target?: string | undefined;
+
+  /**
+   * @generated from field: string status = 5;
+   */
+  status: string;
+
+  /**
+   * @generated from field: optional double elapsed_ms = 6;
+   */
+  elapsedMs?: number | undefined;
+
+  /**
+   * @generated from field: optional string unavailable = 7;
+   */
+  unavailable?: string | undefined;
+
+  /**
+   * @generated from field: optional google.protobuf.Struct arguments = 8;
+   */
+  arguments?: JsonObject | undefined;
+
+  /**
+   * @generated from field: google.protobuf.Value result = 9;
+   */
+  result?: Value | undefined;
+
+  /**
+   * @generated from field: optional google.protobuf.Struct error = 10;
+   */
+  error?: JsonObject | undefined;
+
+  /**
+   * @generated from field: optional google.protobuf.Struct receipt = 11;
+   */
+  receipt?: JsonObject | undefined;
+
+  /**
+   * @generated from field: optional google.protobuf.Struct result_ref = 12;
+   */
+  resultRef?: JsonObject | undefined;
+
+  /**
+   * @generated from field: optional string full_output = 13;
+   */
+  fullOutput?: string | undefined;
+};
+
+/**
+ * Describes the message backyard.workspace.v2.ProgramCallEvidence.
+ * Use `create(ProgramCallEvidenceSchema)` to create a new message.
+ */
+export declare const ProgramCallEvidenceSchema: GenMessage<ProgramCallEvidence>;
+
+/**
+ * @generated from message backyard.workspace.v2.HistoryEvidenceRequest
+ */
+export declare type HistoryEvidenceRequest = Message<"backyard.workspace.v2.HistoryEvidenceRequest"> & {
+  /**
+   * @generated from field: string mode = 1;
+   */
+  mode: string;
+
+  /**
+   * @generated from field: optional string item_uri = 2;
+   */
+  itemUri?: string | undefined;
+
+  /**
+   * @generated from field: optional int32 sequence = 3;
+   */
+  sequence?: number | undefined;
+
+  /**
+   * @generated from field: optional backyard.workspace.v2.TranscriptHistoryVersionDTO expected_version = 4;
+   */
+  expectedVersion?: TranscriptHistoryVersionDTO | undefined;
+
+  /**
+   * @generated from field: optional google.protobuf.Timestamp start = 5;
+   */
+  start?: Timestamp | undefined;
+
+  /**
+   * @generated from field: optional google.protobuf.Timestamp end = 6;
+   */
+  end?: Timestamp | undefined;
+
+  /**
+   * @generated from field: optional int32 limit = 7;
+   */
+  limit?: number | undefined;
+
+  /**
+   * @generated from field: optional string cursor = 8;
+   */
+  cursor?: string | undefined;
+
+  /**
+   * @generated from field: optional bool include_tool_results = 9;
+   */
+  includeToolResults?: boolean | undefined;
+};
+
+/**
+ * Describes the message backyard.workspace.v2.HistoryEvidenceRequest.
+ * Use `create(HistoryEvidenceRequestSchema)` to create a new message.
+ */
+export declare const HistoryEvidenceRequestSchema: GenMessage<HistoryEvidenceRequest>;
+
+/**
+ * @generated from message backyard.workspace.v2.HistoryEvidenceItem
+ */
+export declare type HistoryEvidenceItem = Message<"backyard.workspace.v2.HistoryEvidenceItem"> & {
+  /**
+   * @generated from field: string item_id = 1;
+   */
+  itemId: string;
+
+  /**
+   * @generated from field: string version = 2;
+   */
+  version: string;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp created_at = 3;
+   */
+  createdAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: string role = 4;
+   */
+  role: string;
+
+  /**
+   * @generated from field: string text = 5;
+   */
+  text: string;
+
+  /**
+   * @generated from field: optional string item_uri = 6;
+   */
+  itemUri?: string | undefined;
+};
+
+/**
+ * Describes the message backyard.workspace.v2.HistoryEvidenceItem.
+ * Use `create(HistoryEvidenceItemSchema)` to create a new message.
+ */
+export declare const HistoryEvidenceItemSchema: GenMessage<HistoryEvidenceItem>;
+
+/**
+ * @generated from message backyard.workspace.v2.HistoryEvidencePage
+ */
+export declare type HistoryEvidencePage = Message<"backyard.workspace.v2.HistoryEvidencePage"> & {
+  /**
+   * @generated from field: string input_id = 1;
+   */
+  inputId: string;
+
+  /**
+   * @generated from field: optional string boundary = 2;
+   */
+  boundary?: string | undefined;
+
+  /**
+   * @generated from field: optional string next_cursor = 3;
+   */
+  nextCursor?: string | undefined;
+
+  /**
+   * @generated from field: bool complete = 4;
+   */
+  complete: boolean;
+
+  /**
+   * @generated from field: repeated backyard.workspace.v2.HistoryEvidenceItem items = 5;
+   */
+  items: HistoryEvidenceItem[];
+
+  /**
+   * @generated from field: repeated string oversized_item_ids = 6;
+   */
+  oversizedItemIds: string[];
+
+  /**
+   * @generated from field: repeated string incomplete_summary_ids = 7;
+   */
+  incompleteSummaryIds: string[];
+
+  /**
+   * @generated from field: bool compaction_coverage_limited = 8;
+   */
+  compactionCoverageLimited: boolean;
+
+  /**
+   * @generated from field: int32 scanned_candidates = 9;
+   */
+  scannedCandidates: number;
+
+  /**
+   * @generated from field: int64 read_bytes = 10;
+   */
+  readBytes: bigint;
+
+  /**
+   * @generated from field: repeated backyard.workspace.v2.ProgramCallEvidence program_calls = 11;
+   */
+  programCalls: ProgramCallEvidence[];
+
+  /**
+   * @generated from field: optional string detail_state = 12;
+   */
+  detailState?: string | undefined;
+
+  /**
+   * @generated from field: optional string detail_reason = 13;
+   */
+  detailReason?: string | undefined;
+
+  /**
+   * @generated from field: optional backyard.workspace.v2.TranscriptHistoryVersionDTO version = 14;
+   */
+  version?: TranscriptHistoryVersionDTO | undefined;
+};
+
+/**
+ * Describes the message backyard.workspace.v2.HistoryEvidencePage.
+ * Use `create(HistoryEvidencePageSchema)` to create a new message.
+ */
+export declare const HistoryEvidencePageSchema: GenMessage<HistoryEvidencePage>;
+
+/**
  * @generated from message backyard.workspace.v2.ThreadItemInspectionRequest
  */
 export declare type ThreadItemInspectionRequest = Message<"backyard.workspace.v2.ThreadItemInspectionRequest"> & {

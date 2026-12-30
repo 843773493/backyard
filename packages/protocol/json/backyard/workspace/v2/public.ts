@@ -5128,6 +5128,66 @@ export interface ContextContentReferenceDTO {
   item_sequence?: number | undefined;
 }
 
+export interface TranscriptHistoryVersionDTO {
+  projection_epoch: number;
+  history_view_revision: number;
+}
+
+/** 显式选读编排明细。未选序号时只投影子项摘要，读取不授予原操作权限。 */
+export interface ProgramCallEvidence {
+  sequence: number;
+  operation_id: string;
+  tool_name: string;
+  target?: string | undefined;
+  status: string;
+  elapsed_ms?: number | undefined;
+  unavailable?: string | undefined;
+  arguments?: { [key: string]: any } | undefined;
+  result: any | undefined;
+  error?: { [key: string]: any } | undefined;
+  receipt?: { [key: string]: any } | undefined;
+  result_ref?: { [key: string]: any } | undefined;
+  full_output?: string | undefined;
+}
+
+export interface HistoryEvidenceRequest {
+  mode: string;
+  item_uri?: string | undefined;
+  sequence?: number | undefined;
+  expected_version?: TranscriptHistoryVersionDTO | undefined;
+  start?: string | undefined;
+  end?: string | undefined;
+  limit?: number | undefined;
+  cursor?: string | undefined;
+  include_tool_results?: boolean | undefined;
+}
+
+export interface HistoryEvidenceItem {
+  item_id: string;
+  version: string;
+  created_at: string | undefined;
+  role: string;
+  text: string;
+  item_uri?: string | undefined;
+}
+
+export interface HistoryEvidencePage {
+  input_id: string;
+  boundary?: string | undefined;
+  next_cursor?: string | undefined;
+  complete: boolean;
+  items: HistoryEvidenceItem[];
+  oversized_item_ids: string[];
+  incomplete_summary_ids: string[];
+  compaction_coverage_limited: boolean;
+  scanned_candidates: number;
+  read_bytes: number;
+  program_calls: ProgramCallEvidence[];
+  detail_state?: string | undefined;
+  detail_reason?: string | undefined;
+  version?: TranscriptHistoryVersionDTO | undefined;
+}
+
 export interface ThreadItemInspectionRequest {
   item_id?: string | undefined;
   message_id?:
@@ -38275,6 +38335,403 @@ export const ContextContentReferenceDTO: MessageFns<ContextContentReferenceDTO> 
     message.contribution_id = object.contribution_id ?? undefined;
     message.execution_id = object.execution_id ?? undefined;
     message.item_sequence = object.item_sequence ?? undefined;
+    return message;
+  },
+};
+
+function createBaseTranscriptHistoryVersionDTO(): TranscriptHistoryVersionDTO {
+  return { projection_epoch: 0, history_view_revision: 0 };
+}
+
+export const TranscriptHistoryVersionDTO: MessageFns<TranscriptHistoryVersionDTO> = {
+  fromJSON(object: any): TranscriptHistoryVersionDTO {
+    return {
+      projection_epoch: isSet(object.projection_epoch) ? globalThis.Number(object.projection_epoch) : 0,
+      history_view_revision: isSet(object.history_view_revision) ? globalThis.Number(object.history_view_revision) : 0,
+    };
+  },
+
+  toJSON(message: TranscriptHistoryVersionDTO): unknown {
+    const obj: any = {};
+    if (message.projection_epoch !== 0) {
+      obj.projection_epoch = Math.round(message.projection_epoch);
+    }
+    if (message.history_view_revision !== 0) {
+      obj.history_view_revision = Math.round(message.history_view_revision);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TranscriptHistoryVersionDTO>, I>>(base?: I): TranscriptHistoryVersionDTO {
+    return TranscriptHistoryVersionDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TranscriptHistoryVersionDTO>, I>>(object: I): TranscriptHistoryVersionDTO {
+    const message = createBaseTranscriptHistoryVersionDTO();
+    message.projection_epoch = object.projection_epoch ?? 0;
+    message.history_view_revision = object.history_view_revision ?? 0;
+    return message;
+  },
+};
+
+function createBaseProgramCallEvidence(): ProgramCallEvidence {
+  return {
+    sequence: 0,
+    operation_id: "",
+    tool_name: "",
+    target: undefined,
+    status: "",
+    elapsed_ms: undefined,
+    unavailable: undefined,
+    arguments: undefined,
+    result: undefined,
+    error: undefined,
+    receipt: undefined,
+    result_ref: undefined,
+    full_output: undefined,
+  };
+}
+
+export const ProgramCallEvidence: MessageFns<ProgramCallEvidence> = {
+  fromJSON(object: any): ProgramCallEvidence {
+    return {
+      sequence: isSet(object.sequence) ? globalThis.Number(object.sequence) : 0,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      tool_name: isSet(object.tool_name) ? globalThis.String(object.tool_name) : "",
+      target: isSet(object.target) ? globalThis.String(object.target) : undefined,
+      status: isSet(object.status) ? globalThis.String(object.status) : "",
+      elapsed_ms: isSet(object.elapsed_ms) ? globalThis.Number(object.elapsed_ms) : undefined,
+      unavailable: isSet(object.unavailable) ? globalThis.String(object.unavailable) : undefined,
+      arguments: isObject(object.arguments) ? object.arguments : undefined,
+      result: isSet(object?.result) ? object.result : undefined,
+      error: isObject(object.error) ? object.error : undefined,
+      receipt: isObject(object.receipt) ? object.receipt : undefined,
+      result_ref: isObject(object.result_ref) ? object.result_ref : undefined,
+      full_output: isSet(object.full_output) ? globalThis.String(object.full_output) : undefined,
+    };
+  },
+
+  toJSON(message: ProgramCallEvidence): unknown {
+    const obj: any = {};
+    if (message.sequence !== 0) {
+      obj.sequence = Math.round(message.sequence);
+    }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.tool_name !== "") {
+      obj.tool_name = message.tool_name;
+    }
+    if (message.target !== undefined) {
+      obj.target = message.target;
+    }
+    if (message.status !== "") {
+      obj.status = message.status;
+    }
+    if (message.elapsed_ms !== undefined) {
+      obj.elapsed_ms = message.elapsed_ms;
+    }
+    if (message.unavailable !== undefined) {
+      obj.unavailable = message.unavailable;
+    }
+    if (message.arguments !== undefined) {
+      obj.arguments = message.arguments;
+    }
+    if (message.result !== undefined) {
+      obj.result = message.result;
+    }
+    if (message.error !== undefined) {
+      obj.error = message.error;
+    }
+    if (message.receipt !== undefined) {
+      obj.receipt = message.receipt;
+    }
+    if (message.result_ref !== undefined) {
+      obj.result_ref = message.result_ref;
+    }
+    if (message.full_output !== undefined) {
+      obj.full_output = message.full_output;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ProgramCallEvidence>, I>>(base?: I): ProgramCallEvidence {
+    return ProgramCallEvidence.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ProgramCallEvidence>, I>>(object: I): ProgramCallEvidence {
+    const message = createBaseProgramCallEvidence();
+    message.sequence = object.sequence ?? 0;
+    message.operation_id = object.operation_id ?? "";
+    message.tool_name = object.tool_name ?? "";
+    message.target = object.target ?? undefined;
+    message.status = object.status ?? "";
+    message.elapsed_ms = object.elapsed_ms ?? undefined;
+    message.unavailable = object.unavailable ?? undefined;
+    message.arguments = object.arguments ?? undefined;
+    message.result = object.result ?? undefined;
+    message.error = object.error ?? undefined;
+    message.receipt = object.receipt ?? undefined;
+    message.result_ref = object.result_ref ?? undefined;
+    message.full_output = object.full_output ?? undefined;
+    return message;
+  },
+};
+
+function createBaseHistoryEvidenceRequest(): HistoryEvidenceRequest {
+  return {
+    mode: "",
+    item_uri: undefined,
+    sequence: undefined,
+    expected_version: undefined,
+    start: undefined,
+    end: undefined,
+    limit: undefined,
+    cursor: undefined,
+    include_tool_results: undefined,
+  };
+}
+
+export const HistoryEvidenceRequest: MessageFns<HistoryEvidenceRequest> = {
+  fromJSON(object: any): HistoryEvidenceRequest {
+    return {
+      mode: isSet(object.mode) ? globalThis.String(object.mode) : "",
+      item_uri: isSet(object.item_uri) ? globalThis.String(object.item_uri) : undefined,
+      sequence: isSet(object.sequence) ? globalThis.Number(object.sequence) : undefined,
+      expected_version: isSet(object.expected_version)
+        ? TranscriptHistoryVersionDTO.fromJSON(object.expected_version)
+        : undefined,
+      start: isSet(object.start) ? globalThis.String(object.start) : undefined,
+      end: isSet(object.end) ? globalThis.String(object.end) : undefined,
+      limit: isSet(object.limit) ? globalThis.Number(object.limit) : undefined,
+      cursor: isSet(object.cursor) ? globalThis.String(object.cursor) : undefined,
+      include_tool_results: isSet(object.include_tool_results)
+        ? globalThis.Boolean(object.include_tool_results)
+        : undefined,
+    };
+  },
+
+  toJSON(message: HistoryEvidenceRequest): unknown {
+    const obj: any = {};
+    if (message.mode !== "") {
+      obj.mode = message.mode;
+    }
+    if (message.item_uri !== undefined) {
+      obj.item_uri = message.item_uri;
+    }
+    if (message.sequence !== undefined) {
+      obj.sequence = Math.round(message.sequence);
+    }
+    if (message.expected_version !== undefined) {
+      obj.expected_version = TranscriptHistoryVersionDTO.toJSON(message.expected_version);
+    }
+    if (message.start !== undefined) {
+      obj.start = message.start;
+    }
+    if (message.end !== undefined) {
+      obj.end = message.end;
+    }
+    if (message.limit !== undefined) {
+      obj.limit = Math.round(message.limit);
+    }
+    if (message.cursor !== undefined) {
+      obj.cursor = message.cursor;
+    }
+    if (message.include_tool_results !== undefined) {
+      obj.include_tool_results = message.include_tool_results;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<HistoryEvidenceRequest>, I>>(base?: I): HistoryEvidenceRequest {
+    return HistoryEvidenceRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<HistoryEvidenceRequest>, I>>(object: I): HistoryEvidenceRequest {
+    const message = createBaseHistoryEvidenceRequest();
+    message.mode = object.mode ?? "";
+    message.item_uri = object.item_uri ?? undefined;
+    message.sequence = object.sequence ?? undefined;
+    message.expected_version = (object.expected_version !== undefined && object.expected_version !== null)
+      ? TranscriptHistoryVersionDTO.fromPartial(object.expected_version)
+      : undefined;
+    message.start = object.start ?? undefined;
+    message.end = object.end ?? undefined;
+    message.limit = object.limit ?? undefined;
+    message.cursor = object.cursor ?? undefined;
+    message.include_tool_results = object.include_tool_results ?? undefined;
+    return message;
+  },
+};
+
+function createBaseHistoryEvidenceItem(): HistoryEvidenceItem {
+  return { item_id: "", version: "", created_at: undefined, role: "", text: "", item_uri: undefined };
+}
+
+export const HistoryEvidenceItem: MessageFns<HistoryEvidenceItem> = {
+  fromJSON(object: any): HistoryEvidenceItem {
+    return {
+      item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : "",
+      version: isSet(object.version) ? globalThis.String(object.version) : "",
+      created_at: isSet(object.created_at) ? globalThis.String(object.created_at) : undefined,
+      role: isSet(object.role) ? globalThis.String(object.role) : "",
+      text: isSet(object.text) ? globalThis.String(object.text) : "",
+      item_uri: isSet(object.item_uri) ? globalThis.String(object.item_uri) : undefined,
+    };
+  },
+
+  toJSON(message: HistoryEvidenceItem): unknown {
+    const obj: any = {};
+    if (message.item_id !== "") {
+      obj.item_id = message.item_id;
+    }
+    if (message.version !== "") {
+      obj.version = message.version;
+    }
+    if (message.created_at !== undefined) {
+      obj.created_at = message.created_at;
+    }
+    if (message.role !== "") {
+      obj.role = message.role;
+    }
+    if (message.text !== "") {
+      obj.text = message.text;
+    }
+    if (message.item_uri !== undefined) {
+      obj.item_uri = message.item_uri;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<HistoryEvidenceItem>, I>>(base?: I): HistoryEvidenceItem {
+    return HistoryEvidenceItem.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<HistoryEvidenceItem>, I>>(object: I): HistoryEvidenceItem {
+    const message = createBaseHistoryEvidenceItem();
+    message.item_id = object.item_id ?? "";
+    message.version = object.version ?? "";
+    message.created_at = object.created_at ?? undefined;
+    message.role = object.role ?? "";
+    message.text = object.text ?? "";
+    message.item_uri = object.item_uri ?? undefined;
+    return message;
+  },
+};
+
+function createBaseHistoryEvidencePage(): HistoryEvidencePage {
+  return {
+    input_id: "",
+    boundary: undefined,
+    next_cursor: undefined,
+    complete: false,
+    items: [],
+    oversized_item_ids: [],
+    incomplete_summary_ids: [],
+    compaction_coverage_limited: false,
+    scanned_candidates: 0,
+    read_bytes: 0,
+    program_calls: [],
+    detail_state: undefined,
+    detail_reason: undefined,
+    version: undefined,
+  };
+}
+
+export const HistoryEvidencePage: MessageFns<HistoryEvidencePage> = {
+  fromJSON(object: any): HistoryEvidencePage {
+    return {
+      input_id: isSet(object.input_id) ? globalThis.String(object.input_id) : "",
+      boundary: isSet(object.boundary) ? globalThis.String(object.boundary) : undefined,
+      next_cursor: isSet(object.next_cursor) ? globalThis.String(object.next_cursor) : undefined,
+      complete: isSet(object.complete) ? globalThis.Boolean(object.complete) : false,
+      items: globalThis.Array.isArray(object?.items)
+        ? object.items.map((e: any) => HistoryEvidenceItem.fromJSON(e))
+        : [],
+      oversized_item_ids: globalThis.Array.isArray(object?.oversized_item_ids)
+        ? object.oversized_item_ids.map((e: any) => globalThis.String(e))
+        : [],
+      incomplete_summary_ids: globalThis.Array.isArray(object?.incomplete_summary_ids)
+        ? object.incomplete_summary_ids.map((e: any) => globalThis.String(e))
+        : [],
+      compaction_coverage_limited: isSet(object.compaction_coverage_limited)
+        ? globalThis.Boolean(object.compaction_coverage_limited)
+        : false,
+      scanned_candidates: isSet(object.scanned_candidates) ? globalThis.Number(object.scanned_candidates) : 0,
+      read_bytes: isSet(object.read_bytes) ? globalThis.Number(object.read_bytes) : 0,
+      program_calls: globalThis.Array.isArray(object?.program_calls)
+        ? object.program_calls.map((e: any) => ProgramCallEvidence.fromJSON(e))
+        : [],
+      detail_state: isSet(object.detail_state) ? globalThis.String(object.detail_state) : undefined,
+      detail_reason: isSet(object.detail_reason) ? globalThis.String(object.detail_reason) : undefined,
+      version: isSet(object.version) ? TranscriptHistoryVersionDTO.fromJSON(object.version) : undefined,
+    };
+  },
+
+  toJSON(message: HistoryEvidencePage): unknown {
+    const obj: any = {};
+    if (message.input_id !== "") {
+      obj.input_id = message.input_id;
+    }
+    if (message.boundary !== undefined) {
+      obj.boundary = message.boundary;
+    }
+    if (message.next_cursor !== undefined) {
+      obj.next_cursor = message.next_cursor;
+    }
+    if (message.complete !== false) {
+      obj.complete = message.complete;
+    }
+    if (message.items?.length) {
+      obj.items = message.items.map((e) => HistoryEvidenceItem.toJSON(e));
+    }
+    if (message.oversized_item_ids?.length) {
+      obj.oversized_item_ids = message.oversized_item_ids;
+    }
+    if (message.incomplete_summary_ids?.length) {
+      obj.incomplete_summary_ids = message.incomplete_summary_ids;
+    }
+    if (message.compaction_coverage_limited !== false) {
+      obj.compaction_coverage_limited = message.compaction_coverage_limited;
+    }
+    if (message.scanned_candidates !== 0) {
+      obj.scanned_candidates = Math.round(message.scanned_candidates);
+    }
+    if (message.read_bytes !== 0) {
+      obj.read_bytes = Math.round(message.read_bytes);
+    }
+    if (message.program_calls?.length) {
+      obj.program_calls = message.program_calls.map((e) => ProgramCallEvidence.toJSON(e));
+    }
+    if (message.detail_state !== undefined) {
+      obj.detail_state = message.detail_state;
+    }
+    if (message.detail_reason !== undefined) {
+      obj.detail_reason = message.detail_reason;
+    }
+    if (message.version !== undefined) {
+      obj.version = TranscriptHistoryVersionDTO.toJSON(message.version);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<HistoryEvidencePage>, I>>(base?: I): HistoryEvidencePage {
+    return HistoryEvidencePage.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<HistoryEvidencePage>, I>>(object: I): HistoryEvidencePage {
+    const message = createBaseHistoryEvidencePage();
+    message.input_id = object.input_id ?? "";
+    message.boundary = object.boundary ?? undefined;
+    message.next_cursor = object.next_cursor ?? undefined;
+    message.complete = object.complete ?? false;
+    message.items = object.items?.map((e) => HistoryEvidenceItem.fromPartial(e)) || [];
+    message.oversized_item_ids = object.oversized_item_ids?.map((e) => e) || [];
+    message.incomplete_summary_ids = object.incomplete_summary_ids?.map((e) => e) || [];
+    message.compaction_coverage_limited = object.compaction_coverage_limited ?? false;
+    message.scanned_candidates = object.scanned_candidates ?? 0;
+    message.read_bytes = object.read_bytes ?? 0;
+    message.program_calls = object.program_calls?.map((e) => ProgramCallEvidence.fromPartial(e)) || [];
+    message.detail_state = object.detail_state ?? undefined;
+    message.detail_reason = object.detail_reason ?? undefined;
+    message.version = (object.version !== undefined && object.version !== null)
+      ? TranscriptHistoryVersionDTO.fromPartial(object.version)
+      : undefined;
     return message;
   },
 };

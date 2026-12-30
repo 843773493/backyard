@@ -8,6 +8,7 @@ e2e_control/
 ├── runtime_ports.py       无应用副作用、显式控制地址的 ID/phase/时钟端口
 ├── backend_app.py         绑定受控 ID、phase 与时钟的真实 Backend ASGI app
 ├── fork_transfer_backend_app.py  指定 Fork 分块响应中途断流的真实 Backend 组合
+├── derived_write_backend_app.py  观察工具结果预分配后与命名结果交错的提交窗口
 ├── tool_observations.py   真实 canonical 工具结果接纳观测
 ├── tool_timing_backend_app.py / media_timing_backend_app.py / tool_timing.py  仅在计时进程观测实际工具函数，按原调用身份汇总
 ├── warm_turn_seed.py / warm_turn_timing.py   热续聊诊断快照、模型请求核对和延迟判定

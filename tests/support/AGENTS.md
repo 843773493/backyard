@@ -65,6 +65,7 @@
 │   ├── e2e_control/browser_client.mjs        JS控制客户端、fork期限状态机与外置watchdog
 │   ├── fork_deadline.py                   Python进程身份、进程树回收与fork期限watchdog
 │   ├── e2e_control/runtime_ports.py          无应用副作用的显式受控端口
+│   ├── e2e_control/derived_write_backend_app.py  观察派生与主历史交错写入
 │   ├── e2e_control/backend_app.py            注入测试控制入口的Workspace ASGI
 │   ├── e2e_control/fork_transfer_backend_app.py   指定 Fork 分块响应中途断流的真实 Backend 组合
 │   ├── e2e_control/tool_timing_backend_app.py / media_timing_backend_app.py / tool_timing.py  工具业务区间观察与续跑计量

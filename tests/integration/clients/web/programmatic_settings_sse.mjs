@@ -102,8 +102,8 @@ try {
     id, name: 'invoke_extension_tool', arguments: { tool_name, arguments: args },
   }] });
 
-  const openSession = async question => {
-    const { data: session } = await api('/api/v1/sessions', { agent_id: 'default' }, headers);
+  const openSession = async (question, agent_id = "default") => {
+    const { data: session } = await api('/api/v1/sessions', { agent_id }, headers);
     const { session_id: sessionId, thread_id: threadId } = session;
     evidence.sessions.push(sessionId);
     await command('_workbench.open', `backyard://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${sessionId}/threads/${threadId}`);
@@ -115,7 +115,10 @@ try {
   };
   const send = async (question, responses, existing) => {
     const { sessionId, threadId, thread } = existing ?? await openSession(question);
-    if (existing) await thread.getByTestId('composer-input').fill(question);
+    if (existing) {
+      await thread.getByTestId('composer-input').fill(question);
+      await expect(thread.getByTestId('composer-send')).toHaveAccessibleName('发送消息', {timeout:15000});
+    }
     const planned = await planChatCalls(sessionId, threadId, responses, model, endpoint);
     evidence.planned.push(...planned);
     const accepted = page.waitForResponse(response => response.url().endsWith(`/threads/${threadId}/messages`)
@@ -126,6 +129,62 @@ try {
     return { thread, planned };
   };
 
+  const scenario = process.env.BACKYARD_ACTIVITY_SCENARIO;
+  if (scenario === "defaults") {
+    for (const [scope, identity, value] of [
+      ["gateway", "/logging/runtime/pretty", false],
+      ["workspace", "/logging/llm_requests/retention/max_records", 3],
+    ]) {
+      evidence.phase = scope;
+      const target = {scope, gateway_id: owner.gateway_id, source_key: scope + "_mutable_override"};
+      if (scope === "workspace") target.workspace_id = owner.workspace_id;
+      const preview_id = await testControl({action: "next_uuid", namespace: "settings_preview"});
+      evidence[scope] = preview_id;
+      const text = scope + " 安装默认设置已处理。";
+      const {thread} = await send("修改 " + scope + " 无后缀配置中的 " + identity, [
+        extension(scope + "-read", "read_settings", {domain: "field", identity, target}),
+        extension(scope + "-preview", "preview_settings", {fields: {[identity]: value}, target}),
+        extension(scope + "-save", "apply_settings", {preview_id}),
+        {label: scope + "-done", text},
+      ]);
+      await expect(thread.getByText(text, {exact:true})).toBeVisible({timeout:60000});
+    }
+  } else if (scenario === "naming") {
+    evidence.phase = "allocated";
+    const {sessionId, threadId, thread} = await openSession("检查默认工具目录。", "coder");
+    evidence.thread_id = threadId;
+    const title = "交错命名验收";
+    const planned = await planChatCalls(sessionId, threadId, [
+      {label:"title", origin:"internal", model:"browser-naming-test-stub", reasoning:"派生思考不占主历史", text:title},
+      {label:"tool", origin:"turn", reasoning:"核对目录。", text:"正在查询。", calls:[
+        {id:"naming-read", name:"search_tools", arguments:{tool_ids:["read_settings"]}},
+        {id:"naming-preview", name:"search_tools", arguments:{tool_ids:["preview_settings"]}},
+      ]},
+      {label:"resume", origin:"turn", text:"目录已核对。"},
+    ], model, endpoint);
+    evidence.planned.push(...planned);
+    const gate = {operation_id:planned[0], phase:"model.response_ready"};
+    const held = {barrier_id:"preallocated-result"};
+    await testControl({action:"arm", ...gate});
+    await testControl({action:"arm_match", ...held, phase:"test.tool_result.allocated", details:{session_id:sessionId}});
+    try {
+      await thread.getByTestId("composer-send").click();
+      await testControl({action:"acknowledged", ...gate});
+      evidence.allocated = (await testControl({action:"acknowledged_match", ...held})).details;
+    } finally {
+      await testControl({action:"release", ...gate});
+      try {
+        if (evidence.allocated) await expect(page.locator(".native-session-navigation").getByText(title,{exact:true})).toBeVisible({timeout:20000});
+      } finally {
+        await testControl({action:"release_match", ...held});
+      }
+    }
+    await expect(thread.getByText("目录已核对。", {exact:true})).toBeVisible({timeout:30000});
+    await page.screenshot({path:artifact("naming-resumed.png")});
+  } else if (scenario === "summary") {
+    const { verifyActivity } = await import("./tool_activity_summary.mjs");
+    await verifyActivity({ page, openSession, send, evidence, model, endpoint, artifact, checkThemes, command, owner, api, headers });
+  } else {
   // 两条路径都改同两个字段，计时到浏览器显示最终回答，另记来源回读。
   evidence.phase = 'ordinary';
   const before = firstRead.data;
@@ -299,12 +358,6 @@ committed = await call("invoke_extension_tool", {"tool_name": "apply_settings", 
   expect(await childRows.evaluateAll(nodes => nodes.map(node => node.dataset.programSequence))).toEqual(['0','1','2','3','4','5','6']);
   await child.locator('button').first().click();
   await expect(child.locator('pre')).toContainText('active');
-  if (process.env.BACKYARD_PROGRAM_CONTRAST === '1') {
-    await page.setViewportSize({ width: 900, height: 850 });
-    await child.evaluate(row => { row.getRootNode().host.dataset.programContrastScope = ''; });
-    await checkThemes(page, 'program', '[data-program-contrast-scope] >> .chat-program-calls');
-    await page.setViewportSize({ width: 1280, height: 860 });
-  }
   expect(requests).toHaveLength(2);
   await child.locator('button').first().click();
   await expect(child.locator('pre')).toHaveCount(0);
@@ -467,6 +520,7 @@ await asyncio.gather(
       sample.reduce((sum, info) => sum + info.rss_bytes, 0))),
     node_max_rss_kb: process.resourceUsage().maxRSS, chromium_closed: false };
   expect(evidence.programmatic.source_edits).toBe(1);
+  }
   expect(evidence.errors).toEqual([]);
 } catch (error) {
   failure = error;

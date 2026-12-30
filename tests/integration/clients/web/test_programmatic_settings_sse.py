@@ -9,6 +9,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import commentjson
 import httpx
 import pytest
 from backyard_process_runtime import bounded_command_args
@@ -38,18 +39,35 @@ from tests.support.processes.gateway import (
 )
 
 
+@pytest.fixture(scope="module", autouse=True)
+def installed_source_chain(integration_workspace_config_path: str) -> None:
+    # 通用测试配置直接继承内置层。此处显式走安装时的用户父链，才有权编辑共享来源。
+    path = Path(integration_workspace_config_path)
+    document = commentjson.loads(path.read_text(encoding="utf-8"))
+    document["extends"] = "user:workspace_local"
+    path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def settings_plugin_package(prepared_developer_tools_package: Path, chat_backend_backyard_home: Path) -> Path:
+    return seed_developer_tools_package(prepared_developer_tools_package, chat_backend_backyard_home)
+
+
+@pytest.mark.parametrize("scenario", ["settings", "summary", "naming", "defaults"])
 @pytest.mark.parametrize(
     "chat_backend",
-    [pytest.param({"assisted_settings": True}, id="manual-sse")],
+    [pytest.param({"assisted_settings": True, "naming_suggestion": True, "tool_continuation": True,
+                   "asgi_app": "tests.support.e2e_control.derived_write_backend_app:app"}, id="manual-sse")],
     indirect=True,
     scope="module",
 )
 async def test_manual_sse_programmatic_settings_through_workbench(
+    scenario: str,
     request: pytest.FixtureRequest,
     chat_backend: tuple[str, Path, object],
     chat_backend_backyard_home: Path,
     chat_loop_web_assets: Path,
-    prepared_developer_tools_package: Path,
+    settings_plugin_package: Path,
 ) -> None:
     backend_url, workspace, replay = chat_backend
     test_file = Path(request.node.path)
@@ -57,7 +75,6 @@ async def test_manual_sse_programmatic_settings_through_workbench(
     ports = integration_ports_for_file(test_file)
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "需要真实 Chromium"
-    seed_developer_tools_package(prepared_developer_tools_package, chat_backend_backyard_home)
     gateway = start_gateway_process(
         workspace_root=workspace,
         default_backend_url=backend_url,
@@ -75,7 +92,7 @@ async def test_manual_sse_programmatic_settings_through_workbench(
             owner = (await client.get("/api/gateway/workspaces")).json()["data"]["active_workspace"]
             await enable_developer_tools_plugins(
                 client, gateway_id=owner["gateway_id"], workspace_id=owner["workspace_id"],
-                package_version=prepared_developer_tools_package.name, plugin_ids=("terminal",),
+                package_version=settings_plugin_package.name, plugin_ids=("terminal",),
             )
         with chromium_temporary_environment(run.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(
@@ -90,6 +107,7 @@ async def test_manual_sse_programmatic_settings_through_workbench(
                     **os.environ,
                     **temporary,
                     **replay.environment,
+                    "BACKYARD_ACTIVITY_SCENARIO": scenario,
                     "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
                     "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
                     "BACKYARD_BROWSER_MODEL_ENDPOINT": f"http://127.0.0.1:{ports.port(10)}/v1/chat/completions",
@@ -120,6 +138,47 @@ async def test_manual_sse_programmatic_settings_through_workbench(
         for record in captures if record["identity"]["session_id"] in evidence["sessions"]
     }
     assert set(records) == set(evidence["planned"])
+    if scenario == "defaults":
+        assert len(records) == 8
+        for index, (scope, pointer, value) in enumerate((
+            ("gateway", "/logging/runtime/pretty", False), ("workspace", "/logging/llm_requests/retention/max_records", 3),
+        )):
+            messages = records[evidence["planned"][index * 4 + 3]]["messages"]
+            results = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+            assert len(results) == 3 and all(r["status"] == "success" for r in results), results
+            read, preview, saved = [r["result"] for r in results]
+            assert "安装新包" in read["source_notice"]
+            assert preview["preview_id"] == evidence[scope]
+            path = chat_backend_backyard_home / "config" / f"{scope}.jsonc"
+            current = commentjson.loads(path.read_text(encoding="utf-8"))["settings"][scope]
+            for part in pointer.strip("/").split("/"):
+                current = current[part]
+            assert current == value and saved
+        return
+    if scenario == "naming":
+        assert len(records) == 3 and evidence["allocated"]["sequence"] == 6
+        naming, first, resumed = (records[key] for key in evidence["planned"])
+        assert naming["model"] == "browser-naming-test-stub" and not naming.get("tools")
+        assert first["model"] == resumed["model"] == "browser-chat-tool-loop-stub"
+        tools = [m for m in resumed["messages"] if m["role"] == "tool"]
+        assert sorted(m["tool_call_id"] for m in tools) == ["naming-preview", "naming-read"]
+        assert "派生思考不占主历史" not in json.dumps(resumed, ensure_ascii=False)
+        storage = RolloutContextStore(workspace / ".bkyd" / "sessions").storage
+        items = storage.read_items(evidence["sessions"][0], evidence["thread_id"])
+        assert items[5].item_id == evidence["allocated"]["item_id"] and items[5].item_sequence == 6
+        assert all("派生思考不占主历史" not in str(item.payload) and "交错命名验收" not in str(item.payload) for item in items)
+        (run.artifacts_dir / "history.json").write_text(json.dumps(
+            [item.to_dict() for item in items], ensure_ascii=False, indent=2), encoding="utf-8")
+        return
+    if scenario == "summary":
+        assert len(records) == 16 and len(evidence["children"]) == 8
+        for index, count in ((8, 15), (10, 4)):
+            tools = [m for m in records[evidence["planned"][index]]["messages"] if m["role"] == "tool"]
+            assert len(tools) == count
+            assert all("target_field" not in m["content"] and "tool_ui" not in m for m in tools)
+        program, = [json.loads(m["content"]) for m in tools if m["tool_call_id"] == "eight"]
+        assert program["status"] == "partial" and program["result"] == ["success"] * 7 + ["error"]
+        return
     assert len(evidence["planned"]) == 13 and len(evidence["reversed"]) == 3
     terminal = [
         (msg["tool_call_id"], json.loads(msg["content"]))

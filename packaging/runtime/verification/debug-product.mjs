@@ -29,16 +29,6 @@ export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, 
     method: "POST", body: JSON.stringify({ gateway_id: gatewayId }),
   })).data.plugins?.find((item) => item.binding?.package_id === "backyard.developer-tools"
     && item.binding?.plugin_id === "debugging" && item.binding?.workspace_id === workspaceId);
-  const readyDeadline = Date.now() + 30_000;
-  let plugin;
-  while (Date.now() < readyDeadline) {
-    plugin = await status();
-    if (plugin?.state === "ready") break;
-    if (plugin?.state === "failed") throw new Error(`发行 Debug 插件启动失败: ${JSON.stringify(plugin)}`);
-    await delay(100);
-  }
-  if (plugin?.state !== "ready") throw new Error("发行 Debug 插件未在期限内就绪");
-
   const session = (await requestJson("/api/v1/sessions", { method: "POST", headers,
     body: JSON.stringify({ title: "Windows 发行 Debug" }) })).data;
   const owner = { session_id: session.session_id, thread_id: session.initial_thread_selection.thread_id };
@@ -88,8 +78,10 @@ export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, 
   if (startPayload.status !== "paused" || startPayload.call_stack?.[0]?.line !== 2) {
     throw new Error(`发行 Node 未在断点停住: ${JSON.stringify(startPayload)}`);
   }
-  if (startPayload.debugger_binding?.instance_id !== plugin.instance?.instance_id) {
-    throw new Error(`发行 Debug 启动未复用绑定实例: ${JSON.stringify(startPayload.debugger_binding)}`);
+  const plugin = await status();
+  if (plugin?.state !== "ready" || plugin.instance?.package_version !== packageVersion
+      || startPayload.debugger_binding?.instance_id !== plugin.instance?.instance_id) {
+    throw new Error(`发行 Debug 未使用本次安装的插件实例: ${JSON.stringify(plugin)}`);
   }
   await assertTargetNode(startPayload.pid);
   if (!processAlive(startPayload.pid)) throw new Error("发行 Node 在断点暂停前已退出");

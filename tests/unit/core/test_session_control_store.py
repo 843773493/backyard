@@ -3964,10 +3964,10 @@ def test_remote_observations_can_be_listed_by_exact_thread(store: SessionControl
     )
 
     assert tuple(item.observation_id for item in store.list_remote_observations(thread_id="thr_source")) == (
-        "obs_source_thread", "obs_target_thread",
+        "obs_source_thread",
     )
     assert tuple(item.observation_id for item in store.list_remote_observations(thread_id="thr_target")) == (
-        "obs_source_thread", "obs_target_thread",
+        "obs_target_thread",
     )
     assert store.list_remote_observations(thread_id="thr_unrelated") == ()
 

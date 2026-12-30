@@ -31,32 +31,13 @@ export async function verifyBrowserResource(requestJson, { gatewayId, workspaceI
   const packageVersion = installation.artifact.package_version;
   await setDeveloperPluginBinding(requestJson, { gatewayId, workspaceId, pluginId: "browser", packageVersion, enabled: true });
 
-  const deadline = Date.now() + 30_000;
-  while (Date.now() < deadline) {
-    const status = (await requestJson("/api/gateway/service-plugins/status", {
-      method: "POST",
-      body: JSON.stringify({ gateway_id: gatewayId }),
-    })).data;
-    const browser = status.plugins?.find((item) =>
-      item.binding?.package_id === "backyard.developer-tools"
-      && item.binding?.plugin_id === "browser"
-      && item.binding?.package_version === packageVersion
-      && item.binding?.workspace_id === workspaceId,
-    );
-    if (browser?.state === "ready" && browser.instance?.package_version === packageVersion) break;
-    if (browser?.state === "failed") {
-      throw new Error(`Browser 插件启动失败: ${JSON.stringify(browser)}`);
-    }
-    await delay(100);
-  }
-  if (Date.now() >= deadline) throw new Error("Browser 插件未在期限内就绪");
-
   const headers = { "X-Backyard-Workspace-Id": workspaceId };
   const session = (await requestJson("/api/v1/sessions", {
     method: "POST",
     headers,
     body: JSON.stringify({ title: "Packaged Browser Smoke" }),
   })).data;
+  // 打开页面由 Workspace 申请使用并等待插件就绪。
   const resource = (await requestJson("/api/v1/resources/browsers", {
     method: "POST",
     headers,
@@ -65,6 +46,18 @@ export async function verifyBrowserResource(requestJson, { gatewayId, workspaceI
   })).data;
   if (resource.status !== "running" || !resource.metadata?.page_id) {
     throw new Error(`安装版 Gateway 未通过 Browser 产品入口启动页面: ${JSON.stringify(resource)}`);
+  }
+  const status = (await requestJson("/api/gateway/service-plugins/status", {
+    method: "POST",
+    body: JSON.stringify({ gateway_id: gatewayId }),
+  })).data;
+  const browser = status.plugins?.find((item) =>
+    item.binding?.package_id === "backyard.developer-tools"
+    && item.binding?.plugin_id === "browser"
+    && item.binding?.workspace_id === workspaceId,
+  );
+  if (browser?.state !== "ready" || browser.instance?.package_version !== packageVersion) {
+    throw new Error(`Browser 页面未使用本次安装的插件实例: ${JSON.stringify(browser)}`);
   }
   return { resource_id: resource.resource_id, page_id: resource.metadata.page_id, packageVersion };
 }

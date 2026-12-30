@@ -58,6 +58,7 @@ from app.schemas.internal_v2.derived_execution import (
 from app.services.business.agent_tool_settings.service import AgentToolSettingsService
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.background_work_store import BackgroundWorkStore
+from app.services.infrastructure.config.derived_tasks import DERIVED_TASKS
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.message_stream_store import ComposerPredictionEvent
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
@@ -205,8 +206,9 @@ class DerivedExecutionService:
         if not self._config.composer_predictions_enabled(agent_id):
             return None
         policy = self._config.get_agent_derived_tasks(agent_id).composer_predictions
-        plan_id = policy.model_plan_id or self._config.get_workspace_default_model_plan_id(agent_id)
-        return self._config.freeze_model_plan(agent_id, plan_id, preferred_only=True)
+        return self._config.freeze_model_plan(
+            agent_id, policy.model_plan_id, preferred_only=DERIVED_TASKS["composer_predictions"].preferred_only,
+        )
 
     def _prediction_authorized(self, agent_id: str, plan: ModelPlan, cursor: int) -> bool:
         with self._config.publication_lock:
@@ -214,14 +216,9 @@ class DerivedExecutionService:
             if current is None or current["model_plan_id"] != plan["model_plan_id"] or current["models"] != plan["models"]:
                 return False
             policy = self._config.get_agent_derived_tasks(agent_id).composer_predictions
-            provider = plan["models"][0]
-            paths = (
-                ("agents", agent_id, "derived_tasks", "composer_predictions"),
-                ("llm", "model_plans", plan["model_plan_id"]),
-                ("llm", "providers", provider["provider_id"]),
+            paths = DERIVED_TASKS["composer_predictions"].authorization_paths(
+                agent_id, plan, inherited=policy.model_plan_id is None,
             )
-            if policy.model_plan_id is None:
-                paths += (("agents", agent_id, "model_plan_id"), ("session_defaults", "model_plan_by_agent", agent_id))
             return self._config.derived_authorization_continuous(cursor, paths)
 
     async def _predict(

@@ -19,6 +19,7 @@ from app.core.failures import report_failure
 from app.core.session_control_store.contracts import ThreadSelection
 from app.domain.itemized.compaction import idle_compaction_candidate_id
 from app.domain.model_plan import ModelPlan
+from app.services.infrastructure.config.derived_tasks import DERIVED_TASKS
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.config_service.config_agents import (
     IdleCompactionSettings,
@@ -156,16 +157,12 @@ class ThreadIdleCompaction:
             if (selected.agent_id, selected.revision) != (period.agent_id, period.selection_revision):
                 return None
             policy, _ = authorization
-            plan_id = policy.model.model_plan_id
-            if plan_id is None:
-                raise RuntimeError("已启用的静默摘要缺少显式方案")
+            task = DERIVED_TASKS["idle"]
             with self._config.use_snapshot(self._config.get_active_snapshot()):
-                provider_id = self._config.get_model_plan(period.agent_id, plan_id, preferred_only=True)["models"][0]["provider_id"]
-            paths = (
-                ("agents", period.agent_id, "derived_tasks", "context_compaction", "idle"),
-                ("llm", "model_plans", plan_id),
-                ("llm", "providers", provider_id),
-            )
+                plan = self._config.get_model_plan(
+                    period.agent_id, policy.model.model_plan_id, preferred_only=task.preferred_only,
+                )
+            paths = task.authorization_paths(period.agent_id, plan, inherited=policy.model.model_plan_id is None)
             if not self._config.derived_authorization_continuous(period.config_cursor, paths):
                 return None
             return self._with_override(policy, self.fork_timing(period.session_id, period.thread_id))
@@ -191,9 +188,10 @@ class ThreadIdleCompaction:
             policy = self.policy(period)
             if policy is None:
                 return None
-            assert policy.model.model_plan_id is not None
             with self._config.use_snapshot(self._config.get_active_snapshot()):
-                return self._config.freeze_model_plan(period.agent_id, policy.model.model_plan_id, preferred_only=True)
+                return self._config.freeze_model_plan(
+                    period.agent_id, policy.model.model_plan_id, preferred_only=DERIVED_TASKS["idle"].preferred_only,
+                )
 
     def authorize_generation(
         self, session_id: str, thread_id: str, boundary_id: str, agent_id: str, frozen: Mapping[str, object],

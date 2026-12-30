@@ -356,11 +356,11 @@ class ConfigPublicMixin:
         with self.use_llm_credentials(credentials):
             return self._llm_resolution.expand_model(resolved)
 
-    def freeze_model_plan_binding(self, agent_id: str, model_plan_id: str) -> ExecutionModelPlanBinding:
+    def freeze_model_plan_binding(self, agent_id: str, model_plan_id: str | None) -> ExecutionModelPlanBinding:
         return cast(ExecutionModelPlanBinding,
                     prepare_config_for_persistence(self.get_agent_runtime_config(agent_id, model_plan_id)))
 
-    def freeze_model_plan(self, agent_id: str, model_plan_id: str, *, preferred_only: bool = False) -> ModelPlan:
+    def freeze_model_plan(self, agent_id: str, model_plan_id: str | None, *, preferred_only: bool = False) -> ModelPlan:
         return cast(ModelPlan, prepare_config_for_persistence(
             self.get_model_plan(agent_id, model_plan_id, preferred_only=preferred_only),
         ))

@@ -161,6 +161,27 @@ def test_derived_authorization_requires_unbroken_retained_events_after_reopen(va
         store.close()
 
 
+def test_derived_task_definitions_cover_schema() -> None:
+    from app.services.infrastructure.config.derived_tasks import DERIVED_TASKS
+
+    definitions = read_jsonc_object(Path("configs/workspace_schema.jsonc"))["$defs"]
+
+    def tasks(node, path=()):
+        if "$ref" in node:
+            node = definitions[node["$ref"].split("/")[-1]]
+        fields = node.get("properties", {})
+        if "model_plan_id" in fields:
+            assert fields["enabled"]["default"] is False
+            yield path, set(fields)
+        else:
+            for key, child in fields.items():
+                yield from tasks(child, (*path, key))
+
+    assert dict(tasks(definitions["agentDerivedTasks"])) == {
+        task.path: set(task.fields) for task in DERIVED_TASKS.values()
+    }
+
+
 def test_agent_derived_tasks_inherit_each_field_and_keep_agent_identity(derived_task_config) -> None:
     service = derived_task_config({
         "session_naming": {
@@ -202,7 +223,8 @@ def test_agent_derived_tasks_inherit_each_field_and_keep_agent_identity(derived_
     ({"composer_predictions": {"enabled": False, "model_plan_id": "unavailable"}}, r"composer_predictions/model_plan_id"),
     ({"session_naming": {"automatic": {"enabled": True, "model_plan_id": "unavailable"}}},
      r"session_naming/automatic/model_plan_id"),
-    ({"context_compaction": {"idle": {"enabled": True}}}, r"context_compaction/idle/enabled"),
+    ({"context_compaction": {"idle": {"enabled": True, "model_plan_id": "missing"}}},
+     r"context_compaction/idle/model_plan_id"),
     ({"session_naming": {"instruction": "界" * 683}}, r"session_naming/instruction"),
 ])
 def test_agent_derived_tasks_validate_declaring_scope(derived_task_config, tasks, field) -> None:

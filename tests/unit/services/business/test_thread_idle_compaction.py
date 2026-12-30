@@ -30,7 +30,7 @@ def idle(empty_workspace_scope):
     config = Mock(spec=ConfigService)
     config.publication_lock = RLock()
     config.use_snapshot.return_value = nullcontext()
-    config.get_model_plan.return_value = {"models": [{"provider_id": "cheap-provider"}]}
+    config.get_model_plan.return_value = {"model_plan_id": "cheap", "models": [{"provider_id": "cheap-provider"}]}
     config.derived_authorization_continuous.return_value = True
     clock = SimpleNamespace(wall=datetime(2026, 1, 1, tzinfo=UTC), tick=0.0)
 
@@ -146,6 +146,24 @@ async def test_empty_timer_sleeps_until_registration_then_ignores_cleared_deadli
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+
+
+@pytest.mark.parametrize("configured", [None, "cheap"])
+def test_idle_default_change_only_invalidates_inherited_period(idle, configured):
+    build, _, store, config = idle
+    config.idle_compaction_authorization.return_value = (
+        IdleCompactionSettings(DerivedTaskModelSettings(True, configured), 60, "next_activity"), 1,
+    )
+    changed = ("session_defaults", "model_plan_by_agent", "agent")
+    config.derived_authorization_continuous.side_effect = lambda cursor, paths: cursor == 1 and changed not in paths
+    runtime = build()
+    runtime.settled("session", "thread", "finished", "agent")
+    runtime.enter("session", "thread", "next")
+    period = store.thread_idle_periods.for_execution("session", "thread", "next")
+    assert (runtime.policy(period) is None) == (configured is None)
+    paths = config.derived_authorization_continuous.call_args.args[1]
+    assert (("agents", "agent", "model_plan_id") in paths) == (configured is None)
+    assert ("llm", "model_plans", "cheap") in paths
 
 
 @pytest.mark.asyncio

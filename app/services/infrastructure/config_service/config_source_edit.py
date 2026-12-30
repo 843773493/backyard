@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator, Mapping
+from contextlib import nullcontext
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast, overload
@@ -683,6 +684,7 @@ class ConfigSourceEditMixin:
     async def save_source_edit(
         self, *, source_key: str, gateway_id: str, request: ConfigSourceEditRequest,
         expected_candidate_digest: str | None = None,
+        expected_model_plan_overrides: tuple[tuple[str, str | None], ...] = (),
     ) -> ConfigSourceDocumentDTO:
         service = cast("ConfigService", self)
         path, _, store = self._source_target(source_key)
@@ -725,8 +727,11 @@ class ConfigSourceEditMixin:
 
         def save() -> bool:
             nonlocal saved
-            # 锁只协调同一来源 writer；原生编辑仍通过紧邻 replace 的文件快照 CAS 拒绝。
-            with portalocker.Lock(str(path) + ".lock", mode="a", flags=portalocker.LOCK_EX | portalocker.LOCK_NB):
+            # 继承方案的预览还需阻止工作区默认值在复核与写入之间被切换。
+            with (
+                portalocker.Lock(str(path) + ".lock", mode="a", flags=portalocker.LOCK_EX | portalocker.LOCK_NB),
+                service.publication_lock if expected_model_plan_overrides else nullcontext(),
+            ):
                 accepted = store.get_pending_config_candidate(config_domain=service._CONFIG_DOMAIN, idempotency_key=request.idempotency_key)
                 claim = store.get_config_apply_claim(config_domain=service._CONFIG_DOMAIN)
                 if accepted is not None:
@@ -737,7 +742,7 @@ class ConfigSourceEditMixin:
                 elif claim is not None:
                     raise ConfigConflictError("已有配置 apply claim，禁止接受另一来源 intent")
                 # 配置图已冻结并预检；提交前只重查期间可能变化的本地默认值。
-                service._validate_workspace_session_defaults(candidate)
+                service._validate_workspace_session_defaults(candidate, expected_model_plan_overrides)
                 file = self._check_source_edit(source_key, gateway_id, request, accepted)
                 if file.path != path:
                     raise ConfigConflictError("配置来源路径已改变，请重新读取原目标")

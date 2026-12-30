@@ -14,6 +14,7 @@ from app.schemas.internal_v2.config import (
     ConfigDefinitionDraft,
     ConfigDefinitionKind,
 )
+from app.services.infrastructure.config.derived_tasks import DERIVED_TASKS
 from app.services.infrastructure.config.source_document import set_source_value
 from configs.inheritance import ConfigGraph
 from configs.inheritance.values import ResolvedNode, json_pointer, thaw
@@ -50,13 +51,7 @@ _AGENT = {
     "persona": {"role", "tone", "identity", "verbosity"},
     "instructions": {"system_prompt", "runtime_identity", "developer_prompt", "fallback_prompt"},
     "instructions.runtime_identity": {"description"},
-    "derived_tasks": {"session_naming", "context_compaction", "composer_predictions"},
-    "derived_tasks.session_naming": {"suggestion", "automatic", "instruction", "input_scope"},
-    "derived_tasks.session_naming.suggestion": {"enabled", "model_plan_id"},
-    "derived_tasks.session_naming.automatic": {"enabled", "model_plan_id"},
-    "derived_tasks.context_compaction": {"idle"},
-    "derived_tasks.context_compaction.idle": {"enabled", "model_plan_id", "quiet_after", "trigger"},
-    "derived_tasks.composer_predictions": {"enabled", "model_plan_id"},
+    "derived_tasks.session_naming": {"instruction", "input_scope"},
     "model": {"temperature", "top_p", "max_output_tokens", "reasoning_effort"},
     "tools": {"policy", "tool_choice", "timeout_ms", "allowlist", "denylist", "confirmation_required", "custom"},
     "tools.policy": {"rules", "restrictions"},
@@ -69,6 +64,12 @@ _AGENT = {
     "execution": {"stream", "max_turns", "max_history_messages", "max_context_tokens", "require_delegated_report"},
     "env": {"mode", "region", "feature_flags"},
 }
+for _task in DERIVED_TASKS.values():
+    _path = "derived_tasks"
+    for _part in _task.path:
+        _AGENT.setdefault(_path, set()).add(_part)
+        _path += "." + _part
+    _AGENT[_path] = set(_task.fields)
 for _group in _AGENT["tools.policy.rules"]:
     _AGENT[f"tools.policy.rules.{_group}.*"] = {"execution_enabled", "model_visible", "confirmation_required", "limits"}
     _AGENT[f"tools.policy.rules.{_group}.*.limits"] = {"timeout_ms", "max_result_bytes"}

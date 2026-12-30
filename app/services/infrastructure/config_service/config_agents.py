@@ -13,9 +13,11 @@ from app.domain.model_plan import (
     ModelPlan,
     agent_request_overrides,
 )
+from app.services.infrastructure.config.derived_tasks import DERIVED_TASKS
 from app.services.infrastructure.config.llm_resolution import LlmResolution
 from app.services.infrastructure.config.snapshot import ConfigSnapshot
 from app.services.infrastructure.config.state import (
+    ConfigConflictError,
     ConfigEventCursorGoneError,
     new_config_id,
 )
@@ -64,17 +66,10 @@ def _derived_task_config_error(
     naming = tasks.get("session_naming", {})
     if len(naming.get("instruction", "").encode("utf-8")) > 2048:
         return ("session_naming", "instruction"), "会话命名提示词超过 2048 字节"
-    for path, settings, requires_plan in (
-        (("session_naming", "suggestion"), naming.get("suggestion", {}), False),
-        (("session_naming", "automatic"), naming.get("automatic", {}), False),
-        (("context_compaction", "idle"), tasks.get("context_compaction", {}).get("idle", {}), True),
-        (("composer_predictions",), tasks.get("composer_predictions", {}), False),
-    ):
-        plan_id = settings.get("model_plan_id")
+    for task in DERIVED_TASKS.values():
+        plan_id = task.settings(tasks).get("model_plan_id")
         if plan_id is not None and plan_id not in plans:
-            return (*path, "model_plan_id"), f"派生任务引用了不可用的模型方案: model_plan_id={plan_id}"
-        if requires_plan and settings.get("enabled", False) and plan_id is None:
-            return (*path, "enabled"), "启用派生任务前必须选择模型方案"
+            return (*task.path, "model_plan_id"), f"派生任务引用了不可用的模型方案: model_plan_id={plan_id}"
     return None
 
 
@@ -95,7 +90,7 @@ class ConfigAgentsMixin:
         with service.publication_lock:
             snapshot = service.get_active_snapshot()
             agent = snapshot.read_only["agents"].get(agent_id, {})
-            if not agent.get("derived_tasks", {}).get("context_compaction", {}).get("idle", {}).get("enabled"):
+            if not DERIVED_TASKS["idle"].settings(agent.get("derived_tasks", {})).get("enabled"):
                 return None
             store = service._workspace_state_store
             if store is None:
@@ -140,7 +135,7 @@ class ConfigAgentsMixin:
     def composer_predictions_enabled(self, agent_id: str) -> bool:
         snapshot = cast("ConfigService", self)._require_snapshot()
         agent = snapshot.read_only["agents"].get(agent_id, {})
-        return _derived_task_model(agent.get("derived_tasks", {}).get("composer_predictions", {})).enabled
+        return bool(DERIVED_TASKS["composer_predictions"].settings(agent.get("derived_tasks", {})).get("enabled"))
 
     def get_agent_derived_tasks(self, agent_id: str) -> AgentDerivedTasks:
         service = cast("ConfigService", self)
@@ -150,15 +145,15 @@ class ConfigAgentsMixin:
             raise ValueError(f"agent {agent_id} 不存在")
         tasks = agent.get("derived_tasks", {})
         naming = tasks.get("session_naming", {})
-        idle = tasks.get("context_compaction", {}).get("idle", {})
+        idle = DERIVED_TASKS["idle"].settings(tasks)
         schema = service._load_schema(snapshot.schema_path)["$defs"]["agentDerivedTasks"]["properties"]
         naming_defaults = schema["session_naming"]["properties"]
         idle_defaults = schema["context_compaction"]["properties"]["idle"]["properties"]
         days, hours, minutes = map(int, idle.get("quiet_after", idle_defaults["quiet_after"]["default"]).split(":"))
         return AgentDerivedTasks(
             session_naming=AgentNamingSettings(
-                suggestion=_derived_task_model(naming.get("suggestion", {})),
-                automatic=_derived_task_model(naming.get("automatic", {})),
+                suggestion=_derived_task_model(DERIVED_TASKS["suggestion"].settings(tasks)),
+                automatic=_derived_task_model(DERIVED_TASKS["automatic"].settings(tasks)),
                 instruction=naming.get("instruction", naming_defaults["instruction"]["default"]),
                 input_scope=naming.get("input_scope", naming_defaults["input_scope"]["default"]),
             ),
@@ -167,7 +162,7 @@ class ConfigAgentsMixin:
                 quiet_seconds=days * 86400 + hours * 3600 + minutes * 60,
                 trigger=idle.get("trigger", idle_defaults["trigger"]["default"]),
             ),
-            composer_predictions=_derived_task_model(tasks.get("composer_predictions", {})),
+            composer_predictions=_derived_task_model(DERIVED_TASKS["composer_predictions"].settings(tasks)),
         )
 
     def _resolve_source_declarations(self, graph: ConfigGraph, *, validate: bool) -> None:
@@ -249,13 +244,18 @@ class ConfigAgentsMixin:
                     raise ValueError(f"模型方案成员无效: source={graph.source_keys[origin.source_uri]}, field=/llm/model_plans/{plan_id}/{'/'.join(path)}; {error}") from error
         self._validate_workspace_session_defaults(snapshot)
 
-    def _validate_workspace_session_defaults(self, snapshot: ConfigSnapshot) -> None:
+    def _validate_workspace_session_defaults(
+        self, snapshot: ConfigSnapshot, expected_overrides: tuple[tuple[str, str | None], ...] = (),
+    ) -> None:
         config = snapshot.read_only
         defaults = self._session_defaults.read_workspace_session_defaults()
         agent = defaults.get("default_agent_id")
         if agent is not None and (not isinstance(agent, str) or agent not in config["agents"]):
             raise ValueError("工作区默认 Agent 引用了不存在的 Agent: field=default_agent_id")
-        for agent_id, plan_id in self._session_defaults.model_plan_overrides(defaults).items():
+        overrides = self._session_defaults.model_plan_overrides(defaults)
+        if any(overrides.get(key) != value for key, value in expected_overrides):
+            raise ConfigConflictError("派生任务继承的工作区默认方案已变化，请重新预览")
+        for agent_id, plan_id in overrides.items():
             if agent_id not in config["agents"] or plan_id not in config["llm"]["model_plans"]:
                 raise ValueError(f"工作区默认模型方案引用无效: field=model_plan_by_agent/{agent_id}, model_plan_id={plan_id}")
 
@@ -373,6 +373,11 @@ class ConfigAgentsMixin:
             raise ValueError(f"模型方案不存在: model_plan_id={plan_id}")
         return plan_id
 
+    def effective_model_plan_id(self, agent_id: str, model_plan_id: str | None) -> str:
+        if model_plan_id is None:
+            return self.get_workspace_default_model_plan_id(agent_id)
+        return self.resolve_agent_model_plan_id(agent_id, model_plan_id)
+
     def get_model_plan(
         self, agent_id: str | None = None, model_plan_id: str | None = None, *, preferred_only: bool = False,
     ) -> ModelPlan:
@@ -380,8 +385,7 @@ class ConfigAgentsMixin:
         snapshot = service._require_snapshot()
         with service.use_snapshot(snapshot):
             agent_id = self.validate_agent_id(agent_id)
-            plan_id = (self.get_workspace_default_model_plan_id(agent_id) if model_plan_id is None
-                       else self.resolve_agent_model_plan_id(agent_id, model_plan_id))
+            plan_id = self.effective_model_plan_id(agent_id, model_plan_id)
             return {
                 "model_plan_id": plan_id,
                 "config_revision": snapshot.revision,

@@ -928,7 +928,8 @@ async def test_definition_sync_uses_exact_source_and_keeps_credentials_at_destin
                                       "fallbacks": [FALLBACK]}},
     }, "agents": {"sync-agent": {"name": "同步 Agent", "model_plan_id": "sync-plan",
         "instructions": {"system_prompt": "同步配置验收"},
-        "derived_tasks": {"composer_predictions": {"enabled": True, "model_plan_id": "sync-plan"}}}},
+        "derived_tasks": {"composer_predictions": {"enabled": True, "model_plan_id": "sync-plan"},
+                          "context_compaction": {"idle": {"enabled": True, "quiet_after": "00:01:20"}}}}},
     }}}
     source["settings"]["workspace"]["agents"]["local-only"] = {
         "name": "仅本机", "model_plan_id": "sync-plan", "instructions": {"system_prompt": "Bearer private-token-for-test"},
@@ -1050,4 +1051,6 @@ async def test_definition_sync_uses_exact_source_and_keeps_credentials_at_destin
     assert "edit-unused" in shared_providers
     model_ref = shared_providers["edit-primary"]["models"]["main"]["config_ref"]
     assert saved["profiles"][model_ref.removeprefix("#/profiles/")]["extends"] == "context:provider/edit-primary"
-    assert saved["settings"]["workspace"]["agents"]["sync-agent"]["derived_tasks"]["composer_predictions"]["enabled"]
+    synced_tasks = saved["settings"]["workspace"]["agents"]["sync-agent"]["derived_tasks"]
+    assert synced_tasks["composer_predictions"]["enabled"]
+    assert synced_tasks["context_compaction"]["idle"] == {"enabled": True, "quiet_after": "00:01:20"}

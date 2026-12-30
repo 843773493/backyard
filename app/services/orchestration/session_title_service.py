@@ -200,8 +200,7 @@ class SessionTitleService:
                               creation_key=creation_key, target_kind="child_thread")
 
     def _bind_model(self, agent_id: str, choice: DerivedTaskModelSettings) -> tuple[str, ExecutionModelPlanBinding]:
-        plan_id = choice.model_plan_id or self._config.get_workspace_default_model_plan_id(agent_id)
-        return agent_id, self._config.freeze_model_plan_binding(agent_id, plan_id)
+        return agent_id, self._config.freeze_model_plan_binding(agent_id, choice.model_plan_id)
 
     async def _submit(self, session_id: str, thread_id: str, settings: AgentNamingSettings,
                       binding: tuple[str, ExecutionModelPlanBinding], identity: str, *, adoption: NamingAdoption | None = None,

@@ -17,6 +17,7 @@ app/services/infrastructure/config/
 │   ├── snapshot.py         不可变配置快照与重载结果
 │   └── store.py            快照读取、构建与发布
 ├── 配置语义
+│   ├── derived_tasks.py    派生任务路径、可同步字段及模型选择依赖
 │   ├── contracts.py        跨协作者共享的配置契约
 │   ├── policy.py           配置路径策略与清单校验
 │   ├── state.py            状态记录、迁移、路径差异和密钥引用
@@ -55,6 +56,7 @@ app/services/infrastructure/config/
 
 # 规范
 
+- Agent 派生任务统一使用 `derived_tasks.py` 的定义及配置服务的模型方案解析。任务字段沿配置父链继承，缺省方案使用该 Agent 的工作区有效默认。预览读取候选快照，不回填继承值。触发、输入组装和结果采用留在各业务。
 - 监听器只报告变化，候选配置的校验与提交由调用方负责。
 - 配置加载失败必须向上抛出，不能吞掉异常或伪造成功状态。
 - 公开失败状态、事件与应用记录复用 `app/core/failures.py` 的阶段、类别及脱敏原因；诊断沿同一 SDK 原语限量格式化，不把原始输入、凭据或 raw exc_info 复制到日志。

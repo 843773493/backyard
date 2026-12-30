@@ -172,16 +172,16 @@ export function AgentSettings(props: Props) {
   const taskOriginLabel = (path: string[]) => taskSource(path) ?? t('configuration.naming.builtin');
   const workspacePlan = workspaceScope ? active?.workspace_default_model_plan_id : undefined;
   const agentPlan = workspacePlan || string(selected?.read(['model_plan_id'])) || active?.default_model_plan_id;
-  const taskModel = (path: string[], label: string, followsAgent = false, children?: ReactNode) => {
+  const taskModel = (path: string[], label: string, children?: ReactNode) => {
     if (!selected) return null;
     const enabledPath = [...path, 'enabled'];
     const planPath = [...path, 'model_plan_id'];
     const configured = string(selected.read(planPath));
-    const planId = configured || (followsAgent ? agentPlan : undefined);
+    const planId = configured || agentPlan;
     const actual = sourcePlans.find(plan => plan.id === planId);
     const activeModel = models.value?.plans.find(plan => plan.model_plan_id === planId)?.primary;
     const planLabel = t('workbench.settings.modelPlans');
-    const planOrigin = !configured && followsAgent
+    const planOrigin = !configured
       ? [t('configuration.plan.useAgent'), workspacePlan ? workspacePlanLabel : taskOriginLabel(['model_plan_id'])]
       : [taskOriginLabel(planPath)];
     return <div className="configuration-option-section">
@@ -193,7 +193,7 @@ export function AgentSettings(props: Props) {
       <small>{taskOriginLabel(enabledPath)}</small>
       {pickerField(planLabel, choose(planLabel, sourcePlans, configured, id => edit(planPath, id), !writable,
         configured ? (actual?.label ?? t('configuration.modelPicker.missingPlan'))
-          : (actual?.label ?? (followsAgent ? t('configuration.plan.useAgent') : t('configuration.naming.choosePlan')))),
+          : (actual?.label ?? t('configuration.plan.useAgent'))),
         taskRestore(planPath))}
       <small>{[...planOrigin, actual?.description || (activeModel && configuredModelLabel(activeModel))]
         .filter(Boolean).join(' · ')}</small>
@@ -269,8 +269,8 @@ export function AgentSettings(props: Props) {
           {field(t('configuration.entities.description'), ['description'], 2)}
           <details className="configuration-definition-details">
             <summary>{t('configuration.derivedTasks.title')}</summary>
-            {taskModel([...namingPath, 'suggestion'], t('configuration.derivedTasks.namingSuggestion'), true)}
-            {taskModel([...namingPath, 'automatic'], t('configuration.derivedTasks.automaticNaming'), true)}
+            {taskModel([...namingPath, 'suggestion'], t('configuration.derivedTasks.namingSuggestion'))}
+            {taskModel([...namingPath, 'automatic'], t('configuration.derivedTasks.automaticNaming'))}
             {pickerField(t('configuration.naming.inputScope'), choose(t('configuration.naming.inputScope'), [
               { id: 'latest_user_message', label: t('configuration.naming.latest') },
               { id: 'recent_context', label: t('configuration.naming.recent') },
@@ -286,7 +286,7 @@ export function AgentSettings(props: Props) {
                 onChange={event => edit([...namingPath, 'instruction'], event.target.value || undefined)} />
             </label>
             <small>{taskOriginLabel([...namingPath, 'instruction'])}</small>
-            {taskModel(idlePath, t('configuration.derivedTasks.idleCompaction'), false, <>
+            {taskModel(idlePath, t('configuration.derivedTasks.idleCompaction'), <>
               <p>{t('configuration.derivedTasks.idleData')}</p>
               <div className="configuration-agent-field configuration-entity-field">
                 <div className="configuration-agent-field-heading">
@@ -327,7 +327,7 @@ export function AgentSettings(props: Props) {
               taskRestore([...idlePath, 'trigger']))}
               <small>{taskOriginLabel([...idlePath, 'trigger'])}</small>
             </>)}
-            {taskModel(['derived_tasks', 'composer_predictions'], t('configuration.derivedTasks.predictions'), true,
+            {taskModel(['derived_tasks', 'composer_predictions'], t('configuration.derivedTasks.predictions'),
               <p>{t('configuration.derivedTasks.predictionData')}</p>)}
           </details>
           {workspaceScope && active

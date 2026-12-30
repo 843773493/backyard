@@ -79,7 +79,6 @@ from configs.migrations.workspace.v6_sqlite_to_v7_sqlite import (
 )
 from configs.migrations.workspace.v7_jsonc_to_v7_jsonc import without_legacy_team
 from configs.migrations.workspace.v7_sqlite_to_v7_sqlite import (
-    INSIDERS_134_CONFIG_SOURCE,  # noqa: F401 迁移来源由版本声明检查器读取
     has_dev_request_log_snapshot,
     has_insiders_134_tool_defaults,
     has_insiders_memory_default,
@@ -92,6 +91,8 @@ from configs.migrations.workspace.v7_sqlite_to_v7_sqlite import (
 from configs.runtime import require_current_workspace_config
 
 _CONFIG_0_0_76_SOURCE = "4123da12d38cb71a96152622ae95b4a4d658b22d"
+
+INSIDERS_134_CONFIG_SOURCE = "40433e39f1abc4cb3ed06db6f67bd27edc1ea329"
 
 MUTABLE_TABLES = (
     "config_source_layers", "config_active_snapshot", "config_revision_meta",

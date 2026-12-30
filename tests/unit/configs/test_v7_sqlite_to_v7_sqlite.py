@@ -110,9 +110,7 @@ def test_insiders_rejects_unverified_restart_candidate(tmp_path, monkeypatch, in
 
 
 def test_insiders_134_retires_frozen_toolbar_defaults_without_granting_ui(tmp_path, monkeypatch):
-    from configs.migrations.workspace.v7_sqlite_to_v7_sqlite import (
-        INSIDERS_134_CONFIG_SOURCE,
-    )
+    from configs.maintenance.runtime_logging_storage import INSIDERS_134_CONFIG_SOURCE
 
     home, root = tmp_path / "home", tmp_path / "workspace"
     root.mkdir()

@@ -31,7 +31,6 @@ from configs.runtime import (
 if TYPE_CHECKING:
     from app.services.infrastructure.config_service import ConfigService
 
-INSIDERS_134_CONFIG_SOURCE = "40433e39f1abc4cb3ed06db6f67bd27edc1ea329"
 _INSIDERS_134_INLINE_DIGESTS = {
     "e03390bad3862e6249f7dec08327e5419826907283569e867e11c4cd0d9afe91",
     "e7b082e89c22ef907357856aaebcb7f9bdeed435f230e3fd524d18011725557e",

@@ -479,8 +479,8 @@ async def test_crash_during_tail_recovery_keeps_only_committed_checkpoint(reader
         cold._storage.storage.initialize(case.session, thread_id=case.thread)
         with _execution_scope(admission):
             assert cold.get_tuple(config).checkpoint["id"] == "A"
-        assert await store.reconcile_unfinished_streams(terminal_status_writer=cold) == 1
-        assert await store.reconcile_unfinished_streams(terminal_status_writer=cold) == 0
+        assert await store.reconcile_thread(case.session, case.thread, terminal_status_writer=cold) == 1
+        assert await store.reconcile_thread(case.session, case.thread, terminal_status_writer=cold) == 0
         assert cold.execution_terminal_result(admission).outcome == "execution_lost"
         following = cold.accept_turn(
             case.session, thread_id=case.thread, accepted_ingress_id="followup",

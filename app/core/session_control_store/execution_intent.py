@@ -428,6 +428,20 @@ class ExecutionIntentMixin:
             else None
         )
 
+    def find_initial_execution_intent_by_thread_id(
+        self,
+        thread_id: str,
+    ) -> ThreadExecutionIntent | None:
+        """按唯一 Thread 索引读取它的初始执行意图，不扫描同 Session 其它 Thread。"""
+        validate_thread_id(thread_id)
+        self._ensure_open()
+        row = self._connection.execute(
+            f"SELECT {_THREAD_EXECUTION_INTENT_COLUMNS} "
+            "FROM thread_execution_intents WHERE thread_id = ?",
+            (thread_id,),
+        ).fetchone()
+        return self._thread_execution_intent_from_row(row) if row is not None else None
+
     def list_pending_initial_execution_intents(
         self,
     ) -> tuple[ThreadExecutionIntent, ...]:

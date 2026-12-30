@@ -27,7 +27,11 @@ from tests.support.mcp.approvals import (
 )
 from tests.support.model_stream.config import model_stream_replay
 from tests.support.model_stream.debug_tool_calls import _tool_call
-from tests.support.plugin_package import install_plugin_async, native_plugin_target
+from tests.support.plugin_package import (
+    install_plugin_async,
+    native_plugin_target,
+    plugin_uninstall_payload,
+)
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
@@ -294,14 +298,16 @@ async def test_plugin_skill_install_binding_navigation_frozen_call_and_uninstall
             await _published(client, gateway_id, workspace_id, None)
             current_entry = next(item for item in updated["entries"] if item.get("plugin"))
             assert (await client.post(source_path, json={"uri": current_entry["display_uri"], "operation": "read"})).status_code == 404
+            inventory = await _data(await client.post("/api/gateway/service-plugins/inventory",
+                json={"gateway_id": gateway_id}))
+            uninstall = plugin_uninstall_payload(inventory, package_id=PACKAGE, package_version="2.0.0")
             blocked = await client.post("/api/gateway/service-plugins/uninstall", json={
-                "gateway_id": gateway_id, "package_id": PACKAGE, "package_version": "2.0.0",
+                **uninstall,
             })
             assert blocked.status_code == 409 and "configuration" in blocked.text
             await _bind(client, gateway_id, workspace_id, None)
-            await _data(await client.post("/api/gateway/service-plugins/uninstall", json={
-                "gateway_id": gateway_id, "package_id": PACKAGE, "package_version": "2.0.0",
-            }))
+            uninstall = plugin_uninstall_payload(inventory, package_id=PACKAGE, package_version="2.0.0")
+            await _data(await client.post("/api/gateway/service-plugins/uninstall", json=uninstall))
             retained_calls = plugin_model.plan(new_session, new_thread, load=False)
             await _completed(client, workspace_id, await _send(client, workspace_id, new_session))
             assert BODIES["2.0.0"].strip() in plugin_model.request_text(retained_calls[0])
@@ -446,9 +452,10 @@ async def test_plugin_skill_tracked_version_switch_untrack_and_cold_uninstalled_
             await _bind(client, gateway_id, workspace_id, None)
             await _published(client, gateway_id, workspace_id, None)
             for version in BODIES:
-                await _data(await client.post("/api/gateway/service-plugins/uninstall", json={
-                    "gateway_id": gateway_id, "package_id": PACKAGE, "package_version": version,
-                }))
+                inventory = await _data(await client.post("/api/gateway/service-plugins/inventory",
+                    json={"gateway_id": gateway_id}))
+                uninstall = plugin_uninstall_payload(inventory, package_id=PACKAGE, package_version=version)
+                await _data(await client.post("/api/gateway/service-plugins/uninstall", json=uninstall))
                 assert not (home / "plugins/packages" / PACKAGE / version).exists()
 
         close_gateway_process(gateway)

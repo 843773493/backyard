@@ -224,10 +224,22 @@ describe("gateway supervisor", () => {
     const c = childLifetime(false);
     const result = stopGatewayChild(c.state, {timeoutMs:10,forceTimeoutMs:10});
     expect(c.child.killedWith).not.toContain("SIGKILL");
-    await result;
+    await expect(result).rejects.toThrow("超时被强制终止");
     expect(c.child.killedWith).toEqual(["SIGKILL"]);
     expect(c.warnings.join("")).toContain("Gateway 未在 10ms 内退出");
     expect(c.removed()).toBe(1);
+  });
+
+  test("创建迟到不重新取得正常预算，迟到句柄仍由原停止负责", async () => {
+    const c = childLifetime(false);
+    const original = await c.state.childReady;
+    const ready = Promise.withResolvers();
+    c.state.childReady = ready.promise;
+    await expect(stopGatewayChild(c.state, { timeoutMs: 10, forceTimeoutMs: 10 })).rejects.toThrow("尚未交付");
+    ready.resolve(original);
+    await c.state.closeResult;
+    expect(c.child.killedWith).toEqual(["SIGKILL"]);
+    expect(c.ends()).toBe(0);
   });
 
   test("强杀后无close证据明确失败，不结清输出归属", async () => {

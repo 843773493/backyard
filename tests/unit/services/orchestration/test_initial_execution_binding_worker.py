@@ -140,7 +140,8 @@ def test_partial_round_failure_keeps_other_binding_and_cold_next_round_recovers(
     worker = make_worker(store, binder=partial)
     worker.start()
     with pytest.raises(InitialExecutionBindingError, match="error=RuntimeError"):
-        worker.bind_pending_once()
+        worker.bind_one(first)
+    assert worker.bind_one(second).outcome == "bound"
     assert seen == ["key-1", "key-2"]
     assert store.get_initial_execution_intent("key-1").state == "pending"
     assert store.get_initial_execution_intent("key-2").state == "bound"
@@ -154,8 +155,8 @@ def test_partial_round_failure_keeps_other_binding_and_cold_next_round_recovers(
 
         recovered = InitialExecutionBindingWorker(store=cold, claim_owner="worker-a", claim_generation=2, binder=recover)
         recovered.start()
-        assert [attempt.admission_idempotency_key for attempt in recovered.bind_pending_once()] == ["key-1"]
-        assert recovered.bind_pending_once() == ()
+        assert recovered.bind_one(cold.get_initial_execution_intent("key-1")).admission_idempotency_key == "key-1"
+        assert recovered.bind_one(cold.get_initial_execution_intent("key-1")).outcome == "skipped_not_pending"
         assert [(target.execution_binding_id, target.job_id) for target in recovered_calls] == [
             (first.execution_binding_id, first.job_id)]
         assert cold.get_initial_execution_intent("key-2").job_id == second.job_id
@@ -180,8 +181,8 @@ def test_cold_higher_claim_generation_rejects_old_mark_before_single_binding(
 
         recovered = InitialExecutionBindingWorker(store=cold, claim_owner="worker-a", claim_generation=2, binder=bind)
         recovered.start()
-        assert [attempt.outcome for attempt in recovered.bind_pending_once()] == ["bound"]
-        assert recovered.bind_pending_once() == ()
+        assert recovered.bind_one(cold.get_initial_execution_intent("key-1")).outcome == "bound"
+        assert recovered.bind_one(cold.get_initial_execution_intent("key-1")).outcome == "skipped_not_pending"
         assert seen == [(first.execution_binding_id, first.job_id)]
         assert cold.get_initial_execution_intent("key-1").claim_generation == 2
         recovered.stop()
@@ -200,8 +201,8 @@ def test_bind_success_marks_bound(store: SessionControlStore) -> None:
 
     worker = make_worker(store, binder=capturing_binder)
     worker.start()
-    attempts = worker.bind_pending_once()
-    assert [attempt.outcome for attempt in attempts] == ["bound"]
+    attempt = worker.bind_one(intent)
+    assert attempt.outcome == "bound"
     bound = store.get_initial_execution_intent("key-1")
     assert bound.state == "bound"
     assert bound.execution_binding_id == intent.execution_binding_id
@@ -228,7 +229,7 @@ def test_binder_exception_recorded_and_raised(
     worker = make_worker(store, binder=failing_binder)
     worker.start()
     with pytest.raises(InitialExecutionBindingError, match="error=RuntimeError"):
-        worker.bind_pending_once()
+        worker.bind_one(store.get_initial_execution_intent("key-1"))
     intent = store.get_initial_execution_intent("key-1")
     assert intent.state == "pending"
     assert "binder boom" not in str(intent.last_error)
@@ -239,8 +240,8 @@ def test_binder_exception_recorded_and_raised(
     # 同 claim 幂等重入恢复：binder 成功后完成绑定。
     recovered = make_worker(store)
     recovered.start()
-    attempts = recovered.bind_pending_once()
-    assert [attempt.outcome for attempt in attempts] == ["bound"]
+    attempt = recovered.bind_one(store.get_initial_execution_intent("key-1"))
+    assert attempt.outcome == "bound"
     assert store.get_initial_execution_intent("key-1").state == "bound"
 
 
@@ -268,7 +269,7 @@ def test_crash_between_binder_and_mark_recovers(
     with monkeypatch.context() as crash:
         crash.setattr("app.services.orchestration.initial_execution_binding_worker.observe_phase_sync", interrupt)
         with pytest.raises(BindingInterrupted):
-            worker.bind_pending_once()
+            worker.bind_one(store.get_initial_execution_intent("key-1"))
     worker.stop()
     assert seen == [(intent.execution_binding_id, intent.job_id)]
     assert store.get_initial_execution_intent("key-1").state == "pending"
@@ -277,8 +278,8 @@ def test_crash_between_binder_and_mark_recovers(
     with closing(SessionControlStore(database_path)) as cold:
         recovered = make_worker(cold, binder=bind)
         recovered.start()
-        assert [attempt.outcome for attempt in recovered.bind_pending_once()] == ["bound"]
-        assert recovered.bind_pending_once() == ()
+        assert recovered.bind_one(cold.get_initial_execution_intent("key-1")).outcome == "bound"
+        assert recovered.bind_one(cold.get_initial_execution_intent("key-1")).outcome == "skipped_not_pending"
         recovered.stop()
         bound = cold.get_initial_execution_intent("key-1")
         assert bound.state == "bound"
@@ -293,7 +294,7 @@ def test_two_workers_produce_single_binding(
     store: SessionControlStore,
 ) -> None:
     """两个 worker 并发消费同一 intent → 只产生一次有效绑定。"""
-    prepare_published_intent(store)
+    intent = prepare_published_intent(store)
     # 两个 worker = 同一库文件上的两个独立连接（真实并发形态；
     # BEGIN IMMEDIATE + busy_timeout 串行化 claim）。
     store_b = SessionControlStore(store.database_path)
@@ -303,13 +304,8 @@ def test_two_workers_produce_single_binding(
         worker_a.start()
         worker_b.start()
         with ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(
-                pool.map(
-                    lambda worker: worker.bind_pending_once(),
-                    [worker_a, worker_b],
-                )
-            )
-        outcomes = [attempt.outcome for attempts in results for attempt in attempts]
+            results = list(pool.map(lambda worker: worker.bind_one(intent), [worker_a, worker_b]))
+        outcomes = [attempt.outcome for attempt in results]
         # 恰好一次 bound；输家按并发契约显式分类，不产生第二次绑定。
         assert outcomes.count("bound") == 1
         assert set(outcomes) <= {
@@ -334,8 +330,8 @@ def test_claim_conflict_is_skipped_without_binding(
     )
     worker = make_worker(store, claim_owner="worker-a")
     worker.start()
-    attempts = worker.bind_pending_once()
-    assert [attempt.outcome for attempt in attempts] == ["skipped_claim_held"]
+    attempt = worker.bind_one(store.get_initial_execution_intent("key-1"))
+    assert attempt.outcome == "skipped_claim_held"
     intent = store.get_initial_execution_intent("key-1")
     assert intent.state == "pending"
     assert intent.claim_owner == "worker-b"
@@ -356,7 +352,7 @@ def test_binder_identity_drift_rejected(store: SessionControlStore) -> None:
     worker = make_worker(store, binder=drifting_binder)
     worker.start()
     with pytest.raises(InitialExecutionBindingError, match="漂移"):
-        worker.bind_pending_once()
+        worker.bind_one(store.get_initial_execution_intent("key-1"))
     intent = store.get_initial_execution_intent("key-1")
     assert intent.state == "pending"
     assert "漂移" in str(intent.last_error)
@@ -378,7 +374,7 @@ def test_no_binder_start_reports_unavailable(
         worker.start()
     # 未启动 → 消费入口拒绝。
     with pytest.raises(RuntimeError, match="未启动"):
-        worker.bind_pending_once()
+        worker.bind_one(store.get_initial_execution_intent("key-1"))
     # 状态零变更：intent 保持 pending、claim 为空。
     current = store.get_initial_execution_intent("key-1")
     assert current.state == "pending"
@@ -393,14 +389,14 @@ def test_lifecycle_requires_start_and_stop_is_idempotent(
     prepare_published_intent(store)
     worker = make_worker(store)
     with pytest.raises(RuntimeError, match="未启动"):
-        worker.bind_pending_once()
+        worker.bind_one(store.get_initial_execution_intent("key-1"))
     worker.start()
     with pytest.raises(RuntimeError, match="已启动"):
         worker.start()
     worker.stop()
     worker.stop()
     with pytest.raises(RuntimeError, match="未启动"):
-        worker.bind_pending_once()
+        worker.bind_one(store.get_initial_execution_intent("key-1"))
 
 
 def test_readiness_rejects_stale_intent_snapshot_before_binder(store: SessionControlStore) -> None:

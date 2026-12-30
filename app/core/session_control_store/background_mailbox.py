@@ -180,6 +180,24 @@ class BackgroundMailboxMixin:
         ).fetchall()
         return [(row[0], row[1], BackgroundToolResultIdentity.model_validate_json(row[2])) for row in rows]
 
+    def unacknowledged_background_consumptions_for_thread(
+        self, thread_id: str,
+    ) -> list[tuple[str, BackgroundToolResultIdentity]]:
+        self._ensure_open()
+        rows = self._connection.execute(
+            "SELECT consumption_id,tool_result_identity_json FROM background_consumptions "
+            "WHERE thread_id=? AND acknowledged=0 AND tool_result_identity_json IS NOT NULL "
+            "AND (interrupted=1 OR timed_out=1)", (thread_id,),
+        ).fetchall()
+        return [(row[0], BackgroundToolResultIdentity.model_validate_json(row[1])) for row in rows]
+
+    def has_pending_background_consumption(self, thread_id: str) -> bool:
+        self._ensure_open()
+        return self._connection.execute(
+            "SELECT 1 FROM background_consumptions WHERE thread_id=? AND acknowledged=0 "
+            "AND tool_result_identity_json IS NOT NULL AND (interrupted=1 OR timed_out=1) LIMIT 1", (thread_id,),
+        ).fetchone() is not None
+
     def background_consumption_pending(self, consumption_id: str) -> bool:
         """未完成的消费也需交由写事务核验，不能把提前确认当成未登记。"""
         self._ensure_open()
@@ -187,6 +205,13 @@ class BackgroundMailboxMixin:
             "SELECT 1 FROM background_consumptions WHERE consumption_id=? AND acknowledged=0",
             (consumption_id,),
         ).fetchone() is not None
+
+    def background_consumption_thread_id(self, consumption_id: str) -> str | None:
+        self._ensure_open()
+        row = self._connection.execute(
+            "SELECT thread_id FROM background_consumptions WHERE consumption_id=?", (consumption_id,),
+        ).fetchone()
+        return row[0] if row is not None else None
 
     def acknowledge_background_consumption(self, consumption_id: str) -> None:
         with self._write_transaction() as connection:

@@ -121,6 +121,18 @@ try {
   await expect(targetSelector).toHaveText('本地');
   await expect(scopeSelector).toHaveText(firstLocalWorkspace.name);
   await expect(targetSelector).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  // 等待工作台首次布局完成，避免把启动阶段的侧栏位移计入弹层误差。
+  await targetSelector.evaluate(button => new Promise(resolve => {
+    let y, stable = 0;
+    const next = () => {
+      const current = button.getBoundingClientRect().y;
+      stable = current === y ? stable + 1 : 0;
+      y = current;
+      if (stable >= 4) resolve();
+      else requestAnimationFrame(next);
+    };
+    next();
+  }));
   await targetSelector.press('Enter');
   const targetOptions = page.locator('.backyard-search-dropdown').getByRole('listbox');
   await expect(targetOptions.getByRole('option', { name: '本地', exact: true })).toBeVisible();
@@ -181,6 +193,28 @@ try {
   const bDetails = await openDetails(input.versionB1);
   await expect(bDetails.locator('.subtitle-entry.last-non-empty')).toHaveAttribute('title', `${input.gatewayB} · gateway`);
   result.detailOwners.push(input.gatewayB);
+
+  result.phase = 'remote-restart';
+  const writes = [];
+  const endpoint = request => new URL(request.url()).pathname === '/api/gateway/service-plugins/restart';
+  page.on('request', request => { if (endpoint(request)) writes.push(request.postDataJSON()); });
+  const started = performance.now();
+  const restarted = page.waitForResponse(endpoint, { timeout: 60_000 });
+  await (await pluginDetailAction(page, bDetails, '重启实例')).click({ delay: 150 });
+  await expect(bDetails.getByLabel('插件配置与运行版本')).toHaveAttribute('title', /实际：正在停止/);
+  const responseB = await restarted;
+  const receiptB = await responseB.json();
+  assert.equal(responseB.status(), 200, JSON.stringify(receiptB));
+  assert.equal(receiptB.request_id, responseB.headers()['x-request-id']);
+  assert.equal(receiptB.data.gateway_id, input.gatewayB);
+  assert.equal(receiptB.data.state, 'ready');
+  assert.notEqual(receiptB.data.instance.instance_id, input.initialBInstanceId);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].gateway_connection_id, input.connectionId);
+  result.remoteRestart = { elapsedMs: performance.now() - started, requestId: receiptB.request_id, writes };
+  assert.ok(result.remoteRestart.elapsedMs >= 20_000 && result.remoteRestart.elapsedMs < 60_000);
+  await expect(bDetails.getByLabel('插件配置与运行版本')).toHaveAttribute('title', /实际：已就绪/);
+  await expect(page.locator('.notification-list-item-message').filter({ hasText: '插件操作结果未知' })).toHaveCount(0);
 
   result.phase = 'title-target-a';
   await chooseTarget('本地');

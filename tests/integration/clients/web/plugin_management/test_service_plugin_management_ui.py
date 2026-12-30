@@ -233,16 +233,20 @@ async def test_service_plugin_management_ui_installs_and_edits_each_owner(
                 }).raise_for_status().json()["data"]
                 assert saved["edit"]["state"] == "active", saved
         result_path = context.artifacts_dir / "plugin-management-ui.json"
+        cdp_port = integration_ports_for_file(Path(request.node.path)).port(22)
         driver = Path(__file__).with_name("plugin_batch_management_ui.mjs" if scenario == "batch" else "service_plugin_management_ui.mjs")
         environment = os.environ | {
             "BACKYARD_PLUGIN_UI_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{gateway.port}",
+                "cdpPort": cdp_port,
                 "packagePath": str(package_path), "versionPaths": version_paths,
                 "workspaceOnlyPaths": workspace_only_paths,
                 "newWorkspacePath": str(new_workspace_path), "laterWorkspacePath": str(later_workspace_path),
                 "incompatiblePackages": incompatible_packages,
                 "sourceArtifact": plugin_source["artifact"] if scenario == "single" else None,
+                "sourceBaseUrl": plugin_source["base_url"],
                 "artifacts": str(context.artifacts_dir), "resultPath": str(result_path)}),
             "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
+            "BACKYARD_PLUGIN_UI_CDP_PORT": str(cdp_port),
         }
         command = ["bun", str(driver)]
         # 完整场景创建两个真实工作区，实测 300 秒时仍在执行卸载前核验。单步期限由浏览器断言保留。

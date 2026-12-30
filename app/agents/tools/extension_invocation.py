@@ -242,6 +242,7 @@ def create_extension_tool_invoker_tool(
                         holder_id=operation_id,
                         operation_id=operation_id, session_id=thread.session_id, thread_id=thread.thread_id,
                         model_call_id=invocation_context.require_model_call_id(),
+                        programmatic_parent_call_id=invocation_context.programmatic_parent_call_id,
                     )
                 if sealed_target.origin == "mcp":
                     # 获取实际连接占用也属于本次调用，提交并复核暂停后才领取。

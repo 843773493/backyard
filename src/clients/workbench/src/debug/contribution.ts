@@ -192,9 +192,10 @@ async function openPluginDebug(accessor: ServicesAccessor, request: 'launch' | '
         await selectAndAttach(debug, notification, selection, run, name, { assertOwner });
         return;
       }
-      const choice = await pickLaunchProfile(quick, owner);
+      const choice = await pickLaunchProfile(quick, owner, 'launch');
       if (!choice) return;
       const { profile, binding } = choice;
+      if (!binding) throw new Error(choice.detail);
       const path = profile.program || await quick.input({
         title: t('workbench.debug.targetScript'), prompt: owner.title + ' · ' + binding.label,
         placeHolder: t('workbench.debug.scriptPathHint'),
@@ -223,30 +224,34 @@ function threadRunReference(state: NodeDebugStateDTO, registrationId?: string): 
     thread_id: state.thread_id, debugger_binding: state.debugger_binding, error_message: state.error_message };
 }
 
-async function pickLaunchProfile(quick: IQuickInputService, owner: DebugTarget, current?: NodeDebugConfigurationDTO) {
+async function pickLaunchProfile(quick: IQuickInputService, owner: DebugTarget, purpose: 'launch' | 'configure',
+  current?: NodeDebugConfigurationDTO) {
   const key = workspaceRequestKey(owner);
   const [published, capabilities] = await Promise.all([
     gateway.request<NodeDebugDebuggerContributionsDTO>(
-      `/api/v1/debug/node/debugger-contributions?workspace_id=${encodeURIComponent(owner.workspaceId)}`, {}, key),
+      `/api/v1/debug/node/debugger-contributions?workspace_id=${encodeURIComponent(owner.workspaceId)}`,
+      { method: purpose === 'launch' ? 'POST' : 'GET' }, key),
     gateway.request<NodeDebugCapabilitiesDTO>('/api/v1/debug/node/capabilities', {}, key),
   ]);
   if (published.gateway_id !== owner.gatewayId || published.workspace_id !== owner.workspaceId) throw new Error(t('workbench.debug.declarationOwnerMismatch'));
   const options = capabilities.launch_profiles.map(profile => {
     const type = profile.adapter === 'node_inspector' ? 'node' : profile.adapter;
     const candidates = published.debuggers.filter(item => item.type === type);
-    const binding = capabilities.enabled && profile.supported && capabilities.supported_adapters.includes(profile.adapter)
-      && candidates.length === 1 ? candidates[0] : undefined;
-    return { label: profile.name, description: binding?.label ?? profile.runtime, profile, binding,
-      detail: binding ? profile.program : t('workbench.debug.noDebugger', owner.title, profile.runtime) };
+    const supported = capabilities.enabled && profile.supported && capabilities.supported_adapters.includes(profile.adapter);
+    const binding = candidates.length === 1 ? candidates[0] : undefined;
+    // 编辑只需要工作区声明的方案，显式启动才需要本次唤醒后取得的实际注册。
+    const available = supported && (purpose === 'configure' || Boolean(binding));
+    return { label: profile.name, description: binding?.label ?? profile.runtime, profile, binding, debuggerType: type, available,
+      detail: available ? profile.program : t('workbench.debug.noDebugger', owner.title, profile.runtime) };
   });
   if (!options.length) throw new Error(t('workbench.debug.noDebugger', owner.title, capabilities.default_adapter));
   const activeItem = options.find(option => option.label === current?.launch_profile_name)
-    ?? options.find(option => option.binding && (current?.script_path
-      ? option.binding.type === scriptDebugger(current.script_path) : option.profile.adapter === capabilities.default_adapter));
+    ?? options.find(option => option.available && (current?.script_path
+      ? option.debuggerType === scriptDebugger(current.script_path) : option.profile.adapter === capabilities.default_adapter));
   const picked = await quick.pick(options, { title: owner.title + ' · ' + t('debug.config.profile'), activeItem });
   if (!picked) return;
-  if (!picked.binding) throw new Error(picked.detail);
-  return { profile: picked.profile, binding: picked.binding };
+  if (!picked.available) throw new Error(picked.detail);
+  return picked;
 }
 
 async function selectAndAttach(debug: IDebugService, notification: INotificationService, owner: DebugSelection,
@@ -396,9 +401,9 @@ CommandsRegistry.registerCommand(CONFIGURATION_ACTION, async (accessor, action: 
 });
 
 async function editDebugConfiguration(quick: IQuickInputService, dialog: IDialogService, owner: DebugTarget, current?: NodeDebugConfigurationDTO): Promise<Omit<NodeDebugConfigurationDraftRequest, 'breakpoints'> | undefined> {
-  const choice = await pickLaunchProfile(quick, owner, current);
+  const choice = await pickLaunchProfile(quick, owner, 'configure', current);
   if (!choice) return;
-  const { profile, binding } = choice;
+  const { profile, description, debuggerType } = choice;
   const labels = [t('workbench.debug.configurationName'), t('workbench.debug.targetScript'),
     t('workbench.debug.workingDirectory'), t('workbench.debug.arguments')];
   let values = [current?.name ?? '', current?.script_path ?? profile.program ?? '',
@@ -407,7 +412,7 @@ async function editDebugConfiguration(quick: IQuickInputService, dialog: IDialog
   for (;;) {
     const result = await dialog.input({
       message: t(current ? 'workbench.debug.editConfiguration' : 'workbench.debug.createConfiguration'),
-      detail: [owner.title, binding.label + ' · ' + profile.name, labels.join(' · '), error].filter(Boolean).join('\n'),
+      detail: [owner.title, description + ' · ' + profile.name, labels.join(' · '), error].filter(Boolean).join('\n'),
       inputs: labels.map((placeholder, index) => ({ placeholder, value: values[index] })),
       primaryButton: t('debug.breakpoint.save'),
     });
@@ -415,7 +420,7 @@ async function editDebugConfiguration(quick: IQuickInputService, dialog: IDialog
     values = result.values;
     const [name, script, directory, args] = values.map(value => value.trim());
     if (!name || !script) { error = t('workbench.debug.configurationRequired'); continue; }
-    if (scriptDebugger(script) !== binding.type) { error = t('workbench.debug.scriptPathRequired', binding.label); continue; }
+    if (scriptDebugger(script) !== debuggerType) { error = t('workbench.debug.scriptPathRequired', description); continue; }
     let parsed: unknown;
     try { parsed = JSON.parse(args); } catch { /* 无效 JSON 与错误类型使用同一提示。 */ }
     if (!Array.isArray(parsed) || !parsed.every(item => typeof item === 'string')) {

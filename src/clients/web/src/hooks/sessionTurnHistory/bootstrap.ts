@@ -27,6 +27,13 @@ const PARTIAL_BOOTSTRAP_POLL_BASE_DELAY_MS = 250;
 const PARTIAL_BOOTSTRAP_POLL_MAX_DELAY_MS = 2_000;
 const TRANSIENT_BOOTSTRAP_RETRY_LIMIT = 5;
 
+function threadRecoveryFailure(error: unknown): string | null {
+  if (!(error instanceof HttpRequestError) || !error.detail || typeof error.detail !== "object") return null;
+  const detail = error.detail as Record<string, unknown>;
+  if (detail.owner !== "thread_recovery" || detail.code !== "thread_recovery_failed" || typeof detail.message !== "string") return null;
+  return detail.message;
+}
+
 export function partialBootstrapPollDelay(attempt: number): number {
   if (!Number.isInteger(attempt) || attempt < 0) {
     throw new Error(`Turn bootstrap 轮询次数必须是非负整数，实际为 ${attempt}`);
@@ -412,6 +419,7 @@ export function useTurnBootstrap({
           return;
         }
         const message = errorMessage(error);
+        const recoveryFailure = threadRecoveryFailure(error);
         setState((previous) => {
           const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
           if (timeline.generation !== targetGeneration) return previous;
@@ -419,25 +427,30 @@ export function useTurnBootstrap({
             && error instanceof HttpRequestError && (error.status === 404 || error.status === 410);
           const hasVisibleContent = !unavailable && (timeline.orderedTurnIds.length > 0
             || timeline.internalExecutions.length > 0);
+          const nextTimeline = hasVisibleContent
+            ? {
+                ...timeline,
+                loadingBefore: false,
+                loadingAfter: false,
+                error: recoveryFailure ? null : timeline.restoredFromCache || reconcilingWindow || checkingCurrentWindow ? message : null,
+                recoveryError: recoveryFailure ?? timeline.recoveryError,
+              }
+            : {
+                ...failTurnTimeline(
+                  unavailable ? createSessionTurnTimeline(sessionCacheKey, targetGeneration) : timeline,
+                  targetGeneration,
+                  isTransientNetworkError(error)
+                    ? "会话服务暂时不可用，请稍后重试"
+                    : message,
+                ),
+                recoveryError: recoveryFailure ?? timeline.recoveryError,
+              };
           return {
             ...previous,
             turnTimelinesByThreadScope: writeTurnTimelineCache(
               previous.turnTimelinesByThreadScope,
               sessionCacheKey,
-              hasVisibleContent
-                ? {
-                    ...timeline,
-                    loadingBefore: false,
-                    loadingAfter: false,
-                    error: timeline.restoredFromCache || reconcilingWindow || checkingCurrentWindow ? message : null,
-                  }
-                : failTurnTimeline(
-                    unavailable ? createSessionTurnTimeline(sessionCacheKey, targetGeneration) : timeline,
-                    targetGeneration,
-                    isTransientNetworkError(error)
-                      ? "会话服务暂时不可用，请稍后重试"
-                      : message,
-                  ),
+              nextTimeline,
             ),
             status: isTransientNetworkError(error)
               ? "会话连接暂时不可用，已保留当前内容，请稍后重试"

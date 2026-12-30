@@ -278,6 +278,21 @@ def _windows_process_is_alive(pid: int) -> bool:
         raise RuntimeError(f"Windows 进程状态查询失败: pid={pid}: {error}") from error
 
 
+@dataclass(frozen=True, slots=True)
+class ProcessCloseDeadline:
+    """调用方已有的单调截止时间。线程排队和原生操作不能重新取得整段等待时间。"""
+
+    graceful: float
+    final: float
+    accepted: bool
+
+    def remaining(self, *, force: bool = False) -> float:
+        now = time.monotonic()
+        if now >= self.final:
+            raise TimeoutError("进程关闭总期限已到，退出尚未核实")
+        return min(5.0, self.final - now) if force else max(0.0, self.graceful - now)
+
+
 class ManagedProcessHandle(Protocol):
     @property
     def pid(self) -> int: ...
@@ -401,16 +416,23 @@ class ManagedProcess:
         except ProcessLookupError:
             return
 
-    def close(self, *, timeout_seconds: float = 8) -> None:
+    def close(self, *, timeout_seconds: float = 8, budget: ProcessCloseDeadline | None = None) -> None:
+        if budget is not None:
+            budget.remaining()  # 原生线程排队期间也可能已经耗尽总期限。
+        if budget is not None and budget.accepted:
+            # 管理入口已受理，不能再发原生终止信号抢占业务收尾。
+            self._shutdown_grace_seconds = 0
         if self.close_failure is not None:
             if self._close_target_is_alive():
                 self._kill_group()
-                self._wait_closed(timeout_seconds)
+                self._wait_closed(budget.remaining(force=True) if budget else timeout_seconds)
             raise self.close_failure
+        # 已自行退出时保留实际退出码；未受理而由本次主动发信号的进程另按回收结果处理。
+        exited_before_stop = budget is not None and self._service_pid is not None and self.process.poll() is not None
         if self._close_target_is_alive():
             self.request_terminate()
             # Backend 自己决定连接和应用收尾期限；原进程等待预算供它完成原生退出。
-            graceful_timeout = (self._shutdown_grace_seconds or 0) + timeout_seconds
+            graceful_timeout = budget.remaining() if budget else (self._shutdown_grace_seconds or 0) + timeout_seconds
             try:
                 self._wait_closed(graceful_timeout)
             except subprocess.TimeoutExpired as error:
@@ -420,12 +442,12 @@ class ManagedProcess:
                 )
                 self.close_failure.__cause__ = error
                 self._kill_group()
-                self._wait_closed(timeout_seconds)
+                self._wait_closed(budget.remaining(force=True) if budget else timeout_seconds)
                 raise self.close_failure from error
-        # 原生信号停止的辅助进程可以按信号退出；只有接受应用关闭请求的 Backend
-        # 必须报告成功退出。真正的退出码不能被 HTTP ACK 或重试覆盖。
-        if self._shutdown_grace_seconds is not None and (exit_code := self.process.poll()) != 0:
-            raise RuntimeError(f"受管 Backend 关闭失败: pid={self.pid}, exit={exit_code}")
+        # 原生信号停止可以按信号退出；已接受应用关闭请求的服务必须报告成功退出。
+        if (exited_before_stop or self._shutdown_grace_seconds is not None) and (exit_code := self.process.poll()) != 0:
+            service = "Backend" if self.shutdown_request is not None else "插件"
+            raise RuntimeError(f"受管 {service} 关闭失败: pid={self.pid}, exit={exit_code}")
         # 关闭失败仍由原 owner 持有进程与日志句柄，避免重试丢失诊断输出。
         self._release_log()
 
@@ -597,10 +619,14 @@ class AdoptedManagedProcess:
         except ProcessLookupError:
             return
 
-    def close(self, *, timeout_seconds: float = 8) -> None:
+    def close(self, *, timeout_seconds: float = 8, budget: ProcessCloseDeadline | None = None) -> None:
+        if budget is not None:
+            budget.remaining()  # 原生线程排队期间也可能已经耗尽总期限。
+        if budget is not None and budget.accepted:
+            self._shutdown_grace_seconds = 0
         if self.close_failure is None:
             self.request_terminate()
-            graceful_timeout = (self._shutdown_grace_seconds or 0) + timeout_seconds
+            graceful_timeout = budget.remaining() if budget else (self._shutdown_grace_seconds or 0) + timeout_seconds
             deadline = time.monotonic() + graceful_timeout
             if _wait_until_closed(self._close_target_is_alive, deadline=deadline):
                 self._release_log()
@@ -620,7 +646,7 @@ class AdoptedManagedProcess:
                     )
             except ProcessLookupError:
                 pass
-            deadline = time.monotonic() + timeout_seconds
+            deadline = time.monotonic() + (budget.remaining(force=True) if budget else timeout_seconds)
             if not _wait_until_closed(self._close_target_is_alive, deadline=deadline):
                 raise RuntimeError(
                     f"已接管进程组强制终止后仍未退出: pid={self.pid}"

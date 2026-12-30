@@ -410,23 +410,23 @@ async def test_workspace_copy_reconciles_both_sides_of_publish_and_preserves_par
     )}
     key = f"copy_{uuid4().hex}"
     url = f"{base}/migrations/{key}"
-    source_scope_url = (
-        f"{source['backend_url']}/api/internal/workspaces/{source['workspace_id']}/session-catalog/copy-scope"
+    source_scope_url = f"/api/internal/workspaces/{source['workspace_id']}/session-catalog/copy-scope"
+    rejected_read = await case.client.get(
+        source_scope_url, params={"expected_catalog_revision": initial["source_catalog_revision"]},
+        headers={"X-Local-Token": "invalid"},
     )
-    rejected_read = await case.client.get(source_scope_url, params={"expected_catalog_revision": initial["source_catalog_revision"]},
-                                          headers={"X-Local-Token": "invalid"})
-    assert rejected_read.status_code == 401, rejected_read.text
+    assert rejected_read.status_code == 404, rejected_read.text
     wrong_connection = await case.client.put(
         url, params=params, json=confirmation, headers={"X-Backyard-Gateway-Connection-Id": "remote"},
     )
     assert wrong_connection.status_code == 400, wrong_connection.text
-    target_command_url = f"{target['backend_url']}/api/internal/workspaces/{target['workspace_id']}/session-catalog/copies/{key}"
+    target_command_url = f"/api/internal/workspaces/{target['workspace_id']}/session-catalog/copies/{key}"
     rejected_write = await case.client.put(target_command_url, headers={"X-Local-Token": "invalid"}, json={
         "source_workspace_id": source["workspace_id"],
         "target": {"workspace_id": target["workspace_id"], "generation": target["backend_generation"], "revision": 0},
         "confirmation": confirmation,
     })
-    assert rejected_write.status_code == 401, rejected_write.text
+    assert rejected_write.status_code == 404, rejected_write.text
     assert (await case.client.get(url, params=params)).status_code == 404
     control = case.replay.control
     expected_node = None

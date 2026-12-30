@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from pydantic import JsonValue
 
@@ -27,6 +28,9 @@ from app.domain.itemized.identity.tool_call_identity import (
 from app.domain.itemized.records import CanonicalItemRecord
 from app.services.infrastructure.background_work_store import BackgroundWorkStore
 
+if TYPE_CHECKING:
+    from app.services.orchestration.thread_recovery import ThreadRecovery
+
 
 class BackgroundToolResultReader(Protocol):
     def committed_tool_result_id(
@@ -35,8 +39,9 @@ class BackgroundToolResultReader(Protocol):
 
 
 class BackgroundMailbox:
-    def __init__(self, *, store: BackgroundWorkStore) -> None:
+    def __init__(self, *, store: BackgroundWorkStore, thread_recovery: ThreadRecovery | None = None) -> None:
         self._store = store
+        self._recovery = thread_recovery
         self._consumers = OperationHolderGate(store.sessions_dir, namespace="background_consumers")
         self._waiters: dict[tuple[str, str], set[asyncio.Event]] = {}
 
@@ -65,10 +70,11 @@ class BackgroundMailbox:
             self._store.resolve_thread(session_id, thread_id)
             with self._store.control(session_id) as control:
                 return control.emit_background_message(message)
-        async with self._store.admission(session_id):
-            if authorize is not None:
-                await run_sync_shielded(authorize)
-            message = await run_sync_shielded(emit)
+        with self._recovery.writing(session_id, thread_id) if self._recovery is not None else nullcontext():
+            async with self._store.admission(session_id):
+                if authorize is not None:
+                    await run_sync_shielded(authorize)
+                message = await run_sync_shielded(emit)
         for waiter in self._waiters.get((session_id, thread_id), ()):
             waiter.set()
         return message
@@ -100,13 +106,15 @@ class BackgroundMailbox:
         tool_result_identity: BackgroundToolResultIdentity | None = None,
     ) -> BackgroundMessageBatchDTO:
         async with self._consumers.lock_for(f"{session_id}:{consumption_id}"):
-            return await self._collect(
-                session_id, thread_id, consumption_id=consumption_id,
-                source_id=source_id, after_message_id=after_message_id,
-                timeout_seconds=timeout_seconds, poll_interval_seconds=poll_interval_seconds,
-                stop_on_interrupt=stop_on_interrupt,
-                tool_result_identity=tool_result_identity,
-            )
+            recovery = self._recovery if tool_result_identity is not None else None
+            with recovery.writing(session_id, thread_id) if recovery is not None else nullcontext():
+                return await self._collect(
+                    session_id, thread_id, consumption_id=consumption_id,
+                    source_id=source_id, after_message_id=after_message_id,
+                    timeout_seconds=timeout_seconds, poll_interval_seconds=poll_interval_seconds,
+                    stop_on_interrupt=stop_on_interrupt,
+                    tool_result_identity=tool_result_identity,
+                )
 
     async def _collect(
         self, session_id: str, thread_id: str, *, consumption_id: str,
@@ -175,7 +183,14 @@ class BackgroundMailbox:
                 del self._waiters[key]
 
     def acknowledge(self, session_id: str, consumption_id: str) -> None:
-        with self._store.control(session_id) as control:
+        with self._store.control(session_id, read_only=True) as control:
+            thread_id = control.background_consumption_thread_id(consumption_id)
+        if thread_id is None:
+            raise KeyError(consumption_id)
+        with (
+            self._recovery.writing(session_id, thread_id) if self._recovery is not None else nullcontext(),
+            self._store.control(session_id) as control,
+        ):
             control.acknowledge_background_consumption(consumption_id)
 
     def acknowledge_tool_results(
@@ -209,19 +224,30 @@ class BackgroundMailbox:
             pending = [key for key in consumption_ids if reader.background_consumption_pending(key)]
         if not pending:
             return
-        with self._store.control(session_id) as control:
+        with (
+            self._recovery.writing(session_id, thread_id) if self._recovery is not None else nullcontext(),
+            self._store.control(session_id) as control,
+        ):
             for consumption_id in pending:
                 control.acknowledge_background_consumption(consumption_id)
 
-    async def reconcile(self, reader: BackgroundToolResultReader) -> int:
-        """补齐 canonical 已提交、ack 未提交的重启窗口；未提交结果保持原 batch。"""
+    async def recover_thread(
+        self, session_id: str, thread_id: str, reader: BackgroundToolResultReader,
+    ) -> int:
+        """只核对指定 Thread 已完成且尚未确认的工具结果消费。"""
+        with self._store.control(session_id, read_only=True) as control:
+            pending = control.unacknowledged_background_consumptions_for_thread(thread_id)
         acknowledged = 0
-        for session_id in self._store.session_ids():
-            with self._store.control(session_id, read_only=True) as control:
-                pending = control.unacknowledged_background_consumptions()
-            for consumption_id, thread_id, identity in pending:
+        for consumption_id, identity in pending:
+            if reader.committed_tool_result_id(
+                session_id, thread_id, identity.model_call_id, identity.tool_call_id,
+            ) is None:
+                continue
+            with self._recovery.writing(session_id, thread_id) if self._recovery is not None else nullcontext():
                 async with self._store.admission(session_id):
-                    if reader.committed_tool_result_id(session_id, thread_id, identity.model_call_id, identity.tool_call_id) is not None:
-                        self.acknowledge(session_id, consumption_id)
-                        acknowledged += 1
+                    with self._store.control(session_id) as control:
+                        if not control.background_consumption_pending(consumption_id):
+                            continue
+                        control.acknowledge_background_consumption(consumption_id)
+                    acknowledged += 1
         return acknowledged

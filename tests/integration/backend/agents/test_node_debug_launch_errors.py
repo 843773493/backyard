@@ -29,6 +29,7 @@ from tests.harness.python.run_context import TestRunContext
 from tests.support.developer_tools import (
     enable_developer_tools_plugins,
     seed_developer_tools_package,
+    wait_for_developer_tools_plugins,
 )
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
@@ -158,28 +159,31 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
                 client, gateway_id=gateway_id, workspace_id=workspace_id,
                 package_version=prepared_developer_tools_package.name, plugin_ids=("debugging",),
             )
-            assert enabled["debugging"]["state"] == "ready"
+            assert enabled["debugging"]["state"] == "sleeping"
             client.headers.update({
                 "X-Backyard-Target-Gateway-Id": gateway_id,
                 "X-Backyard-Gateway-Id": gateway_id,
                 "X-Backyard-Workspace-Id": workspace_id,
             })
-            contributions = await client.get(
+            contributions = await client.post(
                 "/api/v1/debug/node/debugger-contributions",
                 params={"workspace_id": workspace_id},
             )
             assert contributions.status_code == 200, contributions.text
             debuggers = [item for item in contributions.json()["data"]["debuggers"] if item["type"] == "node"]
             assert len(debuggers) == 1, debuggers
-            registration_id = debuggers[0]["registration_id"]
+            slots = await wait_for_developer_tools_plugins(
+                client, gateway_id=gateway_id, workspace_id=workspace_id,
+                package_version=prepared_developer_tools_package.name, plugin_ids=("debugging",),
+            )
+            assert slots["debugging"]["instance"]["instance_id"] == debuggers[0]["instance_id"]
             created = await client.post("/api/v1/sessions", json={"title": "调试启动错误"})
             assert created.status_code == 200, created.text
             session_id = created.json()["data"]["session_id"]
             main = await client.get(f"/api/v1/sessions/{session_id}/main-thread")
             assert main.status_code == 200, main.text
             owner = {"session_id": session_id, "thread_id": main.json()["data"]["thread_id"]}
-            payload = {**owner, "path": "entry.mjs",
-                       "debugger_registration_id": registration_id}
+            payload = {**owner, "path": "entry.mjs"}
             failed = await client.post("/api/v1/debug/node/start", json=payload)
             assert failed.status_code == 409, failed.text
             assert failed.json()["request_id"] == failed.headers["X-Request-ID"]
@@ -231,17 +235,21 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
             assert restored["status"] == "idle" and restored["pid"] is None
             assert [action for action in restored["actions"] if action["action"] == "start_failed"] == failures
             evidence["cold"] = cold.json()
-            contributions = await client.get(
-                "/api/v1/debug/node/debugger-contributions",
-                params={"workspace_id": workspace_id},
+            contributions = await client.post(
+                "/api/v1/debug/node/debugger-contributions", params={"workspace_id": workspace_id},
             )
             assert contributions.status_code == 200, contributions.text
             current_debuggers = [item for item in contributions.json()["data"]["debuggers"] if item["type"] == "node"]
             assert len(current_debuggers) == 1, current_debuggers
             current_debugger = current_debuggers[0]
+            ready = await wait_for_developer_tools_plugins(
+                client, gateway_id=gateway_id, workspace_id=workspace_id,
+                package_version=prepared_developer_tools_package.name, plugin_ids=("debugging",),
+            )
+            assert ready["debugging"]["instance"]["instance_id"] == current_debugger["instance_id"]
             retried = await client.post(
                 "/api/v1/debug/node/start",
-                json={**payload, "debugger_registration_id": current_debugger["registration_id"]},
+                json=payload,
             )
             assert retried.status_code == 200, retried.text
             assert retried.json()["data"]["status"] == "running"

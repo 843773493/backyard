@@ -580,11 +580,14 @@ def test_real_ssh_remote_plugin_install_update_switch_unbind_and_reconnect(
         assert edit["state"] == "active", result
         return result
 
-    def install(artifact: PluginSourceArtifact, *, expected_status: str = "succeeded") -> PluginInstallOperationDTO:
+    def install(artifact: PluginSourceArtifact, *, source_base_url: str,
+                expected_status: str = "succeeded") -> PluginInstallOperationDTO:
         operation_id = f"remote-ssh-install-{uuid4().hex}"
         accepted = PluginInstallOperationDTO.model_validate(relay("POST", "/api/gateway/service-plugins/install", {
             "gateway_id": gateway_b,
             "source_id": "remote-ssh-proof",
+            "source_base_url": source_base_url,
+            "source_query": "",
             "catalog_revision": "remote-ssh-catalog-v1",
             "artifact": artifact.model_dump(mode="json"),
             "operation_id": operation_id,
@@ -740,11 +743,12 @@ def test_real_ssh_remote_plugin_install_update_switch_unbind_and_reconnect(
         source = PluginSourceCatalogDTO.model_validate(relay("POST", "/api/gateway/service-plugins/source-catalog", {
             "gateway_id": gateway_b, "source_id": "remote-ssh-proof",
         }).raise_for_status().json()["data"])
+        source_base_url = f"http://{local_ip}:{catalog.port}"
         artifacts = {item.package_version: item for item in source.items}
         assert set(artifacts) == {"1.0.0", "1.1.0"}
         assert not any(has_package(item) for item in installation_inventory(client_a, False))
 
-        installed = install(artifacts["1.0.0"])
+        installed = install(artifacts["1.0.0"], source_base_url=source_base_url)
         assert installed.gateway_id == gateway_b
         bind("1.0.0")
         active, = [item for item in direct_status(client_b).plugins if item.binding.package_id == _PACKAGE_ID]
@@ -804,7 +808,7 @@ def test_real_ssh_remote_plugin_install_update_switch_unbind_and_reconnect(
             unknown_result_not_replayed = True
             new_route_served_after_reconnect = True
 
-        install(artifacts["1.1.0"])
+        install(artifacts["1.1.0"], source_base_url=source_base_url)
         unchanged, = [item for item in relayed_status().plugins if item.binding.package_id == _PACKAGE_ID]
         assert unchanged.binding.package_version == "1.0.0" and unchanged.instance is not None
         assert unchanged.instance.instance_id == instance_id
@@ -824,6 +828,7 @@ def test_real_ssh_remote_plugin_install_update_switch_unbind_and_reconnect(
         restarted = PluginSlotStatusDTO.model_validate(relay("POST", "/api/gateway/service-plugins/restart", {
             "gateway_id": gateway_b, "package_id": _PACKAGE_ID, "package_version": "1.1.0",
             "plugin_id": _PLUGIN_ID, "revision": switched.revision,
+            "expected_instance_id": switched.instance.instance_id, "operation_id": "remote-ssh-restart",
         }).json()["data"])
         assert restarted.state == "ready" and restarted.instance is not None
         restarted_id, restarted_pid = restarted.instance.instance_id, restarted.instance.process_id
@@ -839,6 +844,9 @@ def test_real_ssh_remote_plugin_install_update_switch_unbind_and_reconnect(
         assert not _remote_process_alive(remote_alias, restarted_pid)
         refused = relay("POST", "/api/gateway/service-plugins/uninstall", {
             "gateway_id": gateway_b, "package_id": _PACKAGE_ID, "package_version": "1.1.0",
+            "installation_id": next(item["installation_id"] for item in installation_inventory(client_b, False)
+                if has_package(item) and item["manifest"]["version"] == "1.1.0"),
+            "operation_id": "remote-ssh-uninstall-referenced",
         }, expected_status=409)
         assert refused.status_code == 409
         def unbind(document: dict[str, JsonValue]) -> None:
@@ -850,6 +858,9 @@ def test_real_ssh_remote_plugin_install_update_switch_unbind_and_reconnect(
         for version in ("1.0.0", "1.1.0"):
             relay("POST", "/api/gateway/service-plugins/uninstall", {
                 "gateway_id": gateway_b, "package_id": _PACKAGE_ID, "package_version": version,
+                "installation_id": next(item["installation_id"] for item in installation_inventory(client_b, False)
+                    if has_package(item) and item["manifest"]["version"] == version),
+                "operation_id": f"remote-ssh-uninstall-{version}",
             })
         assert not any(has_package(item) for item in installation_inventory(client_b, False))
         assert not any(has_package(item) for item in installation_inventory(client_a, False))

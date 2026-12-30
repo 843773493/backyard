@@ -15,7 +15,7 @@ from backyard_process_runtime import bounded_command_args
 from app.core.resource_uri import thread_resource_uri
 from tests.harness.python.web_workbench import source_workbench_assets
 from tests.support.paths import chromium_temporary_environment
-from tests.support.plugin_package import install_plugin
+from tests.support.plugin_package import install_plugin, plugin_uninstall_payload
 from tests.support.workspace_plugin_probe import (
     workspace_plugin_case as workspace_plugin_case,  # noqa: PLC0414
 )
@@ -100,8 +100,10 @@ def test_plugin_templates(request, monkeypatch, unused_tcp_port_factory):
     bind("2.0.0", False)
     bind(None, False)
     for version in ("1.0.0", "2.0.0"):
-        client.post("/api/gateway/service-plugins/uninstall", json={"gateway_id": gateway_id,
-            "package_id": manifest["package_id"], "package_version": version}, timeout=60).raise_for_status()
+        inventory = client.post("/api/gateway/service-plugins/inventory", json={"gateway_id": gateway_id},
+            timeout=60).raise_for_status().json()["data"]
+        uninstall = plugin_uninstall_payload(inventory, package_id=manifest["package_id"], package_version=version)
+        client.post("/api/gateway/service-plugins/uninstall", json=uninstall, timeout=60).raise_for_status()
     source = client.get(root + "/config/sources/workspace_root_mutable_override").raise_for_status().json()["data"]
     config = source["source_effective"]
     assert config["ui"]["auto_summarize"] is False

@@ -40,6 +40,7 @@ def runtime_status_gateway(tmp_path: Path) -> tuple[FastAPI, RuntimeStatusOwner,
         workspace_id=workspace_id, enabled=True)
     workspace = SimpleNamespace(
         configured_bindings=lambda: [binding],
+        host_plugin_statuses=list,
         states={workspace_id: WorkspacePluginConfigurationDTO(workspace_id=workspace_id, state="waiting")},
     )
     app = FastAPI()

@@ -1006,6 +1006,7 @@ async def test_frozen_click_cannot_follow_restarted_desktop(
         assert slot["instance"]["instance_id"] == route["instance_id"]
         current = (await remote.client.post("/api/gateway/service-plugins/restart", json={
             **{key: value for key, value in service.items() if key != "service_id"}, "revision": slot["revision"],
+            "expected_instance_id": slot["instance"]["instance_id"], "operation_id": "restart-frozen-desktop-route",
         })).raise_for_status().json()["data"]
         new = current["instance"]["instance_id"]
         replacement = psutil.Process(current["instance"]["process_id"])

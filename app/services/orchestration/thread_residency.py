@@ -85,6 +85,7 @@ class ThreadResidencyTracker:
         self._blocker_sources: list[ResidencyBlockerSource] = []
         self._unload_listeners: list[Callable[[str, str, int], Awaitable[None]]] = []
         self._acquire_listeners: list[Callable[[str, str, str], None]] = []
+        self._lease_listeners: list[Callable[[str, str, bool], None]] = []
         self._states: dict[tuple[str, str], _ThreadResidencyState] = {}
         self._next_generation = 0
         self._instance_id = uuid4().hex
@@ -119,6 +120,10 @@ class ThreadResidencyTracker:
     def add_acquire_listener(self, listener: Callable[[str, str, str], None]) -> None:
         """lease 发布前同步绑定领域资源；失败不增加使用计数，也不跨 await 留窗口。"""
         self._acquire_listeners.append(listener)
+
+    def add_lease_listener(self, listener: Callable[[str, str, bool], None]) -> None:
+        """同步发布真实执行 lease 的取得与释放边沿，不含排队或只读操作。"""
+        self._lease_listeners.append(listener)
 
     def add_unload_listener(
         self, listener: Callable[[str, str, int], Awaitable[None]],
@@ -185,7 +190,13 @@ class ThreadResidencyTracker:
         state = self._ensure_state(pair.session_id, pair.thread_id)
         deadline = asyncio.get_running_loop().time() + THREAD_RUNTIME_WAIT_SECONDS
         state.pending_runtime_leases += 1
+        activity_listeners = tuple(self._lease_listeners)
+        notified_activity_listeners: list[Callable[[str, str, bool], None]] = []
+        lease_published = False
         try:
+            for listener in activity_listeners:
+                listener(pair.session_id, pair.thread_id, True)
+                notified_activity_listeners.append(listener)
             while True:
                 if self._closing:
                     raise RuntimeError(
@@ -215,6 +226,7 @@ class ThreadResidencyTracker:
                     runtime.active_leases += 1
                     runtime.drained.clear()
                     state.unblocked_since = None
+                    lease_published = True
                     return ThreadRuntimeLease(
                         self, runtime, cast(RuntimeValue_co, runtime.value)
                     )
@@ -246,6 +258,9 @@ class ThreadResidencyTracker:
                     build.add_done_callback(self._consume_task_exception)
                 await self._wait_runtime_task(build, state, deadline, "admission")
         finally:
+            if not lease_published:
+                for listener in reversed(notified_activity_listeners):
+                    listener(pair.session_id, pair.thread_id, False)
             state.pending_runtime_leases -= 1
             if not self._has_runtime_users(state):
                 self._observe(state)
@@ -318,6 +333,8 @@ class ThreadResidencyTracker:
                 f"generation={runtime.generation}"
             )
         runtime.active_leases -= 1
+        for listener in self._lease_listeners:
+            listener(runtime.session_id, runtime.thread_id, False)
         if runtime.active_leases == 0:
             runtime.drained.set()
         if runtime.active_leases == 0 and state.pending_runtime_leases == 0:

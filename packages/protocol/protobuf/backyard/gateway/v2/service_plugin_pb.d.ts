@@ -1657,6 +1657,11 @@ export declare type InstalledPluginPackageDTO = Message<"backyard.gateway.v2.Ins
    * @generated from field: optional string bundled_state = 3;
    */
   bundledState?: string | undefined;
+
+  /**
+   * @generated from field: string installation_id = 4;
+   */
+  installationId: string;
 };
 
 /**
@@ -2054,6 +2059,11 @@ export declare type PluginInventoryResultDTO = Message<"backyard.gateway.v2.Plug
    * @generated from field: backyard.gateway.v2.RuntimePluginCatalog runtime_catalog = 3;
    */
   runtimeCatalog?: RuntimePluginCatalog | undefined;
+
+  /**
+   * @generated from field: string gateway_id = 4;
+   */
+  gatewayId: string;
 };
 
 /**
@@ -2125,6 +2135,16 @@ export declare type PluginSlotStatusDTO = Message<"backyard.gateway.v2.PluginSlo
    * @generated from field: optional string workspace_config_revision = 12;
    */
   workspaceConfigRevision?: string | undefined;
+
+  /**
+   * @generated from field: optional string attempt_id = 13;
+   */
+  attemptId?: string | undefined;
+
+  /**
+   * @generated from field: optional string operation_id = 14;
+   */
+  operationId?: string | undefined;
 };
 
 /**
@@ -2233,6 +2253,27 @@ export declare type WorkspacePluginRefreshRequest = Message<"backyard.gateway.v2
 export declare const WorkspacePluginRefreshRequestSchema: GenMessage<WorkspacePluginRefreshRequest>;
 
 /**
+ * @generated from message backyard.gateway.v2.WorkspacePluginActivityRequest
+ */
+export declare type WorkspacePluginActivityRequest = Message<"backyard.gateway.v2.WorkspacePluginActivityRequest"> & {
+  /**
+   * @generated from field: uint64 activity_revision = 1;
+   */
+  activityRevision: bigint;
+
+  /**
+   * @generated from field: bool active = 2;
+   */
+  active: boolean;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.WorkspacePluginActivityRequest.
+ * Use `create(WorkspacePluginActivityRequestSchema)` to create a new message.
+ */
+export declare const WorkspacePluginActivityRequestSchema: GenMessage<WorkspacePluginActivityRequest>;
+
+/**
  * @generated from message backyard.gateway.v2.PluginUninstallResultDTO
  */
 export declare type PluginUninstallResultDTO = Message<"backyard.gateway.v2.PluginUninstallResultDTO"> & {
@@ -2250,6 +2291,16 @@ export declare type PluginUninstallResultDTO = Message<"backyard.gateway.v2.Plug
    * @generated from field: bool uninstalled = 3;
    */
   uninstalled: boolean;
+
+  /**
+   * @generated from field: string gateway_id = 4;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: string operation_id = 5;
+   */
+  operationId: string;
 };
 
 /**
@@ -2621,6 +2672,21 @@ export declare type InstallPluginRequest = Message<"backyard.gateway.v2.InstallP
    * @generated from field: backyard.gateway.v2.PluginShareSelection shared = 11;
    */
   shared?: PluginShareSelection | undefined;
+
+  /**
+   * @generated from field: optional string source_base_url = 12;
+   */
+  sourceBaseUrl?: string | undefined;
+
+  /**
+   * @generated from field: string source_query = 13;
+   */
+  sourceQuery: string;
+
+  /**
+   * @generated from field: optional string source_cursor = 14;
+   */
+  sourceCursor?: string | undefined;
 };
 
 /**
@@ -2659,6 +2725,47 @@ export declare type PluginVersionRequest = Message<"backyard.gateway.v2.PluginVe
  * Use `create(PluginVersionRequestSchema)` to create a new message.
  */
 export declare const PluginVersionRequestSchema: GenMessage<PluginVersionRequest>;
+
+/**
+ * @generated from message backyard.gateway.v2.PluginUninstallRequest
+ */
+export declare type PluginUninstallRequest = Message<"backyard.gateway.v2.PluginUninstallRequest"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: optional string gateway_connection_id = 2;
+   */
+  gatewayConnectionId?: string | undefined;
+
+  /**
+   * @generated from field: string package_id = 3;
+   */
+  packageId: string;
+
+  /**
+   * @generated from field: string package_version = 4;
+   */
+  packageVersion: string;
+
+  /**
+   * @generated from field: string operation_id = 5;
+   */
+  operationId: string;
+
+  /**
+   * @generated from field: string installation_id = 6;
+   */
+  installationId: string;
+};
+
+/**
+ * Describes the message backyard.gateway.v2.PluginUninstallRequest.
+ * Use `create(PluginUninstallRequestSchema)` to create a new message.
+ */
+export declare const PluginUninstallRequestSchema: GenMessage<PluginUninstallRequest>;
 
 /**
  * @generated from message backyard.gateway.v2.RestartPluginRequest
@@ -2700,19 +2807,24 @@ export declare type RestartPluginRequest = Message<"backyard.gateway.v2.RestartP
   workspaceId?: string | undefined;
 
   /**
-   * @generated from field: optional string workspace_attempt_id = 8;
-   */
-  workspaceAttemptId?: string | undefined;
-
-  /**
    * @generated from field: optional string workspace_config_revision = 9;
    */
   workspaceConfigRevision?: string | undefined;
 
   /**
-   * @generated from field: optional string operation_id = 10;
+   * @generated from field: string operation_id = 10;
    */
-  operationId?: string | undefined;
+  operationId: string;
+
+  /**
+   * @generated from field: optional string expected_instance_id = 11;
+   */
+  expectedInstanceId?: string | undefined;
+
+  /**
+   * @generated from field: optional string expected_attempt_id = 12;
+   */
+  expectedAttemptId?: string | undefined;
 };
 
 /**

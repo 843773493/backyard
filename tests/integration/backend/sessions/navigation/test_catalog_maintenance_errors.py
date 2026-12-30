@@ -47,6 +47,7 @@ async def test_maintenance_failure_keeps_product_history_and_explicit_backup_res
     healthy = snapshot.read_bytes()
     if entry == "startup":
         path, files = _close_and_files(container)
+        await container.summarization_compactor.close()
     else:
         path = snapshot
         root = container.workspace_root / ".bkyd"

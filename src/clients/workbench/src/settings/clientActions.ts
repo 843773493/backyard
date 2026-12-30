@@ -1,4 +1,3 @@
-import { managePackage, type PackageServices } from './packageManagement.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { registerClientAction } from '../../../web/src/api/clientActions.js';
 import { ConfigurationTarget, type IConfigurationService } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
@@ -10,7 +9,7 @@ import { readReplyNotifications, replyNotificationAvailability, updateReplyNotif
 type Data = Record<string, unknown>;
 
 export function registerWorkbenchSettings(configuration: IConfigurationService, themes: IWorkbenchThemeService,
-  profiles: IUserDataProfileService, packages: PackageServices) {
+  profiles: IUserDataProfileService) {
   function preferences() {
     const notifications = readReplyNotifications(configuration);
     return {
@@ -29,9 +28,6 @@ export function registerWorkbenchSettings(configuration: IConfigurationService, 
   return registerClientAction('workbench_settings', async (request, context): Promise<Data> => {
     const { action, setting, value } = request;
     const profile = profiles.currentProfile;
-    if (action === 'search_packages' || action === 'install_package' || action === 'enable_plugin') {
-      return managePackage(request, context, packages);
-    }
     if (action !== 'set' && Object.keys(request).length === 1) {
       if (action === 'read') {
         const available = await themes.getColorThemes();

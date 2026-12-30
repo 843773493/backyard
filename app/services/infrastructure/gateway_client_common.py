@@ -81,6 +81,7 @@ class GatewayCall(Enum):
     READ = ("GET", "read")
     QUERY = ("POST", "read")
     WRITE = ("POST", "write")
+    PUT = ("PUT", "write")
     WRITE_WITHOUT_BODY = ("POST", "write_without_body")
     PATCH = ("PATCH", "write")
     DELETE = ("DELETE", "write")
@@ -165,7 +166,8 @@ class GatewayRequests:
     ) -> tuple[httpx.Response, str]:
         if not isinstance(call, GatewayCall) or not path.startswith(("/api/gateway/", "/api/v1/", "/api/internal/service-plugins/workspaces/")):
             raise ValueError("Gateway 请求缺少操作合同或有效路径")
-        if (call in {GatewayCall.QUERY, GatewayCall.QUERY_RECEIPT, GatewayCall.WRITE, GatewayCall.PATCH}) != (json_body is not None):
+        if (call in {GatewayCall.QUERY, GatewayCall.QUERY_RECEIPT, GatewayCall.WRITE,
+                     GatewayCall.PUT, GatewayCall.PATCH}) != (json_body is not None):
             raise ValueError("Gateway 请求正文与操作合同不符")
         timeout = self.connection.resolve_timeout_seconds()
         end = self.deadline(deadline, seconds=timeout if read_timeout is None else read_timeout)

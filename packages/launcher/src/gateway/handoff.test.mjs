@@ -133,7 +133,7 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
       assert.equal(management.pid, process.pid);
       const server = createServer(async (request, response) => {
         if (request.url === "/api/gateway/health") {
-          if ((["stop-during-handoff", "active-exit-during-handoff", "signal-during-handoff"].includes(scenario) && isPending) || ["stop-during-initial-startup", "stop-initial-failure"].includes(scenario)) {
+          if ((["stop-during-handoff", "candidate-stop-failure", "active-exit-during-handoff", "signal-during-handoff"].includes(scenario) && isPending) || ["stop-during-initial-startup", "stop-initial-failure"].includes(scenario)) {
             await pendingReady;
             if (child.exitCode !== null) return response.destroy();
           }
@@ -271,6 +271,17 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
       assert.deepEqual(incidents(), scenario === "active-exit-during-handoff" ? [["exit", 7]] : []);
       return;
     }
+    if (scenario === "candidate-stop-failure") {
+      await within(pendingStarted, "候选已开始");
+      children[1].child.stdin.end = () => children[1].exitChild(9);
+      await assert.rejects(requestGatewaySupervisorControl({ address: controlAddress, timeoutMs: 500,
+        payload: { operation: "stop", token: "fixture-token" } }), /候选 Gateway 未正常退出: exit=9/);
+      assert.equal((await handoffRequest).data.accepted, false);
+      assert.match((await within(running, "候选停止失败")).error.message, /exit=9/);
+      assert.deepEqual(children.map(({child}) => child.exitCode), [0, 9]);
+      releasePending();
+      return;
+    }
     if (scenario === "stop-during-handoff") {
       await within(pendingStarted, "候选已开始");
       const result = await requestGatewaySupervisorControl({ address: controlAddress, timeoutMs: 500,
@@ -349,6 +360,7 @@ describe("Gateway真实控制通道与generation切换", () => {
   test("初始Gateway未就绪时停止不等待健康期限，也不重启fallback", () => runHandoff("stop-during-initial-startup"));
   test("停止失败仍关闭控制端点及公开监听并保留原错", () => runHandoff("stop-failure"));
   test("真实控制回执不把 Gateway 非零退出报成成功", () => runHandoff("stop-nonzero-exit"));
+  test("活动进程退出成功不能覆盖候选关闭失败", () => runHandoff("candidate-stop-failure"));
   test("停止取消未就绪候选，两代正常关闭后才返回结果", () => runHandoff("stop-during-handoff"));
   test("Gateway supervisor control socket 返回 handoff 结果", () => runHandoff("control-result"));
   test("pending listener handoff 失败时保留旧 public generation", () => runHandoff("failed-handoff"));

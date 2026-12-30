@@ -43,13 +43,15 @@ async def test_explicit_plugin_restart_invalidates_old_instance_without_automati
             "cwd": str(Path.cwd()),
         }}}},
     }}, "restart-plugin-enable")
-    previous = await _plugin(case, state="ready")
+    idle = await _plugin(case, state="sleeping")
+    assert idle["instance"] is None
     await _publish(case, {"mcp": {"servers": {"probe": {
         "enabled": True, "transport": "plugin", "service": {
             "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
             "package_id": "backyard.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio", "service_id": "mcp",
         },
     }}}}, "restart-plugin-connect")
+    previous = await _plugin(case, state="ready")
     old_catalog = await _catalog(case)
     old_instance = previous["instance"]
     response = await case.client.get("/api/gateway/diagnostics",
@@ -76,7 +78,8 @@ async def test_explicit_plugin_restart_invalidates_old_instance_without_automati
     response = await case.client.post("/api/gateway/service-plugins/restart", json={
         "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
         "package_id": "backyard.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio",
-        "revision": previous["revision"],
+        "revision": previous["revision"], "operation_id": "restart-active-mcp",
+        "expected_instance_id": old_instance["instance_id"],
     })
     response.raise_for_status()
     current = response.json()["data"]

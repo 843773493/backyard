@@ -657,3 +657,17 @@ async def test_exact_source_point_shares_only_same_actor_and_revision(fork_bound
         assert not service._source_waiters and not service._source_reads
         release.set()
         assert await request("next") == ("point", "next")
+
+
+async def test_recover_thread_reports_prepared_main_fork_abort(fork_boundary, monkeypatch):
+    service = fork_boundary.service
+    record = SimpleNamespace(state="preparing")
+    catalog = service._session_service.path_resolver.catalog_store
+    catalog.find_context_fork_creation.return_value = record
+    service._recovery = Mock()
+    monkeypatch.setattr(service, "_recover_prepared_fork", AsyncMock(return_value=False))
+
+    result = await service.recover_thread(SOURCE_SESSION_ID, SOURCE_MAIN_THREAD_ID)
+
+    assert result is False
+    service._recovery.changed.assert_called_once_with(SOURCE_SESSION_ID, SOURCE_MAIN_THREAD_ID)

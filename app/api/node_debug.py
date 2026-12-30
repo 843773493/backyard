@@ -212,6 +212,28 @@ async def get_node_debugger_contributions(
     return APIResponse(data=result, request_id=request_id)
 
 
+@router.post(
+    "/debugger-contributions",
+    response_model=APIResponse[NodeDebugDebuggerContributionsDTO],
+    summary="准备 Node Debug 并获取已就绪调试器",
+)
+async def prepare_node_debugger_contributions(
+    workspace_id: CanonicalWorkspaceId,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    node_debug_service: Annotated[NodeDebugService, Depends(get_node_debug_service)],
+):
+    try:
+        result = await node_debug_service.prepare_debugger_contributions(
+            workspace_id=workspace_id,
+            gateway_id=require_current_gateway_id("准备 Node Debug 调试器"),
+            request_id=request_id,
+        )
+    except (TypeError, ValueError, RuntimeError, ConnectionError) as error:
+        raise _configuration_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
 def _configuration_error(error: Exception) -> HTTPException:
     if isinstance(error, ValidationError):
         # 请求 DTO 已完成解析；内部结构损坏交统一诊断出口，不公开 input_value。

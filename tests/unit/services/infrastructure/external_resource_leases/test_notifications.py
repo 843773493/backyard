@@ -200,3 +200,67 @@ async def test_unexpected_notification_error_returns_to_original_caller_after_co
     finally:
         case.free.set()
         await asyncio.gather(pending, return_exceptions=True)
+
+
+def test_activity_owner_tracks_active_resource_kinds(tmp_path: Path) -> None:
+    owner = ExternalResourceLeaseLedger(state_path=tmp_path / "resources.sqlite")
+    activity: list[frozenset[str]] = []
+    unregister = owner.add_activity_listener(activity.append)
+    assert owner.active_kinds == frozenset()
+
+    owner.register_external(resource_id="terminal-a", kind="terminal", lifetime_scope="workspace")
+    lease = owner.acquire_operation(
+        resource_id="terminal-a", holder_id="turn-a", operation_id="create-terminal", lease_id="lease-a",
+    )
+    assert owner.active_kinds == frozenset({"terminal"})
+    owner.register_external(resource_id="browser-a", kind="browser_context", lifetime_scope="workspace")
+    assert activity == [frozenset(), frozenset({"terminal"}), frozenset({"browser_context", "terminal"})]
+
+    owner.update_external_state(resource_id="terminal-a", lifetime_scope="workspace", status="stopped")
+    assert owner.active_kinds == frozenset({"browser_context", "terminal"})
+    owner.release(lease.lease_id)
+    assert owner.active_kinds == frozenset({"browser_context"})
+    owner.update_external_state(resource_id="browser-a", lifetime_scope="workspace", status="stopped")
+    assert owner.active_kinds == frozenset()
+    assert activity == [
+        frozenset(), frozenset({"terminal"}), frozenset({"browser_context", "terminal"}),
+        frozenset({"browser_context"}), frozenset(),
+    ]
+
+    unregister()
+    owner.register_external(resource_id="terminal-b", kind="terminal", lifetime_scope="workspace")
+    assert activity[-1] == frozenset()
+
+
+def test_active_kind_notifications_follow_only_durable_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = ExternalResourceLeaseLedger(state_path=tmp_path / "resources.sqlite")
+    notifications: list[frozenset[str]] = []
+    owner.add_activity_listener(notifications.append)
+    owner.register_external(resource_id="resource-a", kind="terminal", lifetime_scope="workspace")
+    owner.register_external(resource_id="resource-b", kind="terminal", lifetime_scope="workspace")
+    assert notifications == [frozenset(), frozenset({"terminal"})]
+
+    database = owner._database
+    assert database is not None
+    commit = database.commit
+    failure = OSError("测试持久化失败")
+
+    def fail_commit(*, records=(), leases=()) -> None:
+        raise failure
+
+    monkeypatch.setattr(database, "commit", fail_commit)
+    with pytest.raises(OSError) as caught:
+        owner.update_external_state(resource_id="resource-a", lifetime_scope="workspace", status="stopped")
+    assert caught.value.__cause__ is failure
+    assert owner.active_kinds == frozenset({"terminal"})
+    assert notifications == [frozenset(), frozenset({"terminal"})]
+
+    monkeypatch.setattr(database, "commit", commit)
+    owner.update_external_state(resource_id="resource-a", lifetime_scope="workspace", status="stopped")
+    assert owner.active_kinds == frozenset({"terminal"})
+    assert notifications == [frozenset(), frozenset({"terminal"})]
+    owner.update_external_state(resource_id="resource-b", lifetime_scope="workspace", status="stopped")
+    assert owner.active_kinds == frozenset()
+    assert notifications == [frozenset(), frozenset({"terminal"}), frozenset()]

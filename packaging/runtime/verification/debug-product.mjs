@@ -118,11 +118,15 @@ export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, 
   if (beforeRestart?.state !== "ready" || beforeRestart.instance?.instance_id !== plugin.instance?.instance_id) {
     throw new Error(`发行 Debug 插件重启前实例已变化: ${JSON.stringify(beforeRestart)}`);
   }
+  const restartOperationId = `distribution-debug-restart-${randomUUID()}`;
+  const previousInstanceId = beforeRestart.instance.instance_id;
   const restart = (await requestJson("/api/gateway/service-plugins/restart", { method: "POST",
     body: JSON.stringify({ gateway_id: gatewayId, package_id: "backyard.developer-tools",
       package_version: packageVersion, plugin_id: "debugging", workspace_id: workspaceId,
-      revision: beforeRestart.revision }) })).data;
-  if (restart.state !== "ready" || restart.instance?.instance_id === beforeRestart.instance.instance_id) {
+      revision: beforeRestart.revision, expected_instance_id: previousInstanceId,
+      operation_id: restartOperationId }) })).data;
+  if (restart.state !== "ready" || restart.operation_id !== restartOperationId
+      || restart.instance?.instance_id === previousInstanceId) {
     throw new Error(`发行 Debug 插件显式重启失败: ${JSON.stringify(restart)}`);
   }
   const secondRun = await start();

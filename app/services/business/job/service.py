@@ -8,12 +8,16 @@ from collections.abc import Set as AbstractSet
 from contextlib import (
     AbstractAsyncContextManager,
     AsyncExitStack,
+    aclosing,
     asynccontextmanager,
     nullcontext,
 )
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import Literal, Protocol, TypeVar
+from typing import TYPE_CHECKING, Literal, Protocol, TypeVar
+
+if TYPE_CHECKING:
+    from app.services.orchestration.thread_recovery import ThreadRecovery
 
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from backyard_plugin_sdk.request_context import (
@@ -205,6 +209,7 @@ class JobService:
         job_event_bus: JobEventBusProtocol,
         job_executor: JobExecutorProtocol,
         execution_queue_service: ExecutionQueueProtocol | None = None,
+        thread_recovery: ThreadRecovery | None = None,
         session_lifecycle_guard: Callable[[str], None],
         new_execution_guard: Callable[[str, str | None], None] | None = None,
         queue_write_admission: QueueWriteAdmission | None = None,
@@ -252,6 +257,8 @@ class JobService:
         self._pending_queue = JobPendingQueue()
         self._dispatch_lock = asyncio.Lock()
         self._thread_input_admission = ThreadInputAdmission()
+        self._recovery = thread_recovery
+        self._checked_pauses: set[tuple[str, str]] = set()
         self._preparation_changed = asyncio.Event()
         self._job_creation_locks = KeyLockPool()
         self._pending_restore_locks = KeyLockPool()
@@ -485,8 +492,18 @@ class JobService:
                         continue
                     self._control_service.notify_changed(session_id, thread_id)
                     withdrawn += 1
+        cold_candidates: list[ExecutionQueueRecord] = []
+        if self._recovery is not None and not preserve_pending:
+            for session_id, thread_id in await self._recovery.pending_keys():
+                loaded = await self._pending_requests.execution_queue.load(session_id, thread_id=thread_id)
+                cold_candidates.extend(
+                    record for record in loaded.records
+                    if record.phase == "queued" and record.claim_owner is None
+                    and record.cursor.admission.job_id not in self._jobs
+                    and not self.advancement_paused(session_id, thread_id)
+                )
         blockers = await self.drain_blockers()
-        if not blockers:
+        if not blockers and not cold_candidates:
             return withdrawn
         if self._bus is None:
             raise RuntimeError("JobService 未绑定 JobEventBus")
@@ -494,6 +511,7 @@ class JobService:
         active_blockers: list[JobDrainBlocker] = []
         sessions_with_pending_jobs: set[str] = set()
         unstarted_blocker_ids: set[str] = set()
+        cold_cancelled = 0
         tasks: list[asyncio.Task] = []
         now = datetime.now()  # noqa: DTZ005
         async with self._dispatch_lock:
@@ -540,7 +558,7 @@ class JobService:
                 if job.task is not None and not job.task.done():
                     tasks.append(job.task)
 
-        if not active_blockers:
+        if not active_blockers and not cold_candidates:
             return withdrawn
         for blocker in active_blockers:
             if blocker.job_id in unstarted_blocker_ids:
@@ -576,6 +594,28 @@ class JobService:
             except Exception as error:  # noqa: BLE001
                 # 一项落盘失败不阻止其它 thread 收尾；失败项保留原槽供重试。
                 errors.append(error)
+        for record in cold_candidates:
+            admission = record.cursor.admission
+            if admission.job_id in self._jobs:
+                continue
+            try:
+                current = await self._pending_requests.execution_queue.record(
+                    admission.session_id, admission.thread_id, admission.job_id,
+                )
+                if current.phase != "queued" or current.claim_owner is not None:
+                    continue
+                if not await self._persist_terminal_execution_status(admission, "cancelled"):
+                    raise RuntimeError(f"已接受 Job 缺少 canonical terminal owner: job_id={admission.job_id}")
+                self._control_service.notify_changed(admission.session_id, admission.thread_id)
+                await self._bus.publish(
+                    job_id=admission.job_id, event_type=EventType.JOB_CANCELLED,
+                    payload={"session_id": admission.session_id}, agent_id="job_service",
+                )
+                sessions_with_pending_jobs.add(admission.session_id)
+                cold_cancelled += 1
+            except Exception as error:  # noqa: BLE001
+                # 已登记但尚未投影成 Job 的队列候选也逐项结算；失败项留给原恢复索引重试。
+                errors.append(error)
         for session_id in sessions_with_pending_jobs:
             try:
                 await self._pending_requests.refresh_version(session_id)
@@ -585,7 +625,7 @@ class JobService:
             raise errors[0]
         if errors:
             raise BaseExceptionGroup("批量取消 Job 收尾失败", errors)
-        return withdrawn + len(active_blockers)
+        return withdrawn + len(active_blockers) + cold_cancelled
 
     async def list(self, session_id: str | None = None) -> list[JobDTO]:
         if session_id is not None:
@@ -726,7 +766,7 @@ class JobService:
     ) -> T:
         """准入覆盖空闲检查和修改；不跨业务 await 持有全局调度锁。"""
         async with self.thread_input_admission(session_id, thread_id):
-            loaded = await self._refresh_pending(session_id)
+            loaded = await self._refresh_pending(session_id, thread_id)
             active_job_id = self._thread_current_job.get((session_id, thread_id))
             blocking_job_id = active_job_id or next((
                 job.job_id for job in self._jobs.values()
@@ -770,11 +810,25 @@ class JobService:
         if self._thread_input_admission.held_by_current_task(session_id, thread_id):
             yield
             return
+        if self._recovery is not None:
+            await self._recovery.ensure_ready(session_id, thread_id)
         async with (
             self._session_preparation(session_id, thread_id=thread_id, require_open_admission=require_open_admission),
             self._thread_input_admission.hold(session_id, thread_id),
         ):
-            yield
+            await self._load_pause(session_id, thread_id)
+            with self._recovery.writing(session_id, thread_id) if self._recovery is not None else nullcontext():
+                yield
+
+    async def _load_pause(self, session_id: str, thread_id: str) -> None:
+        # 空队列也能暂停。首次准入与控制提交串行，恢复旧快照不能覆盖新控制。
+        key = session_id, thread_id
+        if self._recovery is None or key in self._checked_pauses:
+            return
+        pause = await self._pending_requests.execution_queue.pause_state(*key)
+        if pause is not None:
+            self.restore_paused_threads((pause,))
+        self._checked_pauses.add(key)
 
     @asynccontextmanager
     async def _session_preparation(
@@ -942,6 +996,10 @@ class JobService:
         # 未领取、取消或失败时仍须公布已提交的输入。
         if self._pending_dispatch_locks.lock_for(f"{session_id}/{thread_id}").locked():
             self._control_service.notify_changed(session_id, thread_id)
+        if self._recovery is not None:
+            await self._recovery.ensure_ready(session_id, thread_id)
+            async with self._thread_input_admission.hold(session_id, thread_id):
+                await self._load_pause(session_id, thread_id)
         started = None
         try:
             started = await self._dispatch_next_queued_execution(session_id, thread_id=thread_id)
@@ -954,7 +1012,11 @@ class JobService:
         self._control_service.notify_from_writer(session_id, thread_id)
 
     async def thread_control_snapshot(self, session_id: str, thread_id: str) -> ThreadExecutionControlDTO:
-        return await self._control_service.snapshot(session_id, thread_id)
+        if self._recovery is not None:
+            await self._recovery.ensure_ready(session_id, thread_id, observe=True)
+        async with self._thread_input_admission.hold(session_id, thread_id):
+            await self._load_pause(session_id, thread_id)
+            return await self._control_service.snapshot(session_id, thread_id)
 
     def running_thread_jobs(self) -> tuple[tuple[str, str, str], ...]:
         """只读取当前运行槽，用于工作区活动观察的冷启动。"""
@@ -962,16 +1024,25 @@ class JobService:
                      for (session_id, thread_id), job_id in self._thread_current_job.items()
                      if not self._is_terminal_status(self._jobs[job_id].status))
 
-    def stream_thread_control(
+    async def stream_thread_control(
         self, session_id: str, thread_id: str, *,
         admit: Callable[[], AbstractAsyncContextManager[None]],
     ) -> AsyncIterator[ThreadControlFrame]:
-        return self._control_service.changes(session_id, thread_id, admit=admit)
+        if self._recovery is not None:
+            await self._recovery.ensure_ready(session_id, thread_id, observe=True)
+            async with self._thread_input_admission.hold(session_id, thread_id):
+                await self._load_pause(session_id, thread_id)
+        async with aclosing(self._control_service.changes(session_id, thread_id, admit=admit)) as frames:
+            async for frame in frames:
+                yield frame
 
     @asynccontextmanager
     async def _execution_write_admission(self, session_id: str, thread_id: str) -> AsyncIterator[None]:
         # 推进门的提交与 Goal 空闲准入互斥，继续的跨进程准备仍在锁外。
+        if self._recovery is not None:
+            await self._recovery.ensure_ready(session_id, thread_id)
         async with self._thread_input_admission.hold(session_id, thread_id), self._queue_write_admission(session_id):
+            await self._load_pause(session_id, thread_id)
             if self._new_execution_guard is not None:
                 self._new_execution_guard(session_id, thread_id)
             yield
@@ -993,9 +1064,10 @@ class JobService:
 
     def restore_paused_threads(self, pauses: tuple[ExecutionQueuePause, ...]) -> None:
         self._control_service.restore_pauses(pauses)
+        self._checked_pauses.update((pause.session_id, pause.thread_id) for pause in pauses)
 
     async def _resume_thread_dispatch(self, session_id: str, thread_id: str) -> None:
-        await self._refresh_pending(session_id)
+        await self._refresh_pending(session_id, thread_id)
         await self._dispatch_next_queued_execution(session_id, thread_id=thread_id)
 
     async def resume_deferred_dispatches(self) -> None:
@@ -1077,7 +1149,7 @@ class JobService:
         self, session_id: str, thread_id: str, *, message_ids: tuple[str, ...], for_edit: bool = False,
     ) -> PendingRequestWithdrawalDTO:
         async def withdraw_prepared() -> PendingRequestWithdrawalDTO:
-            loaded = await self._refresh_pending(session_id)
+            loaded = await self._refresh_pending(session_id, thread_id)
             async with self._queue_write_admission(session_id, thread_id=thread_id):
                 withdrawal = await self._pending_requests.withdraw(session_id, thread_id, message_ids, for_edit=for_edit)
             if withdrawal.communication_admissions and self._settle_communication_withdrawal is not None:
@@ -1381,9 +1453,9 @@ class JobService:
                     await self._publish_job_created(job)
         if not self._is_terminal_status(job.status):
             self._control_service.notify_changed(session_id, thread_id)
-            await self._refresh_pending(session_id)
+            await self._refresh_pending(session_id, thread_id)
             await self._dispatch_next_queued_execution(session_id, thread_id=thread_id)
-            await self._publish_pending(await self._pending_requests.list(session_id), reason="enqueued")
+            await self._publish_pending(await self._pending_requests.list(session_id, thread_id=thread_id), reason="enqueued")
         async with self._dispatch_lock:
             return await self._existing_dispatch_snapshot(job)
 
@@ -1628,6 +1700,16 @@ class JobService:
         )
         job.task.add_done_callback(_task_done_callback, context=job_context.copy())
 
+    def owns_recovery_claim(self, record: ExecutionQueueRecord) -> bool:
+        """同一 Thread 重试可复用已接管的原领取，禁止另一来源借用相同 Job ID。"""
+        admission = record.cursor.admission
+        job = self._jobs.get(admission.job_id)
+        if job is None:
+            return False
+        if job.queue_claim is not None and job.queue_record is not None and job.queue_record.cursor.admission == admission:
+            return True
+        raise RuntimeError(f"活跃执行队列中的 Job owner 冲突: job_id={admission.job_id}")
+
     async def restore_active_job(self, job: JobState) -> None:
         """先保留原 thread 槽，再恢复 FIFO；启动阶段不提前执行工具。"""
         if job.queue_claim is None:
@@ -1641,15 +1723,17 @@ class JobService:
             self._jobs[job.job_id] = job
             self._thread_current_job[key] = job.job_id
 
-    async def start_restored_executions(self) -> int:
+    async def start_restored_executions(self, session_id: str, thread_id: str) -> int:
         """全部工作区 owner 就绪后从原 checkpoint 续接，不经过新消息准入。"""
-        owners = await self._pending_requests.execution_queue.pending_sessions()
-        for session_id in owners:
-            await self._restore_pending(session_id)
-        restored = [job for job in self._jobs.values() if job.restoring_execution and job.task is None]
+        if not self.accepting_jobs:
+            await self._refresh_pending(session_id, thread_id)
+            self._deferred_dispatches.add((session_id, thread_id))
+            return 0
+        await self._restore_pending(session_id, thread_id)
+        restored = [job for job in self._jobs.values() if job.restoring_execution and job.task is None
+                    and (job.session_id, job.thread_id) == (session_id, thread_id)]
         started = 0
         for job in restored:
-            await self._refresh_pending(job.session_id)
             async with self._queue_write_admission(job.session_id), self._dispatch_lock:
                 if not self._execution_open(job.session_id, job.thread_id):
                     continue
@@ -1735,6 +1819,8 @@ class JobService:
                     and self._composer_prediction_enabled(finished_job.agent_id)):
                 turn_id = finished_job.execution_binding.turn_id
         finally:
+            if self._recovery is not None:
+                self._recovery.changed(*key)
             if self._thread_settlements.get(key) == dispatching:
                 del self._thread_settlements[key]
                 if not started:
@@ -2154,10 +2240,10 @@ class JobService:
                 job.current_step = runtime_state.current_step
             job.updated_at = datetime.now()  # noqa: DTZ005
 
-    async def _restore_pending(self, session_id: str) -> None:
+    async def _restore_pending(self, session_id: str, thread_id: str) -> None:
         async def restore_prepared() -> None:
             # 装载、落盘和启动队首共享同一个取消边界，结算后才能释放 preparation。
-            restore = asyncio.create_task(self._restore_pending_loaded(session_id))
+            restore = asyncio.create_task(self._restore_pending_loaded(session_id, thread_id))
             try:
                 await asyncio.shield(restore)
             except asyncio.CancelledError:
@@ -2173,7 +2259,7 @@ class JobService:
             require_open_admission=False,
         )
 
-    async def _refresh_pending(self, session_id: str) -> ExecutionQueueLoad:
+    async def _refresh_pending(self, session_id: str, thread_id: str | None = None) -> ExecutionQueueLoad:
         """只刷新权威队列镜像，不领取、恢复执行或产生调度边界。"""
         async def refresh_prepared() -> ExecutionQueueLoad:
             async with self._pending_restore_locks.lock_for(session_id):
@@ -2181,8 +2267,9 @@ class JobService:
                 try:
                     while True:
                         reordered.clear()
-                        loaded = await self._pending_requests.load(session_id)
-                        if await self._load_pending_records(session_id, loaded, reordered=reordered):
+                        loaded = (await self._pending_requests.load(session_id) if thread_id is None
+                                  else await self._pending_requests.execution_queue.load(session_id, thread_id=thread_id))
+                        if await self._load_pending_records(session_id, loaded, reordered=reordered, thread_id=thread_id):
                             return loaded
                 finally:
                     del self._pending_refreshes[session_id]
@@ -2191,9 +2278,9 @@ class JobService:
             session_id, refresh_prepared, require_open_admission=False,
         )
 
-    async def _restore_pending_loaded(self, session_id: str) -> None:
-        loaded = await self._refresh_pending(session_id)
-        await self._dispatch_loaded_pending(session_id, loaded)
+    async def _restore_pending_loaded(self, session_id: str, thread_id: str) -> None:
+        loaded = await self._refresh_pending(session_id, thread_id)
+        await self._dispatch_loaded_pending(session_id, loaded, thread_id=thread_id)
 
     async def _dispatch_loaded_pending(
         self, session_id: str, loaded: ExecutionQueueLoad, *, thread_id: str | None = None,
@@ -2241,7 +2328,7 @@ class JobService:
 
     async def _load_pending_records(
         self, session_id: str, loaded: ExecutionQueueLoad, *, deleting: bool = False,
-        reordered: asyncio.Event | None = None,
+        reordered: asyncio.Event | None = None, thread_id: str | None = None,
     ) -> bool:
         """刷新持久队列投影，保留原活动槽、Job 与 sibling task。"""
         # 原快照已联查 canonical outcome 并校验 phase；不把同次恢复拆成多次读。
@@ -2286,10 +2373,11 @@ class JobService:
                         queue_dispatch_policy=queued.queue_dispatch_policy,
                     )
                 )
-            self._pending_queue.clear(session_id)
+            if thread_id is None:
+                self._pending_queue.clear(session_id)
             self._pending_queue.restore(
                 session_id,
-                restored,
+                restored, thread_id=thread_id,
                 queue_snapshot_version=loaded.snapshot_version,
             )
             # 准入已落盘不代表 FIFO 已发布；装载失败时仍由原 accepted Job 接受取消和排空。
@@ -2307,6 +2395,8 @@ class JobService:
         event_job_id = snapshot.active_job_id
         if snapshot.thread_id is not None:
             self._control_service.notify_changed(snapshot.session_id, snapshot.thread_id)
+            if self._recovery is not None:
+                self._recovery.changed(snapshot.session_id, snapshot.thread_id)
         if event_job_id is None and snapshot.requests:
             event_job_id = snapshot.requests[0].job_id
         if event_job_id is None or self._bus is None:
@@ -2549,7 +2639,7 @@ class JobService:
         """精确终态通知只唤醒原领取 owner，不赋予或保存另一份派发边界。"""
         if boundary not in {"execution_finished", "execution_interrupted"}:
             raise ValueError(f"执行终态通知边界非法: {boundary}")
-        await self._refresh_pending(session_id)
+        await self._refresh_pending(session_id, thread_id)
         await self._dispatch_next_queued_execution(
             session_id,
             thread_id=thread_id,

@@ -86,8 +86,8 @@ from app.schemas.gateway.service_plugin import (
     PluginSlotStatusDTO,
     PluginTarget,
     PluginToolBinding,
+    PluginUninstallRequest,
     PluginUninstallResultDTO,
-    PluginVersionRequest,
     RestartPluginRequest,
     ReverseDesktopBindingDTO,
     ReverseDesktopChannelDTO,
@@ -253,7 +253,7 @@ GATEWAY_HTTP_JSON_DESCRIPTORS = dict(GATEWAY_HTTP_JSON_DESCRIPTORS) | {
 GATEWAY_HTTP_JSON_DESCRIPTORS = dict(GATEWAY_HTTP_JSON_DESCRIPTORS) | {
     name: f"{service_plugin_pb2.DESCRIPTOR.package}.{name}"
     for name in (
-        "PluginTarget", "InstallPluginRequest", "PluginVersionRequest", "RestartPluginRequest",
+        "PluginTarget", "InstallPluginRequest", "PluginUninstallRequest", "RestartPluginRequest",
         "ReverseDesktopChannelDTO", "ReverseDesktopDirectoryDTO", "ReverseDesktopBindingDTO",
         "PluginPrivateInputReference", "PluginPrivateInputWriteRequest",
         "PluginConfigurationSchemasRequest", "PluginConfigurationSchemasDTO",
@@ -378,7 +378,7 @@ def assert_gateway_http_schemas(document: JsonSchemaValue, pool: DescriptorPool 
         PluginDebuggerContribution, PluginChannelContribution, PluginContributions,
         ServicePluginManifest, PluginPackageManifest, PluginBinding, PluginInstanceStatus, PluginTarget,
         ReverseDesktopChannelDTO, ReverseDesktopDirectoryDTO, ReverseDesktopBindingDTO,
-        InstallPluginRequest, PluginVersionRequest, RestartPluginRequest,
+        InstallPluginRequest, PluginUninstallRequest, RestartPluginRequest,
         PluginPrivateInputReference, PluginPrivateInputWriteRequest,
         PluginConfigurationSchemasRequest, PluginConfigurationSchemaDTO, PluginConfigurationSchemasDTO,
         PluginInstanceView, InstalledPluginPackageDTO, PluginSourceStatusDTO, PluginInventoryResultDTO,

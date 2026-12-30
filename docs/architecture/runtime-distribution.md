@@ -52,6 +52,16 @@ Linux 源码开发完整启动由 worktree 专属的 transient user-systemd unit
 
 用户显式提供的外部本地后端不归 Gateway 所有，只能健康探测。Gateway 不得尝试终止无法证明所有权的进程。
 
+## 工作区运行资源驻留
+
+Workspace 用 `WorkspaceRuntimeResidency` 聚合实际 Thread 执行 lease、短期业务资源 lease。最后一个实际使用者释放后，以单调时钟等待 30 分钟，再向 Gateway 交接当前工作区活动修订。这个交接只改变同一代次内已启用工作区独立进程插件的驻留意图；Gateway 的插件 owner 仍按当前配置、请求数和 Terminal／Browser 实际资源核实后决定能否休眠。状态查询失败时保留实例并报告错误。旧修订和旧 Backend generation 不能覆盖新活动。
+
+配置 watcher、持久任务调度、工作区恢复索引、外部资源账本和必须连续接收的领域事件入口属于维持工作区正确性所需的最小服务，空闲时继续运行；它们不刷新业务 idle 时钟。未来到期任务、暂停队列和恢复候选不持有 Thread 或 Workspace 运行 lease。Thread 控制库的执行连接池及 Rollout runtime 缓存随 Thread runtime unload 关闭；Git 原生变化观察由 WorkspaceGit 的订阅数控制，最后一位观察者退出时停止观察任务并清除可重建状态缓存，下次订阅先读当前文件系统状态。
+
+Terminal、Browser、MCP 连接、Node 调试进程等跨 Turn 资源由原 owner 更新 `.bkyd/resources.sqlite`。`ExternalResourceLeaseLedger.active_kinds` 按种类汇总未停止的资源和未结 operation。工作区把持久终端、浏览器和调试进程所需的绑定与已启用 MCP 服务的精确插件依赖一起交接。空闲到期只保留这些绑定，最后一项结清时重新交接。观察者等待所属资源或工作区被真正激活。账本不替代外部 owner 判断资源是否真正停止。正常配置变化仍由配置监听入口即时处理，不等待 idle 期限。
+
+查看插件目录、编辑断点和读取调试声明不会唤醒工作区。实际投递工作区 Hook 时由投递入口持有短期资源租约。Workbench 显式启动调试时，先向 [Node Debug 接口](../../app/api/node_debug.py) 的 `/api/v1/debug/node/debugger-contributions` 发送 POST，待目标工作区激活后选择真实注册。同路径的 GET 只返回已就绪声明。启动请求冻结了注册 ID 时，[调试服务](../../app/services/infrastructure/node_debug/service.py) 会核对原工作区和实例，拒绝已失效的注册，不把请求转交给替换后的实例。参见[工作区资源驻留合同](../../openspec/changes/recover-pending-thread-work/specs/workspace-runtime-residency/spec.md)。
+
 ## 远程 Gateway
 
 远程连接指向来源 Gateway。入口 Gateway 通过已认证的直连或 SSH 隧道访问它：

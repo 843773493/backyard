@@ -1,3 +1,3 @@
-from .service import SessionTurnHistoryService
+from .service import SessionTurnHistoryService, ThreadRecoveryFailed
 
-__all__ = ["SessionTurnHistoryService"]
+__all__ = ["SessionTurnHistoryService", "ThreadRecoveryFailed"]

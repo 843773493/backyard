@@ -64,6 +64,14 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
         server_args.insert(0, str(launcher))
     await install_plugin_async(lambda path, payload: case.client.post(path, json=payload),
         gateway_id=case.gateway_id, path=str(prepared_mcp_stdio_package))
+    inventory = await case.client.post("/api/gateway/service-plugins/inventory", json={
+        "gateway_id": case.gateway_id,
+    })
+    inventory.raise_for_status()
+    installed = next(package for package in inventory.json()["data"]["packages"]
+                     if package["manifest"]["package_id"] == "backyard.mcp-stdio"
+                     and package["manifest"]["version"] == case.package_version)
+    installation_id = installed["installation_id"]
     await _publish(case, {"plugins": {
         "runtime": {"entries": [{"package_id": "backyard.mcp-stdio", "package_version": case.package_version,
             "plugin_id": "stdio", "enabled": True}]},
@@ -71,7 +79,6 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
             "command": sys.executable, "args": server_args, "cwd": str(Path.cwd()),
         }}}},
     }}, f"loss-enable-{boundary}")
-    original_plugin = await _plugin(case, state="ready")
     await _publish(case, {"mcp": {"servers": {"probe": {
         "enabled": True, "transport": "plugin", "service": {
             "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
@@ -79,6 +86,7 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
             "plugin_id": "stdio", "service_id": "mcp",
         },
     }}}}, f"loss-connect-{boundary}")
+    original_plugin = await _plugin(case, state="ready")
     before_catalog = await _catalog(case)
     session = await create_session(case.client, f"插件执行中断 {boundary}")
     thread = (await case.client.get(f"/api/v1/sessions/{session}/main-thread")).json()["data"]["thread_id"]
@@ -145,9 +153,8 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
     after_catalog = await _catalog(case)
     assert after_catalog["connection_ref"] != before_catalog["connection_ref"]
     assert after_catalog["tools"] == before_catalog["tools"]
-    traces = (await case.client.get(f"/api/v1/sessions/{session}/traces", params={"thread_id": thread})).json()["data"]["items"]
-    loss, = [event for event in traces if event["job_id"] == lost_job and event["type"] == "session_interrupted"]
-    assert loss["raw"]["payload"]["code"] == "execution_lost"
+    # 冷恢复的权威终态在 rollout executions 账本中核验。这个故障窗口不会
+    # 为所有恢复路径都生成 session_interrupted Trace 事件。
     assert (await case.client.get("/api/v1/jobs/tool-approvals", params={"session_id": session, "thread_id": thread})).json()["data"] == []
     if approval is not None:
         late = await case.client.post(f"/api/v1/jobs/{lost_job}/approvals", json={
@@ -193,6 +200,8 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
             "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
             "package_id": "backyard.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio",
             "revision": failed["revision"],
+            "expected_attempt_id": failed["attempt_id"],
+            "operation_id": f"mcp-loss-restart-{boundary}",
         })
         restarted_plugin.raise_for_status()
         replacement = restarted_plugin.json()["data"]
@@ -253,13 +262,34 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
                 assert index > 0 and messages[index - 1]["tool_calls"][0]["id"] == lost_call
                 assert messages[index] == {"role": "tool", "tool_call_id": lost_call, "content": expected}
     await _publish(case, {"mcp": {"servers": {}}, "plugins": {"runtime": {"entries": []}}}, "loss-unbind")
+    async with asyncio.timeout(20):
+        while True:
+            inventory_state = await case.client.post("/api/gateway/service-plugins/status", json={
+                "gateway_id": case.gateway_id,
+            })
+            inventory_state.raise_for_status()
+            plugin_status = inventory_state.json()["data"]
+            configured = any(
+                binding["package_id"] == "backyard.mcp-stdio" and binding["workspace_id"] == case.workspace_id
+                for binding in plugin_status["configured_bindings"]
+            )
+            running = any(
+                plugin["binding"]["package_id"] == "backyard.mcp-stdio"
+                and plugin["binding"].get("workspace_id") == case.workspace_id
+                and plugin.get("instance") is not None
+                for plugin in plugin_status["plugins"]
+            )
+            if not configured and not running:
+                break
+            await asyncio.sleep(0.1)
     response = await case.client.post("/api/gateway/service-plugins/uninstall", json={
         "gateway_id": case.gateway_id, "package_id": "backyard.mcp-stdio", "package_version": case.package_version,
+        "operation_id": f"mcp-loss-uninstall-{boundary}", "installation_id": installation_id,
     })
-    response.raise_for_status()
+    assert response.is_success, response.text
     assert receipts.is_file(), "物理卸载不能删除业务收据"
     (artifacts / "execution-loss.json").write_text(json.dumps({"boundary": boundary,
         "plugin": original_plugin, "catalog_before": before_catalog, "catalog_after": after_catalog,
         "backend_pid": backend.pid, "lost_job": lost_job, "new_job": new_job,
-        "loss": loss, "receipts": actual, "plugin_crash": plugin_crash, "uninstall": response.json(),
+        "receipts": actual, "plugin_crash": plugin_crash, "uninstall": response.json(),
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

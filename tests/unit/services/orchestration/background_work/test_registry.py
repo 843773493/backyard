@@ -560,7 +560,6 @@ async def test_derived_restart_only_recovers_accessed_thread_without_upstream_re
         handler.ready[handle.task_id] = BackgroundTaskStep(checkpoint={"done": True}, completed=True,
             result={"candidate_id": "already-published"})
     registry = handler.registry = registry_factory((handler,))
-    await registry.start()
     assert handler.calls == [] and registry.get_task(session_id, handle.task_id) is None
     assert registry.get_handle(session_id, handle.task_id).status == "running"
     assert registry.residency_blockers(session_id, (thread_id,))[thread_id] == ()
@@ -705,7 +704,6 @@ async def test_unknown_external_effect_is_not_replayed_or_deleted(background_cas
     assert registry.get_handle(session_id, handle.task_id).status == "reconcile_required"
     replacement = ControlledBackgroundHandler(effect="external")
     restarted = registry_factory((replacement,))
-    await restarted.start()
     await asyncio.sleep(0)
     assert replacement.calls == 0
     with pytest.raises(RuntimeError, match="不能删除"):
@@ -724,6 +722,13 @@ async def test_unknown_external_effect_is_not_replayed_or_deleted(background_cas
     assert (await restarted.reconcile(session_id, handle.task_id)).to_dict() == confirmed.to_dict()
     with store.control(session_id, read_only=True) as control:
         assert control.list_non_terminal_leases() == ()
+
+
+@pytest.mark.asyncio
+async def test_registry_initial_active_session_set_is_empty(background_case):
+    _store, _session_id, _thread_id, _handler, registry_factory = background_case
+    registry = registry_factory()
+    assert registry.list_active_handles() == []
 
 
 @pytest.mark.asyncio
@@ -752,7 +757,7 @@ async def test_time_emitter_resumes_exact_checkpoint_without_duplicate_messages(
     await registry.stop()
     assert registry.get_handle(session_id, handle.task_id).checkpoint["next_index"] == 1
     restarted = registry_factory((SystemTimeEmitterHandler(),))
-    await restarted.start()
+    await restarted.recover_thread(session_id, thread_id)
     task = restarted.get_task(session_id, handle.task_id)
     assert task is not None
     await task
@@ -787,7 +792,7 @@ async def test_completed_task_recovers_unsettled_lease_without_reexecution(backg
             step=BackgroundTaskStep(checkpoint={"done": True}, completed=True, result={"value": "原结果"}))
         assert len(control.list_non_terminal_leases()) == 1
     restarted = registry_factory()
-    await restarted.start()
+    await restarted.recover_thread(session_id, thread_id)
     assert handler.calls == 0
     assert restarted.get_handle(session_id, handle.task_id).to_dict() == handle.to_dict()
     with store.control(session_id, read_only=True) as control:

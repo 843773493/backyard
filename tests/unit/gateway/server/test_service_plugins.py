@@ -10,10 +10,11 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import httpx
 import pytest
+from backyard_plugin_sdk.management import PluginServiceDescriptor
 from fastapi import FastAPI, HTTPException, Request, Response
 from httpx import ASGITransport
 from pydantic import Secret
@@ -30,7 +31,6 @@ from app.gateway.runtime.managed_backend import ManagedBackendUnavailableError
 from app.gateway.runtime.process_lifecycle import AdoptedManagedProcess, ManagedProcess
 from app.gateway.runtime.service_plugins.runtime import (
     GatewayPluginRuntime,
-    PluginServiceEndpoint,
     PluginSlot,
 )
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
@@ -56,6 +56,7 @@ from app.schemas.gateway.service_plugin import (
     PluginBinding,
     PluginInstanceStatus,
     PluginSlotStatusDTO,
+    WorkspacePluginActivityRequest,
     WorkspacePluginRefreshRequest,
 )
 from app.schemas.gateway.service_plugin_workspace import WorkspacePluginSnapshot
@@ -90,8 +91,16 @@ async def plugin_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         lifetime.push_async_callback(owner.close)
         await owner.client.aclose()
         owner.client = httpx.AsyncClient(transport=httpx.MockTransport(fail))
-        monkeypatch.setattr(owner, "service_endpoint", lambda binding, *, service_id, instance_id, websocket=False:
-            PluginServiceEndpoint("http://127.0.0.1:49152/services/echo", "private", stopped, instance_id, "a" * 64))
+        instance_id = "original"
+        response = PluginInstanceStatus(gateway_id=owner.gateway_id, package_id="probe.tools", package_version="1.0.0",
+            plugin_id="probe", instance_scope="gateway", workspace_id=None, instance_id=instance_id,
+            process_id=1, management_protocol_version=1, extension_contract_version=1,
+            status="ready", capabilities=["status", "shutdown", "observation"],
+            services=[PluginServiceDescriptor(service_id="echo", service_type="hook", protocol="http")])
+        binding = PluginBinding(package_id="probe.tools", plugin_id="probe", package_version="1.0.0", enabled=True)
+        slot = PluginSlot(binding, "test-revision", None, owner.gateway_id, package_digest="a" * 64,
+            state="ready", receipt=response, base_url="http://127.0.0.1:49152", token="private")
+        owner.slots[owner.key(binding)] = slot
         app = FastAPI()
         app.add_middleware(TraceMiddleware)
         app.add_exception_handler(HTTPException, gateway_http_exception_handler)
@@ -223,6 +232,7 @@ async def test_candidate_cleanup_does_not_detach_its_own_plugin(
 ) -> None:
     app, _ = plugin_proxy
     owner = app.state.service_plugins
+    owner.slots.clear()
     adopted = Mock(spec=AdoptedManagedProcess)
     created = Mock(spec=ManagedProcess)
     for plugin_id, process in (("adopted", adopted), ("created", created)):
@@ -240,7 +250,7 @@ async def test_candidate_cleanup_does_not_detach_its_own_plugin(
     adopted.detach.assert_called_once_with()
     created.detach.assert_not_called()
     key = ("probe.tools", "created", None)
-    stop.assert_awaited_once_with(key, owner.slots[key])
+    stop.assert_awaited_once_with(key, owner.slots[key], ANY)
 
 
 async def test_plugin_service_rejects_connection_to_same_gateway_without_workspace(
@@ -412,6 +422,13 @@ async def test_gateway_service_keeps_caller_workspace_separate_from_instance(
     registry = app.state.registry
     monkeypatch.setattr(registry, "resolve", lambda key: WorkspaceTarget(gateway_id=registry.gateway_id,
         workspace_id=key[1], name="caller", root_path="/caller", backend_url="", connection_kind="local"))
+    if binding_workspace:
+        # 真实 Workspace 路由必须命中 Workspace 槽位，不能借用 Gateway 级同名服务。
+        owner = app.state.service_plugins
+        original = owner.slots.pop(("probe.tools", "probe", None))
+        original.binding = original.binding.model_copy(update={"workspace_id": binding_workspace})
+        original.receipt = original.receipt.model_copy(update={"workspace_id": binding_workspace, "instance_scope": "workspace"})
+        owner.slots[owner.key(original.binding)] = original
     async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get(
             "/api/gateway/service-plugins/probe.tools/probe/instances/original/services/echo/read",
@@ -455,6 +472,7 @@ async def test_creation_handoff_observes_completed_start_before_marking_signatur
     registry.gateway_id = target.gateway_id
     registry.backend_topology_lock = asyncio.Lock()
     registry.targets.return_value = (target,)
+    registry.resolve.return_value = target
     registry.backend_owner.return_value = None
     runtime = Mock(spec=GatewayPluginRuntime)
     runtime.workspace_scopes.return_value = set()
@@ -490,6 +508,7 @@ async def test_creation_handoff_waits_for_original_managed_runtime() -> None:
     registry.gateway_id = target.gateway_id
     registry.backend_topology_lock = asyncio.Lock()
     registry.targets.return_value = (target,)
+    registry.resolve.return_value = target
     registry.backend_owner.return_value = None
     registry.has_runtime.return_value = False
     runtime = Mock(spec=GatewayPluginRuntime)
@@ -519,6 +538,7 @@ async def test_shutdown_finishes_accepted_creation_before_backend_topology_is_cl
     registry.gateway_id = target.gateway_id
     registry.backend_topology_lock = asyncio.Lock()
     registry.targets.return_value = (target,)
+    registry.resolve.return_value = target
     registry.backend_owner.return_value = None
     registry.has_runtime.return_value = True
     runtime = Mock(spec=GatewayPluginRuntime)
@@ -578,6 +598,7 @@ async def test_shutdown_drains_accepted_startup_handoff_and_rejects_new_refresh(
         accepted.set()
         await finish.wait()
         return WorkspacePluginSnapshot(
+            activity=WorkspacePluginActivityRequest(activity_revision=0, active=False),
             workspace_id=target.workspace_id, backend_id="original-backend",
             backend_generation=startup_generation, revision="saved", bindings=[], referenced_bindings=[],
         )
@@ -611,6 +632,7 @@ async def test_handoff_reports_failed_binding_without_rejecting_authenticated_sn
     binding = PluginBinding(package_id="missing.plugin", plugin_id="probe", package_version="1.0.0",
         enabled=True, workspace_id=target.workspace_id)
     snapshot = WorkspacePluginSnapshot(workspace_id=target.workspace_id, backend_id="original-backend",
+        activity=WorkspacePluginActivityRequest(activity_revision=0, active=False),
         backend_generation="original-generation", revision="saved", bindings=[binding], referenced_bindings=[binding])
     coordinator.read = AsyncMock(return_value=snapshot)
     slot = PluginSlot(binding, "saved", None, target.gateway_id, package_digest=None,
@@ -694,3 +716,97 @@ async def test_refresh_delivers_exact_static_service_ui_without_waiting_for_runt
     assert "socket" not in declaration.services
     runtime.declaration.assert_called_once_with(binding)
     runtime.apply_scope.assert_not_awaited()
+
+
+async def test_workspace_stops_do_not_hold_topology_or_serialize_unrelated_targets():
+    registry = Mock(spec=GatewayWorkspaceRegistry)
+    registry.gateway_id = "gateway_" + "a" * 32
+    registry.backend_topology_lock = asyncio.Lock()
+    registry.backend_owner.return_value = None
+    targets = [WorkspaceTarget(gateway_id=registry.gateway_id,
+        workspace_id=f"12345678-1234-5678-1234-56781234567{index}", name=f"w{index}", root_path=f"/w{index}",
+        backend_url="", connection_kind="local", managed=True, desired_running=False) for index in (1, 2)]
+    registry.targets.return_value = targets
+    registry.resolve.side_effect = {item.key: item for item in targets}.__getitem__
+    runtime = Mock(spec=GatewayPluginRuntime)
+    runtime.workspace_scopes.return_value = set()
+    entered, release, other = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def settle(entries, *, revision, workspace_id):
+        assert entries == [] and revision == "workspace-stopped"
+        if workspace_id == targets[0].workspace_id:
+            entered.set()
+            await release.wait()
+        else:
+            other.set()
+        return []
+
+    runtime.apply_scope = AsyncMock(side_effect=settle)
+    coordinator = WorkspacePluginBindings(registry, runtime)
+    coordinator._task = asyncio.current_task()
+    applying = asyncio.create_task(coordinator.reconcile())
+    try:
+        async with asyncio.timeout(2):
+            await entered.wait()
+            async with registry.backend_topology_lock:
+                await other.wait()
+        assert not applying.done()
+    finally:
+        release.set()
+        await applying
+    assert runtime.apply_scope.await_count == 2
+
+async def test_activity_retries_incomplete_handoff_and_keeps_current_revision(startup_plugin_handoff):
+    target, runtime, coordinator = startup_plugin_handoff
+    active = WorkspacePluginActivityRequest(activity_revision=2, active=True)
+    snapshot = WorkspacePluginSnapshot(workspace_id=target.workspace_id, backend_id="original-backend",
+        activity=active, backend_generation="generation", revision="saved", bindings=[], referenced_bindings=[])
+    coordinator.read = AsyncMock(return_value=snapshot)
+    runtime.apply_scope.side_effect = [RuntimeError("激活未完成"), []]
+    with pytest.raises(RuntimeError, match="激活未完成"):
+        await coordinator.update_activity(target.workspace_id, "generation", active)
+    assert coordinator.states[target.workspace_id].state == "waiting"
+    await coordinator.update_activity(target.workspace_id, "generation", active)
+    assert coordinator.states[target.workspace_id].state == "ready"
+    await coordinator.update_activity(target.workspace_id, "generation",
+        WorkspacePluginActivityRequest(activity_revision=1, active=False))
+    assert runtime.apply_scope.await_count == 2
+    assert coordinator.snapshots[target.workspace_id].activity == active
+    with pytest.raises(ValueError, match="同一活动修订"):
+        await coordinator.update_activity(target.workspace_id, "generation",
+            WorkspacePluginActivityRequest(activity_revision=2, active=False))
+    runtime.set_workspace_active.assert_called_with(target.workspace_id, True, retained=[])
+
+
+async def test_stale_activity_keeps_retained_bindings_until_new_owner(startup_plugin_handoff):
+    target, runtime, coordinator = startup_plugin_handoff
+    binding = PluginBinding(package_id="probe.tools", plugin_id="probe", package_version="1.0.0",
+        enabled=True, workspace_id=target.workspace_id)
+    held = WorkspacePluginSnapshot(workspace_id=target.workspace_id, backend_id="backend",
+        activity=WorkspacePluginActivityRequest(activity_revision=2, active=False),
+        backend_generation="generation", revision="saved", bindings=[binding], referenced_bindings=[binding],
+        retained_bindings=[binding])
+    stale = held.model_copy(update={
+        "activity": WorkspacePluginActivityRequest(activity_revision=1, active=False), "retained_bindings": [],
+    })
+    await coordinator._apply_snapshot(target, held)
+    await coordinator._apply_snapshot(target, stale)
+    assert coordinator.snapshots[target.workspace_id] == held
+    runtime.set_workspace_active.assert_called_with(target.workspace_id, False, retained=[binding])
+    assert runtime.apply_scope.await_count == 1
+
+    # 新代次从自己的活动修订开始，不能继续维护上一代留下的资源。
+    await coordinator._apply_snapshot(target, stale.model_copy(update={"backend_generation": "replacement"}))
+    runtime.set_workspace_active.assert_called_with(target.workspace_id, False, retained=[])
+    assert runtime.apply_scope.await_count == 2
+
+
+async def test_handoff_applies_new_revision_even_when_bindings_are_unchanged(startup_plugin_handoff):
+    target, runtime, coordinator = startup_plugin_handoff
+    saved = WorkspacePluginSnapshot(workspace_id=target.workspace_id, backend_id="backend",
+        activity=WorkspacePluginActivityRequest(activity_revision=0, active=False),
+        backend_generation="generation", revision="initial", bindings=[], referenced_bindings=[])
+    await coordinator._apply_snapshot(target, saved)
+    await coordinator._apply_snapshot(target, saved.model_copy(update={"revision": "committed"}))
+    assert [call.kwargs["revision"] for call in runtime.apply_scope.await_args_list] == ["initial", "committed"]
+    assert coordinator.states[target.workspace_id].revision == "committed"

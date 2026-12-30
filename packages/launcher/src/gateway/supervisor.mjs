@@ -287,20 +287,25 @@ export function stopGatewayChild(childState, { timeoutMs = GATEWAY_SHUTDOWN_TIME
   childState.stopRequested = true;
   childState.stopResult ??= (async () => {
     try {
-      // 启动回执也可能尚在途中。绑定负责收尾未成功交付的创建。
-      const child = await childState.childReady.catch(() => null);
-      if (!child) return;
-      if (!childState.exited) {
-        child.stdin.end();
-      }
-      if (!await waitForChildClose(childState, timeoutMs)) {
+      // 创建回执与正常退出共用截止。迟到的句柄仍由本次停止接收，不给它重新计时。
+      let child;
+      let forced = false;
+      const delivered = childState.childReady.then(value => {
+        child = value;
+        if (forced) child.kill();
+        else if (!childState.exited) child.stdin.end();
+      });
+      const closing = { closeResult: delivered.then(() => childState.closeResult) };
+      forced = !await waitForChildClose(closing, timeoutMs);
+      if (forced) {
         childState.logger.warning(`Gateway 未在 ${timeoutMs}ms 内退出，发送 SIGKILL`);
-        child.kill();
-        if (!await waitForChildClose(childState, forceTimeoutMs)) {
-          throw new Error(`Gateway 强制终止后仍未核实退出: pid=${child.pid}`);
+        child?.kill();
+        if (!await waitForChildClose(closing, forceTimeoutMs)) {
+          throw new Error(`Gateway 强制终止后仍未核实退出: pid=${child?.pid ?? "尚未交付"}`);
         }
       }
       childState.removeOutputForwarding();
+      if (forced) throw new Error(`Gateway 超时被强制终止: pid=${child.pid}`);
     } finally { childState.removeSignalHandlers(); }
   })();
   return childState.stopResult;
@@ -457,7 +462,16 @@ export async function superviseGateway({
       startingChild?.readinessController.abort(new Error("Gateway 正在停止，取消候选就绪等待"));
       const owner = currentChild ?? startingChild;
       const children = [...new Set([currentChild, startingChild].filter(child => child !== null))];
-      handoffChain = Promise.allSettled([handoffChain, ...children.map(child => stopGatewayChild(child))]).then(results => {
+      handoffChain = Promise.allSettled([handoffChain, ...children.map(async child => {
+        await stopGatewayChild(child);
+        // 主进程退出码由原调用方处理，同时核实仍在启动的候选。
+        if (child === owner) return;
+        const { code, signal, error } = await child.closeResult;
+        if (error) throw error;
+        if (code !== 0 || signal !== null) {
+          throw new Error(`候选 Gateway 未正常退出: exit=${String(code)} signal=${String(signal)}`);
+        }
+      })]).then(results => {
         const failures = [...new Set(results.filter(result => result.status === "rejected").map(result => result.reason))];
         if (failures.length === 1) throw failures[0];
         if (failures.length > 1) throw new AggregateError(failures, "Gateway 交接及停止失败", { cause: failures[0] });

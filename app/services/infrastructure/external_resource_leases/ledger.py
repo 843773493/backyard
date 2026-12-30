@@ -73,7 +73,37 @@ class ExternalResourceLeaseLedger:
         self._write_lock = RLock()
         self._records: dict[str, ResourceRecord] = {}
         self._leases: dict[str, ResourceLease] = {}
+        self._activity_listeners: list[Callable[[frozenset[str]], None]] = []
+        self._active_kind_counts: dict[str, int] = {}
         self._load()
+        for record in self._records.values():
+            if record.status != "stopped":
+                self._active_kind_counts[record.kind] = self._active_kind_counts.get(record.kind, 0) + 1
+        for lease in self._leases.values():
+            if lease.status in _UNSETTLED_LEASE_STATUSES:
+                kind = self._records[lease.resource_id].kind
+                self._active_kind_counts[kind] = self._active_kind_counts.get(kind, 0) + 1
+
+    @property
+    def active_kinds(self) -> frozenset[str]:
+        """返回仍有非停止资源或未结 operation 的资源类型。"""
+        with self._write_lock:
+            return frozenset(self._active_kind_counts)
+
+    def add_activity_listener(
+        self, listener: Callable[[frozenset[str]], None],
+    ) -> Callable[[], None]:
+        """在活动资源类型改变时通知 Workspace 生命周期；立即交付当前集合。"""
+        with self._write_lock:
+            self._activity_listeners.append(listener)
+            listener(frozenset(self._active_kind_counts))
+
+        def unregister() -> None:
+            with self._write_lock:
+                if listener in self._activity_listeners:
+                    self._activity_listeners.remove(listener)
+
+        return unregister
 
     def register(
         self,
@@ -530,12 +560,34 @@ class ExternalResourceLeaseLedger:
     ) -> None:
         """同一事务只写本次变化；持久成功后再发布内存快照。"""
         records, leases = tuple(records), tuple(leases)
-        next_records = self._records | {record.resource_id: record for record in records}
-        next_leases = self._leases | {lease.lease_id: lease for lease in leases}
+        changed_records = {record.resource_id: record for record in records}
+        changed_leases = {lease.lease_id: lease for lease in leases}
+        next_records = self._records | changed_records
+        next_leases = self._leases | changed_leases
+        previous_active_kinds = frozenset(self._active_kind_counts)
+        active_kind_counts = self._active_kind_counts.copy()
+        for resource_id, record in changed_records.items():
+            previous = self._records.get(resource_id)
+            if previous is not None and previous.status != "stopped":
+                active_kind_counts[previous.kind] -= 1
+            if record.status != "stopped":
+                active_kind_counts[record.kind] = active_kind_counts.get(record.kind, 0) + 1
+        for lease_id, lease in changed_leases.items():
+            previous = self._leases.get(lease_id)
+            kind = next_records[lease.resource_id].kind
+            if previous is not None and previous.status in _UNSETTLED_LEASE_STATUSES:
+                active_kind_counts[next_records[previous.resource_id].kind] -= 1
+            if lease.status in _UNSETTLED_LEASE_STATUSES:
+                active_kind_counts[kind] = active_kind_counts.get(kind, 0) + 1
         if self._database is not None:
             with self._io("write"):
                 self._database.commit(records=records, leases=leases)
         self._records, self._leases = next_records, next_leases
+        self._active_kind_counts = {kind: count for kind, count in active_kind_counts.items() if count}
+        active_kinds = frozenset(self._active_kind_counts)
+        if active_kinds != previous_active_kinds:
+            for listener in tuple(self._activity_listeners):
+                listener(active_kinds)
 
     @staticmethod
     def _now() -> str:

@@ -51,6 +51,14 @@ from app.services.mapping.itemized.history_turns.item_content import (
 _BOOTSTRAP_ACTIVE_JOB_LIMIT = 8
 
 
+class ThreadRecoveryFailed(RuntimeError):
+    """已解析的 Thread 仍有未解决的启动恢复错误。"""
+
+    def __init__(self, failure: dict[str, str]) -> None:
+        super().__init__(failure["message"])
+        self.failure = failure
+
+
 class SessionTurnHistoryService:
     """历史内容只从 rollout 读取，活动 Job 仍由 JobService 提供。"""
 
@@ -62,12 +70,14 @@ class SessionTurnHistoryService:
         job_service: JobServiceProtocol,
         trace_event_store: TraceEventStore,
         history_loading: Callable[[], HistoryLoadingConfig],
+        recovery_failure: Callable[[str, str], dict[str, str] | None] | None = None,
     ) -> None:
         self._checkpointer = checkpointer
         self._session_service = session_service
         self._job_service = job_service
         self._trace_event_store = trace_event_store
         self._history_loading = history_loading
+        self._recovery_failure = recovery_failure
 
     async def transcript_version(self, session_id: str, thread_id: str) -> TranscriptHistoryVersionDTO:
         async with self._session_service.session_read_admission(session_id):
@@ -112,6 +122,10 @@ class SessionTurnHistoryService:
                     "SessionDTO 缺少权威 main thread 身份，无法解析历史归属（fail closed）: "
                     f"session_id={session_id}"
                 )
+            if self._recovery_failure is not None:
+                failure = self._recovery_failure(session_id, thread_id)
+                if failure is not None:
+                    raise ThreadRecoveryFailed(failure)
             await observe_phase(thread_id, "history.read.guarded", details={
                 "session_id": session_id, "thread_id": thread_id, "kind": "bootstrap",
             })

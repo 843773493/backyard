@@ -89,6 +89,8 @@ class NodeDebugLaunchEntryMixin:
         self, *, registration_id: str | None, gateway_id: str, request_id: str, debugger_type: str,
     ) -> NodeDebugDebuggerContributionDTO: ...
 
+    def use_debugger_runtime(self): ...
+
     async def start(
         self,
         *,
@@ -154,11 +156,12 @@ class NodeDebugLaunchEntryMixin:
         async with self._admit_run(owner), self._owner_lock(owner):
             previous = self._runtimes.get(owner)
             original = previous.debugger_binding if replace_run_id is not None and previous is not None else None
+            registration_id = original.registration_id if original else debugger_registration_id
             runtime = await self._create_launch_orchestrator().launch(NodeDebugLaunchRequest(
                 owner=owner, path="", args=[], breakpoints=[], configuration_id=configuration_id,
                 launch_profile_name=None, working_directory=None, actor=actor,
                 tool_name=tool_name, tool_call_id=tool_call_id,
-                gateway_id=gateway_id, registration_id=original.registration_id if original else debugger_registration_id,
+                gateway_id=gateway_id, registration_id=registration_id,
                 request_id=request_id, expected_revision=expected_revision, replace_run_id=replace_run_id,
             ))
             return run_reference(runtime)
@@ -249,6 +252,7 @@ class NodeDebugLaunchEntryMixin:
                 load_session=self._session_state.ensure_loaded,
                 read_configuration=self._configuration_registry.get,
                 resolve_binding=self.resolve_node_debugger_binding,
+                use_runtime=self.use_debugger_runtime,
                 read_runtime_config=self._get_typed_debug_runtime_config,
                 observe_sources=self._source_reconciliation.observe_sources,
                 persist_state=self._session_state.write_session_manifest,

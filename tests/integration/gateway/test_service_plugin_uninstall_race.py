@@ -14,7 +14,11 @@ import httpx
 import pytest
 
 from tests.harness.python.run_context import TestRunContext
-from tests.support.plugin_package import install_plugin, native_plugin_target
+from tests.support.plugin_package import (
+    install_plugin,
+    native_plugin_target,
+    plugin_uninstall_payload,
+)
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
@@ -177,7 +181,11 @@ def test_uninstall_rejects_binding_edit_before_source_save(plugin_uninstall_race
     request("PUT", source_path, empty_cas, headers={"X-Backyard-Workspace-Id": workspace_id}).raise_for_status()
     baseline = request("GET", source_path, headers=workspace_headers).raise_for_status().json()["data"]
     binding = {"package_id": "race.probe", "package_version": "1.0.0", "plugin_id": "probe", "enabled": True}
-    uninstall_body = {"gateway_id": gateway_id, "package_id": "race.probe", "package_version": "1.0.0"}
+    def uninstall_body() -> dict[str, object]:
+        inventory = request("POST", "/api/gateway/service-plugins/inventory", {
+            "gateway_id": gateway_id,
+        }).raise_for_status().json()["data"]
+        return plugin_uninstall_payload(inventory, package_id="race.probe", package_version="1.0.0")
 
     def save_payload(source: dict, config: dict, key: str) -> dict[str, object]:
         return {
@@ -201,7 +209,7 @@ def test_uninstall_rejects_binding_edit_before_source_save(plugin_uninstall_race
     pending = request("PUT", source_path, save_payload(baseline, pending_config, "race-probe-pending"),
                       headers=workspace_headers).raise_for_status().json()["data"]
     assert pending["edit"]["state"] == "pending_restart", pending["edit"]
-    blocked = request("POST", "/api/gateway/service-plugins/uninstall", uninstall_body)
+    blocked = request("POST", "/api/gateway/service-plugins/uninstall", uninstall_body())
     assert blocked.status_code == 409, blocked.text
     assert f"workspace-configuration:{workspace_id}:probe:candidate:" in blocked.text, blocked.text
     request("POST", f"/api/v1/config/pending/discard?candidate_ref={pending['status']['candidate_ref']}", {
@@ -216,7 +224,7 @@ def test_uninstall_rejects_binding_edit_before_source_save(plugin_uninstall_race
 
     request("POST", "/__test/service-plugin-race/arm").raise_for_status()
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-        uninstall = executor.submit(request, "POST", "/api/gateway/service-plugins/uninstall", uninstall_body, timeout=75)
+        uninstall = executor.submit(request, "POST", "/api/gateway/service-plugins/uninstall", uninstall_body(), timeout=75)
         request("POST", "/__test/service-plugin-race/wait-references", timeout=75).raise_for_status()
 
         source = request("GET", source_path, headers={"X-Backyard-Workspace-Id": workspace_id}).raise_for_status().json()["data"]
@@ -263,7 +271,7 @@ def test_uninstall_rejects_binding_edit_before_source_save(plugin_uninstall_race
     assert pending["edit"]["state"] == "pending_restart", pending["edit"]
     stop_path = f"/api/gateway/workspaces/{workspace_id}/runtime/stop"
     request("POST", stop_path, timeout=75).raise_for_status()
-    offline = request("POST", "/api/gateway/service-plugins/uninstall", uninstall_body)
+    offline = request("POST", "/api/gateway/service-plugins/uninstall", uninstall_body())
     assert offline.status_code == 409, offline.text
     assert f"references-unavailable:workspace-stopped:{workspace_id}" in offline.text, offline.text
     stopped = request("GET", "/api/gateway/workspaces").raise_for_status().json()["data"]["items"]
@@ -327,9 +335,12 @@ def test_uninstall_waits_for_real_skill_read_after_version_switch(
         return entry
 
     def uninstall(version: str) -> httpx.Response:
-        return exchange("POST", "/api/gateway/service-plugins/uninstall", {
-            "gateway_id": gateway_id, "package_id": package_id, "package_version": version,
-        })
+        inventory = exchange("POST", "/api/gateway/service-plugins/inventory", {
+            "gateway_id": gateway_id,
+        }).raise_for_status().json()["data"]
+        return exchange("POST", "/api/gateway/service-plugins/uninstall", plugin_uninstall_payload(
+            inventory, package_id=package_id, package_version=version,
+        ))
 
     def read(uri: str) -> httpx.Response:
         return exchange("POST", skill_path + "/navigation", {"uri": uri, "operation": "read", "timeout_ms": 30000})

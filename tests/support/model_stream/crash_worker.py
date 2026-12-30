@@ -109,6 +109,7 @@ async def _run_with_catalog_owner(args: argparse.Namespace) -> None:
         )
     resolver.initialize()
     _observe_phase("catalog_ready")
+    thread_id = resolver.main_thread_id(args.session_id)
     if args.recover:
         class RecoveryBarrierStore(MessageStreamStore):
             async def mirror_terminal_result(
@@ -124,10 +125,11 @@ async def _run_with_catalog_owner(args: argparse.Namespace) -> None:
                 await asyncio.Event().wait()
 
         with RolloutCheckpointSaver(sessions_root) as saver:
-            await RecoveryBarrierStore(path_resolver=resolver).reconcile_unfinished_streams(terminal_status_writer=saver)
+            await RecoveryBarrierStore(path_resolver=resolver).reconcile_thread(
+                args.session_id, thread_id, terminal_status_writer=saver,
+            )
         raise AssertionError("恢复未经过执行丢失镜像边界")
     store = MessageStreamStore(path_resolver=resolver)
-    thread_id = resolver.main_thread_id(args.session_id)
     saver = RolloutCheckpointSaver(sessions_root)
     job_id = f"job_{args.turn_id}"
     ingress_id = create_uuid_hex()

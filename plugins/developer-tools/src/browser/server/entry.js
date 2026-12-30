@@ -67,7 +67,8 @@ async function main() {
       client.close(1001, "browser manager shutting down");
     }
     try {
-      await manager.shutdown(reason);
+      // 进程入口负责原任务直到 HTTP 收尾，局部观察超时不能截断退出链。
+      await manager.beginShutdown(reason);
       for (const close of observations) close();
     } catch (shutdownError) {
       workspaceLogger.error(

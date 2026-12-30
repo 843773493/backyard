@@ -20,6 +20,7 @@ from tests.harness.python.run_context import TestRunContext
 from tests.support.developer_tools import (
     enable_developer_tools_plugins,
     seed_developer_tools_package,
+    wait_for_developer_tools_plugins,
 )
 from tests.support.ports import TestFilePorts
 from tests.support.processes.gateway import (
@@ -96,17 +97,17 @@ async def persistent_terminal_gateway(
                 "X-Backyard-Workspace-Id": workspace_id,
                 "X-Backyard-Target-Gateway-Id": gateway_id,
             }
-            response = await gateway_client.get("/api/v1/workspace", headers=headers)
-            assert workspace_id_from_response(response) == workspace_id
             plugins = await enable_developer_tools_plugins(
                 gateway_client, gateway_id=gateway_id, workspace_id=workspace_id,
                 plugin_ids=("terminal",), package_version=installation.name,
             )
+            response = await gateway_client.get("/api/v1/workspace", headers=headers)
+            assert workspace_id_from_response(response) == workspace_id
         terminal = plugins["terminal"]
         yield PluginServiceEndpoint(
             gateway_url=base_url, gateway_id=gateway_id, workspace_id=workspace_id,
             workspace_headers=headers,
-            instance=terminal["instance"],
+            instance=terminal.get("instance") or {},
             binding=PluginBinding.model_validate(terminal["binding"]),
         )
     finally:
@@ -154,6 +155,22 @@ async def _create_resource(
     return resource
 
 
+async def _wait_for_terminal_plugin(gateway: PluginServiceEndpoint, client: httpx.AsyncClient) -> None:
+    slots = await wait_for_developer_tools_plugins(
+        client,
+        gateway_id=gateway.gateway_id,
+        workspace_id=gateway.workspace_id,
+        plugin_ids=("terminal",),
+        package_version=gateway.binding.package_version,
+    )
+    terminal = slots["terminal"]
+    instance = terminal.get("instance")
+    if not isinstance(instance, dict):
+        raise TypeError(f"Terminal 插件 ready 回执没有实例: {terminal}")
+    gateway.instance = instance
+    gateway.binding = PluginBinding.model_validate(terminal["binding"])
+
+
 async def _grant(client: httpx.AsyncClient, resource: dict[str, object]) -> str:
     response = await client.post(
         f"/api/v1/resources/{resource['resource_id']}/transport-grant",
@@ -173,6 +190,7 @@ async def test_workspace_owner_resource_grant_attach_and_exact_detach_delete(
 ) -> None:
     gateway = persistent_terminal_gateway
     resource = await _create_resource(client, "Persistent Terminal Resource Test")
+    await _wait_for_terminal_plugin(gateway, client)
     terminal_id = resource["resource_id"]
     source = resource["source_thread"]
     tools_response = await client.get("/api/v1/tools")
@@ -298,6 +316,7 @@ async def test_terminal_resize_does_not_create_fake_newlines_or_input(
 ) -> None:
     gateway = persistent_terminal_gateway
     resource = await _create_resource(client, "Terminal Resize Regression")
+    await _wait_for_terminal_plugin(gateway, client)
     terminal_id = resource["resource_id"]
     async with httpx.AsyncClient(
         base_url=gateway.gateway_url,
@@ -402,10 +421,12 @@ async def test_historical_terminal_checkpoint_does_not_create_resource_owner(
 @pytest.mark.asyncio
 async def test_workspace_terminal_survives_source_session_delete(
     client: httpx.AsyncClient,
+    persistent_terminal_gateway: PluginServiceEndpoint,
 ) -> None:
     resource = await _create_resource(
         client, "Workspace terminal survives source", scope="workspace"
     )
+    await _wait_for_terminal_plugin(persistent_terminal_gateway, client)
     terminal_id = resource["resource_id"]
     receipt = await submit_navigation_operation(
         client, "delete_session", target_node_id=resource["source_thread"]["session_id"],

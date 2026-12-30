@@ -4,6 +4,7 @@ import json
 import logging
 from base64 import urlsafe_b64encode
 from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager, nullcontext
 
 from httpx import HTTPStatusError, RequestError, TimeoutException
 
@@ -13,6 +14,7 @@ from app.abstractions.browser_resources import (
     BrowserRequestError,
 )
 from app.abstractions.workspace_resources import (
+    ResourceActivity,
     ResourceChanges,
     ResourceTransportGrantRejected,
 )
@@ -45,8 +47,10 @@ class BrowserPluginClient:
     def __init__(
         self, *, workspace_id: str, config_service: ConfigService,
         gateway_url: str | None = None, binding: PluginBinding | None = None,
+        activity: ResourceActivity | None = None,
     ) -> None:
         self._workspace_id = validate_workspace_id(workspace_id)
+        self._activity = activity
         self._config_service = config_service
         self._transport = PluginTransport(
             requests=config_service.gateway_requests if gateway_url is None and config_service is not None else None,
@@ -57,6 +61,10 @@ class BrowserPluginClient:
         self._explicit_binding = binding
         self._binding: PluginBinding | None = None
         self._revision: str | None = None
+
+    def use_runtime(self) -> AbstractAsyncContextManager[None]:
+        binding = self._current_binding()
+        return self._activity.use_resource(binding.plugin_id) if self._activity is not None else nullcontext()
 
     async def aclose(self) -> None:
         await self._transport.aclose()
@@ -136,6 +144,8 @@ class BrowserPluginClient:
         return self._normalize_browser_record_envelope(result)
 
     async def changes(self) -> AsyncIterator[ResourceChanges]:
+        if self._activity is not None:
+            await self._activity.wait_until_active("browser_context")
         binding = self._current_binding()
         async with self._transport.observe(binding, "/api/browsers/events") as response:
             response.raise_for_status()

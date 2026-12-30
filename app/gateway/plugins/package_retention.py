@@ -89,19 +89,34 @@ class BundledPackageRetention:
         return [*references.get(key, ()), *self._service_plugins.references(*key),
                 *self._skill_source_owner.read_references(*key)]
 
-    async def uninstall(self, package_id: str, version: str) -> None:
+    async def _uninstall_references(self, package: InstalledPluginPackage) -> list[str]:
+        references = self._configuration_references()
+        if _has_workspace_scope(package):
+            workspace_references = await self._workspace_plugin_bindings.read_references([
+                PluginCleanupVersion(package_id=package.manifest.package_id,
+                                     package_version=package.manifest.version),
+            ])
+            for key, reasons in workspace_references.items():
+                references[key].extend(reasons)
+        return self._package_references(package, references)
+
+    async def preflight_uninstall(self, package_id: str, version: str, *, installation_id: str) -> None:
+        """按卸载 owner 的当前引用只读核验指定安装代。"""
         owner = self._service_plugins
         async with self._gateway_config_reload.mutation_guard(), self._registry.backend_topology_lock:
             package = await asyncio.to_thread(owner.packages.installed_metadata, package_id, version)
-            references = self._configuration_references()
-            if _has_workspace_scope(package):
-                workspace_references = await self._workspace_plugin_bindings.read_references([
-                    PluginCleanupVersion(package_id=package_id, package_version=version),
-                ])
-                for key, reasons in workspace_references.items():
-                    references[key].extend(reasons)
-            await run_sync_shielded(owner.packages.uninstall, package_id, version,
-                references=self._package_references(package, references))
+            if package.installation_id != installation_id:
+                raise ValueError("插件安装记录已变化，请重新预检")
+            active_references = await self._uninstall_references(package)
+            if active_references:
+                raise RuntimeError("插件包仍被引用，不能卸载: " + ", ".join(active_references))
+
+    async def uninstall(self, package_id: str, version: str, *, installation_id: str) -> None:
+        owner = self._service_plugins
+        async with self._gateway_config_reload.mutation_guard(), self._registry.backend_topology_lock:
+            package = await asyncio.to_thread(owner.packages.installed_metadata, package_id, version)
+            await run_sync_shielded(owner.packages.uninstall, package_id, version, installation_id=installation_id,
+                references=await self._uninstall_references(package))
             owner.release_uninstalled(package_id, version)
 
     def bundled_state(self, package: InstalledPluginPackage) -> str | None:

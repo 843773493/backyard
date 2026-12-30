@@ -105,27 +105,22 @@ try {
     }
     return result;
   };
-  if (process.env.BACKYARD_BROWSER_SCENARIO === 'client-install') {
-    const { checkInstallation } = await import('./workbench_install.mjs');
-    await checkInstallation(owner, submit);
-  } else {
-    const first = await submit(owner, 'read-initial', { action: 'read' }, true);
-    expect(first).toMatchObject({ sound: true, permission: 'default', entry: expect.stringContaining('允许浏览器通知') });
-    const next = first.theme.includes('Light') ? 'Dark Modern' : 'Light Modern';
-    expect(first.themes).toContain(next);
-    expect(await submit(owner, 'switch-theme', { action: 'set', setting: 'theme', value: next })).toMatchObject({ actual: next, state: 'applied' });
-    await owner.setViewportSize({ width: 840, height: 860 });
-    expect(await submit(owner, 'mute', { action: 'set', setting: 'sound', value: false }, true)).toMatchObject({ state: 'applied', actual: false });
-    expect(await submit(owner, 'edit', { action: 'set', setting: 'font_size', value: 19 })).toMatchObject({ state: 'applied', actual: 19 });
-    expect(await submit(owner, 'unsupported', { action: 'check_update' })).toEqual({ state: 'unsupported' });
-    expect(await submit(owner, 'read-owner', { action: 'read' })).toMatchObject({ sound: false, theme: next, font_size: 19 });
-    expect(await submit(observer, 'read-observer', { action: 'read' })).toEqual(first);
-    // 拦截开始回执后关闭窗口，不能改投。再丢弃实际写入后的回执。
-    await submit(observer, 'closed', { action: 'set', setting: 'sound', value: false }, false, 'closed');
-    observer = await launch('observer');
-    await open(observer);
-    await submit(owner, 'lost', { action: 'set', setting: 'word_wrap', value: 'on' }, false, 'lost');
-  }
+  const first = await submit(owner, 'read-initial', { action: 'read' }, true);
+  expect(first).toMatchObject({ sound: true, permission: 'default', entry: expect.stringContaining('允许浏览器通知') });
+  const next = first.theme.includes('Light') ? 'Dark Modern' : 'Light Modern';
+  expect(first.themes).toContain(next);
+  expect(await submit(owner, 'switch-theme', { action: 'set', setting: 'theme', value: next })).toMatchObject({ actual: next, state: 'applied' });
+  await owner.setViewportSize({ width: 840, height: 860 });
+  expect(await submit(owner, 'mute', { action: 'set', setting: 'sound', value: false }, true)).toMatchObject({ state: 'applied', actual: false });
+  expect(await submit(owner, 'edit', { action: 'set', setting: 'font_size', value: 19 })).toMatchObject({ state: 'applied', actual: 19 });
+  expect(await submit(owner, 'unsupported', { action: 'check_update' })).toEqual({ state: 'unsupported' });
+  expect(await submit(owner, 'read-owner', { action: 'read' })).toMatchObject({ sound: false, theme: next, font_size: 19 });
+  expect(await submit(observer, 'read-observer', { action: 'read' })).toEqual(first);
+  // 拦截开始回执后关闭窗口，不能改投。再丢弃实际写入后的回执。
+  await submit(observer, 'closed', { action: 'set', setting: 'sound', value: false }, false, 'closed');
+  observer = await launch('observer');
+  await open(observer);
+  await submit(owner, 'lost', { action: 'set', setting: 'word_wrap', value: 'on' }, false, 'lost');
   expect(evidence.errors).toEqual([]);
   evidence.phase = 'done';
 } finally {

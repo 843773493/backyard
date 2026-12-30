@@ -157,6 +157,21 @@ class MessageStreamToolCallsMixin:
                 f"expected={expected_attempt} actual={actual_attempt}"
             )
 
+    async def record_tool_subcall(
+        self, model_call_id: str, parent_call_id: str, sequence: int, operation_id: str,
+        tool_name: str, target: str | None, status: str,
+        settings_key: str | None = None, settings_ack: str | None = None,
+    ) -> None:
+        if self.writer is None:
+            return
+        raw = provider_tool_call_id(ItemProjectionIdentity(model_call_id=model_call_id), parent_call_id)
+        call_id = self._tool_call_ids_by_provider_key[(model_call_id, raw)]
+        attempt, name = await self._require_tool_attempt(call_id)
+        if name != "run_code":
+            raise RuntimeError("子操作必须归属真实的 run_code attempt")
+        await self.writer.record_subcall(attempt, sequence, operation_id, tool_name, target, status,
+                                         settings_key, settings_ack)
+
     async def start_tool(
         self,
         *,

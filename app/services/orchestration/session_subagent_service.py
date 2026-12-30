@@ -12,6 +12,7 @@ import json
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from functools import partial
+from typing import TYPE_CHECKING
 
 from backyard_plugin_sdk.request_context import get_current_request_id
 
@@ -28,6 +29,7 @@ from app.agents.graph_binding import (
     DEEP_AGENT_GRAPH_BINDING,
 )
 from app.core.execution_identity import get_current_gateway_id
+from app.core.identifier import create_prefixed_id
 from app.core.job_context import get_current_model_plan_binding
 from app.core.key_lock_pool import KeyLockPool
 from app.core.resource_uri import thread_resource_uri
@@ -38,6 +40,9 @@ from app.schemas.internal_v2.session import SessionTaskContext, SessionTaskEmpty
 from app.services.orchestration.initial_execution_binding_worker import (
     InitialExecutionBinder,
 )
+
+if TYPE_CHECKING:
+    from app.services.orchestration.thread_recovery import ThreadRecovery
 
 __all__ = [
     "SessionSubagentService",
@@ -98,7 +103,8 @@ class SessionSubagentService:
         thread_creation_factory: OwnerThreadCreationFactoryProtocol,
         jobs: JobServiceProtocol,
         initial_execution_binder: InitialExecutionBinder | None,
-        bind_owner: Callable[[str], Awaitable[None]],
+        recover_thread: Callable[[str, str], Awaitable[None]],
+        recovery: ThreadRecovery,
         context_forks: TaskContextForkProtocol,
         resolve_default_model_plan: Callable[[str], str],
         validate_model_plan: Callable[[str, str], Awaitable[None]],
@@ -110,7 +116,8 @@ class SessionSubagentService:
         # 第 244 行义务）。binder 缺省为 None 时本服务 fail closed，绝不向
         # 模型返回虚假 accepted+绑定承诺；intent 不会永久滞留。
         self._initial_execution_binder = initial_execution_binder
-        self._bind_owner = bind_owner
+        self._recover_thread = recover_thread
+        self._recovery = recovery
         self._context_forks = context_forks
         self._resolve_default_model_plan = resolve_default_model_plan
         # 派发前用执行期同一段判定预检目标 Agent 的模型方案；失败即拒绝派发，
@@ -233,20 +240,22 @@ class SessionSubagentService:
                         "agent_id": parent_agent_id if agent_id is None else agent_id,
                         "model_plan_id": requested_model_plan_id,
                     }
+                child_thread_id = original.child_thread_id if original is not None else create_prefixed_id("thr")
                 session_metadata["task_seed"] = task_seed
                 publish = partial(
                     self._publish_child,
                     thread_owner, delegation_id=delegation_id, parent_session_id=parent_session_id,
                     parent_thread_id=parent_thread_id, context=context, session_metadata=session_metadata,
-                    subagent_type=subagent_type, title=requested_title,
+                    subagent_type=subagent_type, title=requested_title, child_thread_id=child_thread_id,
                 )
-                if original is None or original.state == "preparing":
-                    result = await self._jobs.run_session_preparation(
-                        parent_session_id, publish, thread_id=parent_thread_id, require_open_admission=False,
-                    )
-                else:
-                    result = await publish()
-        await self._bind_owner(parent_session_id)
+                with self._recovery.writing(parent_session_id, child_thread_id):
+                    if original is None or original.state == "preparing":
+                        result = await self._jobs.run_session_preparation(
+                            parent_session_id, publish, thread_id=parent_thread_id, require_open_admission=False,
+                        )
+                    else:
+                        result = await publish()
+                    await self._recover_thread(parent_session_id, child_thread_id)
         with self._thread_creation_factory.for_owner_session(parent_session_id) as thread_owner:
             bound_intent = thread_owner.control_store.get_initial_execution_intent(delegation_id)
         return SessionSubagentAccepted(
@@ -266,6 +275,7 @@ class SessionSubagentService:
         self, thread_owner: ThreadCreationService, *, delegation_id: str,
         parent_session_id: str, parent_thread_id: str, context: SessionTaskContext,
         session_metadata: dict[str, object], subagent_type: str, title: str | None,
+        child_thread_id: str,
     ) -> ThreadCreationResult:
         if context.mode == "empty":
             seed = session_metadata["task_seed"]
@@ -278,7 +288,7 @@ class SessionSubagentService:
             seed["display_title"] = display_title
             return await thread_owner.create(
                 idempotency_key=delegation_id, session_id=parent_session_id,
-                thread_id=None, delegation_id=delegation_id, initial_state="running",
+                thread_id=child_thread_id, delegation_id=delegation_id, initial_state="running",
                 session_metadata=session_metadata, artifact_manifest={},
                 selection=ThreadSelection(seed["agent_id"], seed["model_plan_id"]),
             )
@@ -286,4 +296,5 @@ class SessionSubagentService:
             service=thread_owner, session_id=parent_session_id, parent_thread_id=parent_thread_id,
             key=delegation_id, context=context, session_metadata=session_metadata,
             title=title,
+            child_thread_id=child_thread_id,
         )

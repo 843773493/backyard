@@ -46,7 +46,7 @@ def _archive(path: Path, *, gate_path: Path, starts_path: Path) -> None:
     }
     source = STREAM_PLUGIN_SOURCE.replace(
         "identity = json.loads(os.environ['BACKYARD_PLUGIN_INSTANCE'])",
-        "identity = json.loads(os.environ['BACKYARD_PLUGIN_INSTANCE'])\n"
+        "import sys\nidentity = json.loads(os.environ['BACKYARD_PLUGIN_INSTANCE'])\n"
         "with open(sys.argv[1], 'a', encoding='utf-8') as started:\n"
         "    started.write(json.dumps({'instance_id': identity['instance_id'], 'pid': os.getpid()}) + '\\n')",
     ).replace(
@@ -133,7 +133,7 @@ def test_gateway_commits_close_after_start_and_never_leaves_late_ready_plugin(
                 slots = status()["plugins"]
                 slot = next((item for item in slots
                              if item["binding"]["package_id"] == binding["package_id"]), None)
-                if slot is not None and slot["state"] == "starting":
+                if slot is not None and slot["state"] == "starting" and starts_path.exists():
                     break
                 time.sleep(0.02)
             else:

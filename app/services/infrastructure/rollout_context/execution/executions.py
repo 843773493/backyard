@@ -405,16 +405,17 @@ class RolloutExecutionsMixin:
                 metadata=terminal_metadata,
                 begin_transaction=False,
             )
+            stopped: tuple[str, ...] = ()
             if interrupt is not None and checkpoint_ns == "" and self._read_queue_pause(
                 connection, session_id, owner_thread_id, checkpoint_ns,
             ) is None:
                 # 与显式停止的终态一并发布；实际已采用的输入不在此集合。
-                connection.execute(
+                stopped = tuple(op for op, source in connection.execute(
                     "UPDATE execution_queue SET phase='terminal',composer_result='withdrawn',"
                     "steering_stopped_by=?,updated_at=? WHERE checkpoint_ns='' AND phase='queued' "
-                    "AND steering_commit_id IS NOT NULL AND result_batch IS NULL",
+                    "AND steering_commit_id IS NOT NULL AND result_batch IS NULL RETURNING composer_operation_id,composer_source",
                     (commit_id, _now()),
-                )
+                ) if source == "collaboration")
             for item in converged_items:
                 self._storage._bind_canonical_item_execution(
                     connection,
@@ -650,6 +651,8 @@ class RolloutExecutionsMixin:
                     (_now(),),
                 )
             self.commit_execution(connection, session_id, owner_thread_id, settling=True)
+        if stopped and self.on_collaboration_settled is not None:
+            self.on_collaboration_settled(session_id, stopped)
         if self.on_turn_finished is not None and turn_status != TurnStatus.UNKNOWN.value:
             self.on_turn_finished(session_id, owner_thread_id, turn_id, turn_status)
         return commit_id

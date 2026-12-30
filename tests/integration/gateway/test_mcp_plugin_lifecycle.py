@@ -67,6 +67,14 @@ async def test_stdio_plugin_preserves_results_and_survives_backend_restart(
             path=str(archive),
             expected_digest=package_digest,
         )
+        inventory = await case.client.post("/api/gateway/service-plugins/inventory", json={
+            "gateway_id": case.gateway_id,
+        })
+        inventory.raise_for_status()
+        installed = next(package for package in inventory.json()["data"]["packages"]
+                         if package["manifest"]["package_id"] == "backyard.mcp-stdio"
+                         and package["manifest"]["version"] == case.package_version)
+        installation_id = installed["installation_id"]
         original_content = installed_content()
         assert "guides/probe/SKILL.md" in original_content
         await _publish(case, {"plugins": {
@@ -76,14 +84,14 @@ async def test_stdio_plugin_preserves_results_and_survives_backend_restart(
                 "cwd": str(Path.cwd()),
             }}}},
         }}, "mcp-plugin-enable")
-        plugin = await _plugin(case, state="ready")
-        assert plugin["state"] == "ready", plugin
         await _publish(case, {"mcp": {"servers": {"probe": {
             "enabled": True, "transport": "plugin", "service": {
                 "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
                 "package_id": "backyard.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio", "service_id": "mcp",
             },
         }}}}, "mcp-plugin-connect")
+        plugin = await _plugin(case, state="ready")
+        assert plugin["state"] == "ready", plugin
         before = await _catalog(case)
         locations = [runtime_locations(plugin)]
         records = await _agent_call(case, phase="before", load_skill=True)
@@ -155,6 +163,7 @@ async def test_stdio_plugin_preserves_results_and_survives_backend_restart(
             "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
             "package_id": "backyard.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio",
             "revision": after_plugin["revision"],
+            "expected_instance_id": instance["instance_id"], "operation_id": "mcp-lifecycle-restart",
         })
         response.raise_for_status()
         after_plugin = response.json()["data"]
@@ -250,11 +259,13 @@ async def test_stdio_plugin_preserves_results_and_survives_backend_restart(
         assert not (case.workspace_root / ".bkyd/plugins").exists(), "工作区不安装插件副本"
         blocked = await case.client.post("/api/gateway/service-plugins/uninstall", json={
             "gateway_id": case.gateway_id, "package_id": "backyard.mcp-stdio", "package_version": case.package_version,
+            "operation_id": "mcp-lifecycle-uninstall-blocked", "installation_id": installation_id,
         })
         assert blocked.status_code == 409 and "configuration" in blocked.text
         await _publish(case, {"plugins": {"runtime": {"entries": []}}, "mcp": {"servers": {}}}, "mcp-plugin-unbind")
         response = await case.client.post("/api/gateway/service-plugins/uninstall", json={
             "gateway_id": case.gateway_id, "package_id": "backyard.mcp-stdio", "package_version": case.package_version,
+            "operation_id": "mcp-lifecycle-uninstall", "installation_id": installation_id,
         })
         response.raise_for_status()
         assert not package_root.exists() and receipts.is_file()

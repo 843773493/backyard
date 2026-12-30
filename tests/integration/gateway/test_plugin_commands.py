@@ -106,6 +106,13 @@ def test_workspace_commands_release_removed_target_without_changing_sibling(
     def publications(target: dict[str, str]) -> dict:
         return exchange("POST", "/api/gateway/service-plugins/commands/publications", target).raise_for_status().json()["data"]
 
+    def installation_id(version: str) -> str:
+        packages = exchange("POST", "/api/gateway/service-plugins/inventory", {"gateway_id": gateway_id})\
+            .raise_for_status().json()["data"]["packages"]
+        package, = [item for item in packages if item["manifest"]["package_id"] == "proof.commands"
+                    and item["manifest"]["version"] == version]
+        return package["installation_id"]
+
     def invoke(target: dict[str, str], publication: dict, *, expected_status: int = 200) -> None:
         registration, = publication["registrations"]
         call = {**target, **{key: publication["binding"][key] for key in ("package_id", "plugin_id", "package_version")},
@@ -177,7 +184,8 @@ def test_workspace_commands_release_removed_target_without_changing_sibling(
         assert {item["instance_id"] for item in before_a["publications"]}.isdisjoint(
             {item["instance_id"] for item in before_b["publications"]})
         blocked = exchange("POST", "/api/gateway/service-plugins/uninstall", {
-            "gateway_id": gateway_id, "package_id": "proof.commands", "package_version": "1.0.0"})
+            "gateway_id": gateway_id, "package_id": "proof.commands", "package_version": "1.0.0",
+            "installation_id": installation_id("1.0.0"), "operation_id": "uninstall-referenced-version"})
         assert blocked.status_code == 409 and target_a["workspace_id"] in blocked.text
 
         with ExitStack() as streams:
@@ -209,7 +217,8 @@ def test_workspace_commands_release_removed_target_without_changing_sibling(
             for item in before_b["publications"]:
                 invoke(target_b, item)
             exchange("POST", "/api/gateway/service-plugins/uninstall", {
-                "gateway_id": gateway_id, "package_id": "proof.commands", "package_version": "1.0.0"}).raise_for_status()
+                "gateway_id": gateway_id, "package_id": "proof.commands", "package_version": "1.0.0",
+                "installation_id": installation_id("1.0.0"), "operation_id": "uninstall-version-1-after-removal"}).raise_for_status()
             # 新订阅只取得 B 原快照，不重建实例、注册或执行命令。
             reconnected = streams.enter_context(client.stream("POST", "/api/gateway/service-plugins/commands/events", json=target_b, timeout=15))
             reconnected.raise_for_status()
@@ -219,7 +228,8 @@ def test_workspace_commands_release_removed_target_without_changing_sibling(
             while next(_snapshots(lines[1]))["publications"]:
                 assert time.monotonic() < deadline, "B 解绑后原贡献未释放"
         exchange("POST", "/api/gateway/service-plugins/uninstall", {
-            "gateway_id": gateway_id, "package_id": "proof.commands", "package_version": "2.0.0"}).raise_for_status()
+            "gateway_id": gateway_id, "package_id": "proof.commands", "package_version": "2.0.0",
+            "installation_id": installation_id("2.0.0"), "operation_id": "uninstall-version-2"}).raise_for_status()
         assert not (context.backyard_home_for_node(request.node.nodeid) / "plugins/packages/proof.commands").exists()
         retained = exchange("GET", f"/api/v1/workspaces/{target_b['workspace_id']}/config/sources/workspace_root_mutable_override").raise_for_status().json()["data"]
         assert commentjson.loads(retained["jsonc"])["settings"]["workspace"]["plugins"]["configuration"]["values"]["proof.commands"]["python"]["prefix"] == target_b["workspace_id"] + ":"
@@ -337,7 +347,8 @@ def test_registered_commands_progress_cancel_restart_and_disabled_admission(
             "registration_id": "stale"}).status_code == 409
         # 重启合同不接收实例字段；配置 owner 的 revision 是唯一期望来源。
         restarted = client.post("/api/gateway/service-plugins/restart", json={key: value for key, value in
-            {**instance, "revision": state["revision"]}.items() if key != "instance_id"})
+            {**instance, "revision": state["revision"]}.items() if key != "instance_id"} | {
+                "expected_instance_id": instance["instance_id"], "operation_id": f"command-restart-{runtime}"})
         assert restarted.raise_for_status().json()["data"]["instance"]["instance_id"] != instance["instance_id"]
         assert client.post("/api/gateway/service-plugins/commands/call", json=call).status_code == 409
     disabled = bind(False)
@@ -371,7 +382,8 @@ def test_registered_commands_progress_cancel_restart_and_disabled_admission(
         current = changed[runtime]
         restarted = client.post("/api/gateway/service-plugins/restart", json={"gateway_id": gateway_id,
             "package_id": "proof.commands", "package_version": "1.0.0", "plugin_id": runtime,
-            "revision": current["revision"]}).raise_for_status().json()["data"]
+            "revision": current["revision"], "expected_instance_id": current["instance"]["instance_id"],
+            "operation_id": f"configured-command-restart-{runtime}"}).raise_for_status().json()["data"]
         assert configured_call(runtime, restarted, "restart") == 'new:restart'
 
     # 两种语言的日志生产者可同名，仍按真实 PID／实例分别确认，热应用不能重启插件。
@@ -425,8 +437,11 @@ def test_registered_commands_progress_cancel_restart_and_disabled_admission(
     assert document["source_effective"]["plugins"]["configuration"]["values"]["proof.commands"]["python"]["prefix"] == 7
     assert "configuration" not in document["effective"]["plugins"]
     bind(True, expected_status=422, preflight=True)
+    installed, = [item for item in client.post("/api/gateway/service-plugins/inventory", json={"gateway_id": gateway_id})
+        .raise_for_status().json()["data"]["packages"] if item["manifest"]["package_id"] == "proof.commands"]
     client.post("/api/gateway/service-plugins/uninstall", json={"gateway_id": gateway_id,
-        "package_id": "proof.commands", "package_version": "1.0.0"}).raise_for_status()
+        "package_id": "proof.commands", "package_version": "1.0.0", "installation_id": installed["installation_id"],
+        "operation_id": "uninstall-after-unbind"}).raise_for_status()
     retained = client.get("/api/gateway/config/sources/gateway_mutable_override").raise_for_status().json()["data"]
     assert retained["jsonc"] == document["jsonc"] and "configuration" not in retained["effective"]["plugins"]
     (context.artifacts_dir / "command-events.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))

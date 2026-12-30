@@ -121,19 +121,19 @@ async def run(root: Path, mode: str, barrier: str) -> None:
             message_stream_store=MessageStreamStore(path_resolver=workspace.resolver), terminal_status_writer=saver,
             pending_tool_checkpoint_id=checkpoint, execution_queue_service=store)
         with workspace_context(workspace.workspace_id, workspace.workspace_root):
+            frozen = json.loads((root / "identities.json").read_text())
             if barrier.startswith("directory_"):
                 if mode == "interrupt_recovery":
                     activity.settle_activity = lambda *_: os._exit(88)
-                await saver.recover_internal_interrupts()
-                frozen = json.loads((root / "identities.json").read_text())
+                await saver.recover_internal_interrupts(frozen["session"], frozen["thread"])
                 with workspace.resolver.control_access.open(frozen["session"], read_only=True) as control:
                     pending, _, state = activity.current_activity(control, frozen["thread"])
                     assert pending is None
                     assert state.turn_id == frozen["jobs"][0 if barrier == "directory_registered" else 1]["turn_id"]
                     if mode == "recover":
                         assert state.phase == "queued" and state.job_id == frozen["jobs"][0]["job_id"]
-            await runtime.reconcile_stale_executions()
-            await jobs.start_restored_executions()
+            await runtime.reconcile_stale_executions(frozen["session"], frozen["thread"])
+            await jobs.start_restored_executions(frozen["session"], frozen["thread"])
     for _ in range(1000):
         if not await store.records():
             break

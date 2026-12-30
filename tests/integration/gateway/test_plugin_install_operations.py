@@ -12,7 +12,7 @@ import commentjson
 import httpx
 import pytest
 
-from tests.support.plugin_package import install_plugin
+from tests.support.plugin_package import install_plugin, plugin_uninstall_payload
 
 
 @pytest.mark.parametrize("newer_active", [False, True], ids=["discard", "newer-active"])
@@ -57,9 +57,10 @@ def test_pending_binding_blocks_uninstall_across_restart_until_explicit_discard(
                 "idempotency_key": key}).raise_for_status().json()["data"]
 
         def uninstall() -> httpx.Response:
-            return exchange("POST", "/api/gateway/service-plugins/uninstall", {
-                **target, "package_id": "source.proof", "package_version": "1.0.0",
-            })
+            inventory = exchange("POST", "/api/gateway/service-plugins/inventory", target).raise_for_status().json()["data"]
+            return exchange("POST", "/api/gateway/service-plugins/uninstall", plugin_uninstall_payload(
+                inventory, package_id="source.proof", package_version="1.0.0",
+            ))
 
         saved = save([{"package_id": "source.proof", "package_version": "1.0.0",
             "plugin_id": "declaration", "enabled": False}], "pending-binding")
@@ -150,7 +151,13 @@ def test_source_install_is_queryable_cancellable_and_never_replayed(plugin_contr
         exchange("/api/gateway/service-plugins/source-catalog", {**target, "source_id": "proof"}, status=422)
         plugin_source["protocol_version"] = 1
         acquisition = {**target, "source_id": "proof", "catalog_revision": catalog["catalog_revision"],
-            "artifact": catalog["items"][0]}
+            "artifact": catalog["items"][0], "source_base_url": plugin_source["base_url"], "source_query": "source"}
+
+        exchange("/api/gateway/service-plugins/install", {**acquisition, "operation_id": "stale-catalog",
+            "catalog_revision": "old"}, status=409)
+        assert plugin_source["calls"][-1] == {"path": "/catalog", "query": {"query": ["source"]}}
+        assert not plugin_source["download_started"].is_set()
+        exchange("/api/gateway/service-plugins/install-operation", {**target, "operation_id": "stale-catalog"}, status=404)
 
         plugin_source["download_wait_seconds"] = 120
         cancelled = exchange("/api/gateway/service-plugins/install", {**acquisition, "operation_id": "cancelled-download"})
@@ -197,7 +204,7 @@ def test_source_install_is_queryable_cancellable_and_never_replayed(plugin_contr
             "digest": "sha256:" + hashlib.sha256(plugin_source["content"]).hexdigest()}
         catalog = exchange("/api/gateway/service-plugins/source-catalog", {**target, "source_id": "proof"})
         acquisition = {**target, "source_id": "proof", "catalog_revision": catalog["catalog_revision"],
-            "artifact": catalog["items"][0]}
+            "artifact": catalog["items"][0], "source_base_url": plugin_source["base_url"]}
         plugin_source["download_started"].clear()
         plugin_source["release_download"].clear()
         accepted = exchange("/api/gateway/service-plugins/install", {**acquisition, "operation_id": "crashed-download"})
@@ -223,12 +230,14 @@ def test_source_install_is_queryable_cancellable_and_never_replayed(plugin_contr
         # 只有用户显式发起另一操作，才重新下载；原未知事实继续保留。
         exchange("/api/gateway/service-plugins/install", {**acquisition, "operation_id": "explicit-after-crash"})
         assert settle("explicit-after-crash")["status"] == "succeeded"
-        assert len(plugin_source["calls"]) == len(before) + 1
+        assert [call["path"] for call in plugin_source["calls"][len(before):]] == ["/catalog", "/plugin.zip"]
         assert settle("crashed-download") == unknown
         assert exchange("/api/gateway/service-plugins/status", target)["configured_bindings"] == []
         for version in ("1.0.0", "2.0.0"):
-            exchange("/api/gateway/service-plugins/uninstall", {**target,
-                "package_id": "source.proof", "package_version": version})
+            inventory = exchange("/api/gateway/service-plugins/inventory", target)
+            exchange("/api/gateway/service-plugins/uninstall", plugin_uninstall_payload(
+                inventory, package_id="source.proof", package_version=version,
+            ))
         assert exchange("/api/gateway/service-plugins/inventory", target)["packages"] == []
     finally:
         (context.artifacts_dir / "installation-http.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))

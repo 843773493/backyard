@@ -855,7 +855,8 @@ async def test_crash_after_turn_control_before_stream_or_reminder_is_unconfirmed
         )),
     )
     streams = MessageStreamStore(path_resolver=get_session_path_resolver(tmp_path))
-    jobs = SimpleNamespace(restore_paused_threads=Mock(), advancement_paused=Mock(return_value=False))
+    jobs = SimpleNamespace(restore_paused_threads=Mock(), advancement_paused=Mock(return_value=False),
+                           owns_recovery_claim=Mock(return_value=False))
     with RolloutCheckpointSaver(sessions_dir=tmp_path) as cold:
         runtime = WorkspaceRuntimeLifecycleService(
             workspace_id=empty_workspace_scope[0], job_service=jobs, background_task_registry=Mock(),
@@ -863,13 +864,13 @@ async def test_crash_after_turn_control_before_stream_or_reminder_is_unconfirmed
             terminal_status_writer=cold, pending_tool_checkpoint_id=AsyncMock(side_effect=AssertionError("禁止重放")),
             execution_queue_service=queue,
         )
-        await runtime.reconcile_stale_executions()
+        await runtime.reconcile_stale_executions(case.session_id, admission.thread_id)
         writer = await streams.open_existing(
             session_id=case.session_id, thread_id=admission.thread_id, turn_id=admission.turn_id,
             execution_id=admission.execution_id,
         )
         assert (await writer.snapshot())["payload"]["stream_status"] == "failed"
-        await runtime.reconcile_stale_executions()
+        await runtime.reconcile_stale_executions(case.session_id, admission.thread_id)
         terminal = cold.execution_terminal_result(admission)
         assert terminal.outcome == "execution_lost"
         assert terminal.after_interrupt_requested and terminal.interrupt_request_id == "intr_crash"
@@ -1012,7 +1013,7 @@ async def test_internal_interrupt_source_and_event_rollback_together(internal_in
     assert jsonl.read_bytes() == original_bytes
     assert not case.jobs.control_requests and not case.events.events
     assert SessionInterruptState.get(case.session_id, thread_id=case.binding.thread_id).is_default()
-    assert await case.saver.recover_internal_interrupts() == 0
+    assert await case.saver.recover_internal_interrupts(case.session_id, case.binding.thread_id) == 0
     from app.core.session_control_primitives import CONTROL_DATABASE_NAME
     from app.core.session_control_store import SessionControlStore
 
@@ -1047,8 +1048,8 @@ async def test_internal_accepted_interrupt_cold_recovery_preserves_unconfirmed_s
     with storage.read_connection(case.session_id, case.binding.thread_id, "") as connection:
         original_events = connection.execute("SELECT * FROM control_events").fetchall()
     with RolloutCheckpointSaver(storage.sessions_dir) as cold:
-        assert await cold.recover_internal_interrupts() == 1
-        assert await cold.recover_internal_interrupts() == 0
+        assert await cold.recover_internal_interrupts(case.session_id, case.binding.thread_id) == 1
+        assert await cold.recover_internal_interrupts(case.session_id, case.binding.thread_id) == 0
         assert cold.internal_execution_interrupt(case.admission) == accepted
         assert cold.runtime_execution_outcome(case.session_id, case.binding.thread_id, case.admission.execution_id) == "execution_lost"
         assert cold._storage.storage.read_items(case.session_id, case.binding.thread_id) == original_items
@@ -1083,7 +1084,7 @@ async def test_fork_inherited_internal_interrupt_is_historical_not_target_contro
         before_events = connection.execute("SELECT * FROM control_events").fetchall()
         assert any(row[2] == "interrupt.requested" for row in before_events)
     with RolloutCheckpointSaver(storage.sessions_dir) as cold:
-        assert await cold.recover_internal_interrupts() == 1
+        assert await cold.recover_internal_interrupts(case.session_id, case.binding.thread_id) == 1
         with cold._storage.storage.read_connection(target_id, target_thread, "") as connection:
             assert connection.execute("SELECT * FROM executions").fetchall() == before_executions
             assert connection.execute("SELECT * FROM control_events").fetchall() == before_events
@@ -1135,7 +1136,7 @@ async def test_internal_failure_after_accepted_interrupt_keeps_real_outcome(
         assert metadata == {"after_interrupt_requested": True,
             "interrupt_request_id": accepted.interrupt_request_id, "failure": failure}
     with RolloutCheckpointSaver(case.saver._storage.storage.sessions_dir) as cold:
-        assert await cold.recover_internal_interrupts() == 0
+        assert await cold.recover_internal_interrupts(case.session_id, case.binding.thread_id) == 0
         assert cold.runtime_execution_outcome(
             case.session_id, case.binding.thread_id, case.admission.execution_id,
         ) == expected_outcome

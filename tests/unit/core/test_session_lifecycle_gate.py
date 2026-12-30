@@ -283,6 +283,40 @@ def control(tmp_path: Path):
     store.close()
 
 
+def test_recovery_selects_only_the_named_threads_context_leases(control, monkeypatch):
+    from app.core.session_control_operation_lease import operation_lease
+
+    with control.connection:
+        for index in range(300):
+            control.create_or_get_lease(
+                operation_kind="context_control", operation_identity=f"context-control:{index}",
+                recovery_ref='{"thread_id":"other"}', preimage_hash=make_preimage(str(index)),
+            )
+    expected = control.create_or_get_lease(
+        operation_kind="context_control", operation_identity="context-control:current",
+        recovery_ref='{"thread_id":"current"}', preimage_hash=make_preimage("target"),
+    )
+    received = []
+    original = operation_lease._lease_from_row
+
+    def observe(row):
+        received.append(row["lease_id"])
+        return original(row)
+
+    monkeypatch.setattr(operation_lease, "_lease_from_row", observe)
+    statements = []
+    control.connection.set_trace_callback(statements.append)
+    assert control.pending_context_controls("current", operation_prefix="context-control:", first_only=True) == (expected,)
+    assert received == [expected.lease_id]
+    assert len(statements) == 1 and "LIMIT 1" in statements[0]
+    control.create_or_get_lease(
+        operation_kind="context_control", operation_identity="context-control:broken",
+        recovery_ref="missing owner", preimage_hash=make_preimage("broken"),
+    )
+    with pytest.raises(RuntimeError, match="缺少可核验"):
+        control.pending_context_controls("current", operation_prefix="context-control:")
+
+
 def test_lease_create_or_get_idempotent(control: SessionControlStore) -> None:
     identity = "op-" + uuid.uuid4().hex
     first = control.create_or_get_lease(

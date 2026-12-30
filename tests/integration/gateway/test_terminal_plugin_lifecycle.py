@@ -287,6 +287,22 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
             )
             _cas_workspace_binding(client, gateway_id=gateway_id, workspace_id=workspace_id,
                 enabled=True, package_version=package_version, idempotency_key="terminal-plugin-lifecycle-enable")
+            sleeping = wait_for_terminal_plugin(client, gateway_id=gateway_id, workspace_id=workspace_id, state="sleeping")
+            assert sleeping["instance"] is None
+            workspace_headers = {"X-Backyard-Workspace-Id": workspace_id}
+            session = _json(client.post("/api/v1/sessions", headers=workspace_headers,
+                json={"title": "Gateway Terminal plugin lifecycle"}))["data"]
+            resource = _json(client.post("/api/v1/resources/terminals", headers=workspace_headers, json={
+                "session_id": session["session_id"],
+                "thread_id": session["thread_id"],
+                "retention_scope": "workspace",
+                "title": "Gateway plugin PTY",
+                "cwd_relative": ".",
+                "cols": 100,
+                "rows": 30,
+            }, timeout=45))["data"]
+            assert resource["status"] == "running"
+            assert resource["retention_scope"] == "workspace"
             ready = wait_for_terminal_plugin(client, gateway_id=gateway_id, workspace_id=workspace_id, state="ready")
             old_instance = ready["instance"]
             assert old_instance["services"] == [
@@ -319,20 +335,6 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
             )
             assert missing_owner.status_code == 403, missing_owner.text
 
-            workspace_headers = {"X-Backyard-Workspace-Id": workspace_id}
-            session = _json(client.post("/api/v1/sessions", headers=workspace_headers,
-                json={"title": "Gateway Terminal plugin lifecycle"}))["data"]
-            resource = _json(client.post("/api/v1/resources/terminals", headers=workspace_headers, json={
-                "session_id": session["session_id"],
-                "thread_id": session["thread_id"],
-                "retention_scope": "workspace",
-                "title": "Gateway plugin PTY",
-                "cwd_relative": ".",
-                "cols": 100,
-                "rows": 30,
-            }, timeout=45))["data"]
-            assert resource["status"] == "running"
-            assert resource["retention_scope"] == "workspace"
             samples = []
             for index in range(21):
                 started = time.perf_counter()
@@ -393,6 +395,58 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
                 }))
                 attached = json.loads(socket.recv(timeout=10))
                 assert attached["type"] == "attached"
+                managed_workspaces = _json(client.get("/api/gateway/workspaces"))["data"]["items"]
+                managed_workspace = next(item for item in managed_workspaces if item["workspace_id"] == workspace_id)
+                backend_generation = managed_workspace["backend_generation"]
+                assert backend_generation
+                control_token = client.headers["X-Local-Token"]
+                # 用原认证交接入口推进到期边沿；该 Workspace 和 Gateway Home 均由本测试隔离。
+                activity_path = f"/api/internal/service-plugins/workspaces/{workspace_id}/activity"
+                idle_revision = 1_000_000
+                activity_headers = {
+                    "X-Backyard-Backend-Generation": backend_generation,
+                    "X-Local-Token": control_token,
+                }
+                _json(client.post(activity_path, headers=activity_headers, json={
+                    "activity_revision": idle_revision, "active": False,
+                }))
+                after_idle = wait_for_terminal_plugin(
+                    client, gateway_id=gateway_id, workspace_id=workspace_id, state="ready",
+                )
+                assert after_idle["instance"]["instance_id"] == old_instance["instance_id"]
+                assert after_idle["instance"]["process_id"] == old_instance["process_id"]
+                idle_resource = _json(client.get(
+                    f"/api/v1/resources/{resource['resource_id']}", headers=workspace_headers,
+                ))["data"]
+                assert idle_resource["status"] == "running", idle_resource
+                assert idle_resource["metadata"]["os_pid"] == resource["metadata"]["os_pid"]
+                idle_marker = f"terminal-after-idle-{time.time_ns()}"
+                socket.send(json.dumps({"type": "input", "data": f"printf '{idle_marker}\\n'\n"}))
+                receive_terminal_output(socket, idle_marker)
+
+                _json(client.post(activity_path, headers=activity_headers, json={
+                    "activity_revision": idle_revision + 1, "active": True,
+                }))
+                after_resume = wait_for_terminal_plugin(
+                    client, gateway_id=gateway_id, workspace_id=workspace_id, state="ready",
+                )
+                assert after_resume["instance"]["instance_id"] == old_instance["instance_id"]
+                assert after_resume["instance"]["process_id"] == old_instance["process_id"]
+                (context.artifacts_dir / "terminal-actual-idle-handoff.json").write_text(json.dumps({
+                    "workspace_id": workspace_id,
+                    "backend_generation": backend_generation,
+                    "control_token_source": "isolated Gateway client local-token header",
+                    "simulated_idle_activity_revision": idle_revision,
+                    "instance_id": old_instance["instance_id"],
+                    "plugin_process_id": old_instance["process_id"],
+                    "terminal_resource_id": resource["resource_id"],
+                    "terminal_pid": resource["metadata"]["os_pid"],
+                    "terminal_status_after_idle": idle_resource["status"],
+                    "resumed_activity_revision": idle_revision + 1,
+                    "instance_id_after_resume": after_resume["instance"]["instance_id"],
+                    "plugin_process_id_after_resume": after_resume["instance"]["process_id"],
+                    "resource_command_after_idle": idle_marker,
+                }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
                 socket.send(json.dumps({"type": "resize", "cols": 120, "rows": 45}))
                 resize_deadline = time.monotonic() + 5
                 while True:
@@ -552,14 +606,23 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
                 socket.send(json.dumps({"type": "attach", "terminalId": survivor["resource_id"],
                     "grantToken": survivor_grant["grant_token"]}))
                 assert json.loads(socket.recv(timeout=10))["type"] == "attached"
-                restarted = _json(client.post("/api/gateway/service-plugins/restart", json={
+                restart_request = {
                     "gateway_id": gateway_id,
                     "workspace_id": workspace_id,
                     "package_id": PACKAGE_ID,
                     "package_version": package_version,
                     "plugin_id": PLUGIN_ID,
                     "revision": after_backend_restart["revision"],
-                }))["data"]
+                    "expected_instance_id": old_instance["instance_id"],
+                    "operation_id": "terminal-live-restart",
+                }
+                restart_route = "/api/gateway/service-plugins/restart"
+                restarted = _json(client.post(restart_route, json=restart_request))["data"]
+                assert _json(client.post(restart_route, json=restart_request))["data"] == restarted
+                assert restarted["operation_id"] == restart_request["operation_id"]
+                assert restarted["revision"] == restart_request["revision"]
+                stale = client.post(restart_route, json=restart_request | {"operation_id": "stale-client"})
+                assert stale.status_code == 409, stale.text
                 new_instance = restarted["instance"]
                 assert new_instance["instance_id"] != old_instance["instance_id"]
                 _wait_for_close(socket)
@@ -588,6 +651,8 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
                 records = _json(client.get(current_http_route, headers={
                     "X-Backyard-Resource-Owner": "workspace-terminal",
                 }))["data"]
+                retained, = [record for record in records if record["terminal_id"] == survivor["resource_id"]]
+                assert retained["release_reason"] == "terminal_plugin_control" and retained["ended_at"]
                 page_resources = set(page["embeddedResult"]["createdIds"])
                 assert len(page_resources) == 5
                 assert {record["terminal_id"] for record in records} == {
@@ -600,8 +665,15 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
                     enabled=False, idempotency_key="terminal-plugin-lifecycle-disable")
                 stopped = wait_for_terminal_plugin(client, gateway_id=gateway_id, workspace_id=workspace_id, state="stopped")
                 assert stopped["instance"] is None
+                inventory = _json(client.post(
+                    "/api/gateway/service-plugins/inventory", json={"gateway_id": gateway_id},
+                ))["data"]
+                entry = next(item for item in inventory["packages"] if
+                             (item["manifest"]["package_id"], item["manifest"]["version"]) == (PACKAGE_ID, package_version))
                 blocked = client.post("/api/gateway/service-plugins/uninstall", json={
                     "gateway_id": gateway_id,
+                    "operation_id": "terminal-uninstall-referenced-package",
+                    "installation_id": entry["installation_id"],
                     "package_id": PACKAGE_ID,
                     "package_version": package_version,
                 })

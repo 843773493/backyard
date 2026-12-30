@@ -207,12 +207,15 @@ async def test_repeated_terminal_child_report_keeps_one_parent_delivery(source_c
         await asyncio.to_thread(case.control.acknowledged, *barrier, 45)
         await _wait_until(lambda: any(e["phase"] == "background_result.committed" for e in case.control.events))
         (child_job,), = case.sql(session, child, "SELECT job_id FROM executions")
-        deliver = case.container.delegated_result_delivery.deliver
-        await deliver(session, child_job)
+        with case.container.session_service.path_resolver.control_access.open(session, read_only=True) as control:
+            intent = control.find_initial_execution_intent_by_job_id(child_job)
+        assert intent is not None and intent.thread_id == child
+        deliver = case.container.delegated_result_delivery.deliver_intent
+        await deliver(intent)
     finally:
         case.control.release(*barrier)
     await _job(case, accepted["job_id"])
-    await deliver(session, child_job)
+    await deliver(intent)
     assert _received(case) == [first, child_call, last]
     assert _wire_text(case.request(last)["messages"]).count("unique-child-proof") == 1
     assert [e["phase"] for e in case.control.events].count("background_result.committed") == 1

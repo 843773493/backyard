@@ -155,6 +155,9 @@ from app.services.infrastructure.background_work_store import BackgroundWorkStor
 from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.client_actions import ClientActions
 from app.services.infrastructure.config import WorkspaceSourceOwner
+from app.services.infrastructure.config.assisted_settings_receipts import (
+    recover_settings_receipt,
+)
 from app.services.infrastructure.config.workspace_plugins import (
     verified_workspace_plugin_entrypoint,
     workspace_host_binding_for,
@@ -174,6 +177,9 @@ from app.services.infrastructure.gateway_channel_client import GatewayChannelCli
 from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
 from app.services.infrastructure.gateway_communication_client import (
     GatewayCommunicationClient,
+)
+from app.services.infrastructure.gateway_plugin_management import (
+    GatewayPluginManagementClient,
 )
 from app.services.infrastructure.gateway_session_context_client import (
     GatewaySessionContextClient,
@@ -298,8 +304,14 @@ from app.services.orchestration.terminal_completion_notification_service import 
 from app.services.orchestration.thread_initial_execution_service import (
     ThreadInitialExecutionService,
 )
+from app.services.orchestration.thread_recovery import (
+    RecoveryStep,
+    RecoverySteps,
+    ThreadRecovery,
+)
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
 from app.services.orchestration.voice_calls import VoiceCalls
+from app.services.orchestration.workspace_residency import WorkspaceRuntimeResidency
 from app.services.orchestration.workspace_runtime_lifecycle import (
     WorkspaceRuntimeLifecycleService,
 )
@@ -576,6 +588,8 @@ class AppContainer:
     node_debug_service: NodeDebugService
     job_event_bus: JobEventBusProtocol
     thread_residency_tracker: ThreadResidencyTracker
+    workspace_residency: WorkspaceRuntimeResidency
+    thread_recovery: ThreadRecovery
     background_task_registry: BackgroundTaskRegistry
     background_mailbox: BackgroundMailbox
     trace_event_store: TraceEventStore
@@ -590,6 +604,85 @@ class AppContainer:
     message_stream_store: MessageStreamStore
     memory_store: AgentMemoryStore
     agent_memory_service: AgentMemoryService
+
+    async def start_thread_recovery(self, scope: LifetimeScope) -> None:
+        """在依赖装配处绑定各 owner 的未结证据与对应动作。"""
+        resolver = self.session_service.path_resolver
+
+        def threads(session_id: str) -> tuple[str, ...]:
+            with resolver.control_access.open(session_id, read_only=True) as control:
+                self.session_communication_service.observations.cover_expiry(session_id, control)
+                enrolled = (str(control.get_main_thread()["thread_id"]),
+                            *(row.thread_id for row in control.list_child_thread_rows()),
+                            *(row.child_thread_id for row in control.list_pending_thread_creations()))
+            return (*enrolled, *self.thread_deletion.pending_roots(session_id))
+
+        async def prepare_session(session_id: str, thread_id: str) -> None:
+            await self.session_service.recover_context_controls(session_id, thread_id)
+            await self.session_service.recover_thread_archive(session_id, thread_id)
+
+        async def prepare_execution(session_id: str, thread_id: str) -> None:
+            await self.checkpointer.recover_internal_interrupts(session_id, thread_id)
+            await self.runtime_service.reconcile_stale_executions(session_id, thread_id)
+
+        steps = RecoverySteps(
+            fork=RecoveryStep(self.session_context_fork_service.has_pending_work, self.session_context_fork_service.recover_thread),
+            memory=RecoveryStep(self.agent_memory_service.has_pending_work, self.agent_memory_service.recover_history_rewrite),
+            session=RecoveryStep(self.session_service.has_pending_work, prepare_session),
+            execution=RecoveryStep(self.checkpointer.thread_has_pending_execution_work, prepare_execution),
+            background=RecoveryStep(self.background_task_registry.has_pending_work,
+                         partial(self.background_mailbox.recover_thread, reader=self.checkpointer),
+                         self.background_task_registry.recover_thread),
+            initial=RecoveryStep(self.thread_initial_execution_service.has_pending_work,
+                         resume=self.thread_initial_execution_service.recover_thread),
+            communication=RecoveryStep(self.session_communication_service.has_pending_work,
+                         resume=self.session_communication_service.recover_thread),
+            source=RecoveryStep(self.runtime_source_dispatcher.has_pending_work,
+                         resume=self.runtime_source_dispatcher.recover_thread),
+        )
+        steps.validate()
+
+        def pending_sync(session_id: str, thread_id: str) -> bool | None:
+            deletion = self.thread_deletion.recovery_state(session_id, thread_id)
+            if deletion is not None:
+                return deletion == "deleting"
+            return True if any(step.pending(session_id, thread_id) for step in steps) else None
+
+        async def pending(session_id: str, thread_id: str) -> bool:
+            # 同步复核逐项归还只读连接，复用同一控制库，不跨 await 保持读事务。
+            async with resolver.control_access.execution_connections(session_id):
+                decision = await run_sync_shielded(pending_sync, session_id, thread_id)
+            if decision is not None:
+                return decision
+            return await self.message_stream_store.has_unfinished_streams(session_id, thread_id)
+
+        async def prepare(session_id: str, thread_id: str) -> None:
+            deletion = await run_sync_shielded(self.thread_deletion.recovery_state, session_id, thread_id)
+            if deletion is not None:
+                if deletion == "deleting":
+                    await self.thread_deletion.recover_thread(session_id, thread_id)
+                return
+            for step in steps:
+                if step.prepare is not None:
+                    outcome = await step.prepare(session_id, thread_id)
+                    if step is steps.fork and outcome is False:
+                        return
+
+        async def resume(session_id: str, thread_id: str) -> None:
+            if await run_sync_shielded(self.thread_deletion.recovery_state, session_id, thread_id):
+                return
+            for step in steps:
+                if not self.job_service.accepting_jobs:
+                    return
+                if step.resume is not None:
+                    await step.resume(session_id, thread_id)
+            await self.job_service.start_restored_executions(session_id, thread_id)
+
+        await self.thread_recovery.start(
+            scope, pending=pending, prepare=prepare, resume=resume,
+            page=lambda after: resolver.catalog_store.maintenance_node_range(after=after, limit=32),
+            threads=threads, admission_open=lambda: self.job_service.accepting_jobs,
+        )
 
     @property
     def team_plugin(self) -> WorkspaceTeamProtocol | None:
@@ -806,17 +899,16 @@ def _build_app_container(
         clock=clock_ports.residency, wall_clock=clock_ports.wall,
     )
     background_work_store = BackgroundWorkStore(sessions_dir=resolved_sessions_root)
-    background_mailbox = BackgroundMailbox(store=background_work_store)
+    workspace_residency = WorkspaceRuntimeResidency(clock=clock_ports.residency)
+    thread_residency_tracker.add_lease_listener(workspace_residency.thread_lease_changed)
+    thread_recovery = ThreadRecovery(workspace_activity_service.store)
+    background_mailbox = BackgroundMailbox(store=background_work_store, thread_recovery=thread_recovery)
     trace_event_store = TraceEventStore(
         sessions_dir=resolved_sessions_root, event_service=job_event_bus.event_channel_service,
     )
     trace_event_recorder = TraceEventRecorder(
         bus=job_event_bus,
         store=trace_event_store,
-    )
-    message_stream_store = MessageStreamStore(
-        path_resolver=session_path_resolver,
-        workspace_id=workspace_id,
     )
     # resource.state producer：账本在 settle/reconcile 等语义上等于「owner 已核实
     # 资源终态」的转换点发布轻量状态；通知失败不回滚 durable 账本事实。
@@ -854,7 +946,15 @@ def _build_app_container(
         instruction_file_resolver=resolve_instruction_file,
     )
     config_service.prepare_installed_defaults()
-    plugin_hooks = WorkspacePluginHooks(workspace_id, resolved_workspace_root, config_service)
+    message_stream_store = MessageStreamStore(
+        settings_receipt=partial(recover_settings_receipt, config_service),
+        thread_recovery=thread_recovery,
+        path_resolver=session_path_resolver,
+        workspace_id=workspace_id,
+    )
+    plugin_hooks = WorkspacePluginHooks(
+        workspace_id, resolved_workspace_root, config_service, workspace_residency.use_resource,
+    )
     session_creation_service.on_main_thread_created = partial(plugin_hooks.notify, "thread.created", source="main")
     bindings = workspace_plugin_bindings_for_root(
         config_service.get_snapshot().to_dict(), workspace_root=resolved_workspace_root,
@@ -894,11 +994,17 @@ def _build_app_container(
         local_token_supplier=get_gateway_local_token,
     )
     config_service.bind_gateway_requests(workspace_session_context_transport.requests)
+    config_service.bind_gateway_plugin_management_client(
+        GatewayPluginManagementClient(workspace_session_context_transport.requests)
+    )
     terminal_plugin_client = TerminalPluginClient(
+        activity=workspace_residency,
         config_service=config_service,
         workspace_id=workspace_id,
     )
-    browser_plugin_client = BrowserPluginClient(workspace_id=workspace_id, config_service=config_service)
+    browser_plugin_client = BrowserPluginClient(
+        workspace_id=workspace_id, config_service=config_service, activity=workspace_residency,
+    )
     workspace_session_context_client = GatewayContextQueryService(
         transport=workspace_session_context_transport,
         resource_search=workspace_session_context_transport.resource_search,
@@ -990,6 +1096,7 @@ def _build_app_container(
         skill_catalog=composer_skill_catalog,
     )
     session_service = SessionService(
+        thread_recovery=thread_recovery,
         config_service=config_service,
         trace_event_store=trace_event_store,
         workspace_id=workspace_service.workspace_id,
@@ -1076,6 +1183,7 @@ def _build_app_container(
         authorize_idle=idle_compaction.authorize_generation,
     )
     background_task_registry = BackgroundTaskRegistry(
+        thread_recovery=thread_recovery,
         store=background_work_store, residency_tracker=thread_residency_tracker,
         handlers=(SystemTimeEmitterHandler(), mcp_connection_wait_handler, derived_handler, compaction_handler),
         admission_guard=lambda session_id: job_service.assert_session_control_open(session_id),
@@ -1149,6 +1257,7 @@ def _build_app_container(
         thread_release_fence=thread_residency_tracker.is_unloading_generation,
     )
     session_context_fork_service = SessionContextForkService(
+        recovery=thread_recovery,
         session_service=session_service,
         checkpointer=checkpointer,
         thread_creation_factory=thread_creation_factory,
@@ -1221,6 +1330,7 @@ def _build_app_container(
         # 与 Agent 执行共用唯一 external_resource_leases 账本：调试进程以 typed
         # node_debug_process 身份登记跨 Turn 占用，不新建第二套 lease 管理。
         external_resource_leases=external_resource_leases,
+        resource_activity=workspace_residency,
         state_events=ResourceStateEventPublisher(
             event_service=job_event_bus.event_channel_service,
             owner_domain="node_debug",
@@ -1370,6 +1480,7 @@ def _build_app_container(
         return None
 
     job_service = JobService(
+        thread_recovery=thread_recovery,
         on_interrupt_accepted=partial(plugin_hooks.notify, "interrupt.accepted"),
         job_event_bus=job_event_bus,
         job_executor=job_executor,
@@ -1390,6 +1501,7 @@ def _build_app_container(
     session_service.bind_job_service(job_service)
     session_catalog_service.bind_job_service(job_service)
     session_turn_history_service = SessionTurnHistoryService(
+        recovery_failure=thread_recovery.failure,
         checkpointer=checkpointer,
         session_service=session_service,
         job_service=job_service,
@@ -1420,6 +1532,7 @@ def _build_app_container(
             scope.steering_input_available.set()
 
     session_orchestrator = SessionMessageOrchestrator(
+        thread_recovery=thread_recovery,
         preparation_connections=checkpointer.preparation_connections,
         client_actions=client_actions,
         attachment_holder=attachment_blob_store.deletion_holder,
@@ -1435,6 +1548,7 @@ def _build_app_container(
             raise PermissionError("当前 Agent 的记忆写入权限已关闭")
 
     agent_memory_service = AgentMemoryService(
+        thread_recovery=thread_recovery,
         store=memory_store, workspace_id=workspace_id, sessions=session_service,
         history=checkpointer, derived=derived_execution_service, require_tool=require_memory_tool,
         turn_history=session_turn_history_service, transport=workspace_session_context_transport,
@@ -1484,6 +1598,7 @@ def _build_app_container(
         return True if team_lifecycle.ready is not None else None
 
     session_communication_service = SessionCommunicationService(
+        thread_recovery=thread_recovery, maintenance=collaboration_maintenance,
         sessions=session_service, saver=checkpointer, dispatcher=runtime_source_dispatcher,
         transport=communication_transport, query_service=session_context_query_service, persistent_tasks=persistent_task_store,
         jobs=job_service, team_availability=team_communication_availability,
@@ -1491,6 +1606,7 @@ def _build_app_container(
     )
     dependency_provider.set_session_communication_service(session_communication_service)
     checkpointer.bind_collaboration_adoption(session_communication_service.input_adoption)
+    executions.on_collaboration_settled = session_communication_service.inputs_settled
     checkpointer.read_wait_result = session_communication_service.observations.read_wait_result
     job_service.bind_communication_withdrawal(session_communication_service.settle_composer_withdrawals)
     terminal_completion_notification_service = TerminalCompletionNotificationService(
@@ -1500,20 +1616,23 @@ def _build_app_container(
     )
     open_session_control = session_service.path_resolver.control_access.open
     delegated_result_delivery = DelegatedResultDelivery(
+        recovery=thread_recovery,
         open_control=open_session_control, saver=checkpointer, dispatcher=runtime_source_dispatcher,
         communication=session_communication_service,
     )
     session_communication_service.bind_local_report_delivery(delegated_result_delivery.observe_report_delivery)
     thread_initial_execution_service = ThreadInitialExecutionService(
         factory=thread_creation_factory, sessions=session_service, saver=checkpointer,
-        jobs=job_service, settle_terminal=delegated_result_delivery.deliver,
+        jobs=job_service, settle_terminal=delegated_result_delivery.deliver_intent,
+        delegated_work_pending=delegated_result_delivery.delegated_work_pending,
+        recovery=thread_recovery,
     )
     session_subagent_service = SessionSubagentService(
         workspace_id=workspace_id,
         thread_creation_factory=thread_creation_factory,
         jobs=job_service,
         initial_execution_binder=thread_initial_execution_service.binder,
-        bind_owner=thread_initial_execution_service.bind_owner,
+        recover_thread=thread_initial_execution_service.recover_thread, recovery=thread_recovery,
         context_forks=session_context_fork_service,
         resolve_default_model_plan=config_service.get_workspace_default_model_plan_id,
         validate_model_plan=lambda agent_id, model_plan_id: validate_agent_model_plan(
@@ -1555,6 +1674,7 @@ def _build_app_container(
     agent_service = AgentService(config_service=config_service)
     artifact_service = ArtifactService()
     runtime_service = WorkspaceRuntimeLifecycleService(
+        thread_recovery=thread_recovery,
         workspace_id=workspace_service.workspace_id,
         job_service=job_service,
         background_task_registry=background_task_registry,
@@ -1630,6 +1750,7 @@ def _build_app_container(
     thread_deletion = ThreadDeletionService(
         session_service.path_resolver, open_session_control, drain_thread_resources,
         checkpointer.execution_queue_revision, session_catalog_service.operations.covering_delete_receipt,
+        thread_recovery=thread_recovery,
     )
     def publish_team_service(service: TeamCoordinationProtocol) -> Callable[[], None]:
         dependency_provider.set_team_service(service)
@@ -1697,7 +1818,7 @@ def _build_app_container(
             await run_sync_shielded(llm_request_log_reader.pending.discard_for_delete, session_id)
             async with SessionLifecycleGate(resolved_sessions_root).exclusive(session_id):
                 session_service.settle_abandoned_context_controls(session_id)
-                runtime_source_dispatcher.recover_context_publications(session_id)
+                runtime_source_dispatcher.recover_context_publications(session_id, target_thread=None)
                 if (plugin := team_lifecycle.instance) is not None:
                     plugin.fanout.forget_session(session_id)
                 await run_sync_shielded(collaboration_maintenance.forget, session_id)
@@ -1791,6 +1912,8 @@ def _build_app_container(
         attachment_blob_store=attachment_blob_store,
         external_resource_leases=external_resource_leases,
         runtime_service=runtime_service,
+        thread_recovery=thread_recovery,
+        workspace_residency=workspace_residency,
         goal_service=goal_service,
         session_stop_service=session_stop_service,
         session_skill_untrack_service=session_skill_untrack_service,

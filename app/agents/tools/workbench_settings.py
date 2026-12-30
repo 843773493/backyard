@@ -15,11 +15,7 @@ if TYPE_CHECKING:
 
 class WorkbenchSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["read", "set", "update_status", "check_update", "prepare_update",
-                    "search_packages", "install_package", "enable_plugin"]
-    query: str | None = Field(default=None, max_length=128)
-    digest: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
-    plugin_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+    action: Literal["read", "set", "update_status", "check_update", "prepare_update"]
     setting: Literal["theme", "font_size", "word_wrap", "notifications", "question_notifications", "sound"] | None = None
     value: StrictBool | StrictInt | str | None = Field(default=None)
 
@@ -28,18 +24,7 @@ def create_workbench_settings_tool(context: CustomToolFactoryContext) -> BaseToo
     async def invoke(**args: object) -> dict:
         request = WorkbenchSettings.model_validate(args)
         payload = request.model_dump(exclude_none=True)
-        if request.action == "search_packages":
-            if payload.keys() - {"action", "query"}:
-                raise ToolException("查找只接受 query")
-        elif request.action in ("install_package", "enable_plugin"):
-            required = {"action", "digest"}
-            if request.action == "enable_plugin":
-                required.add("plugin_id")
-            if payload.keys() != required:
-                raise ToolException("安装需提供原制品 digest，启用还需指定 plugin_id")
-        elif payload.keys() & {"query", "digest", "plugin_id"}:
-            raise ToolException("此操作不接受插件参数")
-        elif request.action == "set":
+        if request.action == "set":
             value = request.value
             match request.setting:
                 case "theme":
@@ -66,6 +51,5 @@ def create_workbench_settings_tool(context: CustomToolFactoryContext) -> BaseToo
     return StructuredTool.from_function(
         coroutine=invoke, name="workbench_settings", args_schema=WorkbenchSettings, handle_tool_error=True,
         description="发起窗口的主题、编辑器字号与换行、新回复通知 notifications、Agent 留言通知 question_notifications 和共用声音 sound。检查、准备客户端更新或查询进度，不能重启。"
-                    "查找插件和 Skill、按摘要安装发行包、单独启用工作区声明式 Skill。"
-                    "Workbench theme, editor, notifications, updates, plugin and Skill installation. 按原授权执行并读回机器结果。系统许可、登录或额外授权由本人另行办理，结果未知时不得重复提交。",
+                    "Workbench theme, editor, notifications, sound and client updates. 按原授权执行并读回机器结果。系统许可、登录或额外授权由本人另行办理，结果未知时不得重复提交。",
     )

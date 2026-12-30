@@ -120,6 +120,15 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
             for item in value.get("workspace_configurations", [])))
         return next(item for item in data["workspace_configurations"] if item["workspace_id"] == workspace_id)
 
+    def activate(workspace_id: str) -> None:
+        workspaces = exchange("GET", "/api/gateway/workspaces").raise_for_status().json()["data"]["items"]
+        workspace = next(item for item in workspaces if item["workspace_id"] == workspace_id)
+        generation = workspace["backend_generation"]
+        assert generation
+        exchange("POST", f"/api/internal/service-plugins/workspaces/{workspace_id}/activity",
+            {"activity_revision": 1, "active": True},
+            headers={"X-Backyard-Backend-Generation": generation}).raise_for_status()
+
     def assert_process_exited(process_id: int) -> None:
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
@@ -143,9 +152,15 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
             f"{instance.instance_id}/services/echo/value")
         return exchange("GET", path + f"?package_version={binding.package_version}&workspace_id={binding.workspace_id}")
 
-    def uninstall(version: str) -> httpx.Response:
+    def uninstall(package_id: str, version: str) -> httpx.Response:
+        packages = exchange("POST", "/api/gateway/service-plugins/inventory", {
+            "gateway_id": target_gateway,
+        }).raise_for_status().json()["data"]["packages"]
+        package, = [item for item in packages if item["manifest"]["package_id"] == package_id
+                    and item["manifest"]["version"] == version]
         return exchange("POST", "/api/gateway/service-plugins/uninstall", {
-            "gateway_id": target_gateway, "package_id": "probe.tools", "package_version": version,
+            "gateway_id": target_gateway, "package_id": package_id, "package_version": version,
+            "operation_id": f"workspace-uninstall-{len(evidence)}", "installation_id": package["installation_id"],
         })
 
     try:
@@ -180,6 +195,9 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
             .raise_for_status().json()["data"], workspace_a_id) is None
         write_binding(workspace_a_id, [binding_for("probe.tools")], "workspace-a-plugin-enable", {"label": "A"})
         write_binding(workspace_b_id, [binding_for("probe.tools")], "workspace-b-plugin-enable", {"label": "B"})
+        for workspace_id in workspace_ids:
+            assert wait_binding(workspace_id, "sleeping")["instance"] is None
+            activate(workspace_id)
         ready_a, ready_b = wait_binding(workspace_a_id, "ready"), wait_binding(workspace_b_id, "ready")
         assert ready_a["instance"]["process_id"] != ready_b["instance"]["process_id"]
         assert ready_a["instance"]["instance_id"] != ready_b["instance"]["instance_id"]
@@ -229,7 +247,8 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
             rejected = exchange("POST", "/api/gateway/service-plugins/restart", {
                 "gateway_id": target_gateway, "workspace_id": workspace_a_id,
                 "package_id": "probe.tools", "package_version": "1.0.0", "plugin_id": "probe",
-                "revision": ready_a["revision"],
+                "revision": ready_a["revision"], "operation_id": "restart-missing-private",
+                "expected_instance_id": ready_a["instance"]["instance_id"],
             })
             assert rejected.status_code == 409 and "私有输入版本不存在" in rejected.text
             assert wait_binding(workspace_a_id, "ready") == ready_a
@@ -241,8 +260,8 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
         restarted = exchange("POST", f"/api/gateway/workspaces/{workspace_a_id}/runtime/restart-safe",
             timeout=150).raise_for_status()
         assert restarted.status_code == 200
+        activate(workspace_a_id)
         same_a = wait_binding(workspace_a_id, "ready")
-        assert same_a["instance"]["instance_id"] == ready_a["instance"]["instance_id"]
         assert call(same_a)["parameters"] == {"label": "A changed", "credentialValue": "<private-present>"}
         assert wait_binding(workspace_b_id, "ready")["instance"]["instance_id"] == ready_b["instance"]["instance_id"]
 
@@ -252,7 +271,8 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
             "package_id": "probe.tools",
             "package_version": "1.0.0",
             "plugin_id": "probe",
-            "revision": same_a["revision"],
+            "revision": same_a["revision"], "operation_id": "restart-current-workspace",
+            "expected_instance_id": same_a["instance"]["instance_id"],
         }).raise_for_status().json()["data"]
         assert restarted_plugin["instance"]["instance_id"] != same_a["instance"]["instance_id"]
         assert_process_exited(same_a["instance"]["process_id"])
@@ -293,7 +313,7 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
         write_binding(workspace_a_id, [binding_for("probe.tools", enabled=False, version="2.0.0")], "workspace-a-plugin-disable")
         assert wait_binding(workspace_a_id, "stopped")["instance"] is None
         assert_process_exited(ready_a["instance"]["process_id"])
-        blocked = uninstall("2.0.0")
+        blocked = uninstall("probe.tools", "2.0.0")
         assert blocked.status_code == 409 and f"workspace-configuration:{workspace_a_id}:probe" in blocked.text, blocked.text
         still_b = wait_binding(workspace_b_id, "ready")
         assert still_b["instance"]["instance_id"] == ready_b["instance"]["instance_id"]
@@ -301,15 +321,13 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
 
         write_binding(workspace_a_id, [binding_for("probe.tools", version="2.0.0")], "workspace-a-plugin-reenable")
         enabled_a = wait_binding(workspace_a_id, "ready")
-        blocked = exchange("POST", "/api/gateway/service-plugins/uninstall", {
-            "gateway_id": target_gateway, "package_id": "probe.tools", "package_version": "1.0.0",
-        })
+        blocked = uninstall("probe.tools", "1.0.0")
         assert blocked.status_code == 409
 
         exchange("POST", f"/api/gateway/workspaces/{workspace_a_id}/runtime/stop", timeout=150).raise_for_status()
         assert wait_workspace_state(workspace_a_id, "stopped")["state"] == "stopped"
         assert_process_exited(enabled_a["instance"]["process_id"])
-        blocked = uninstall("2.0.0")
+        blocked = uninstall("probe.tools", "2.0.0")
         assert blocked.status_code == 409 and f"workspace-configuration:{workspace_a_id}:probe" in blocked.text, blocked.text
         assert wait_workspace_state(workspace_a_id, "stopped")["state"] == "stopped", "卸载检查不能启动已停止工作区"
         assert wait_binding(workspace_b_id, "ready")["instance"]["instance_id"] == ready_b["instance"]["instance_id"]
@@ -330,6 +348,7 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
         assert wait_binding(workspace_b_id, "ready")["instance"] == ready_b["instance"]
         assert wait_workspace_state(workspace_a_id, "stopped")["state"] == "stopped"
         exchange("POST", f"/api/gateway/workspaces/{workspace_a_id}/runtime/start", timeout=75).raise_for_status()
+        activate(workspace_a_id)
         restored_a = wait_binding(workspace_a_id, "ready")
         assert restored_a["instance"]["instance_id"] != enabled_a["instance"]["instance_id"]
 
@@ -345,12 +364,13 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
         exchange("POST", f"/api/gateway/workspaces/{workspace_a_id}/runtime/restart-safe",
             timeout=150).raise_for_status()
         assert workspace_identity(workspace_a_id) == workspace_a_id
+        activate(workspace_a_id)
         assert wait_binding(workspace_a_id, "failed")["binding"] == failed_a["binding"]
         assert wait_binding(workspace_b_id, "ready")["instance"] == final_b["instance"]
         assert call(final_b)["pid"] == ready_b["instance"]["process_id"]
 
         packages = context.backyard_home_for_node(request.node.nodeid) / "plugins/packages/probe.tools"
-        uninstall("2.0.0").raise_for_status()
+        uninstall("probe.tools", "2.0.0").raise_for_status()
         assert not (packages / "2.0.0").exists() and (packages / "1.0.0").is_dir()
         assert call(final_b)["version"] == "1.0.0"
         write_binding(workspace_b_id, [binding_for("probe.tools", enabled=False)], "workspace-b-plugin-disable")
@@ -358,11 +378,11 @@ def test_workspace_plugins_follow_owner_configuration_and_independent_lifecycle(
         final_b_status = PluginSlotStatusDTO.model_validate(ready_b)
         assert final_b_status.instance is not None
         assert_process_exited(final_b_status.instance.process_id)
-        blocked = uninstall("1.0.0")
+        blocked = uninstall("probe.tools", "1.0.0")
         assert blocked.status_code == 409 and f"workspace-configuration:{workspace_b_id}:probe" in blocked.text, blocked.text
         write_binding(workspace_b_id, [], "workspace-b-plugin-unbind")
         _wait_for(lambda value: status_for(value, workspace_b_id) is None)
-        uninstall("1.0.0").raise_for_status()
+        uninstall("probe.tools", "1.0.0").raise_for_status()
         assert not (packages / "1.0.0").exists()
         inventory = exchange("POST", "/api/gateway/service-plugins/inventory", {"gateway_id": target_gateway}).raise_for_status().json()["data"]
         assert not any(item["manifest"]["package_id"] == "probe.tools" for item in inventory["packages"])
@@ -402,6 +422,42 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
             "base_layer_revision": document["layer_revision"], "base_layer_digest": document["layer_digest"],
             "expected_active_revision": document["active_revision"], "expected_active_digest": document["active_digest"],
             "idempotency_key": f"defaults-{len(evidence)}",
+        })
+
+    def edit_default(package_id: str, **changes):
+        """走 Gateway 来源编辑，只改模板中的目标项并保留其它绑定。"""
+        path = "/api/gateway/config/sources/gateway_mutable_override"
+        document = exchange("GET", path).raise_for_status().json()["data"]
+        source = commentjson.loads(document["jsonc"])
+        entries = source["settings"]["gateway"]["plugins"]["workspace_defaults"]["entries"]
+        matches = [item for item in entries if item["package_id"] == package_id]
+        assert len(matches) == 1, entries
+        matches[0].update(changes)
+        response = exchange("PUT", path, {
+            "gateway_id": gateway_id, "source_key": "gateway_mutable_override",
+            "jsonc": json.dumps(source), "base_file_digest": document["file_digest"],
+            "base_layer_revision": document["layer_revision"], "base_layer_digest": document["layer_digest"],
+            "expected_active_revision": document["active_revision"], "expected_active_digest": document["active_digest"],
+            "idempotency_key": f"edit-default-{len(evidence)}",
+        })
+        assert response.status_code == 200, response.text
+        return response.raise_for_status().json()["data"]
+
+    def template_entries():
+        document = exchange("GET", "/api/gateway/config/sources/gateway_mutable_override").raise_for_status().json()["data"]
+        source = commentjson.loads(document["jsonc"])
+        return source["settings"]["gateway"]["plugins"]["workspace_defaults"]["entries"]
+
+    def uninstall(package_id: str, version: str) -> httpx.Response:
+        packages = exchange("POST", "/api/gateway/service-plugins/inventory", {
+            "gateway_id": gateway_id,
+        }).raise_for_status().json()["data"]["packages"]
+        package, = [item for item in packages if item["manifest"]["package_id"] == package_id
+                    and item["manifest"]["version"] == version]
+        return exchange("POST", "/api/gateway/service-plugins/uninstall", {
+            "gateway_id": gateway_id, "package_id": package_id, "package_version": version,
+            "operation_id": f"workspace-default-uninstall-{len(evidence)}",
+            "installation_id": package["installation_id"],
         })
 
     def create(root, name, *, new):
@@ -459,6 +515,17 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
             assert defaults([binding, {**team_disabled, "package_version": "1.0.0"}]).status_code == 422
         saved = defaults(entries).raise_for_status().json()["data"]
         assert saved["edit"]["state"] == "active"
+        if mixed_team_defaults:
+            # 模板里的单项编辑只改变 probe 的 enabled；随附团队仍保留 @bundled 跟随意图。
+            edited = edit_default("probe.defaults", enabled=False)
+            assert edited["edit"]["state"] == "active"
+            current_template = template_entries()
+            team_template, = [item for item in current_template if item["package_id"] == "backyard.team"]
+            probe_template, = [item for item in current_template if item["package_id"] == "probe.defaults"]
+            assert probe_template["enabled"] is False
+            assert team_template == team_disabled
+            saved = edit_default("probe.defaults", enabled=True)
+            assert template_entries() == entries
         resolved_team = None
         if mixed_team_defaults:
             inventory = exchange("POST", "/api/gateway/service-plugins/inventory", {"gateway_id": gateway_id})
@@ -468,8 +535,7 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
         existing_entries = [{**resolved_team, "enabled": True}] if resolved_team else []
         created_entries = [binding, resolved_team] if resolved_team else [binding]
         assert defaults([binding, binding]).status_code == 422
-        template_denied = exchange("POST", "/api/gateway/service-plugins/uninstall", {"gateway_id": gateway_id,
-            "package_id": "probe.defaults", "package_version": "1.0.0"})
+        template_denied = uninstall("probe.defaults", "1.0.0")
         assert template_denied.status_code == 409 and "workspace-default" in template_denied.text, template_denied.text
         original_id = load_or_create_workspace_id(workspaces[0])
         existing_id = create(workspaces[0], "Existing", new=False)
@@ -491,8 +557,7 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
             assert frozen["revision"] == saved["active_digest"]
             assert frozen["bindings"] == [{**binding, "workspace_id": None}]
             defaults([]).raise_for_status()
-            blocked = exchange("POST", "/api/gateway/service-plugins/uninstall", {"gateway_id": gateway_id,
-                "package_id": "probe.defaults", "package_version": "1.0.0"})
+            blocked = uninstall("probe.defaults", "1.0.0")
             assert blocked.status_code == 409 and new_id in blocked.text, blocked.text
             state = exchange("POST", "/api/gateway/service-plugins/status", {"gateway_id": gateway_id}).raise_for_status().json()["data"]
             assert all(item["binding"].get("workspace_id") != new_id for item in state["plugins"])
@@ -501,8 +566,7 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
             assert cancelled["status"] == "offline", cancelled
             removed = exchange("DELETE", f"/api/gateway/managed-workspaces/{new_id}").raise_for_status().json()["data"]
             assert all(item["workspace_id"] != new_id for item in removed["items"])
-            exchange("POST", "/api/gateway/service-plugins/uninstall", {"gateway_id": gateway_id,
-                "package_id": "probe.defaults", "package_version": "1.0.0"}).raise_for_status()
+            uninstall("probe.defaults", "1.0.0").raise_for_status()
             assert new_root.is_dir(), "取消登记后删除托管不删除用户目录"
             assert document(existing_id)["effective"]["plugins"]["runtime"]["entries"] == []
             return
@@ -526,8 +590,7 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
             assert rejected["effective"]["plugins"]["runtime"]["entries"] == []
             changed_template = defaults([]).raise_for_status().json()["data"]
             assert changed_template["active_digest"] != frozen["revision"]
-            denied = exchange("POST", "/api/gateway/service-plugins/uninstall", {"gateway_id": gateway_id,
-                "package_id": "probe.defaults", "package_version": "1.0.0"})
+            denied = uninstall("probe.defaults", "1.0.0")
             assert denied.status_code == 409 and f"workspace-create:{new_id}:{frozen['intent_id']}" in denied.text, denied.text
             assert isinstance(request.node, pytest.Function)
             if request.node.callspec.params["workspace_plugin_case"] == "deleted":
@@ -537,8 +600,7 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
                 state = exchange("POST", "/api/gateway/service-plugins/status", {"gateway_id": gateway_id}).raise_for_status().json()["data"]
                 assert all(item["binding"].get("workspace_id") != new_id for item in state["plugins"])
                 assert all(item["workspace_id"] != new_id for item in state["workspace_configurations"])
-                exchange("POST", "/api/gateway/service-plugins/uninstall", {"gateway_id": gateway_id,
-                    "package_id": "probe.defaults", "package_version": "1.0.0"}).raise_for_status()
+                uninstall("probe.defaults", "1.0.0").raise_for_status()
                 assert document(existing_id)["effective"]["plugins"]["runtime"]["entries"] == []
                 assert new_root.is_dir(), "移除托管不删除用户工作区数据"
                 return
@@ -564,7 +626,7 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
             target_slots = {item["binding"]["package_id"]: item for item in state["plugins"]
                             if item["binding"].get("workspace_id") == new_id}
             team_state = target_slots.get("backyard.team", {}).get("state")
-            if (target_slots.get("probe.defaults", {}).get("state") == "ready"
+            if (target_slots.get("probe.defaults", {}).get("state") == "sleeping"
                     and (not mixed_team_defaults or team_state == "stopped")):
                 break
             assert time.monotonic() < deadline, state
@@ -578,11 +640,13 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
             assert source["settings"]["workspace"]["plugins"]["runtime"]["entries"] == entries
         if preexisting_directory:
             assert (new_root / "README.md").read_text(encoding="utf-8") == "已有项目"
-        defaults([]).raise_for_status()
+        cleared_template = defaults([]).raise_for_status().json()["data"]
+        assert cleared_template["edit"]["state"] == "active"
+        assert template_entries() == []
         assert document(new_id)["effective"]["plugins"]["runtime"]["entries"] == created_entries
         assert document(existing_id)["effective"]["plugins"]["runtime"]["entries"] == existing_entries
-        denied = exchange("POST", "/api/gateway/service-plugins/uninstall", {"gateway_id": gateway_id,
-            "package_id": "probe.defaults", "package_version": "1.0.0"})
+        # 空数组只覆盖后续创建模板，不改已经创建工作区的冻结绑定。
+        denied = uninstall("probe.defaults", "1.0.0")
         assert denied.status_code == 409 and f"workspace-configuration:{new_id}:probe" in denied.text, denied.text
         assert f"workspace-create:{new_id}:" not in denied.text, denied.text
         source_doc = document(new_id)
@@ -603,7 +667,6 @@ def test_new_workspace_freezes_defaults_without_changing_existing_workspaces(wor
                 break
             assert time.monotonic() < deadline, state
             time.sleep(0.1)
-        exchange("POST", "/api/gateway/service-plugins/uninstall", {"gateway_id": gateway_id,
-            "package_id": "probe.defaults", "package_version": "1.0.0"}).raise_for_status()
+        uninstall("probe.defaults", "1.0.0").raise_for_status()
     finally:
         (context.artifacts_dir / "workspace-defaults-evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")

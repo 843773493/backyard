@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from app.core.workspace_identity import read_workspace_id
-from tests.support.plugin_package import install_plugin
+from tests.support.plugin_package import install_plugin, plugin_uninstall_payload
 
 
 def test_workspace_package_uninstall_reports_external_owner_and_keeps_package(
@@ -59,10 +59,11 @@ def test_workspace_package_uninstall_reports_external_owner_and_keeps_package(
     package_root = context.backyard_home_for_node(request.node.nodeid) / (
         "plugins/packages/workspace.declaration.proof/1.0.0"
     )
-    uninstall = exchange("POST", "/api/gateway/service-plugins/uninstall", {
+    inventory = exchange("POST", "/api/gateway/service-plugins/inventory", {
         "gateway_id": gateway_id,
-        "package_id": "workspace.declaration.proof",
-        "package_version": "1.0.0",
+    }).raise_for_status().json()["data"]
+    uninstall = exchange("POST", "/api/gateway/service-plugins/uninstall", {
+        **plugin_uninstall_payload(inventory, package_id="workspace.declaration.proof", package_version="1.0.0"),
     })
 
     assert uninstall.status_code == 409 and workspace_id in uninstall.json()["detail"], uninstall.text

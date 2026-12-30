@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from contextvars import Context
 from datetime import UTC, datetime
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from backyard_plugin_sdk.request_context import (
     get_current_request_id,
@@ -44,6 +44,9 @@ from app.domain.background_work import (
 from app.domain.itemized.hashing import sha256_jcs
 from app.services.infrastructure.background_work_store import BackgroundWorkStore
 
+if TYPE_CHECKING:
+    from app.services.orchestration.thread_recovery import ThreadRecovery
+
 
 def _request_context() -> dict[str, str | None]:
     return {"request_id": get_current_request_id(), "gateway_id": get_current_gateway_id()}
@@ -56,10 +59,12 @@ class BackgroundTaskRegistry:
         handlers: tuple[BackgroundTaskHandler, ...],
         admission_guard: Callable[[str], None] | None = None,
         assert_new_work: Callable[[str, str], None] | None = None,
+        thread_recovery: ThreadRecovery | None = None,
     ) -> None:
         self._store = store
         self._admission_guard = admission_guard
         self._assert_new_work = assert_new_work
+        self._recovery = thread_recovery
         self._residency = residency_tracker
         self._handlers = {(handler.kind, handler.version): handler for handler in handlers}
         if len(self._handlers) != len(handlers):
@@ -72,7 +77,7 @@ class BackgroundTaskRegistry:
         self._composer_prediction: tuple[str, str, asyncio.Task[str | None]] | None = None
         self._derived_admission = asyncio.Lock()
         self._derived_offer: asyncio.Task[None] | None = None
-        self._active_session_ids: set[str] | None = None
+        self._active_session_ids: set[str] = set()
         self._stopping = False
         residency_tracker.add_blocker_source(self)
 
@@ -94,6 +99,8 @@ class BackgroundTaskRegistry:
     ) -> BackgroundTaskHandle:
         if self._handler(descriptor).effect == "derived_request":
             raise ValueError("派生请求必须通过有界 spawn_derived 准入")
+        if self._recovery is not None:
+            await self._recovery.ensure_ready(session_id, thread_id)
         handle = await self._register(session_id=session_id, thread_id=thread_id, agent_id=agent_id,
             task_id=task_id, descriptor=descriptor)
         if handle.status in {"pending", "running"}:
@@ -115,22 +122,24 @@ class BackgroundTaskRegistry:
             "session_id": session_id, "thread_id": thread_id, "agent_id": agent_id,
             "descriptor": descriptor.model_dump(mode="json"),
         }).split(":")[-1]
-        async with self._store.admission(session_id):
-            if self._admission_guard is not None:
-                self._admission_guard(session_id)
-            self._store.resolve_thread(session_id, thread_id)
-            self._residency.assert_blocker_admission(session_id, thread_id)
-            with self._store.control(session_id) as control:
-                if self._assert_new_work is not None and control.get_background_task(task_id) is None:
-                    self._assert_new_work(session_id, thread_id)
-                handle = control.create_background_task(
-                    task_id=task_id, session_id=session_id, thread_id=thread_id, agent_id=agent_id,
-                    descriptor=descriptor, checkpoint=checkpoint, preimage_hash=preimage_hash,
-                    request_context=_request_context() if handler.effect == "derived_request" else None,
-                )
-            if self._active_session_ids is not None and handle.status in ACTIVE_BACKGROUND_TASK_STATUSES:
-                self._active_session_ids.add(session_id)
-            return handle
+        recovery = self._recovery if handler.effect != "derived_request" else None
+        with recovery.writing(session_id, thread_id) if recovery is not None else nullcontext():
+            async with self._store.admission(session_id):
+                if self._admission_guard is not None:
+                    self._admission_guard(session_id)
+                self._store.resolve_thread(session_id, thread_id)
+                self._residency.assert_blocker_admission(session_id, thread_id)
+                with self._store.control(session_id) as control:
+                    if self._assert_new_work is not None and control.get_background_task(task_id) is None:
+                        self._assert_new_work(session_id, thread_id)
+                    handle = control.create_background_task(
+                        task_id=task_id, session_id=session_id, thread_id=thread_id, agent_id=agent_id,
+                        descriptor=descriptor, checkpoint=checkpoint, preimage_hash=preimage_hash,
+                        request_context=_request_context() if handler.effect == "derived_request" else None,
+                    )
+                if handle.status in ACTIVE_BACKGROUND_TASK_STATUSES:
+                    self._active_session_ids.add(session_id)
+                return handle
 
     def offer_derived(self, submit: Callable[[], Awaitable[None]]) -> bool:
         """自动触发不等待受理；仅一个在途受理，不另排队。"""
@@ -295,8 +304,7 @@ class BackgroundTaskRegistry:
                         with self._store.control(session_id) as control:
                             handle = control.retry_background_task(task_id, expected_token=handle.fencing_token,
                                 deadline=deadline, request_context=_request_context())
-                        if self._active_session_ids is not None:
-                            self._active_session_ids.add(session_id)
+                        self._active_session_ids.add(session_id)
                 self._launch(handle)
                 return handle
             finally:
@@ -526,7 +534,11 @@ class BackgroundTaskRegistry:
     def _settle_lease(self, handle: BackgroundTaskHandle) -> None:
         if handle.status in ACTIVE_BACKGROUND_TASK_STATUSES:
             return
-        with self._store.control(handle.session_id) as control:
+        recovery = self._recovery if self._handler(handle.descriptor).effect != "derived_request" else None
+        with (
+            recovery.writing(handle.session_id, handle.thread_id) if recovery is not None else nullcontext(),
+            self._store.control(handle.session_id) as control,
+        ):
             lease = control.get_lease(handle.lease_id)
             if lease.state in {"completed", "cancelled", "failed"}:
                 return
@@ -537,27 +549,43 @@ class BackgroundTaskRegistry:
 
     def _finish(self, handle: BackgroundTaskHandle, status: BackgroundTaskStatus, note: str,
                 *, holder_lost: bool = False) -> BackgroundTaskHandle:
-        with self._store.control(handle.session_id) as control:
+        recovery = self._recovery if self._handler(handle.descriptor).effect != "derived_request" else None
+        with (
+            recovery.writing(handle.session_id, handle.thread_id) if recovery is not None else nullcontext(),
+            self._store.control(handle.session_id) as control,
+        ):
             handle = control.finish_background_task(
                 handle.task_id, token=handle.fencing_token, status=status, note=note, holder_lost=holder_lost,
             )
         self._settle_lease(handle)
         return handle
 
-    async def start(self) -> None:
-        active_session_ids: set[str] = set()
-        for session_id in self._store.session_ids():
-            with self._store.control(session_id) as control:
-                handles = [*control.list_unsettled_background_tasks(), *control.list_background_tasks(active_only=True)]
-            for handle in handles:
-                if handle.status not in ACTIVE_BACKGROUND_TASK_STATUSES:
-                    self._settle_lease(handle)
-                else:
-                    active_session_ids.add(session_id)
-                    if handle.status != "reconcile_required" and self._handler(handle.descriptor).effect != "derived_request":
-                        self._handler(handle.descriptor).validate_checkpoint(handle.checkpoint)
-                        self._launch(handle)
-        self._active_session_ids = active_session_ids
+    def has_pending_work(self, session_id: str, thread_id: str) -> bool:
+        """同一个控制库读取范围核对后台工作和邮箱消费。"""
+        with self._store.control(session_id, read_only=True) as control:
+            return control.has_pending_background_consumption(thread_id) or any(
+                self._handler(handle.descriptor).effect != "derived_request"
+                for handle in (
+                    *control.list_background_tasks(thread_id=thread_id, active_only=True),
+                    *control.list_unsettled_background_tasks(thread_id=thread_id),
+                )
+            )
+
+    async def recover_thread(self, session_id: str, thread_id: str) -> tuple[BackgroundTaskHandle, ...]:
+        """按精确 Thread 接管普通后台工作；派生请求只由既有首次访问入口核验。"""
+        recovered: list[BackgroundTaskHandle] = []
+        with self._store.control(session_id) as control:
+            handles = [*control.list_unsettled_background_tasks(thread_id=thread_id), *control.list_background_tasks(thread_id=thread_id, active_only=True)]
+        if handles:
+            self._active_session_ids.add(session_id)
+        for handle in handles:
+            if handle.status not in ACTIVE_BACKGROUND_TASK_STATUSES:
+                self._settle_lease(handle)
+                recovered.append(handle)
+            elif self._handler(handle.descriptor).effect != "derived_request":
+                self._handler(handle.descriptor).validate_checkpoint(handle.checkpoint)
+                self._launch(handle)
+        return tuple(recovered)
 
     async def stop(self) -> None:
         self._stopping = True
@@ -605,16 +633,11 @@ class BackgroundTaskRegistry:
     def list_active_handles(self) -> list[BackgroundTaskHandle]:
         # 启动恢复与本 registry 的准入确定候选；状态正文始终读取控制库。
         # 与当前 catalog 相交，排除任务终结后已被删除的会话。
-        candidates = self._active_session_ids
-        if candidates is None:
-            session_ids = self._store.session_ids()
-        elif candidates:
-            session_ids = [session_id for session_id in self._store.session_ids() if session_id in candidates]
-        else:
-            return []
-        handles = [handle for session_id in session_ids for handle in self.list_handles(session_id)]
-        if candidates is not None:
-            self._active_session_ids = {handle.session_id for handle in handles}
+        handles = [
+            handle for session_id in self._active_session_ids if self._store.session_active(session_id)
+            for handle in self.list_handles(session_id)
+        ]
+        self._active_session_ids = {handle.session_id for handle in handles}
         return handles
 
     def residency_blockers(

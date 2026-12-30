@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import asdict, replace
 from typing import TYPE_CHECKING
 
@@ -18,7 +19,6 @@ from app.abstractions.session_context import (
 )
 from app.abstractions.state_conflict import (
     ClientStateConflictError,
-    SessionArchiveConflictError,
 )
 from app.agents.graph_binding import (
     DEEP_AGENT_CAPABILITY_PROFILE,
@@ -28,8 +28,6 @@ from app.core.execution_identity import (
     get_current_gateway_id,
     get_current_navigation_actor,
     require_current_gateway_id,
-    reset_current_gateway_id,
-    set_current_gateway_id,
 )
 from app.core.failures import failure_detail
 from app.core.identifier import create_prefixed_id
@@ -48,6 +46,9 @@ from app.core.session_catalog_store.creation_envelope import (
 )
 from app.core.session_control_store import ThreadCreationRecord
 from app.core.session_control_store.contracts import ThreadSelection
+from app.core.session_control_store.copy_attachment_settlement import (
+    get_copy_attachment_settlement,
+)
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.thread_creation import (
     ThreadCreationAbortedError,
@@ -123,6 +124,7 @@ from app.services.orchestration.owner_thread_creation_factory import (
 if TYPE_CHECKING:
     from app.services.business.persistent_task_service import PersistentTaskService
     from app.services.business.thread_idle_compaction import ThreadIdleCompaction
+    from app.services.orchestration.thread_recovery import ThreadRecovery
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +140,7 @@ class SessionContextForkService:
         persistent_tasks: Callable[[], PersistentTaskService] | None = None,
         offer_published_name: Callable[[str, str, str, str, str], Awaitable[None]] | None = None,
         idle: ThreadIdleCompaction | None = None,
+        recovery: ThreadRecovery | None = None,
     ) -> None:
         self._session_service = session_service
         self._checkpointer = checkpointer
@@ -147,7 +150,7 @@ class SessionContextForkService:
         self._persistent_tasks = persistent_tasks
         self._offer_published_name = offer_published_name
         self._idle = idle
-        self._startup_task_copies: list[tuple[str, str, dict]] = []
+        self._recovery = recovery
         self._resource_owners = resource_owners
         self._key_locks = KeyLockPool()
         self._source_reads: dict[
@@ -854,8 +857,13 @@ class SessionContextForkService:
                     source_owner=MutationIntentOwner(session_id=intent["source_session_id"], thread_id=intent["source_thread_id"]),
                     result=result, mode=request.mode, relationship=request.relationship or "detached", checkpoint_ns="",
                 )
-                session = await self._publish_prepared_fork(record, proof)
-                return await self._result(intent, session, record.main_thread_id, key, creation=record)
+                candidate = (
+                    self._recovery.writing(record.session_id, record.main_thread_id)
+                    if self._recovery is not None else nullcontext()
+                )
+                with candidate:
+                    session = await self._publish_prepared_fork(record, proof)
+                    return await self._result(intent, session, record.main_thread_id, key, creation=record)
             except Exception:
                 await self._abort_if_unpublished(record, "fork capture/materialization/publication failed")
                 await self._finish_remote_export(intent, key)
@@ -906,13 +914,15 @@ class SessionContextForkService:
                 },
             )
             published = control.get_thread_creation_record(key)
+            if self._recovery is not None:
+                self._recovery.changed(target_session_id, result.child_thread_id)
             session = await self._session_service.get(target_session_id)
             return await self._result(intent, session, result.child_thread_id, key, creation=published)
 
     async def create_task_child(
         self, *, service: ThreadCreationService, session_id: str, parent_thread_id: str,
         key: str, context: SessionTaskContext, session_metadata: dict[str, object],
-        title: str | None,
+        title: str | None, child_thread_id: str,
     ) -> ThreadCreationResult:
         """委派复用 fork 创建内核；空历史不经过来源捕获。"""
         if context.mode == "empty":
@@ -958,13 +968,14 @@ class SessionContextForkService:
             return await self._create_context_child(
                 service=service, key=key, target_session_id=session_id, intent=intent,
                 delivery_request_id=None, session_metadata=session_metadata,
-                delegation_id=key,
+                delegation_id=key, child_thread_id=child_thread_id,
             )
 
     async def _create_context_child(
         self, *, service: ThreadCreationService, key: str, target_session_id: str,
         intent: dict[str, object], delivery_request_id: str | None,
         session_metadata: dict[str, object], delegation_id: str | None = None,
+        child_thread_id: str | None = None,
     ) -> ThreadCreationResult:
         """上下文先物化，目录记录和委派初始 intent 由创建 owner 原子发布。"""
         request = SessionForkRequest.model_validate(intent["request"])
@@ -1009,16 +1020,32 @@ class SessionContextForkService:
 
         with fork_delivery_context(intent, delivery_request_id):
             try:
-                result = await service.create(
-                    idempotency_key=key, session_id=target_session_id, thread_id=None, delegation_id=delegation_id,
-                    initial_state="running" if delegation_id is not None else "idle",
-                    purpose="task" if delegation_id is not None else "fork", request_intent=intent,
-                    fork_delivery_request_id=delivery_request_id, session_metadata=session_metadata,
-                    source_thread_id=source_thread_id,
-                    selection=selection,
-                    artifact_manifest={}, before_publish=materialize, before_abort=abort,
-                    before_catalog_publish=register_history, on_published=confirm,
+                if delegation_id is None:
+                    try:
+                        previous = service.control_store.get_thread_creation_record(key)
+                    except KeyError:
+                        previous = None
+                    thread_id = child_thread_id or (
+                        previous.child_thread_id if previous is not None else create_prefixed_id("thr")
+                    )
+                else:
+                    thread_id = child_thread_id
+                candidate = (
+                    self._recovery.writing(target_session_id, thread_id)
+                    if self._recovery is not None and delegation_id is None else nullcontext()
                 )
+                with candidate:
+                    result = await service.create(
+                        idempotency_key=key, session_id=target_session_id,
+                        thread_id=thread_id, delegation_id=delegation_id,
+                        initial_state="running" if delegation_id is not None else "idle",
+                        purpose="task" if delegation_id is not None else "fork", request_intent=intent,
+                        fork_delivery_request_id=delivery_request_id, session_metadata=session_metadata,
+                        source_thread_id=source_thread_id,
+                        selection=selection,
+                        artifact_manifest={}, before_publish=materialize, before_abort=abort,
+                        before_catalog_publish=register_history, on_published=confirm,
+                    )
             except Exception:
                 await self._finish_remote_export(intent, key)
                 raise
@@ -1037,6 +1064,7 @@ class SessionContextForkService:
                 service=service, key=record.thread_creation_idempotency_key, target_session_id=session_id,
                 intent=json.loads(record.request_intent_json), delivery_request_id=record.fork_delivery_request_id,
                 delegation_id=record.delegation_id,
+                child_thread_id=record.child_thread_id,
                 session_metadata={"graph_binding": json.loads(record.graph_binding),
                                   "capability_profile": json.loads(record.capability_profile),
                                   "task_seed": json.loads(record.task_seed), "task_reference": json.loads(record.task_reference)},
@@ -1174,21 +1202,6 @@ class SessionContextForkService:
                 self._session_service.workspace_id, session_id, thread_id, gateway_authority=intent["target_gateway_id"],
             ))
 
-    async def recover_fork_tasks(self) -> None:
-        for key, uri, intent in self._startup_task_copies:
-            token = set_current_gateway_id(intent["target_gateway_id"])
-            try:
-                await self._copy_persistent_tasks(intent, key, uri)
-            finally:
-                reset_current_gateway_id(token)
-        self._startup_task_copies.clear()
-
-    def _queue_startup_task_copies(self, intent: dict, key: str, session_id: str, thread_id: str) -> None:
-        if intent.get("persistent_task_definitions"):
-            uri = thread_resource_uri(self._session_service.workspace_id, session_id, thread_id,
-                                      gateway_authority=intent["target_gateway_id"])
-            self._startup_task_copies.append((key, uri, intent))
-
     async def _abort_if_unpublished(self, record: SessionCreationRecord, reason: str) -> None:
         current = self._session_service.path_resolver.catalog_store.get_creation_record(record.session_creation_idempotency_key)
         if replace(current, state=record.state, abort_reason=record.abort_reason, record_updated_at=record.record_updated_at) != record:
@@ -1295,49 +1308,206 @@ class SessionContextForkService:
             ForkIdleTiming.model_validate(frozen), live=live,
         )
 
-    async def recover_prepared_forks(self) -> int:
-        recovered = 0
+    async def register_prepared_sessions(self) -> int:
+        """只把 Session owner 的 preparing 身份交给 ThreadRecovery。"""
+        if self._recovery is None:
+            raise RuntimeError("Session fork preparation 缺少 ThreadRecovery owner")
+        registered = 0
         for record in self._session_service.list_preparing_creation_records(purpose="context_fork"):
-            recovered += await self._recover_prepared_fork(record, target_session_id=record.session_id)
-        for record in self._session_service.path_resolver.catalog_store.list_published_fork_creation_records():
-            await self._register_fork_idle(record.session_id, record, live=False)
+            self._recovery.register_pending(record.session_id, record.main_thread_id)
+            registered += 1
+        return registered
+
+    def has_pending_work(self, session_id: str, thread_id: str) -> bool:
+        """只核对该 child 的创建记录及附件 settlement，不读 Fork 历史。"""
+        main_record = self._session_service.path_resolver.catalog_store.find_context_fork_creation(
+            session_id, thread_id,
+        )
+        if main_record is not None:
+            return main_record.state == "preparing" or (
+                main_record.state == "published" and self._published_fork_has_pending_work(
+                    main_record, session_id=session_id, thread_id=thread_id,
+                    key=main_record.session_creation_idempotency_key,
+                )
+            )
+        with self._threads.for_owner_session(session_id, read_only=True) as owner:
+            record = owner.control_store.find_context_thread_creation(thread_id)
+            if record is None:
+                return False
+            if record.state == "preparing":
+                return True
+            if record.purpose == "task" or record.state != "published":
+                return False
+            settlement = get_copy_attachment_settlement(
+                owner.control_store, record.thread_creation_idempotency_key,
+            )
+            if settlement is not None and settlement.state not in {"committed", "aborted", "target_deleted"}:
+                return True
+            return self._published_fork_has_pending_work(
+                record, session_id=session_id, thread_id=thread_id,
+                key=record.thread_creation_idempotency_key,
+                settlement=settlement,
+            )
+
+    def _published_fork_has_pending_work(
+        self, record: SessionCreationRecord | ThreadCreationRecord, *, session_id: str,
+        thread_id: str, key: str, settlement=None,
+    ) -> bool:
+        intent = json.loads(record.request_intent_json)
+        if settlement is None:
+            with self._threads.for_owner_session(session_id, read_only=True) as owner:
+                settlement = get_copy_attachment_settlement(owner.control_store, key)
+        if settlement is not None and settlement.state not in {"committed", "aborted", "target_deleted"}:
+            return True
+        attachments_settled = settlement is not None and settlement.state == "committed"
+        definitions = intent.get("persistent_task_definitions")
+        if definitions and self._task_service().pending_fork_copy_names(key, definitions):
+            return True
+        if not attachments_settled:
+            for choice in SessionForkRequest.model_validate(intent["request"]).resources:
+                reference = choice.owner_reference
+                if reference is None or choice.action == "omit":
+                    continue
+                receipt = self._resource_owners[reference.kind].fork_attach_receipt(
+                    reference.resource_id, creation_key=key,
+                    thread=ThreadRef(session_id, thread_id), expected_revision=reference.expected_revision,
+                )
+                if receipt is None or receipt.state != "committed":
+                    return True
+        if isinstance(record, SessionCreationRecord):
+            capture = self._session_service.path_resolver.catalog_store.get_fork_source_capture(
+                copy_operation_id=key,
+            )
+            return capture is not None and self._session_service.path_resolver.catalog_store.get_fork_export_release(
+                key,
+            )[0] == "pending"
+        return False
+
+    async def recover_thread(self, session_id: str, thread_id: str) -> bool | None:
+        """按精确 child 身份恢复创建或附件提交，不枚举同 Session 其它 fork。"""
+        main_record = self._session_service.path_resolver.catalog_store.find_context_fork_creation(
+            session_id, thread_id,
+        )
+        if main_record is not None:
+            if main_record.state == "preparing":
+                recovered = await self._recover_prepared_fork(main_record, target_session_id=session_id)
+                if not recovered:
+                    if self._recovery is not None:
+                        self._recovery.changed(session_id, thread_id)
+                    return False
+            else:
+                await self.recover_published_session(session_id)
+            if self._recovery is not None:
+                self._recovery.changed(session_id, thread_id)
+            return
+        with self._threads.for_owner_session(session_id) as owner:
+            record = owner.control_store.find_context_thread_creation(thread_id)
+        if record is None:
+            return
+        if record.state == "preparing":
+            if record.purpose == "task":
+                if record.request_intent_json is None:
+                    await self._resume_empty_task_child(record, session_id)
+                else:
+                    await self._resume_task_child(record, session_id)
+            elif await self._recover_prepared_fork(record, target_session_id=session_id):
+                intent = json.loads(record.request_intent_json)
+                await self._copy_persistent_tasks(
+                    intent, record.thread_creation_idempotency_key,
+                    thread_resource_uri(
+                        self._session_service.workspace_id, session_id, thread_id,
+                        gateway_authority=intent["target_gateway_id"],
+                    ),
+                )
+            else:
+                if self._recovery is not None:
+                    self._recovery.changed(session_id, thread_id)
+                return False
+            if self._recovery is not None:
+                self._recovery.changed(session_id, thread_id)
+            return
+        if record.purpose == "task" or record.state != "published":
+            return
+
+        if not self._published_fork_has_pending_work(
+            record, session_id=session_id, thread_id=thread_id,
+            key=record.thread_creation_idempotency_key,
+        ):
+            return
+        intent = json.loads(record.request_intent_json)
+        with self._threads.for_owner_session(session_id, read_only=True) as owner:
+            settlement = get_copy_attachment_settlement(
+                owner.control_store, record.thread_creation_idempotency_key,
+            )
+        if settlement is not None and settlement.state not in {"committed", "aborted", "target_deleted"}:
+            await self._checkpointer.forks.finalize_published_child_fork(session_id, record)
+        await self._copy_persistent_tasks(
+            intent, record.thread_creation_idempotency_key,
+            thread_resource_uri(
+                self._session_service.workspace_id, session_id, record.child_thread_id,
+                gateway_authority=intent["target_gateway_id"],
+            ),
+        )
+        await self._settle_live_resources(
+            SessionForkRequest.model_validate(intent["request"]),
+            key=record.thread_creation_idempotency_key, session_id=session_id, thread_id=thread_id,
+        )
+        if self._recovery is not None:
+            self._recovery.changed(session_id, thread_id)
+
+    async def _resume_empty_task_child(self, record: ThreadCreationRecord, session_id: str) -> None:
+        """按创建记录恢复无上下文委派，不读取来源历史或重建 seed。"""
+        if record.initial_state != "running" or record.delegation_id is None or record.task_seed is None or record.task_reference is None:
+            raise RuntimeError("empty task creation 缺少冻结 seed/reference")
+        with self._threads.for_owner_session(session_id) as service:
+            await service.create(
+                idempotency_key=record.thread_creation_idempotency_key,
+                session_id=session_id, thread_id=record.child_thread_id,
+                delegation_id=record.delegation_id, initial_state=record.initial_state,
+                purpose="task", request_intent=None,
+                session_metadata={
+                    "graph_binding": json.loads(record.graph_binding),
+                    "capability_profile": json.loads(record.capability_profile),
+                    "task_seed": json.loads(record.task_seed),
+                    "task_reference": json.loads(record.task_reference),
+                },
+                artifact_manifest={},
+                selection=ThreadSelection(record.initial_agent_id, record.initial_model_plan_id),
+            )
+
+    async def recover_published_session(self, session_id: str) -> None:
+        """恢复已发布 main fork 的原附件、任务和资源提交。"""
+        thread_id = self._session_service.path_resolver.main_thread_id(session_id)
+        record = self._session_service.path_resolver.catalog_store.find_context_fork_creation(
+            session_id, thread_id,
+        )
+        if record is None or record.state != "published":
+            return
+        capture = self._session_service.path_resolver.catalog_store.get_fork_source_capture(
+            copy_operation_id=record.session_creation_idempotency_key,
+        )
+        if capture is None:
+            raise RuntimeError("已发布 context fork 缺少原 fork capture")
+        intent = json.loads(record.request_intent_json)
+        with self._threads.for_owner_session(session_id, read_only=True) as owner:
+            settlement = get_copy_attachment_settlement(owner.control_store, record.session_creation_idempotency_key)
+        attachments_pending = settlement is not None and settlement.state not in {"committed", "aborted", "target_deleted"}
+        if attachments_pending:
             await self._checkpointer.forks.finalize_published_fork(record)
-            intent = json.loads(record.request_intent_json)
-            self._queue_startup_task_copies(intent, record.session_creation_idempotency_key, record.session_id, record.main_thread_id)
+        target_uri = thread_resource_uri(
+            record.workspace_id, session_id, thread_id, gateway_authority=intent["target_gateway_id"],
+        )
+        await self._copy_persistent_tasks(intent, record.session_creation_idempotency_key, target_uri)
+        if not attachments_pending and settlement is None:
             await self._settle_live_resources(
                 SessionForkRequest.model_validate(intent["request"]),
-                key=record.session_creation_idempotency_key, session_id=record.session_id, thread_id=record.main_thread_id,
+                key=record.session_creation_idempotency_key, session_id=session_id, thread_id=thread_id,
             )
-        _, nodes = self._session_service.path_resolver.catalog_store.read_nodes_snapshot(kind="session")
-        for node in nodes:
-            if node.state != "active":
-                continue
-            with self._threads.for_owner_session(node.node_id) as thread_owner:
-                control = thread_owner.control_store
-                for record in control.list_fork_thread_creations():
-                    if record.state == "preparing":
-                        try:
-                            self._session_service.assert_new_work(node.node_id, record.delegating_thread_id)
-                            source = record.shared_fork_source
-                            if source is not None:
-                                control.require_thread_present(*source)
-                        except SessionArchiveConflictError:
-                            # 原归档或删除操作负责结清未发布的创建及其资源。
-                            continue
-                        if await self._recover_prepared_fork(record, target_session_id=node.node_id):
-                            recovered += 1
-                            self._queue_startup_task_copies(json.loads(record.request_intent_json),
-                                                            record.thread_creation_idempotency_key, node.node_id, record.child_thread_id)
-                    elif record.state == "published":
-                        await self._register_fork_idle(node.node_id, record, live=False)
-                        await self._checkpointer.forks.finalize_published_child_fork(node.node_id, record)
-                        intent = json.loads(record.request_intent_json)
-                        self._queue_startup_task_copies(intent, record.thread_creation_idempotency_key, node.node_id, record.child_thread_id)
-                        await self._settle_live_resources(
-                            SessionForkRequest.model_validate(intent["request"]),
-                            key=record.thread_creation_idempotency_key, session_id=node.node_id, thread_id=record.child_thread_id,
-                        )
-        return recovered
+        export_release_state, _ = self._session_service.path_resolver.catalog_store.get_fork_export_release(
+            record.session_creation_idempotency_key,
+        )
+        if export_release_state == "pending":
+            await self._settle_remote_fork_capture(capture)
 
     async def _publish_prepared_fork(self, record: SessionCreationRecord, proof) -> SessionDTO:
         await self._goals.install_fork_goal(record)

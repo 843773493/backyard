@@ -192,12 +192,15 @@ class WorkspaceResourceOwner:
     async def admit_resource_source(
         self, session_id: str | None, thread_id: str | None, created_by_turn_id: str | None,
     ) -> AsyncIterator[ThreadRef | None]:
-        if session_id is None:
-            if thread_id is not None or created_by_turn_id is not None:
+        async with AsyncExitStack() as admission:
+            if session_id is None and (thread_id is not None or created_by_turn_id is not None):
                 raise ValueError("资源的 Thread 或 Turn 来源必须属于明确 Session")
-            yield None
-            return
-        async with self.admit_thread(session_id, thread_id) as source:
+            source = None if session_id is None else await admission.enter_async_context(
+                self.admit_thread(session_id, thread_id),
+            )
+            # 原 Session 准入和启用绑定已核实后才等待激活；先于首次外部清单及创建。
+            await admission.enter_async_context(self._transport.use_runtime())
+            await self.recover(())
             yield source
 
     def has_session_records(self, session_id: str) -> bool:

@@ -875,8 +875,8 @@ export class BrowserSession extends EventEmitter {
     try {
       await this.releaseRuntime();
       this.clients.clear();
-      await this.manager.stateStore.deleteCheckpoint(this.id);
-      this.record.checkpoint = null;
+      // 捕获失败不代表旧检查点失效。保留已发布文件，冷启动时按原身份认证。
+      if (!this.manager.stateStore.hasCheckpoint(this.id)) this.record.checkpoint = null;
       this.record.discarded_pages = null;
       this.record.status = "lost";
       this.record.ended_at = nowIso();

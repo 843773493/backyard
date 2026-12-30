@@ -94,12 +94,13 @@ from app.schemas.gateway.service_plugin import (
     PluginRuntimeStatusDTO,
     PluginSlotStatusDTO,
     PluginTarget,
+    PluginUninstallRequest,
     PluginUninstallResultDTO,
-    PluginVersionRequest,
     RestartPluginRequest,
     ReverseDesktopBindingDTO,
     ReverseDesktopChannelDTO,
     ReverseDesktopDirectoryDTO,
+    WorkspacePluginActivityRequest,
     WorkspacePluginConfigurationDTO,
     WorkspacePluginRefreshRequest,
 )
@@ -205,6 +206,21 @@ async def refresh_workspace(workspace_id: CanonicalWorkspaceId, candidate: Works
     return APIResponse(data=state.model_copy(update={"service_ui": service_ui}), request_id=get_request_id(request))
 
 
+@router.post("/api/internal/service-plugins/workspaces/{workspace_id}/activity", include_in_schema=False,
+    dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
+async def update_workspace_activity(
+    workspace_id: CanonicalWorkspaceId, activity: WorkspacePluginActivityRequest, request: Request,
+) -> APIResponse[bool]:
+    generation = request.headers.get("X-Backyard-Backend-Generation", "")
+    try:
+        state = await request.app.state.workspace_plugin_bindings.update_activity(workspace_id, generation, activity)
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
+    except (ValueError, LookupError, RuntimeError, httpx.HTTPError) as error:
+        raise HTTPException(409, str(error)) from error
+    return APIResponse(data=state, request_id=get_request_id(request))
+
+
 @router.post("/api/internal/service-plugins/workspaces/{workspace_id}/validate", include_in_schema=False,
     dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
 async def validate_workspace_bindings(workspace_id: CanonicalWorkspaceId, candidate: WorkspacePluginValidation,
@@ -283,10 +299,13 @@ async def relay(request: Request, target: PluginTarget, auth: GatewayAuthContext
                 return None
             body = await request.json()
             body.pop("gateway_connection_id", None)
-            response = await request.app.state.http_client.post(route.base_url + request.url.path,
-                json=body, headers=route.headers)
+            async with asyncio.timeout(60 if isinstance(target, RestartPluginRequest) else None):
+                response = await request.app.state.http_client.post(route.base_url + request.url.path,
+                    json=body, headers=route.headers, **({"timeout": None} if isinstance(target, RestartPluginRequest) else {}))
             check_management_route(request, route)
             return response
+    except TimeoutError as error:
+        raise HTTPException(504, "远端插件操作等待到期，结果未知，请按原目标核实") from error
     except LookupError as error:
         raise HTTPException(409, str(error)) from error
     except ValueError as error:
@@ -524,8 +543,9 @@ async def _inventory_snapshot(request: Request, auth: GatewayAuthContext,
 ) -> PluginInventoryResultDTO:
     packages = await asyncio.to_thread(owner.packages.inventory, compatible_only=compatible_only)
     retention = request.app.state.plugin_package_retention
-    data = PluginInventoryResultDTO(packages=[InstalledPluginPackageDTO.model_validate({
-        **package.model_dump(), "bundled_state": retention.bundled_state(package),
+    data = PluginInventoryResultDTO(gateway_id=owner.gateway_id, packages=[InstalledPluginPackageDTO.model_validate({
+        **package.model_dump(), "installation_id": package.installation_id,
+        "bundled_state": retention.bundled_state(package),
     }) for package in packages],
         runtime_catalog=await asyncio.to_thread(owner.packages.runtime_catalog),
         sources=source_status(request.app.state.gateway_config_reload.config.payload))
@@ -553,6 +573,8 @@ async def install(payload: InstallPluginRequest, request: Request,
         selection = payload.shared
         operation = await request.app.state.plugin_installations.start(payload,
             shared_stream=(lambda: _shared_archive_stream(request, auth, selection)) if selection else None)
+    except httpx.HTTPError as error:
+        raise HTTPException(502, "插件来源目录暂不可用，安装未提交") from error
     except (ValueError, FileNotFoundError, zipfile.BadZipFile) as error:
         raise HTTPException(422, str(error)) from error
     except RuntimeError as error:
@@ -646,7 +668,7 @@ async def cleanup_bundled(payload: PluginCleanupRequest, request: Request,
 
 
 @router.post("/api/gateway/service-plugins/uninstall")
-async def uninstall(payload: PluginVersionRequest, request: Request,
+async def uninstall(payload: PluginUninstallRequest, request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
 ) -> APIResponse[PluginUninstallResultDTO]:
     response = await relay(request, payload, auth)
@@ -656,12 +678,31 @@ async def uninstall(payload: PluginVersionRequest, request: Request,
         return APIResponse[PluginUninstallResultDTO].model_validate(response.json())
     retention: BundledPackageRetention = request.app.state.plugin_package_retention
     try:
-        await retention.uninstall(payload.package_id, payload.package_version)
+        await retention.uninstall(payload.package_id, payload.package_version,
+                                  installation_id=payload.installation_id)
     except (ValueError, RuntimeError, LookupError, FileNotFoundError, httpx.HTTPError) as error:
         raise HTTPException(409, str(error)) from error
-    data = PluginUninstallResultDTO(package_id=payload.package_id, package_version=payload.package_version,
-        uninstalled=True)
+    data = PluginUninstallResultDTO(gateway_id=payload.gateway_id, operation_id=payload.operation_id,
+        package_id=payload.package_id, package_version=payload.package_version, uninstalled=True)
     return APIResponse[PluginUninstallResultDTO](data=data, request_id=get_request_id(request))
+
+
+@router.post("/api/gateway/service-plugins/uninstall/preflight")
+async def preflight_uninstall(payload: PluginUninstallRequest, request: Request,
+    auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
+) -> APIResponse[None]:
+    response = await relay(request, payload, auth)
+    if response is not None:
+        if response.is_error:
+            raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
+        return APIResponse[None].model_validate(response.json())
+    try:
+        await request.app.state.plugin_package_retention.preflight_uninstall(
+            payload.package_id, payload.package_version, installation_id=payload.installation_id,
+        )
+    except (ValueError, RuntimeError, LookupError, FileNotFoundError, httpx.HTTPError) as error:
+        raise HTTPException(409, str(error)) from error
+    return APIResponse[None](data=None, request_id=get_request_id(request))
 
 
 def _plugin_runtime_status_snapshot(request: Request, owner: GatewayPluginRuntime) -> PluginRuntimeStatusDTO:
@@ -783,14 +824,25 @@ async def restart(payload: RestartPluginRequest, request: Request,
     if response is not None:
         if response.is_error:
             raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
-        return APIResponse[PluginSlotStatusDTO].model_validate(response.json())
+        forwarded = APIResponse[PluginSlotStatusDTO].model_validate(response.json())
+        if forwarded.data is None:
+            raise HTTPException(502, "远端插件重启缺少实例回执")
+        _verify_restart_receipt(payload, forwarded.data)
+        return forwarded
     if is_workspace_host_plugin(payload.package_id, payload.plugin_id):
+        if payload.expected_attempt_id is None:
+            raise HTTPException(409, "Workspace 插件恢复必须指定失败尝试身份")
         try:
-            status = await request.app.state.workspace_plugin_bindings.recover_host_plugin(payload, get_request_id(request))
+            async with asyncio.timeout(60):
+                status = await request.app.state.workspace_plugin_bindings.recover_host_plugin(payload, get_request_id(request))
+        except TimeoutError as error:
+            raise HTTPException(504, "Workspace 插件恢复等待到期，结果未知，请按原目标核实") from error
         except (ValueError, LookupError) as error:
             raise HTTPException(409, str(error)) from error
         except httpx.HTTPError as error:
             raise HTTPException(503, "当前 Workspace 插件 owner 不可达") from error
+        status = status.model_copy(update={"operation_id": payload.operation_id})
+        _verify_restart_receipt(payload, status)
         return APIResponse(data=status, request_id=get_request_id(request))
     binding = PluginBinding(package_id=payload.package_id, plugin_id=payload.plugin_id,
         package_version=payload.package_version, enabled=True, workspace_id=payload.workspace_id)
@@ -812,9 +864,19 @@ async def restart(payload: RestartPluginRequest, request: Request,
                             current_binding.package_version, current_binding.workspace_id)
                         != (binding.package_id, binding.plugin_id, binding.package_version, binding.workspace_id)):
                     raise ValueError("插件实例 revision 已变化或 Workspace 原配置绑定已停用，拒绝重启")
-                result = await owner.apply_binding(current_binding, revision=snapshot.revision, restart=True,
-                    parameters=snapshot.parameters.get(binding.package_id, {}).get(binding.plugin_id, {}))
-            return APIResponse(data=PluginSlotStatusDTO.model_validate(result), request_id=get_request_id(request))
+            async def verify_workspace() -> None:
+                current = request.app.state.registry.resolve(target.key)
+                latest = await coordinator.read(current)
+                if (latest.backend_id, latest.backend_generation, latest.revision) != (
+                        snapshot.backend_id, snapshot.backend_generation, snapshot.revision):
+                    raise ValueError("Workspace 原配置或 Backend 已变化，未启动替换实例")
+
+            result = await owner.apply_binding(current_binding, revision=snapshot.revision, restart=payload,
+                parameters=snapshot.parameters.get(binding.package_id, {}).get(binding.plugin_id, {}),
+                verify_restart=verify_workspace)
+            status = PluginSlotStatusDTO.model_validate(result)
+            _verify_restart_receipt(payload, status)
+            return APIResponse(data=status, request_id=get_request_id(request))
         async with request.app.state.gateway_config_reload.mutation_guard():
             config = request.app.state.gateway_config_reload.config
             slot = owner.slots.get(owner.key(binding))
@@ -825,12 +887,31 @@ async def restart(payload: RestartPluginRequest, request: Request,
             if (slot is None or slot.revision != payload.revision or not slot.binding.same_execution(binding)
                     or current_binding is None or not current_binding.same_execution(binding)):
                 raise ValueError("原配置绑定已停用或版本／revision 已变化，拒绝重启")
-            result = await owner.apply_binding(current_binding, revision=config.revision, restart=True,
-                parameters=plugin_parameters(config.payload).get(binding.package_id, {}).get(binding.plugin_id, {}))
+        async def verify_gateway() -> None:
+            if request.app.state.gateway_config_reload.config.revision != config.revision:
+                raise ValueError("Gateway 原配置已变化，未启动替换实例")
+
+        result = await owner.apply_binding(current_binding, revision=config.revision, restart=payload,
+            parameters=plugin_parameters(config.payload).get(binding.package_id, {}).get(binding.plugin_id, {}),
+            verify_restart=verify_gateway)
     except (ValueError, LookupError, FileNotFoundError) as error:
         raise HTTPException(409, str(error)) from error
     data = PluginSlotStatusDTO.model_validate(result)
+    _verify_restart_receipt(payload, data)
     return APIResponse[PluginSlotStatusDTO](data=data, request_id=get_request_id(request))
+
+
+def _verify_restart_receipt(payload: RestartPluginRequest, status: PluginSlotStatusDTO) -> None:
+    if (status.gateway_id != payload.gateway_id or status.binding.package_id != payload.package_id
+            or status.binding.package_version != payload.package_version or status.binding.plugin_id != payload.plugin_id
+            or status.binding.workspace_id != payload.workspace_id or status.operation_id != payload.operation_id):
+        raise HTTPException(502, "插件重启回执与原操作或目标不符")
+    if status.state == "ready":
+        if payload.expected_instance_id is not None:
+            if status.instance is None or status.instance.instance_id == payload.expected_instance_id:
+                raise HTTPException(502, "插件重启回执未证明实例已替换")
+        elif status.attempt_id == payload.expected_attempt_id or status.workspace_attempt_id == payload.expected_attempt_id:
+            raise HTTPException(502, "插件恢复回执仍指向失败尝试")
 
 
 def _recipient(auth: GatewayAuthContext, gateway_id: str) -> str:

@@ -12,7 +12,8 @@ import type { createManagementTargetLifecycle } from '../../workspace/management
 import { installPluginAcquisition, pluginGatewayLabel, readPluginCatalog } from './pluginInstallation.js';
 import { comparePluginUpdateCandidates } from './pluginInventory.js';
 
-type Acquisition = { source_id: string; catalog_revision: string; artifact: PluginSourceArtifact };
+type Acquisition = { source_id: string; catalog_revision: string; source_base_url: string;
+  source_query: string; source_cursor?: string; artifact: PluginSourceArtifact };
 type Candidate = { version: string; manifest?: PluginPackageManifest; acquisition?: Acquisition; bundledCurrent?: boolean };
 
 /** 只对现有绑定规划更新；安装目录和配置仍分别由原 owner 核验和提交。 */
@@ -25,8 +26,12 @@ export async function updatePlugins(target: PluginTarget, scope: Scope, workspac
   const pluginScope = scope === 'gateway' ? 'gateway' : 'workspace';
   const contains = (manifest: PluginPackageManifest, binding: PluginBinding) =>
     manifest.plugins.some(plugin => plugin.id === binding.plugin_id && plugin.instance_scope === pluginScope);
-  const inventory = () => gateway.request<PluginInventoryResultDTO>('/api/gateway/service-plugins/inventory',
-    { method: 'POST', target, body: JSON.stringify({ ...target, compatible_only: true }), signal });
+  const inventory = async () => {
+    const result = await gateway.request<PluginInventoryResultDTO>('/api/gateway/service-plugins/inventory',
+      { method: 'POST', target, body: JSON.stringify({ ...target, compatible_only: true }), signal });
+    if (result.gateway_id !== target.gateway_id) throw new Error(t('plugins.inventoryOwnerMismatch'));
+    return result;
+  };
   const failures: string[] = [];
   const skipped: string[] = [];
   const { plan, configuredSources } = await progress.withProgress({
@@ -62,6 +67,10 @@ export async function updatePlugins(target: PluginTarget, scope: Scope, workspac
           bundledCurrent: current?.version === binding.package_version }) < 0;
       const conflicts = new Set<string>();
       for (const source of sources) {
+        if (!source.base_url) {
+          failures.push(`${packageId} · ${source.source_id}: ${t('plugins.sourceEndpointMissing', source.source_id)}`);
+          continue;
+        }
         let cursor: string | undefined, revision: string | undefined;
         const pages = new Set<string>();
         const artifacts: Acquisition[] = [];
@@ -73,7 +82,8 @@ export async function updatePlugins(target: PluginTarget, scope: Scope, workspac
             for (const artifact of page.items) {
               if (artifact.package_id === packageId && !historical.has(artifact.package_version) && group.some(binding =>
                 candidates.has(artifact.package_version) || isUpdate({ version: artifact.package_version }, binding))) {
-                artifacts.push({ source_id: source.source_id, catalog_revision: revision, artifact });
+                artifacts.push({ source_id: source.source_id, catalog_revision: revision, source_base_url: source.base_url,
+                  source_query: packageId, source_cursor: cursor, artifact });
               }
             }
             cursor = page.next_cursor;

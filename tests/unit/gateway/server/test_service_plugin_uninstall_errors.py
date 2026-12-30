@@ -65,10 +65,31 @@ async def test_uninstall_missing_package_returns_conflict_without_deleting(
                 "gateway_id": "gateway_" + "a" * 32,
                 "package_id": "example.missing",
                 "package_version": "9.0.0",
+                "installation_id": "installation-current",
+                "operation_id": "uninstall-operation",
             },
         )
 
     assert response.status_code == 409
     assert response.json()["detail"] == "插件包不存在: example.missing@9.0.0"
     owner.packages.installed_metadata.assert_called_once_with("example.missing", "9.0.0")
+    owner.packages.uninstall.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_uninstall_preflight_missing_package_returns_conflict_without_receipt(
+    uninstall_gateway: tuple[FastAPI, Mock],
+) -> None:
+    app, owner = uninstall_gateway
+    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/api/gateway/service-plugins/uninstall/preflight", json={
+            "gateway_id": "gateway_" + "a" * 32,
+            "package_id": "example.missing",
+            "package_version": "9.0.0",
+            "installation_id": "installation-current",
+            "operation_id": "uninstall-operation",
+        })
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "插件包不存在: example.missing@9.0.0"
     owner.packages.uninstall.assert_not_called()

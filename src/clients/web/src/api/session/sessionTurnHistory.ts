@@ -162,6 +162,16 @@ export async function getSessionTurnBootstrap(
   }
 }
 
+export async function retryThreadRecovery(
+  port: number, sessionId: string, threadId: string, workspaceId?: string | null,
+): Promise<void> {
+  await requestJson<APIResponse<{ retried: boolean }>>(
+    port,
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/recovery/retry`,
+    { method: "POST", headers: workspaceHeader(workspaceId) },
+  );
+}
+
 export async function loadSessionHistory(
   port: number,
   sessionId: string,

@@ -51,6 +51,7 @@ class McpResourceUse:
     session_id: str
     thread_id: str
     model_call_id: str
+    programmatic_parent_call_id: str | None = None
 
 
 @dataclass(slots=True)

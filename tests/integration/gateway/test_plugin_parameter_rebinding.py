@@ -63,9 +63,20 @@ def test_reinstalled_version_validates_retained_parameters_before_binding(plugin
             f"{slot['instance']['instance_id']}/services/echo/value?package_version={slot['binding']['package_version']}")
 
     def uninstall(version: str, expected: int = 200) -> None:
+        package = next(item for item in exchange("POST", "/api/gateway/service-plugins/inventory", target)
+            .raise_for_status().json()["data"]["packages"]
+            if item["manifest"]["package_id"] == package_id and item["manifest"]["version"] == version)
+        operation_id = f"parameter-uninstall-{version}-{len(evidence)}"
         response = exchange("POST", "/api/gateway/service-plugins/uninstall", {**target,
-            "package_id": package_id, "package_version": version})
+            "package_id": package_id, "package_version": version,
+            "installation_id": package["installation_id"],
+            "operation_id": operation_id})
         assert response.status_code == expected, response.text
+        if expected == 200:
+            receipt = response.json()["data"]
+            assert receipt["operation_id"] == operation_id
+            assert receipt["package_id"] == package_id and receipt["package_version"] == version
+            assert receipt["uninstalled"] is True
 
     def install(version: str, value_type: str) -> None:
         archive_path = context.artifacts_dir / f"parameter-{version}.zip"
@@ -110,9 +121,12 @@ def test_reinstalled_version_validates_retained_parameters_before_binding(plugin
         save("2.0.0", 7)
         current = status()[plugin_id]
         assert call(current).raise_for_status().json()["parameters"] == {"value": 7}
+        restart_operation_id = "restart-rebound-plugin-instance"
         restarted = exchange("POST", "/api/gateway/service-plugins/restart", {**target,
             "package_id": package_id, "plugin_id": plugin_id, "package_version": "2.0.0",
-            "revision": current["revision"]}).raise_for_status().json()["data"]
+            "revision": current["revision"], "expected_instance_id": current["instance"]["instance_id"],
+            "operation_id": restart_operation_id}).raise_for_status().json()["data"]
+        assert restarted["operation_id"] == restart_operation_id
         assert restarted["instance"]["instance_id"] != current["instance"]["instance_id"]
         assert not psutil.pid_exists(current["instance"]["process_id"])
         assert call(restarted).raise_for_status().json()["parameters"] == {"value": 7}

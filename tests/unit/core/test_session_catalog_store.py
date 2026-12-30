@@ -1560,6 +1560,21 @@ def test_creation_record_freezes_purpose_and_metadata(
     ) == []
 
 
+def test_find_context_fork_creation_keeps_aborted_intent_but_hides_deleted_session(
+    store: SessionCatalogStore,
+) -> None:
+    preparing = create_record(store, key="fork-aborted", purpose="context_fork")
+    store.abort_creation_record("fork-aborted", "准备失败")
+    aborted = store.find_context_fork_creation(preparing.session_id, preparing.main_thread_id)
+    assert aborted is not None and aborted.state == "aborted"
+
+    published = create_record(store, key="fork-published", purpose="context_fork")
+    store.publish_creation_record("fork-published", expected_purpose="context_fork")
+    assert store.find_context_fork_creation(published.session_id, published.main_thread_id) is not None
+    store.set_node_state(published.session_id, "deleting")
+    assert store.find_context_fork_creation(published.session_id, published.main_thread_id) is None
+
+
 def test_creation_record_publish_requires_matching_purpose(
     store: SessionCatalogStore,
 ) -> None:

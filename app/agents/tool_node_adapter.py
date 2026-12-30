@@ -21,6 +21,7 @@ from app.agents.tool_confirmation_middleware import (
 )
 from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
 from app.agents.tool_invocation_context import (
+    programmatic_parent_call_id,
     tool_execution_boundary,
     tool_requires_commit,
 )
@@ -87,7 +88,7 @@ class AgentToolNode(ToolNode):
             return None
         return ToolMessage(
             name=emitting["name"], tool_call_id=emitting["id"], status="error",
-            content=f"工具 {target!r} 已被策略禁用",
+            content=f"工具 {target!r} 已被策略禁用", artifact={"non_execution_reason": "policy_denied"},
         )
 
     async def _arun_one(
@@ -127,9 +128,15 @@ class AgentToolNode(ToolNode):
         # 扩展信封需要先解析原封存目标，不能按模型传入的目标名称判定只读。
         tool = execution_request.tool
         envelope = isinstance(tool, CallBoundStructuredTool) and tool.name == EXTENSION_TOOL_INVOKER_NAME
-        async with nullcontext() if envelope else tool_execution_boundary(tool):
+        child = programmatic_parent_call_id() is not None
+        if child:
+            # 沿 ToolNode 注入参数与执行策略，子调用没有 Provider 声明，不派发第二组 Graph 回调。
+            config = {**config, "callbacks": []}
+        orchestration = tool is not None and tool.name == "run_code"
+        async with nullcontext() if envelope or orchestration else tool_execution_boundary(tool):
             if denied := self._denied_result(execution_request, request.tool_call):
-                await complete_unexecuted_tool(request.state, denied, reason="policy_denied")
+                if not child:
+                    await complete_unexecuted_tool(request.state, denied, reason="policy_denied")
                 return denied
             result = await super()._execute_tool_async(execution_request, input_type, config)
         if execution_request is not request:

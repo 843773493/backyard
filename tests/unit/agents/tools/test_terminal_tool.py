@@ -5,6 +5,7 @@ import errno
 import json
 import os
 from collections.abc import Iterator
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -157,6 +158,9 @@ class _FakeTerminalClient:
 
     async def get_resource(self, terminal_id: str) -> dict[str, Any]:
         return dict(self.terminals[terminal_id])
+
+    def use_runtime(self) -> nullcontext[None]:
+        return nullcontext()
 
     async def list_resources(self, *, resource_ids: frozenset[str] | None = None) -> list[dict[str, Any]]:
         return [dict(terminal) for rid, terminal in self.terminals.items() if resource_ids is None or rid in resource_ids]

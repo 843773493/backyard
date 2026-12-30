@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
+import { newOperationId } from '../../../../support/operation_ids.mjs';
 
 const input = JSON.parse(process.env.BACKYARD_PLUGIN_UI_FIXTURE);
 const result = { phase: 'initialization', pageErrors: [], writes: [], queries: [], confirmations: [], results: [] };
@@ -26,11 +27,14 @@ try {
     const response = await fetch(path, { ...options, headers: { 'X-Local-Token': credential.data.token,
       'Content-Type': 'application/json', ...(options.headers ?? {}) }, body: options.body && JSON.stringify(options.body) });
     const value = await response.json();
+    if (path === '/api/v1/workspace' && response.status === 503 && value.detail?.code === 'workspace_starting') return null;
     if (!response.ok || value.request_id !== response.headers.get('X-Request-ID')) throw new Error(`${path}: ${response.status} ${JSON.stringify(value)}`);
     return value.data;
   }, { path, options });
   result.initialization = [];
-  for (const path of ['/api/gateway/health', '/api/gateway/workspaces', '/api/v1/workspace']) result.initialization.push(await api(path));
+  for (const path of ['/api/gateway/health', '/api/gateway/workspaces']) result.initialization.push(await api(path));
+  await expect.poll(() => api('/api/v1/workspace'), { timeout: 30_000 }).not.toBeNull();
+  result.initialization.push(await api('/api/v1/workspace'));
   const target = result.initialization[1].active_workspace;
   assert.equal(target.gateway_id, result.initialization[0].gateway_id);
   const workspace = result.initialization[1].items.find(item => item.gateway_id === target.gateway_id && item.workspace_id === target.workspace_id);
@@ -186,8 +190,12 @@ try {
   result.installOnly = true;
 
   // 撤掉隔离测试中尚无引用的制品，验证默认动作在未预装时也能安装后切版。
+  const removable = (await inventory()).packages.find(item => item.manifest.package_id === 'ui.preference-probe'
+    && item.manifest.version === '1.1.0');
+  assert(removable, '缺少刚安装的待卸载制品');
   const removed = await api('/api/gateway/service-plugins/uninstall', { method: 'POST',
-    body: { ...pluginTarget, package_id: 'ui.preference-probe', package_version: '1.1.0' } });
+    body: { ...pluginTarget, package_id: 'ui.preference-probe', package_version: '1.1.0',
+      installation_id: removable.installation_id, operation_id: newOperationId() } });
   assert.equal(removed.uninstalled, true);
   assert(!(await inventory()).packages.some(item => item.manifest.version === '1.1.0'));
   await startUpdate();

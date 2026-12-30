@@ -63,7 +63,7 @@ def _enable_browser(client: httpx.Client, *, gateway_id: str, workspace_id: str,
     assert result["data"]["edit"]["state"] == "active", result
 
 
-def _wait_for_browser_plugin(client: httpx.Client, *, gateway_id: str, workspace_id: str) -> dict[str, Any]:
+def _wait_for_browser_plugin(client: httpx.Client, *, gateway_id: str, workspace_id: str, state: str = "ready") -> dict[str, Any]:
     deadline = time.monotonic() + 90
     last: Any = None
     while time.monotonic() < deadline:
@@ -72,10 +72,10 @@ def _wait_for_browser_plugin(client: httpx.Client, *, gateway_id: str, workspace
             if plugin["binding"]["package_id"] == PACKAGE_ID
             and plugin["binding"]["plugin_id"] == PLUGIN_ID
             and plugin["binding"]["workspace_id"] == workspace_id), None)
-        if last is not None and last["state"] in {"ready", "failed"}:
+        if last is not None and last["state"] in {state, "failed"}:
             break
         time.sleep(0.2)
-    assert last is not None and last["state"] == "ready", f"Browser 插件未就绪: {last}"
+    assert last is not None and last["state"] == state, f"Browser 插件未进入 {state}: {last}"
     return last
 
 
@@ -140,7 +140,7 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
                 if item["gateway_id"] == gateway_id and item["name"] == "Peer Browser plugin")
             _enable_browser(client, gateway_id=gateway_id, workspace_id=peer_id,
                 package_version=package_version, idempotency_key="peer-browser-enable")
-            peer_plugin = _wait_for_browser_plugin(client, gateway_id=gateway_id, workspace_id=peer_id)
+            assert _wait_for_browser_plugin(client, gateway_id=gateway_id, workspace_id=peer_id, state="sleeping")["instance"] is None
             peer_headers = {"X-Backyard-Workspace-Id": peer_id}
             peer_session = _json(client.post("/api/v1/sessions", headers=peer_headers,
                 json={"title": "Peer Browser owner"}))["data"]
@@ -150,17 +150,13 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
                 "url": "data:text/html,<title>peer-browser-preserved</title>",
             }))["data"]
 
+            peer_plugin = _wait_for_browser_plugin(client, gateway_id=gateway_id, workspace_id=peer_id)
             # 包已由 session fixture 准备并复制到本场景隔离 Home；此用例证明 Browser 业务路由。
             _enable_browser(client, gateway_id=gateway_id, workspace_id=workspace_id,
                 package_version=package_version, idempotency_key="browser-plugin-lifecycle-enable")
-            plugin = _wait_for_browser_plugin(client, gateway_id=gateway_id, workspace_id=workspace_id)
-            instance = plugin["instance"]
-            assert instance["instance_id"] != peer_plugin["instance"]["instance_id"]
-            assert instance["process_id"] != peer_plugin["instance"]["process_id"]
-            assert instance["services"] == [
-                {"service_id": "http", "service_type": "browser", "protocol": "http"},
-                {"service_id": "socket", "service_type": "browser", "protocol": "websocket"},
-            ]
+            assert _wait_for_browser_plugin(
+                client, gateway_id=gateway_id, workspace_id=workspace_id, state="sleeping",
+            )["instance"] is None
 
             # Gateway 发布原 Browser 页面与模块，不启动第二个前端服务。
             page = client.get("/api/gateway/attach/browser/index.html")
@@ -176,6 +172,15 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
                 "url": "about:blank",
             })) ["data"]
             assert resource["kind"] == "browser" and resource["status"] == "running"
+
+            plugin = _wait_for_browser_plugin(client, gateway_id=gateway_id, workspace_id=workspace_id)
+            instance = plugin["instance"]
+            assert instance["instance_id"] != peer_plugin["instance"]["instance_id"]
+            assert instance["process_id"] != peer_plugin["instance"]["process_id"]
+            assert instance["services"] == [
+                {"service_id": "http", "service_type": "browser", "protocol": "http"},
+                {"service_id": "socket", "service_type": "browser", "protocol": "websocket"},
+            ]
 
             grant = _json(client.post(f"/api/v1/resources/{resource['resource_id']}/transport-grant",
                 headers=workspace_headers,
@@ -280,9 +285,16 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
                 assert missing_artifact.status_code == 404, missing_artifact.text
                 assert navigated["browser"]["pages"][0]["title"] == "artifact-read"
 
-                client.post(
-                    f"/api/gateway/workspaces/{workspace_id}/runtime/restart-safe", timeout=150,
-                ).raise_for_status()
+                endpoint = f"/api/gateway/workspaces/{workspace_id}/runtime/restart-safe"
+                group = _json(client.post(endpoint, timeout=150))["data"]
+                assert group["status"] == "blocked" and group["blockers"][0]["kind"] == "backend_group"
+                assert {peer_id, workspace_id} <= set(group["affected_workspace_ids"])
+                restarted_group = _json(client.post(endpoint, json={
+                    "expected_backend_generation": group["backend_generation"],
+                    "expected_workspace_ids": group["affected_workspace_ids"],
+                }, timeout=150))["data"]
+                assert restarted_group["status"] == "restarted", restarted_group
+                assert restarted_group["backend_generation"] != group["backend_generation"]
                 retained = _wait_for_browser_plugin(client, gateway_id=gateway_id, workspace_id=workspace_id)
                 assert retained["instance"] == instance
                 recovered = _json(client.get(
@@ -337,6 +349,7 @@ def test_browser_plugin_runs_through_workspace_owner_and_exact_gateway_routes(
                 restarted = _json(client.post("/api/gateway/service-plugins/restart", json={
                     "gateway_id": gateway_id, "workspace_id": workspace_id, "package_id": PACKAGE_ID,
                     "package_version": package_version, "plugin_id": PLUGIN_ID, "revision": retained["revision"],
+                    "expected_instance_id": instance["instance_id"], "operation_id": "browser-live-restart",
                 }))["data"]
                 assert restarted["state"] == "ready"
                 assert restarted["instance"]["instance_id"] != instance["instance_id"]

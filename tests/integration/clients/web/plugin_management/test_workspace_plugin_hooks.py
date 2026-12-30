@@ -21,7 +21,11 @@ from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
 from tests.support.paths import chromium_temporary_environment
-from tests.support.plugin_package import install_plugin, native_plugin_target
+from tests.support.plugin_package import (
+    install_plugin,
+    native_plugin_target,
+    plugin_uninstall_payload,
+)
 from tests.support.workspace_plugin_probe import HOOK_PLUGIN
 
 
@@ -85,8 +89,12 @@ def test_hook_workspace_authorization_and_revocation(workspace_plugin_case, requ
                            json={"title": "不可交付的正文", "agent_id": "default"}).raise_for_status().json()["data"]
 
     def events(workspace):
-        return client.get("/api/gateway/service-plugins/probe.hooks/probe/services/checks/observed",
-                          params={"package_version": "1.0.0", "workspace_id": workspace}).raise_for_status().json()
+        response = client.get("/api/gateway/service-plugins/probe.hooks/probe/services/checks/observed",
+            params={"package_version": "1.0.0", "workspace_id": workspace})
+        if response.status_code == 409 and "插件尚未就绪" in response.text:
+            return []
+        response.raise_for_status()
+        return response.json()
 
     def wait_for_events():
         deadline = time.monotonic() + 10
@@ -108,7 +116,9 @@ def test_hook_workspace_authorization_and_revocation(workspace_plugin_case, requ
         client.post(api + "/plugin-hooks", json={**grant, "state": state}).raise_for_status()
         create(first)
     assert events(first) == received and events(second) == []
-    package = {"gateway_id": gateway, "package_id": identity["package_id"], "package_version": identity["package_version"]}
+    inventory = client.post("/api/gateway/service-plugins/inventory", json={"gateway_id": gateway}).raise_for_status().json()["data"]
+    package = plugin_uninstall_payload(inventory, package_id=identity["package_id"],
+                                       package_version=identity["package_version"])
     assert client.post("/api/gateway/service-plugins/uninstall", json=package).status_code == 409
 
     def set_binding(workspace: str, enabled: bool) -> None:
@@ -129,6 +139,8 @@ def test_hook_workspace_authorization_and_revocation(workspace_plugin_case, requ
     assert client.post(api + "/plugin-hooks", json=grant).raise_for_status().json()["data"]["items"] == [grant]
     for workspace in ids:
         set_binding(workspace, False)
+    package = plugin_uninstall_payload(inventory, package_id=identity["package_id"],
+                                       package_version=identity["package_version"])
     client.post("/api/gateway/service-plugins/uninstall", json=package).raise_for_status()
     inventory = client.post("/api/gateway/service-plugins/inventory", json={"gateway_id": gateway}).raise_for_status()
     assert all(item["manifest"]["package_id"] != identity["package_id"] for item in inventory.json()["data"]["packages"])
@@ -239,11 +251,14 @@ def test_plugin_catalog_recommendations(workspace_plugin_case, request, unused_t
                 json={**identity, "package_digest": receipt.artifact.digest.removeprefix("sha256:"),
                       "hook": hook, "state": "enabled"}).raise_for_status()
 
-    def events():
-        return client.get("/api/gateway/service-plugins/probe.catalog/probe/services/checks/observed",
-                          params={"package_version": "1.0.0", "workspace_id": workspace}).raise_for_status().json()
+    def state():
+        status = client.post("/api/gateway/service-plugins/status", json={"gateway_id": gateway}).raise_for_status()
+        slot, = [item for item in status.json()["data"]["plugins"]
+                 if item["binding"]["workspace_id"] == workspace
+                 and item["binding"]["package_id"] == identity["package_id"]]
+        return slot["state"]
 
-    assert events() == []
+    assert state() == "sleeping"
     measure("enabled")
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "125",
                "--", "node", str(context.test_file.with_name("plugin_recommendations.mjs")), str(client.base_url),
@@ -255,7 +270,7 @@ def test_plugin_catalog_recommendations(workspace_plugin_case, request, unused_t
     (context.artifacts_dir / "browser-process.json").write_text(json.dumps({"command": command, "exit": browser.returncode,
         "stdout": browser.stdout, "stderr": browser.stderr}, ensure_ascii=False))
     assert browser.returncode == 0, browser.stderr
-    assert events() == []
+    assert state() == "sleeping"
     for report in reports:
         assert report["first"]["ms"] <= 3000 and report["p95"] <= 500 and report["max"] <= 1500
         assert max(row["bytes"] for row in report["warm"]) <= 512 * 1024

@@ -103,6 +103,9 @@ from app.services.infrastructure.rollout_context.storage.transaction_projections
 )
 
 _ROLLOUT_FILE_LOCK_TIMEOUT_SECONDS = 10.0
+_MAX_RESIDENT_THREADS = 64
+
+
 class SerializerPort(Protocol):
     """checkpoint 层注入的 typed serializer；storage 不依赖 LangChain。"""
 
@@ -244,9 +247,9 @@ class RolloutStorage(
         return prefix
 
     def bind_thread_runtime(self, session_id: str, thread_id: str, _token: str) -> None:
-        # 在原 runtime 取得和卸载回调中串行增删。每个工作区至多为四个 Thread 保留空闲句柄。
+        # 在原 runtime 取得和卸载回调中串行增删，按工作区限制缓存空闲句柄的 Thread 数。
         key = session_id, thread_id
-        if key not in self._resident and len(self._resident) < 4:
+        if key not in self._resident and len(self._resident) < _MAX_RESIDENT_THREADS:
             self._resident[key] = IdleConnections()
             self._path_resolver.control_access.bind_runtime(session_id)
 

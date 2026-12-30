@@ -114,6 +114,21 @@ class RolloutExecutionQueueMixin:
         except RolloutNotMaterializedError:
             return False
 
+    def thread_has_pending_execution_work(self, session_id: str, thread_id: str) -> bool:
+        """以稳定元数据快照读取未终结队列、composer 接收和 runtime wakeup。"""
+        try:
+            with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
+                return bool(connection.execute(
+                    "SELECT EXISTS(SELECT 1 FROM execution_queue "
+                    "WHERE checkpoint_ns='' AND phase<>'terminal') "
+                    "OR EXISTS(SELECT 1 FROM runtime_execution_wakeups w "
+                    "WHERE w.session_id=? AND w.thread_id=? AND (w.state='pending' OR EXISTS("
+                    "SELECT 1 FROM executions e WHERE e.execution_id=w.execution_id AND e.outcome='unknown'))) ",
+                    (session_id, thread_id),
+                ).fetchone()[0])
+        except RolloutNotMaterializedError:
+            return False
+
     def execution_queue_activity(self, session_id: str, thread_id: str, *, limit: int) -> dict[str, object]:
         """只投影活动记录；不加载冻结输入、不打开 rollout JSONL。"""
         try:

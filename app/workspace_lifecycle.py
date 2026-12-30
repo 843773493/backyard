@@ -41,10 +41,14 @@ from app.services.infrastructure.config.contracts import (
 from app.services.infrastructure.config.policy import workspace_config_policy
 from app.services.infrastructure.config.workspace_plugins import (
     gateway_workspace_bindings,
+    plugin_resource_kinds_for_usage,
     workspace_host_binding_for,
     workspace_plugin_bindings_for_root,
 )
-from app.services.infrastructure.gateway_client_common import GatewayTransportConnection
+from app.services.infrastructure.gateway_client_common import (
+    GatewayCall,
+    GatewayTransportConnection,
+)
 from app.services.infrastructure.persistent_tasks.goal_import import (
     require_current_goals,
 )
@@ -61,6 +65,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 CloseAction = Callable[[], Awaitable[None] | None]
+WORKSPACE_ACTIVITY_RETRY_BASE_SECONDS = 1
+WORKSPACE_ACTIVITY_RETRY_MAX_SECONDS = 30
 
 @contextmanager
 def _workspace_startup_stage(container: AppContainer, stage: str):
@@ -231,6 +237,15 @@ class WorkspaceLifespan:
         self._business_ready: asyncio.Future[None] | None = None
         self._closing_before_activation = False
         self._owner: asyncio.Task[None] | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._remove_resource_activity_listener: Callable[[], None] | None = None
+        self._activity_delivery_task: asyncio.Future[object] | None = None
+        self._activity_delivered_revision = -1
+        self._activity_delivery_wakeup = asyncio.Event()
+        self._idle_wakeup = asyncio.Event()
+        container.workspace_residency.add_listener(self._on_workspace_activity)
+        container.workspace_residency.bind_handoff(self._wait_for_workspace_activity)
+        container.workspace_residency.add_usage_listener(self._on_workspace_usage)
         self._steps: deque[tuple[str, CloseAction]] = deque([
             ("team.close_admission", container.team_lifecycle.close_admission),
             ("voice_calls.close", container.voice_calls.close),
@@ -264,6 +279,7 @@ class WorkspaceLifespan:
             ("trace_recorder.stop", container.trace_event_recorder.stop),
             ("trace_store.close", container.trace_event_store.close),
             ("mcp_connections.close", container.mcp_connection_service.close),
+            ("thread_recovery.stop", container.thread_recovery.stop),
             ("activity.close", partial(run_sync_shielded, container.workspace_activity_service.close)),
             ("rollout.close", partial(run_sync_shielded, container.rollout_checkpoint_runtime.close)),
             ("mcp_catalog.shutdown", container.mcp_catalog_owner.shutdown),
@@ -290,6 +306,10 @@ class WorkspaceLifespan:
     async def start(self) -> None:
         if self._owner is not None:
             raise RuntimeError("WorkspaceLifespan不能重复启动")
+        self._loop = asyncio.get_running_loop()
+        self._remove_resource_activity_listener = self.container.external_resource_leases.add_activity_listener(
+            self._on_external_resource_activity,
+        )
         self.container.workspace_session_context_transport.requests.bind_workspace_loop()
         self._ready = asyncio.get_running_loop().create_future()
         self._activated = asyncio.Event()
@@ -383,6 +403,9 @@ class WorkspaceLifespan:
 
     async def _close(self) -> None:
         # TODO(5.4)：同步阻塞与外部终止核实仍待收口；Backend到期不取消原步骤。
+        if self._remove_resource_activity_listener is not None:
+            self._remove_resource_activity_listener()
+            self._remove_resource_activity_listener = None
         with workspace_context(self.container.workspace_id, self.container.workspace_root,
                                session_catalog=self.container.session_catalog):
             close_started = time.monotonic()
@@ -493,6 +516,11 @@ class WorkspaceLifespan:
                 )
             container.plugin_hooks.start()
             await self._start_mcp()
+            with _workspace_startup_stage(container, "workspace_residency.reconcile"):
+                await self._synchronize_workspace_activity()
+            self._maintenance_scope.start_task(
+                self._watch_workspace_idle, label="workspace-idle-deadline",
+            )
             with _workspace_startup_stage(container, "workspace_file_resource_registry.start"):
                 await container.workspace_file_resource_registry.start()
             removed = await run_sync_shielded(container.workspace_activity_service.prune)
@@ -567,21 +595,10 @@ class WorkspaceLifespan:
             with _workspace_startup_stage(container, "job_event_bus.register_durable_listeners"):
                 await container.job_event_bus.register_durable_listener(container.delegated_result_delivery.on_event)
                 await container.job_event_bus.register_durable_listener(self.record_session_activity)
-            with _workspace_startup_stage(container, "runtime_service.reconcile_stale_executions"):
-                await container.checkpointer.recover_internal_interrupts()
-                reconciled = await container.runtime_service.reconcile_stale_executions()
-            if reconciled:
-                logger.warning("已收敛 %s 项遗留 Job 与消息流执行状态", reconciled)
-            with _workspace_startup_stage(container, "agent_memory_service.recover_history_rewrites"):
-                await container.agent_memory_service.recover_history_rewrites()
-            with _workspace_startup_stage(container, "session_service.recover_context_controls"):
-                controls = await container.session_service.recover_context_controls()
-            if controls:
-                logger.warning("已明确终结 %s 个崩溃遗留 Skill/ToolSet 控制 lease", controls)
-            with _workspace_startup_stage(container, "session_context_fork_service.recover_prepared_forks"):
-                recovered = await container.session_context_fork_service.recover_prepared_forks()
-            if recovered:
-                logger.info("已恢复 %s 个未发布 context fork", recovered)
+            with _workspace_startup_stage(container, "session_context_fork_service.register_prepared_sessions"):
+                registered = await container.session_context_fork_service.register_prepared_sessions()
+            if registered:
+                logger.info("已登记 %s 个未发布 context fork Thread", registered)
             with _workspace_startup_stage(container, "attachment_blob_store.recover_pending_ingests"):
                 recovered_ingests = await container.attachment_blob_store.recover_pending_ingests(messages=container.checkpointer)
             if recovered_ingests:
@@ -599,32 +616,17 @@ class WorkspaceLifespan:
                 logger.info("已按目录基线释放 %s 个无修改附件工作副本", len(released))
             with _workspace_startup_stage(container, "agent_execution_service.start"):
                 await container.agent_execution_service.start(managed_gateway=managed_gateway)
-            with _workspace_startup_stage(container, "background_mailbox.reconcile"):
-                await container.background_mailbox.reconcile(container.checkpointer)
-            with _workspace_startup_stage(container, "background_task_registry.start"):
-                await container.background_task_registry.start()
-            with _workspace_startup_stage(container, "thread_initial_execution_service.start"):
-                await container.thread_initial_execution_service.start()
             with _workspace_startup_stage(container, "job_event_bus.register_observation_listener"):
                 await container.job_event_bus.register_durable_listener(container.session_communication_service.observations.on_event)
             with _workspace_startup_stage(container, "session_communication_service.start"):
                 await container.session_communication_service.start()
-            with _workspace_startup_stage(container, "runtime_source_dispatcher.start"):
-                await container.runtime_source_dispatcher.start()
+            with _workspace_startup_stage(container, "thread_recovery.start"):
+                await container.start_thread_recovery(self._maintenance_scope)
             with _workspace_startup_stage(container, "persistent_task_runtime.start"):
                 await container.persistent_task_runtime.start(scheduling_open=lambda: container.job_service.accepting_jobs)
-                await container.session_context_fork_service.recover_fork_tasks()
                 container.runtime_service.on_admission_reopened = container.persistent_task_runtime.advancement_changed
             with _workspace_startup_stage(container, "terminal_completion_notification_service.start"):
                 await container.terminal_completion_notification_service.start()
-            with _workspace_startup_stage(container, "job_service.start_restored_executions"):
-                resumed = await container.job_service.start_restored_executions() if container.job_service.accepting_jobs else 0
-            if resumed:
-                logger.info("已从原 pending tools checkpoint 续接 %s 个 Job", resumed)
-            with _workspace_startup_stage(container, "thread_deletion.recover"):
-                await container.thread_deletion.recover()
-            with _workspace_startup_stage(container, "thread_archives.recover"):
-                await container.session_service.recover_thread_archives()
             with _workspace_startup_stage(container, "navigation_operations.start"):
                 await operations.start()
             if container.settle_previous_team_disable is not None and not container.workspace_config_committed.is_set():
@@ -727,6 +729,122 @@ class WorkspaceLifespan:
             )
         except (httpx.HTTPError, ValueError, RuntimeError) as error:
             logger.warning("Gateway 未接收团队状态通知: workspace_id=%s error=%s", self.container.workspace_id, error)
+
+    def _on_workspace_activity(self, _snapshot: object) -> None:
+        if not os.environ.get("BACKYARD_BACKEND_GENERATION") or self._maintenance_scope.state != "open":
+            return
+        self._activity_delivery_wakeup.set()
+        task = self._activity_delivery_task
+        if task is None or task.done():
+            self._activity_delivery_task = self._maintenance_scope.start_task(
+                self._deliver_workspace_activity, label="workspace-runtime-activity-handoff",
+            )
+
+    async def _wait_for_workspace_activity(self, revision: int) -> None:
+        if self._activity_delivered_revision >= revision or not os.environ.get("BACKYARD_BACKEND_GENERATION"):
+            return
+        task = self._activity_delivery_task
+        if task is None or self._maintenance_scope.state != "open":
+            raise RuntimeError("工作区尚未接入插件活动交接，无法接纳新资源")
+        try:
+            async with asyncio.timeout(30):
+                await asyncio.shield(task)
+        except TimeoutError as error:
+            raise TimeoutError(
+                f"等待工作区插件激活超时: workspace_id={self.container.workspace_id}, revision={revision}"
+            ) from error
+        if self._activity_delivered_revision < revision:
+            raise RuntimeError(f"工作区活动交接尚未完成: revision={revision}")
+
+    async def _deliver_workspace_activity(self) -> None:
+        container = self.container
+        generation = os.environ["BACKYARD_BACKEND_GENERATION"]
+        retry_seconds = WORKSPACE_ACTIVITY_RETRY_BASE_SECONDS
+        self._activity_delivery_wakeup.clear()
+        while True:
+            snapshot = container.workspace_residency.snapshot()
+            if snapshot.activity_revision <= self._activity_delivered_revision:
+                return
+            request_id = f"workspace-activity-{container.workspace_id}-{snapshot.activity_revision}"
+            try:
+                response, _ = await container.config_service.gateway_requests.request(
+                    GatewayCall.WRITE,
+                    f"/api/internal/service-plugins/workspaces/{container.workspace_id}/activity",
+                    json_body={
+                        "activity_revision": snapshot.activity_revision,
+                        "active": snapshot.gateway_active,
+                    },
+                    target_headers={"X-Backyard-Backend-Generation": generation},
+                    request_id=request_id,
+                )
+                response.raise_for_status()
+                receipt = APIResponse[bool].model_validate_json(response.content)
+                if receipt.code != 0 or receipt.request_id != request_id or receipt.data is not True:
+                    raise RuntimeError(
+                        "Gateway 工作区活动交接缺少当前修订回执: "
+                        f"workspace_id={container.workspace_id}, revision={snapshot.activity_revision}"
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:  # noqa: BLE001 — 保留最新状态并沿原交接继续重试。
+                logger.warning(
+                    "Gateway 工作区活动交接失败，将重试: workspace_id=%s revision=%s error=%s",
+                    container.workspace_id, snapshot.activity_revision, error,
+                )
+                try:
+                    await asyncio.wait_for(
+                        self._activity_delivery_wakeup.wait(), timeout=retry_seconds,
+                    )
+                except TimeoutError:
+                    pass
+                self._activity_delivery_wakeup.clear()
+                retry_seconds = min(retry_seconds * 2, WORKSPACE_ACTIVITY_RETRY_MAX_SECONDS)
+                continue
+            self._activity_delivered_revision = snapshot.activity_revision
+            self._activity_delivery_wakeup.clear()
+            retry_seconds = WORKSPACE_ACTIVITY_RETRY_BASE_SECONDS
+
+    def _on_workspace_usage(self, _snapshot: object) -> None:
+        if self._maintenance_scope.state == "open":
+            self._idle_wakeup.set()
+
+    def _on_external_resource_activity(self, _active: frozenset[str]) -> None:
+        loop = self._loop
+        if loop is not None and loop.is_running():
+            loop.call_soon_threadsafe(self._apply_external_resource_activity)
+
+    def _apply_external_resource_activity(self) -> None:
+        if self._maintenance_scope.state == "open":
+            kinds = self.container.external_resource_leases.active_kinds
+            self.container.workspace_residency.set_active_kinds(plugin_resource_kinds_for_usage(kinds))
+
+    async def _synchronize_workspace_activity(self) -> None:
+        self._apply_external_resource_activity()
+        self.container.workspace_residency.reconcile_idle()
+        self._notify_workspace_activity()
+
+    def _notify_workspace_activity(self) -> None:
+        if os.environ.get("BACKYARD_BACKEND_GENERATION"):
+            self._on_workspace_activity(self.container.workspace_residency.snapshot())
+
+    async def _watch_workspace_idle(self) -> None:
+        residency = self.container.workspace_residency
+        while True:
+            snapshot = residency.snapshot()
+            if snapshot.active or not snapshot.gateway_active:
+                self._idle_wakeup.clear()
+                await self._idle_wakeup.wait()
+                continue
+            remaining = max(0.0, residency.idle_timeout_seconds - snapshot.idle_seconds)
+            if remaining <= 0:
+                if residency.idle_release_due(expected_revision=snapshot.activity_revision):
+                    residency.reconcile_idle()
+                continue
+            self._idle_wakeup.clear()
+            try:
+                await asyncio.wait_for(self._idle_wakeup.wait(), timeout=remaining)
+            except TimeoutError:
+                pass
 
     async def _start_mcp(self) -> None:
         container = self.container

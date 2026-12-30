@@ -4,6 +4,7 @@ import { waitForPluginWorkbench, pluginDetailAction,
 } from '../../../../support/workbench/service_plugin_controls.mjs';
 import { observeRealtime } from '../../../../support/workbench/realtime.mjs';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
@@ -27,7 +28,10 @@ function enterPhase(phase) {
 }
 try {
   enterPhase('initialization');
-  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
+  const cdpPort = process.env.BACKYARD_PLUGIN_UI_CDP_PORT;
+  assert(cdpPort, '插件管理真实页面验收需要 CDP 端口');
+  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true,
+    args: [`--remote-debugging-port=${cdpPort}`] });
   page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   page.setDefaultTimeout(15_000);
@@ -93,6 +97,7 @@ try {
       'Content-Type': 'application/json', ...(options.headers ?? {}) },
       body: options.body && JSON.stringify(options.body) });
     const envelope = await response.json();
+    if (path === '/api/v1/workspace' && response.status === 503 && envelope.detail?.code === 'workspace_starting') return null;
     if (response.status !== expectedStatus || (response.ok && !raw && envelope.code !== 0)
       || envelope.request_id !== response.headers.get('X-Request-ID')) {
       throw new Error(`${path}: ${response.status} ${JSON.stringify(envelope)}`);
@@ -100,9 +105,11 @@ try {
     return raw ? envelope : envelope.data;
   }, { path, options, raw, expectedStatus });
   result.initialization = [];
-  for (const path of ['/api/gateway/health', '/api/gateway/workspaces', '/api/v1/workspace']) {
+  for (const path of ['/api/gateway/health', '/api/gateway/workspaces']) {
     result.initialization.push({ path, data: await api(path) });
   }
+  await expect.poll(() => api('/api/v1/workspace'), { timeout: 30_000 }).not.toBeNull();
+  result.initialization.push({ path: '/api/v1/workspace', data: await api('/api/v1/workspace') });
   const active = result.initialization[1].data.active_workspace;
   assert(active?.workspace_id && active.gateway_id === result.initialization[0].data.gateway_id);
   const installedVersions = async packageId => (await api('/api/gateway/service-plugins/inventory', {
@@ -111,6 +118,22 @@ try {
   const targets = result.initialization[1].data.items.filter(item => item.workspace_id === active.workspace_id && item.gateway_id === active.gateway_id);
   assert.equal(targets.length, 1);
   const workspaceName = targets[0].name;
+  const setWorkspaceActivity = async (activityRevision, isActive) => {
+    const directory = await api('/api/gateway/workspaces');
+    const currentTarget = directory.items.find(item => item.gateway_id === active.gateway_id
+      && item.workspace_id === active.workspace_id);
+    assert(currentTarget?.backend_generation, '活动交接必须绑定当前 Backend 代次');
+    const credential = await (await fetch(`${input.baseUrl}/api/gateway/auth/local-credential`)).json();
+    const response = await fetch(`${input.baseUrl}/api/internal/service-plugins/workspaces/${active.workspace_id}/activity`, {
+      method: 'POST', headers: { 'X-Local-Token': credential.data.token, 'Content-Type': 'application/json',
+        'X-Backyard-Backend-Generation': currentTarget.backend_generation },
+      body: JSON.stringify({ activity_revision: activityRevision, active: isActive }),
+    });
+    const envelope = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(envelope));
+    assert.equal(envelope.request_id, response.headers.get('X-Request-ID'));
+    assert.equal(envelope.data, true);
+  };
   result.owner = { gatewayId: active.gateway_id, workspaceId: active.workspace_id };
   const view = page.locator('.service-plugin-packages-view');
   const details = page.locator('.service-plugin-editor:visible');
@@ -164,6 +187,21 @@ try {
   // 先让侧栏完成初始读取。快速访问的请求预算从离开插件侧栏后开始。
   await showExtensions();
   await expect(view).toContainText('尚无插件包');
+  for (const [theme, scheme] of [['Dark Modern', 'vs-dark'], ['Light Modern', 'vs']]) {
+    const selecting = page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.selectTheme'));
+    await page.locator('.quick-input-widget input').fill(theme);
+    await page.locator('.quick-input-list .monaco-list-row').filter({ hasText: theme }).first().click();
+    await selecting;
+    await expect(page.locator('.monaco-workbench')).toHaveClass(new RegExp(`(?:^| )${scheme}(?: |$)`));
+    const checked = spawnSync('bun', ['run', 'check:theme-contrast', '--', page.url(), '--cdp',
+      `http://127.0.0.1:${cdpPort}`, '--selector', '.service-plugin-packages-view'],
+    { encoding: 'utf8', timeout: 25_000 });
+    const output = checked.stdout + checked.stderr;
+    await writeFile(`${input.artifacts}/contrast-plugin-management-${scheme}.log`, output);
+    assert.equal(checked.status, 0, output);
+    assert.match(output, /文字对比度：已判定 [1-9]\d* 项，警告 0 项/);
+    await page.screenshot({ path: `${input.artifacts}/plugin-management-${scheme}.png` });
+  }
   await leaveExtensions();
   enterPhase('cancel-install-picker');
   const beforeInstallPicker = result.servicePluginRequests.length;
@@ -261,7 +299,8 @@ try {
     await expect(details.locator('.title .version')).toHaveText(version);
     await expect(details).toHaveAttribute('data-plugin-id', pluginId);
   };
-  const enable = async (pluginId, sourceKey, confirmLabel, { scope = 'bound', version = '1.0.0' } = {}) => {
+  const enable = async (pluginId, sourceKey, confirmLabel,
+    { scope = 'bound', version = '1.0.0', expectedState = 'ready' } = {}) => {
     await openPlugin(pluginId, version);
     const enableLabel = scope === 'defaults' ? '设为新建时启用' : '启用此范围';
     const disableLabel = scope === 'defaults' ? '设为新建时停用' : '停用此范围';
@@ -280,10 +319,10 @@ try {
         await expect.poll(async () => {
           slot = await runtimeSlot(pluginId, sourceKey === 'workspace_root_mutable_override' ? active.workspace_id : undefined);
           return slot.state;
-        }, { timeout: 15_000 }).toBe('ready');
+        }, { timeout: 15_000 }).toBe(expectedState);
         result.activationTimings.push({ pluginId, scope: slot.binding.workspace_id ? 'workspace' : 'gateway',
           gatewayId: active.gateway_id, workspaceId: slot.binding.workspace_id ?? null,
-          packageVersion: slot.binding.package_version, instanceId: slot.instance.instance_id,
+          packageVersion: slot.binding.package_version, instanceId: slot.instance?.instance_id ?? null,
           state: slot.state, milliseconds: performance.now() - activationStarted,
           boundary: '真实开关点击起，含自动操作确认／来源预检／CAS／就绪及浏览器完整状态读取；单次样本不外推启动p95' });
       }
@@ -497,6 +536,8 @@ try {
       const request = (await installing).postDataJSON();
       assert.equal(request.gateway_id, active.gateway_id);
       assert.equal(request.source_id, 'proof'); assert.equal(request.catalog_revision, 'catalog-v1');
+      assert.equal(request.source_base_url, input.sourceBaseUrl);
+      assert.equal(request.source_query, 'ui.preference-probe'); assert.equal(request.source_cursor, undefined);
       assert.deepEqual(request.artifact, input.sourceArtifact);
       await expect.poll(() => installedVersions('ui.preference-probe')).toContain('1.1.0');
       result.sourceUpdate = await api('/api/gateway/service-plugins/install-operation',
@@ -574,10 +615,44 @@ try {
 
   enterPhase('workspace-batch-version-preservation');
   await pickWorkspace(workspaceName);
-  await enable('workspace-preference', 'workspace_root_mutable_override', '确认保存工作区插件绑定');
-  const workspaceBatchEchoBefore = await callRuntime(await runtimeSlot('workspace-preference', active.workspace_id));
-  assert.equal(workspaceBatchEchoBefore.version, '1.0.0');
+  await enable('workspace-preference', 'workspace_root_mutable_override', '确认保存工作区插件绑定',
+    { expectedState: 'sleeping' });
+  const sleepingPreference = await runtimeSlot('workspace-preference', active.workspace_id);
+  assert.equal(sleepingPreference.state, 'sleeping');
+  assert.equal(sleepingPreference.instance, null);
+  const switchWorkspaceVersion = async (pluginId, version, expectedState) => {
+    await openPlugin(pluginId, version);
+    await details.getByRole('button', { name: '切换到此版本（保留开关）', exact: true }).click();
+    await selectPluginSource(page, 'workspace_root_mutable_override');
+    await expect(quick).toContainText(`切换至 ${version}，保留原开关`);
+    const saved = page.waitForResponse(response => response.request().method() === 'PUT'
+      && new URL(response.url()).pathname.endsWith('/config/sources/workspace_root_mutable_override'));
+    await pick('确认保存工作区插件绑定');
+    assert.equal((await saved).status(), 200);
+    await expect.poll(async () => (await runtimeSlot(pluginId, active.workspace_id))?.state,
+      { timeout: 30_000 }).toBe(expectedState);
+    return runtimeSlot(pluginId, active.workspace_id);
+  };
+  const switchedSleepingPreference = await switchWorkspaceVersion('workspace-preference', '1.1.0', 'sleeping');
+  assert.equal(switchedSleepingPreference.binding.package_version, '1.1.0');
+  assert.equal(switchedSleepingPreference.binding.enabled, true);
+  assert.equal(switchedSleepingPreference.state, 'sleeping');
+  assert.equal(switchedSleepingPreference.instance, null);
   await enable('workspace-guide', 'workspace_root_mutable_override', '确认保存工作区插件绑定', { version: '1.1.0' });
+  const inactiveGuide = await runtimeSlot('workspace-guide', active.workspace_id);
+  assert.equal(inactiveGuide.binding.package_version, '1.1.0');
+  assert.equal(inactiveGuide.declarative, true);
+  assert.equal(inactiveGuide.state, 'stopped');
+  assert.equal(inactiveGuide.instance, null);
+  await setWorkspaceActivity(2, true);
+  await expect.poll(async () => (await runtimeSlot('workspace-preference', active.workspace_id))?.state,
+    { timeout: 30_000 }).toBe('ready');
+  const workspaceBatchEchoBefore = await callRuntime(await runtimeSlot('workspace-preference', active.workspace_id));
+  assert.equal(workspaceBatchEchoBefore.version, '1.1.0');
+  const activePreferenceV1 = await switchWorkspaceVersion('workspace-preference', '1.0.0', 'ready');
+  assert.equal(activePreferenceV1.state, 'ready');
+  assert.equal(activePreferenceV1.binding.package_version, '1.0.0');
+  assert.equal((await callRuntime(activePreferenceV1)).version, '1.0.0');
   assert.equal((await runtimeSlot('workspace-guide', active.workspace_id)).binding.package_version, '1.1.0');
   await refreshPluginView();
   const workspaceBatchBindings = [
@@ -709,7 +784,7 @@ try {
   assert.deepEqual(afterFailedReads, result.failedVersion, '刷新与状态读取不能回滚旧版或自动重试');
   const explicitlyRetried = page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname.endsWith('/service-plugins/restart'));
-  await (await pluginDetailAction(page, details, '重启实例')).click({ delay: 150 });
+  await details.getByRole('button', { name: '重试启动', exact: true }).click({ delay: 150 });
   assert.equal((await explicitlyRetried).status(), 200);
   result.explicitRetry = await runtimeSlot('gateway-preference');
   assert.equal(result.explicitRetry.binding.package_version, '3.0.0');
@@ -886,7 +961,7 @@ try {
   assert.equal(pendingWorkspaceSource.source_effective.plugins.runtime.entries.find(binding =>
     binding.package_id === 'ui.preference-probe' && binding.plugin_id === 'workspace-preference').enabled, false);
   await reopenPluginFromSource('workspace-preference');
-  await expect(details.getByLabel('插件配置与运行版本')).toHaveAttribute('title', /配置：停用 @1\.0\.0/);
+  await expect(details.getByLabel('插件配置与运行版本')).toHaveAttribute('title', /配置：待重启停用 · 实际：已就绪 @1\.0\.0/);
   await expect(details.getByLabel('插件配置与运行版本')).toHaveAttribute('title', /实际：已就绪 @1\.0\.0/);
   await expect(details.getByRole('button', { name: '启用此范围', exact: true })).toBeVisible();
   await expect(await pluginDetailAction(page, details, '重启实例')).toHaveCount(0);
@@ -1120,17 +1195,27 @@ try {
   result.stoppedSettingsWithoutRuntimeRequests = true;
   enterPhase('uninstall');
   await showExtensions();
+  const uninstallRequest = page.waitForRequest(request => request.method() === 'POST'
+    && new URL(request.url()).pathname.endsWith('/service-plugins/uninstall'));
   const uninstalled = page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname.endsWith('/service-plugins/uninstall'));
   await (await pluginPackageAction(page, packageGroup, '卸载整个包')).click({ delay: 150 });
   await expect(quick).toContainText(active.gateway_id);
   await pick('卸载整包');
   const uninstallResponse = await uninstalled;
+  const uninstallBody = (await uninstallRequest).postDataJSON();
+  assert.equal(uninstallBody.gateway_id, active.gateway_id);
+  assert.equal(uninstallBody.package_id, 'ui.preference-probe');
+  assert.equal(uninstallBody.package_version, '1.0.0');
+  assert.ok(uninstallBody.installation_id);
+  assert.ok(uninstallBody.operation_id);
   assert.equal(uninstallResponse.status(), 200);
   const uninstallReceipt = await uninstallResponse.json();
   assert.equal(uninstallReceipt.data.uninstalled, true);
   assert.equal(uninstallReceipt.data.package_id, 'ui.preference-probe');
   assert.equal(uninstallReceipt.data.package_version, '1.0.0');
+  assert.equal(uninstallReceipt.data.gateway_id, uninstallBody.gateway_id);
+  assert.equal(uninstallReceipt.data.operation_id, uninstallBody.operation_id);
   await expect(page.locator('.notifications-toasts')).toContainText(
     `已从 原生 Gateway ${active.gateway_id} 卸载 ui.preference-probe@1.0.0`);
   await expect(view).toContainText('尚无插件包', { timeout: 30_000 });

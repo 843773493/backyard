@@ -60,16 +60,15 @@ def read_directory_activity(
     )
 
 
-def recover_directory(storage: RolloutStorage, control: SessionControlStore, session_id: str) -> None:
-    for thread_id in activity.pending_threads(control):
-        with storage._lock(thread_id, "", session_id=session_id):
-            token, report_id, _ = activity.current_activity(control, thread_id)
-            if token is None:
-                continue
-            with storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
-                updated = read_directory_activity(
-                    connection, session_id, thread_id, report_id,
-                    deferred_version=storage._deferred_rollout_version(connection),
-                )
-                storage.reconcile_execution_tail(connection, session_id, thread_id)
-            activity.settle_activity(control, thread_id, token, report_id, updated)
+def recover_directory(storage: RolloutStorage, control: SessionControlStore, session_id: str, thread_id: str) -> None:
+    token, report_id, _ = activity.current_activity(control, thread_id)
+    if token is None:
+        return
+    with storage._lock(thread_id, "", session_id=session_id):
+        with storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
+            updated = read_directory_activity(
+                connection, session_id, thread_id, report_id,
+                deferred_version=storage._deferred_rollout_version(connection),
+            )
+            storage.reconcile_execution_tail(connection, session_id, thread_id)
+        activity.settle_activity(control, thread_id, token, report_id, updated)

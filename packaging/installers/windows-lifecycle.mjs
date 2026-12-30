@@ -287,10 +287,13 @@ export async function stopInstalledWindowsLauncher({ installationRoot, environme
     }
     return true;
   }
+  const wasRunning = owner.processIsAlive(lock.value.pid);
   await access(manifest);
   const outcome = await owner.stopLauncher({ backyardHome, expectedToken: lock.value.token, allowForce: false,
     ...(requireIdle && { requireIdle }) });
-  return outcome.status !== 'blocked';
+  if (outcome.status === 'blocked') return false;
+  if (outcome.status === 'stopped' || (!wasRunning && ['not-running', 'stale-lock-removed'].includes(outcome.status))) return true;
+  throw new Error(`未取得原 Launcher 正常停止回执：pid=${lock.value.pid} status=${outcome.status}`);
 }
 
 // 在线更新也会把该模块打进 worker，只有独立维护脚本才执行下面的入口。

@@ -15,7 +15,9 @@ import { workspaceContext } from '../../workspace/workspaceContext.js';
 import { localPluginMatches } from './pluginInventory.js';
 import type { PluginScope } from './pluginScope.js';
 
-type Acquisition = Omit<InstallPluginRequest, keyof PluginTarget | 'operation_id' | 'shared'> & Partial<Pick<InstallPluginRequest, 'shared'>>;
+type Acquisition = Omit<InstallPluginRequest, keyof PluginTarget | 'operation_id' | 'shared'
+  | 'source_base_url' | 'source_query' | 'source_cursor'>
+  & Partial<Pick<InstallPluginRequest, 'shared' | 'source_base_url' | 'source_query' | 'source_cursor'>>;
 const activePluginInstallations = new Map<string, Promise<void>>();
 export const pluginGatewayLabel = (target: PluginTarget) => t('plugins.nativeGateway', target.gateway_id, target.gateway_connection_id ? t('plugins.connectionSuffix', target.gateway_connection_id) : '');
 
@@ -51,6 +53,7 @@ export async function installPackageFromView(quickInput: IQuickInputService, not
       const inventory = await gateway.request<PluginInventoryResultDTO>('/api/gateway/service-plugins/inventory',
         { method: 'POST', target, body: JSON.stringify(target), signal });
       check();
+      if (inventory.gateway_id !== target.gateway_id) throw new Error(t('plugins.inventoryOwnerMismatch'));
       const selected = await selectSourceArtifact(quickInput, notifications, target, inventory, lifecycle);
       if (!selected) return;
       acquisition = selected;
@@ -193,7 +196,8 @@ export async function installServicePluginPackage(accessor: ServicesAccessor, ex
 }
 
 export async function uninstallPackageFromView(quickInput: IQuickInputService, notifications: INotificationService, target: PluginTarget,
-  packageId: string, version: string, lifecycle: ReturnType<typeof createManagementTargetLifecycle>): Promise<void> {
+  packageId: string, version: string, installationId: string,
+  lifecycle: ReturnType<typeof createManagementTargetLifecycle>): Promise<void> {
   target = { ...target };
   lifecycle.check();
   const confirm = await quickInput.pick([{ label: t('plugins.cancel'), accept: false }, { label: t('plugins.uninstallPackage'), accept: true,
@@ -201,10 +205,19 @@ export async function uninstallPackageFromView(quickInput: IQuickInputService, n
   { title: t('plugins.uninstallTitle', pluginGatewayLabel(target)), canPickMany: false }, lifecycle.token);
   lifecycle.check();
   if (!confirm?.accept) return;
-  const result = await gateway.request<PluginUninstallResultDTO>('/api/gateway/service-plugins/uninstall', {
-    method: 'POST', target, body: JSON.stringify({ ...target, package_id: packageId, package_version: version }),
-  });
-  if (!result.uninstalled || result.package_id !== packageId || result.package_version !== version) {
+  const operationId = generateUuid();
+  let result: PluginUninstallResultDTO;
+  try {
+    result = await gateway.request<PluginUninstallResultDTO>('/api/gateway/service-plugins/uninstall', {
+      method: 'POST', target, body: JSON.stringify({ ...target, package_id: packageId,
+        package_version: version, installation_id: installationId, operation_id: operationId }),
+    });
+  } catch (error) {
+    if (error instanceof GatewayRequestError && error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
+    throw new Error(t('plugins.uninstallationUnknown', pluginGatewayLabel(target), packageId, version, operationId, errorMessage(error)), { cause: error });
+  }
+  if (result.gateway_id !== target.gateway_id || result.operation_id !== operationId || !result.uninstalled
+    || result.package_id !== packageId || result.package_version !== version) {
     throw new Error(t('plugins.uninstallReceiptMismatch', pluginGatewayLabel(target), packageId, version));
   }
   notifications.info(t('plugins.uninstalled', pluginGatewayLabel(target), packageId, version));
@@ -231,6 +244,8 @@ async function selectSourceArtifact(quickInput: IQuickInputService, notification
   check();
   if (!source) return;
   const id = source.source.source_id;
+  const sourceBaseUrl = source.source.base_url;
+  if (!sourceBaseUrl) throw new Error(t('plugins.sourceEndpointMissing', id));
   const query = await quickInput.input({ title: t('plugins.searchPackages'), value: suggestedQuery,
     prompt: t('plugins.recommend.send', id), validateInput: async value => value.length > 256 ? t('plugins.recommend.limit') : null }, token);
   check();
@@ -258,7 +273,8 @@ async function selectSourceArtifact(quickInput: IQuickInputService, notification
     if (!current.items.some(item => item.package_id === artifact.package_id && item.package_version === artifact.package_version
       && item.digest === artifact.digest && item.url === artifact.url && item.filename === artifact.filename
       && JSON.stringify(item.target) === JSON.stringify(artifact.target))) throw new Error(t('plugins.recommend.changed'));
-    return { source_id: id, catalog_revision: revision, artifact, development_directory: false, path: '' };
+    return { source_id: id, catalog_revision: revision, source_base_url: sourceBaseUrl,
+      source_query: query, source_cursor: cursor, artifact, development_directory: false, path: '' };
   }
 }
 

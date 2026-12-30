@@ -116,6 +116,18 @@ def new_plugin_install_operation_id() -> str:
     return f"test-install-{uuid4().hex}"
 
 
+def plugin_uninstall_payload(inventory: dict, *, package_id: str, package_version: str) -> dict[str, str]:
+    """只卸载本次库存中明确选中的安装，同版重新安装后旧请求应冲突。"""
+    package, = [
+        item for item in inventory["packages"]
+        if (item["manifest"]["package_id"], item["manifest"]["version"]) == (package_id, package_version)
+    ]
+    return {
+        "gateway_id": inventory["gateway_id"], "package_id": package_id, "package_version": package_version,
+        "installation_id": package["installation_id"], "operation_id": f"test-uninstall-{uuid4().hex}",
+    }
+
+
 def _install_payload(
     gateway_id: str,
     path: str,

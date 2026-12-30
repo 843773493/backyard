@@ -24,6 +24,7 @@ from tests.support.browser_test_data import browser_test_data_url
 from tests.support.developer_tools import (
     enable_developer_tools_plugins,
     seed_developer_tools_package,
+    wait_for_developer_tools_plugins,
 )
 from tests.support.gateway_config import (
     prepare_test_home,
@@ -411,16 +412,10 @@ async def test_gateway_restart_reuses_browser_plugin_and_live_page(
             assert isinstance(active_workspace, dict), workspace_list
             workspace_id = read_workspace_id(workspace_root)
             assert active_workspace == {"gateway_id": initial_health["gateway_id"], "workspace_id": workspace_id}
-            plugins = await enable_developer_tools_plugins(
+            await enable_developer_tools_plugins(
                 client, gateway_id=initial_health["gateway_id"], workspace_id=workspace_id,
                 package_version=prepared_developer_tools_package.name, plugin_ids=("browser",),
             )
-            first_browser_plugin = plugins["browser"]
-            first_browser_instance = first_browser_plugin["instance"]
-            assert isinstance(first_browser_instance, dict), first_browser_plugin
-            first_browser_plugin_pid = first_browser_instance["process_id"]
-            first_browser_instance_id = first_browser_instance["instance_id"]
-            assert isinstance(first_browser_plugin_pid, int), first_browser_plugin
 
             session_response = await client.post(
                 "/api/v1/sessions",
@@ -449,6 +444,17 @@ async def test_gateway_restart_reuses_browser_plugin_and_live_page(
             assert isinstance(page_id, str), created_browser
             assert created_browser["metadata"].get("url") == browser_url, created_browser
             assert created_browser["metadata"].get("title") == expected_page_title, created_browser
+
+            ready_plugins = await wait_for_developer_tools_plugins(
+                client, gateway_id=initial_health["gateway_id"], workspace_id=workspace_id,
+                package_version=prepared_developer_tools_package.name, plugin_ids=("browser",),
+            )
+            first_browser_plugin = ready_plugins["browser"]
+            first_browser_instance = first_browser_plugin["instance"]
+            assert isinstance(first_browser_instance, dict), first_browser_plugin
+            first_browser_plugin_pid = first_browser_instance["process_id"]
+            first_browser_instance_id = first_browser_instance["instance_id"]
+            assert isinstance(first_browser_plugin_pid, int), first_browser_plugin
 
             gateway_config_path = backyard_home / "config" / "gateway.jsonc"
             gateway_config = commentjson.loads(
@@ -780,15 +786,10 @@ async def test_gateway_routes_remote_browser_and_terminal_services(
                 "X-Backyard-Workspace-Id": workspace_id,
                 "X-Backyard-Target-Gateway-Id": remote_gateway_id,
             }
-            plugins = await enable_developer_tools_plugins(
+            await enable_developer_tools_plugins(
                 client, gateway_id=remote_gateway_id, workspace_id=workspace_id,
                 package_version=package_version, plugin_ids=("terminal", "browser"),
             )
-            terminal_instance = plugins["terminal"]["instance"]
-            assert isinstance(terminal_instance, dict)
-            browser_plugin = plugins["browser"]
-            browser_instance = browser_plugin["instance"]
-            assert isinstance(browser_instance, dict)
 
             session_response = await client.post(
                 "/api/v1/sessions",
@@ -825,6 +826,16 @@ async def test_gateway_routes_remote_browser_and_terminal_services(
             )
             assert terminal_response.status_code == 200, terminal_response.text
             terminal_id = terminal_response.json()["data"]["resource_id"]
+
+            ready_plugins = await wait_for_developer_tools_plugins(
+                client, gateway_id=remote_gateway_id, workspace_id=workspace_id,
+                package_version=package_version, plugin_ids=("terminal", "browser"),
+            )
+            terminal_instance = ready_plugins["terminal"]["instance"]
+            assert isinstance(terminal_instance, dict)
+            browser_plugin = ready_plugins["browser"]
+            browser_instance = browser_plugin["instance"]
+            assert isinstance(browser_instance, dict)
 
             resources_response = await client.get(
                 f"/api/v1/sessions/{session_id}/resources",

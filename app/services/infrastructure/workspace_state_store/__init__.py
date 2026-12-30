@@ -187,6 +187,7 @@ _WORKSPACE_MIGRATIONS: Annotated[
     load_sql(__package__, "migrations/v33_sqlite_to_v34_sqlite.sql"),
     retire_task_dispatch_policy,
     load_sql(__package__, "migrations/v35_sqlite_to_v36_sqlite.sql"),
+    load_sql(__package__, "migrations/v36_sqlite_to_v37_sqlite.sql"),
 )
 
 WORKSPACE_SCHEMA_VERSION: Final = len(_WORKSPACE_MIGRATIONS)
@@ -225,12 +226,17 @@ class WorkspaceStateStore(
 
     def __init__(self, *, workspace_root: Path, require_current: bool = False) -> None:
         self.workspace_root = workspace_root.expanduser().resolve()
+        path = self.workspace_root / ".bkyd" / "state" / "workspace.sqlite"
+        # 新工作区还没有可补登记的会话。已有 catalog 的还原来源仍需原 owner 核对。
+        fresh = not path.exists() and not (self.workspace_root / ".bkyd/navigation/session-catalog.sqlite").exists()
         self._database = SQLiteStateDatabase(
-            path=self.workspace_root / ".bkyd" / "state" / "workspace.sqlite",
+            path=path,
             schema_version=len(_WORKSPACE_MIGRATIONS),
             migrations=_WORKSPACE_MIGRATIONS,
             require_current=require_current,
         )
+        if fresh:
+            self.advance_thread_recovery_coverage(expected="", after=None)
         self.collaboration_maintenance = CollaborationMaintenance(self._database.connection)
         self.thread_idle_periods = ThreadIdlePeriods(self._database.borrow)
 
@@ -240,6 +246,56 @@ class WorkspaceStateStore(
 
     def connection(self) -> sqlite3.Connection:
         return self._database.connection()
+
+    def register_thread_recovery(self, session_id: str, thread_id: str) -> bool:
+        with self._database.borrow() as connection:
+            return connection.execute(
+                "INSERT INTO thread_recovery_candidates VALUES (?, ?) ON CONFLICT DO NOTHING",
+                (session_id, thread_id),
+            ).rowcount == 1
+
+    def unregister_thread_recovery(self, session_id: str, thread_id: str) -> None:
+        with self._database.borrow() as connection:
+            connection.execute(
+                "DELETE FROM thread_recovery_candidates WHERE session_id=? AND thread_id=?",
+                (session_id, thread_id),
+            )
+
+    def has_thread_recovery(self, session_id: str, thread_id: str) -> bool:
+        with self._database.borrow() as connection:
+            return connection.execute(
+                "SELECT 1 FROM thread_recovery_candidates WHERE session_id=? AND thread_id=?",
+                (session_id, thread_id),
+            ).fetchone() is not None
+
+    def pending_thread_recoveries(
+        self, *, after: tuple[str, str] | None = None, limit: int = 64,
+    ) -> list[tuple[str, str]]:
+        if limit <= 0:
+            raise ValueError("恢复分页大小必须为正数")
+        with self._database.borrow() as connection:
+            rows = connection.execute(
+                "SELECT session_id, thread_id FROM thread_recovery_candidates "
+                "WHERE (session_id,thread_id)>(?,?) ORDER BY session_id,thread_id LIMIT ?",
+                (*(after or ("", "")), limit),
+            )
+            return [(row[0], row[1]) for row in rows]
+
+    def thread_recovery_coverage(self) -> str | None:
+        with self._database.borrow() as connection:
+            row = connection.execute("SELECT after_session FROM thread_recovery_coverage WHERE singleton=1").fetchone()
+            if row is None:
+                raise RuntimeError("Thread 恢复索引缺少覆盖进度")
+            return row[0]
+
+    def advance_thread_recovery_coverage(self, *, expected: str, after: str | None) -> bool:
+        if after is not None and after <= expected:
+            raise ValueError("恢复覆盖进度不能倒退")
+        with self._database.borrow() as connection:
+            return connection.execute(
+                "UPDATE thread_recovery_coverage SET after_session=? WHERE singleton=1 AND after_session=?",
+                (after, expected),
+            ).rowcount == 1
 
     def diagnostics(self) -> SQLiteDiagnostics:
         return self._database.diagnostics()

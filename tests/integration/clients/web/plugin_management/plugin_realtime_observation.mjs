@@ -97,8 +97,8 @@ try {
   report.phase = 'split';
   await right.page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.splitEditorRight'));
   await expect(right.editor).toHaveCount(2);
-  const closedDiagnostics = right.editor.locator('.service-plugin-diagnostics:not([open]) > summary');
-  await closedDiagnostics.click();
+  // 分屏沿用原编辑器的诊断展开状态，两份视图应共用一个订阅。
+  await expect(right.editor.locator('.service-plugin-diagnostics[open]')).toHaveCount(2);
   for (const editor of await right.editor.all()) await expect(output(editor)).toContainText(input.instanceId);
   assert.equal(number('B'), 1);
   assert.equal(counts(right.monitor), 1);
@@ -117,11 +117,18 @@ try {
   await expect(output(left.editor)).toContainText('"revision": 1');
   for (const editor of await right.editor.all()) await expect(output(editor)).toContainText('"revision": 1');
 
+  const restart = async (revision, instanceId) => {
+    const operationId = crypto.randomUUID();
+    const result = await api(left.page, '/api/gateway/service-plugins/restart', {
+      gateway_id: input.gatewayId, package_id: 'stream.probe', package_version: '1.0.0',
+      plugin_id: 'streams', revision, operation_id: operationId, expected_instance_id: instanceId,
+    });
+    assert.equal(result.data.gateway_id, input.gatewayId);
+    assert.equal(result.data.operation_id, operationId);
+    return result;
+  };
   report.phase = 'replace';
-  const replacement = await api(left.page, '/api/gateway/service-plugins/restart', {
-    gateway_id: input.gatewayId, package_id: 'stream.probe', package_version: '1.0.0',
-    plugin_id: 'streams', revision: input.revision,
-  });
+  const replacement = await restart(input.revision, input.instanceId);
   const next = replacement.data.instance.instance_id;
   assert.notEqual(next, input.instanceId);
   await expect(output(left.editor)).toContainText(next, { timeout: 15_000 });
@@ -148,10 +155,7 @@ try {
   lag.holdSnapshot = true;
   await right.editor.locator('.service-plugin-diagnostics:not([open]) > summary').first().click();
   await expect.poll(() => Boolean(lag.deliverLate)).toBe(true);
-  const replaced = await api(left.page, '/api/gateway/service-plugins/restart', {
-    gateway_id: input.gatewayId, package_id: 'stream.probe', package_version: '1.0.0',
-    plugin_id: 'streams', revision: replacement.data.revision,
-  });
+  const replaced = await restart(replacement.data.revision, next);
   const finalInstance = replaced.data.instance.instance_id;
   assert.notEqual(finalInstance, next);
   const activeOutput = right.editor.locator('.service-plugin-diagnostics[open] [data-plugin-observation-id="state"] pre');

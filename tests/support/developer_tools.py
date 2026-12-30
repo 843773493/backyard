@@ -73,6 +73,33 @@ async def wait_for_workspace_plugin_handoff(
             await asyncio.sleep(0.1)
 
 
+async def wait_for_developer_tools_plugins(
+    client: httpx.AsyncClient, *, gateway_id: str, workspace_id: str,
+    plugin_ids: tuple[str, ...], package_version: str, states: tuple[str, ...] = ("ready",),
+) -> dict[str, dict[str, object]]:
+    if not plugin_ids or len(set(plugin_ids)) != len(plugin_ids) or set(plugin_ids) - DEVELOPER_TOOLS_PLUGIN_IDS:
+        raise ValueError(f"开发工具插件列表无效: {plugin_ids}")
+    if not states:
+        raise ValueError("开发工具插件等待状态不能为空")
+    selected = set(plugin_ids)
+    async with asyncio.timeout(30):
+        while True:
+            status = await client.post("/api/gateway/service-plugins/status", json={"gateway_id": gateway_id})
+            status.raise_for_status()
+            slots = [item for item in status.json()["data"]["plugins"]
+                     if item["binding"]["package_id"] == DEVELOPER_TOOLS_PACKAGE_ID
+                     and item["binding"]["package_version"] == package_version
+                     and item["binding"]["plugin_id"] in selected
+                     and item["binding"].get("workspace_id") == workspace_id
+                     and item["binding"]["enabled"]]
+            failed = [slot for slot in slots if slot["state"] == "failed"]
+            if failed:
+                raise RuntimeError(f"开发工具插件启动失败: {failed}")
+            if len(slots) == len(selected) and all(slot["state"] in states for slot in slots):
+                return {str(slot["binding"]["plugin_id"]): slot for slot in slots}
+            await asyncio.sleep(0.1)
+
+
 async def enable_developer_tools_plugins(
     client: httpx.AsyncClient, *, gateway_id: str, workspace_id: str,
     plugin_ids: tuple[str, ...], package_version: str,
@@ -114,21 +141,11 @@ async def enable_developer_tools_plugins(
     assert saved.status_code == 200, saved.text
     if saved.json()["data"]["edit"]["state"] != "active":
         raise RuntimeError(f"开发工具插件 {plugin_ids} 配置未生效: {saved.text}")
-    async with asyncio.timeout(30):
-        while True:
-            status = await client.post("/api/gateway/service-plugins/status", json={"gateway_id": gateway_id})
-            status.raise_for_status()
-            slots = [item for item in status.json()["data"]["plugins"]
-                     if item["binding"]["package_id"] == DEVELOPER_TOOLS_PACKAGE_ID
-                     and item["binding"]["package_version"] == package_version
-                     and item["binding"]["plugin_id"] in selected
-                     and item["binding"].get("workspace_id") == workspace_id]
-            if len(slots) == len(selected) and all(slot["state"] == "ready" for slot in slots):
-                return {str(slot["binding"]["plugin_id"]): slot for slot in slots}
-            failed = [slot for slot in slots if slot["state"] == "failed"]
-            if failed:
-                raise RuntimeError(f"开发工具插件启动失败: {failed}")
-            await asyncio.sleep(0.1)
+    return await wait_for_developer_tools_plugins(
+        client, gateway_id=gateway_id, workspace_id=workspace_id,
+        plugin_ids=plugin_ids, package_version=package_version,
+        states=("sleeping", "ready"),
+    )
 
 
 def prepare_developer_tools_configuration(

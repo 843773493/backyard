@@ -105,7 +105,7 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
 
     async def open_persistent(self, *, holder_id: str, operation_id: str) -> ResourceSnapshot:
         # 首次创建与显式打开串行；已有资源的停止／删除仍由同一资源锁排他。
-        async with self._resource_locks.setdefault("persistent-browser", Lock()):
+        async with self._resource_locks.setdefault("persistent-browser", Lock()), self._transport.use_runtime():
             candidates = tuple(
                 record.resource_id for record in self._store.all()
                 if record.uses_persistent_browser_profile and (
@@ -180,7 +180,6 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
     ) -> AsyncIterator[BrowserOperations]:
         async with AsyncExitStack() as admission:
             ref = await admission.enter_async_context(self.admit_resource_source(session_id, thread_id, created_by_turn_id))
-            await self.recover(())
             async with BrowserOperations(
                 self, ref, holder_id, operation_id, created_by_turn_id, admission=admission,
             ) as operations:

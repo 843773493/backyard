@@ -22,12 +22,14 @@ from app.core.session_lifecycle_gate import (
     SessionOperationLease,
 )
 from app.domain.itemized.execution_queue import ComposerQueueReceipt
+from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from app.services.orchestration.communication.inbox_admission_worker import (
     InboxAdmissionAttempt,
     InboxAdmissionError,
     InboxAdmissionWorker,
 )
 from app.services.orchestration.communication.service import SessionCommunicationService
+from app.services.orchestration.thread_recovery import ThreadRecovery
 from tests.support.graph_binding import TEST_THREAD_GRAPH_BINDING
 
 DEFAULT_CREATED_AT = datetime(2026, 9, 19, 12, 0, tzinfo=UTC)
@@ -292,7 +294,9 @@ async def test_one_failed_inbox_does_not_hide_other_delivery(
     def settlement(session_id: str, store: SessionControlStore, lease: SessionOperationLease):
         return StoreHarness(store, harness.session_id, harness.gate).lease_settlement(session_id, store, lease)
 
+    state = WorkspaceStateStore(workspace_root=tmp_path)
     service = SessionCommunicationService(
+        maintenance=state.collaboration_maintenance, thread_recovery=ThreadRecovery(state),
         sessions=SimpleNamespace(
             path_resolver=SimpleNamespace(sessions_root=tmp_path, resolve_session_node=lambda _: tmp_path),
             session_lease_settlement=settlement,
@@ -314,5 +318,17 @@ async def test_one_failed_inbox_does_not_hide_other_delivery(
     assert [i.communication_id for i in harness.store.list_target_accepted_communication_inboxes()] == [failed.communication_id]
     monkeypatch.setattr(service, "_submit_inbox", FakeSubmitter())
     await service.admit_session(harness.session_id)
+    state.close()
     assert reported == [accepted.communication_id, failed.communication_id]
     assert harness.store.list_target_accepted_communication_inboxes() == ()
+
+
+def test_pending_communication_queries_filter_by_thread(harness: StoreHarness) -> None:
+    first = seed_pending_inbox(harness)
+    other_thread = f"thr_{create_uuid_hex()}"
+    assert tuple(item.communication_id for item in harness.store.list_target_accepted_communication_inboxes(
+        target_thread_id=first.target_thread_id,
+    )) == (first.communication_id,)
+    assert tuple(item.communication_id for item in harness.store.list_target_accepted_communication_inboxes(
+        target_thread_id=other_thread,
+    )) == ()

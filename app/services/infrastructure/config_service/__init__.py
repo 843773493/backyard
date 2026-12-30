@@ -74,6 +74,9 @@ from app.services.infrastructure.config_service.config_workspace_plugins import 
 )
 from app.services.infrastructure.events.event_channel_service import EventChannelService
 from app.services.infrastructure.gateway_client_common import GatewayRequests
+from app.services.infrastructure.gateway_plugin_management import (
+    GatewayPluginManagementClient,
+)
 from app.services.infrastructure.provider_usage.service import ProviderUsage
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from configs.installer import resolve_config_resource_source
@@ -119,6 +122,7 @@ class ConfigService(ConfigSourceLayersMixin,
             else get_user_workspace_config_path().parent
         )
         self._gateway_requests: GatewayRequests | None = None
+        self._gateway_plugin_management_client: GatewayPluginManagementClient | None = None
         self._config_dir = resolved_config_dir
         self._config_path = (
             Path(config_path).expanduser().resolve() if config_path else None
@@ -230,6 +234,15 @@ class ConfigService(ConfigSourceLayersMixin,
         if self._gateway_requests is None:
             raise RuntimeError("工作区配置未绑定 Gateway 请求入口")
         return self._gateway_requests
+
+    def bind_gateway_plugin_management_client(self, client: GatewayPluginManagementClient) -> None:
+        if self._gateway_plugin_management_client is not None:
+            raise RuntimeError("工作区配置已经绑定 Gateway 插件管理入口")
+        self._gateway_plugin_management_client = client
+
+    @property
+    def gateway_plugin_management_client(self) -> GatewayPluginManagementClient | None:
+        return self._gateway_plugin_management_client
 
     def require_instruction_sources_available(self, agent_id: str) -> None:
         """仅新冻结边界检查来源 readiness；历史快照读取不检查当前文件。"""

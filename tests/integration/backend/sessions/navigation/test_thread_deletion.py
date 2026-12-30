@@ -13,8 +13,6 @@ from pathlib import Path
 
 import httpx
 import pytest
-
-from tests.support.legacy_message_stream import seed_legacy_stream
 from langgraph.checkpoint.base import empty_checkpoint
 
 from app.abstractions.execution_queue import QueuedModelWait
@@ -47,6 +45,7 @@ from tests.integration.backend.sessions.navigation.test_public_errors import (
 from tests.integration.backend.sessions.navigation.test_public_errors import (
     startup_container as startup_container,  # noqa: PLC0414
 )
+from tests.support.legacy_message_stream import seed_legacy_stream
 
 pytestmark = pytest.mark.usefixtures("bundled_workspace_team")
 
@@ -236,7 +235,7 @@ async def test_exact_delete_recovers_and_replays_original_receipt(deletion_case,
         sessions.path_resolver, deletion._open_control, original_cleanup, deletion._queue_revision, deletion._covering_delete,
     )
     container.thread_deletion = resumed
-    await resumed.recover()
+    await resumed.recover_thread(session, child)
     async with asyncio.timeout(8):
         while True:
             pending = (await read_receipt(child, request["operation_id"])).json()["data"]
@@ -421,7 +420,7 @@ async def test_shared_fork_delete_confirms_and_drains_descendant_before_source(d
         sessions.path_resolver, deletion._open_control, cleanup, deletion._queue_revision, deletion._covering_delete,
     )
     container.thread_deletion = resumed
-    await resumed.recover()
+    await resumed.recover_thread(session, source)
     async with asyncio.timeout(8):
         while (await read(source, confirmed["operation_id"]))["state"] != "completed":
             await asyncio.sleep(0.02)
@@ -485,7 +484,7 @@ async def test_source_delete_settles_unpublished_shared_fork(deletion_case, monk
     try:
         await asyncio.wait_for(closing_source.wait(), 8)
         # 启动恢复先于删除 worker 重启。原目录删除决定该操作的结算归属。
-        assert await container.session_context_fork_service.recover_prepared_forks() == 0
+        assert deletion.recovery_state(session, source) == "deleting"
         with deletion._open_control(session, False) as control:
             assert control.get_thread_creation_record(fork.thread_creation_idempotency_key) == fork
             other = prepare(control, "delete-shared-unrelated", sibling, "shared_prefix")
@@ -506,6 +505,7 @@ async def test_source_delete_settles_unpublished_shared_fork(deletion_case, monk
         aborted = prepare(control, "delete-shared-source", source, "shared_prefix")
         assert aborted.child_thread_id == fork.child_thread_id
         assert (aborted.state, aborted.abort_reason) == ("aborted", "thread_deleted")
+        assert deletion.recovery_state(session, aborted.child_thread_id) == "aborted"
         assert control.get_thread_creation_record(other.thread_creation_idempotency_key) == other
         assert control.get_thread_creation_record(detached.thread_creation_idempotency_key) == detached
         with pytest.raises(RuntimeError, match="thread_deleted"):

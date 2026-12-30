@@ -497,8 +497,21 @@ export async function planChatCalls(sessionId, threadId, responses, model = 'fix
     ...(status ? { status } : {}),
     deltas: [
       { role: "assistant", ...(reasoning ? { reasoning_content: reasoning } : {}) },
-      ...calls.map((call, index) => ({ tool_calls: [{ index, id: call.id, type: "function",
-        function: { name: call.name, arguments: JSON.stringify(call.arguments ?? {}) } }] })),
+      ...calls.flatMap((call, index) => {
+        if (!call.argumentChunks) {
+          return [{ tool_calls: [{ index, id: call.id, type: "function",
+            function: { name: call.name, arguments: JSON.stringify(call.arguments ?? {}) } }] }];
+        }
+        if (!Array.isArray(call.argumentChunks) || call.argumentChunks.length < 2
+          || call.argumentChunks.some(chunk => typeof chunk !== "string")) {
+          throw new Error("argumentChunks 必须是至少两个字符串组成的数组");
+        }
+        return call.argumentChunks.map((chunk, chunkIndex) => ({ tool_calls: [{
+          index,
+          ...(chunkIndex === 0 ? { id: call.id, type: "function", function: { name: call.name, arguments: chunk } }
+            : { function: { arguments: chunk } }),
+        }] }));
+      }),
       ...(text ? [{ content: text }] : []),
     ],
     finish_reason: calls.length ? "tool_calls" : "stop",

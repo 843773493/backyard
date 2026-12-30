@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.path_utils import get_session_path_resolver
@@ -37,12 +38,14 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 from app.services.infrastructure.rollout_context.runtime.stream_accumulator import (
     CanonicalBlockAccumulator,
 )
+from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from app.services.orchestration.background_work.mailbox import BackgroundMailbox
 from app.services.orchestration.background_work.registry import BackgroundTaskRegistry
 from app.services.orchestration.background_work.system_time_emitter import (
     SystemTimeEmitterHandler,
 )
 from app.services.orchestration.execution_step.stream_bindings import CanonicalItemSink
+from app.services.orchestration.thread_recovery import ThreadRecovery
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
 from tests.harness.python.run_context import TestRunContext
 from tests.support.background_work import ControlledBackgroundHandler
@@ -96,15 +99,21 @@ with fixture_catalog_scope():
         asyncio.run(commit_result())
     else:
         async def run():
-            registry = BackgroundTaskRegistry(store=store, residency_tracker=ThreadResidencyTracker(), handlers=(handler,))
-            await registry.spawn(session_id=session, thread_id=thread, agent_id="agent", task_id=task_id, descriptor=descriptor)
-            while True:
-                with store.control(session, read_only=True) as control:
-                    if control.get_background_task(task_id).checkpoint["next_index"] == 1:
-                        print("ready", flush=True)
-                        break
-                await asyncio.sleep(0.001)
-            await asyncio.Event().wait()
+            from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
+            from app.services.orchestration.thread_recovery import ThreadRecovery
+            from contextlib import closing
+            with closing(WorkspaceStateStore(workspace_root=Path(root).parent.parent)) as state:
+                recovery = ThreadRecovery(state)
+                registry = BackgroundTaskRegistry(store=store, residency_tracker=ThreadResidencyTracker(),
+                    handlers=(handler,), thread_recovery=recovery)
+                await registry.spawn(session_id=session, thread_id=thread, agent_id="agent", task_id=task_id, descriptor=descriptor)
+                while True:
+                    with store.control(session, read_only=True) as control:
+                        if control.get_background_task(task_id).checkpoint["next_index"] == 1:
+                            print("ready", flush=True)
+                            break
+                    await asyncio.sleep(0.001)
+                await asyncio.Event().wait()
         asyncio.run(run())
 '''
 
@@ -142,18 +151,37 @@ def command(case: BackgroundCase, mode: str, value: BackgroundTaskDescriptor) ->
 
 
 async def finish_recovery(case: BackgroundCase) -> None:
-    registry = BackgroundTaskRegistry(store=case.store, residency_tracker=ThreadResidencyTracker(), handlers=(SystemTimeEmitterHandler(),))
-    try:
-        await registry.start()
-        task = registry.get_task(case.session_id, "bgt_process-window")
-        assert task is not None
-        await asyncio.wait_for(task, 5)
-        with case.store.control(case.session_id, read_only=True) as control:
-            assert control.get_background_task("bgt_process-window").status == "completed"
-            assert control.list_non_terminal_leases() == ()
-            assert [message.message_id for message in control.list_background_messages(case.thread_id)] == [f"bgt_process-window:message:{index}" for index in range(3)]
-    finally:
-        await registry.stop()
+    with WorkspaceStateStore(workspace_root=case.context.workspace_root) as workspace_state:
+        recovery = ThreadRecovery(workspace_state)
+        registry = BackgroundTaskRegistry(store=case.store, residency_tracker=ThreadResidencyTracker(),
+            handlers=(SystemTimeEmitterHandler(),), thread_recovery=recovery)
+        scope = LifetimeScope("background-work-recovery-test")
+        try:
+            async def prepare(_session_id: str, _thread_id: str) -> None:
+                return None
+
+            async def resume(session_id: str, thread_id: str) -> None:
+                await registry.recover_thread(session_id, thread_id)
+
+            await recovery.start(scope, pending=lambda session, thread: asyncio.sleep(0, result=registry.has_pending_work(session, thread)),
+                prepare=prepare, resume=resume, page=lambda _after: [], threads=lambda _session: ())
+            await asyncio.wait_for(recovery.discovery, 5)
+            async with asyncio.timeout(5):
+                while workspace_state.has_thread_recovery(case.session_id, case.thread_id):
+                    await asyncio.sleep(0.01)
+            with case.store.control(case.session_id, read_only=True) as control:
+                assert control.get_background_task("bgt_process-window").status == "completed"
+                assert control.list_non_terminal_leases() == ()
+                assert [message.message_id for message in control.list_background_messages(case.thread_id)] == [f"bgt_process-window:message:{index}" for index in range(3)]
+        finally:
+            recovery.stop()
+            await scope.close()
+            await registry.stop()
+
+
+def register_recovery_candidate(case: BackgroundCase) -> None:
+    with WorkspaceStateStore(workspace_root=case.context.workspace_root) as workspace_state:
+        workspace_state.register_thread_recovery(case.session_id, case.thread_id)
 
 
 async def test_background_task_starts_with_independent_context(process_case: BackgroundCase):
@@ -205,6 +233,7 @@ async def test_process_exit_between_lease_and_descriptor_rolls_back_both(process
 
 async def test_process_exit_between_emit_and_checkpoint_rolls_back_and_recovers(process_case: BackgroundCase):
     value = descriptor()
+    register_recovery_candidate(process_case)
     handler = SystemTimeEmitterHandler()
     from app.domain.itemized.hashing import sha256_jcs
     with process_case.store.control(process_case.session_id) as control:
@@ -260,7 +289,7 @@ async def test_process_exit_after_canonical_commit_before_ack_reconciles_exact_b
     await bus.emit(case.session_id, case.thread_id, "stop", message_id="consumer-stop", kind="interrupt")
     batch = await bus.collect(case.session_id, case.thread_id, consumption_id=consumption_id,
         timeout_seconds=1, tool_result_identity=identity)
-    assert await bus.reconcile(saver) == 0
+    assert await bus.recover_thread(case.session_id, case.thread_id, saver) == 0
     process = await asyncio.create_subprocess_exec(*command(case, "canonical", descriptor()), cwd=Path.cwd(),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     output, _ = await asyncio.wait_for(process.communicate(), 15)
@@ -268,8 +297,8 @@ async def test_process_exit_after_canonical_commit_before_ack_reconciles_exact_b
     with case.store.control(case.session_id, read_only=True) as control:
         assert len(control.unacknowledged_background_consumptions()) == 1
     cold = BackgroundMailbox(store=case.store)
-    assert await cold.reconcile(RolloutCheckpointSaver(case.store.sessions_dir)) == 1
-    assert await cold.reconcile(saver) == 0
+    assert await cold.recover_thread(case.session_id, case.thread_id, RolloutCheckpointSaver(case.store.sessions_dir)) == 1
+    assert await cold.recover_thread(case.session_id, case.thread_id, saver) == 0
     with case.store.control(case.session_id, read_only=True) as control:
         assert control.unacknowledged_background_consumptions() == []
     assert await cold.collect(case.session_id, case.thread_id, consumption_id=consumption_id,
@@ -444,7 +473,9 @@ async def test_cold_canonical_locator_uses_exact_index_without_body_read_and_wro
         await bus.collect(case.session_id, case.thread_id, source_id=source_id, consumption_id=software_tool_operation_id(
             "background_collect", case.session_id, case.thread_id, identity.model_call_id, identity.tool_call_id),
             timeout_seconds=1, tool_result_identity=identity)
-    assert await BackgroundMailbox(store=case.store).reconcile(RolloutCheckpointSaver(case.store.sessions_dir)) == 1
+    assert await BackgroundMailbox(store=case.store).recover_thread(
+        case.session_id, case.thread_id, RolloutCheckpointSaver(case.store.sessions_dir),
+    ) == 1
     with case.store.control(case.session_id, read_only=True) as control:
         pending = control.unacknowledged_background_consumptions()
         assert {(identity.model_call_id, identity.tool_call_id) for _, _, identity in pending} == {
@@ -495,7 +526,9 @@ async def test_cold_canonical_locator_rejects_damaged_commit_without_ack_or_rewr
     before = [(path.read_bytes(), path.stat().st_mtime_ns) for path in sources]
     expected = "owner/state" if damage == "owner" else "identity 歧义" if damage == "ambiguous" else "真实提交边界"
     with pytest.raises(RuntimeError, match=expected):
-        await BackgroundMailbox(store=case.store).reconcile(RolloutCheckpointSaver(case.store.sessions_dir))
+        await BackgroundMailbox(store=case.store).recover_thread(
+            case.session_id, case.thread_id, RolloutCheckpointSaver(case.store.sessions_dir),
+        )
     assert [(path.read_bytes(), path.stat().st_mtime_ns) for path in sources] == before
     with case.store.control(case.session_id, read_only=True) as control:
         assert len(control.unacknowledged_background_consumptions()) == 1

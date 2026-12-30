@@ -145,7 +145,7 @@ async def test_deleted_fork_is_not_recovered_or_replayed(source_case: RuntimeSou
     )
     assert deleted.status_code == 200 and deleted.json()["data"]["state"] == "deleting", deleted.text
     await _wait_until(lambda: not path.exists())
-    assert await case.container.session_context_fork_service.recover_prepared_forks() == 0
+    assert not case.container.session_context_fork_service.has_pending_work(session, child)
     replay = await case.client.post(fork_route, json=request)
     assert replay.status_code == 409 and "thread_deleted" in replay.text, replay.text
     assert not path.exists()
@@ -367,7 +367,7 @@ async def test_task_result_startup_recovers_frozen_delivery(
             await _wait_until(lambda: _completed_delegated_result(case, session, parent, delegation_id))
 
     before = receipt()
-    assert before is not None and before.disposition == ("opened" if dispatch_state == "settled" else "queued")
+    assert before is not None and before.disposition == ("opened" if dispatch_state == "settled" else "pending_steering")
     output = saver.execution_output
 
     def changed_projection(*args, **kwargs):
@@ -376,9 +376,19 @@ async def test_task_result_startup_recovers_frozen_delivery(
     projection = Mock(side_effect=changed_projection)
     calls = case.call_count(session, parent)
     monkeypatch.setattr(saver, "execution_output", projection)
-    await container.thread_initial_execution_service.start()
+    child_thread = event["details"]["thread_id"]
+    admission_for_job = saver.execution_admission_for_job
+
+    def reject_parent_history(session_id: str, *, thread_id: str, job_id: str):
+        if thread_id == parent:
+            raise AssertionError("已持久接收的委派回报恢复不得重新读取父历史")
+        return admission_for_job(session_id, thread_id=thread_id, job_id=job_id)
+
+    monkeypatch.setattr(saver, "execution_admission_for_job", reject_parent_history)
+    assert not container.thread_initial_execution_service.has_pending_work(session, child_thread)
+    await container.thread_initial_execution_service.recover_thread(session, child_thread)
     await _wait_until(lambda: _completed_delegated_result(case, session, parent, delegation_id))
-    assert not any(call.args[1] == event["details"]["thread_id"] for call in projection.call_args_list)
+    assert not any(call.args[1] in {child_thread, parent} for call in projection.call_args_list)
     after = receipt()
     assert after is not None and after.disposition == "opened" and after.job_id
     assert (after.operation_id, after.message_id, after.received_commit_id, after.submission_hash) == (
@@ -386,7 +396,7 @@ async def test_task_result_startup_recovers_frozen_delivery(
     )
     if before.disposition == "opened":
         assert after == before
-    origin = saver.execution_admission_for_job(session, thread_id=parent, job_id=accepted["job_id"])
+    origin = admission_for_job(session, thread_id=parent, job_id=accepted["job_id"])
     with pytest.raises(MessageSubmissionConflictError, match="原提交不一致"):
         await dispatcher.submit_background_result(
             session, parent,
@@ -400,6 +410,17 @@ async def test_task_result_startup_recovers_frozen_delivery(
     assert case.call_count(session, parent) == calls + int(dispatch_state == "pending")
     wire = _wire_text(case.request(report_call)["messages"])
     assert "original-frozen-child-result" in wire and "changed-child-result" not in wire
+
+    # 仅破坏此用例隔离副本。即使查询不到队列行，接收提交仍证明不能重新发送。
+    if dispatch_state == "settled":
+        case.sql(session, parent, "DELETE FROM execution_queue WHERE composer_operation_id=?", (before.operation_id,))
+    else:
+        case.sql(session, parent, "DELETE FROM execution_queue_revision")
+    with pytest.raises(RuntimeError, match="无法核实后台结果的原队列回执"):
+        await container.thread_initial_execution_service.recover_thread(session, child_thread)
+    assert not projection.called
+    assert case.call_count(session, parent) == calls + int(dispatch_state == "pending")
+
 
 
 @pytest.mark.parametrize("phase", ["thread.creation.prepared", "copy.target.prepared", "materialized", "published",
@@ -478,10 +499,10 @@ async def test_task_context_recovers_original_creation_and_initial_intent(
         thread_creation_factory=factory, goal_service=container.goal_service,
         resource_owners={"terminal": container.terminal_resource_owner, "browser": container.browser_resource_owner},
     )
-    await deadline.wait(restarted.recover_prepared_forks(), "recover frozen task creation")
+    await deadline.wait(restarted.recover_thread(session_id, frozen.child_thread_id), "recover frozen task creation")
     deadline.complete()
     replay = deadlines.for_operation(target=session_id, operation_key="task-recovery-replay")
-    await replay.wait(restarted.recover_prepared_forks(), "idempotent recovery")
+    await replay.wait(restarted.recover_thread(session_id, frozen.child_thread_id), "idempotent recovery")
     replay.complete()
     with factory.for_owner_session(session_id) as owner:
         record = owner.control_store.get_thread_creation_record(key)
@@ -492,11 +513,12 @@ async def test_task_context_recovers_original_creation_and_initial_intent(
         assert record.state == "published" and record.fork_completion_json is not None
         assert not owner.control_store.list_team_memberships()
         assert len(owner.control_store.list_child_thread_rows()) == 1
-        for _ in range(2):
+        for expected_outcome in ("bound", "skipped_not_pending"):
             worker = InitialExecutionBindingWorker(store=owner.control_store, claim_owner="task-test", binder=container.thread_initial_execution_service.binder)
             worker.start()
             try:
-                worker.bind_pending_once()
+                attempt = worker.bind_one(owner.control_store.get_initial_execution_intent(key))
+                assert attempt.outcome == expected_outcome
             finally:
                 worker.stop()
         assert owner.control_store.get_initial_execution_intent(key).job_id == intent.job_id
@@ -643,7 +665,7 @@ async def test_task_context_abort_and_session_deletion_use_original_owner(
             assert capture.state == "aborted" and capture.target_thread_id == record.child_thread_id
             deadline.complete()
             topology = resolver.catalog_store.read_nodes_snapshot()
-            assert await container.session_context_fork_service.recover_prepared_forks() == 0
+            assert not container.session_context_fork_service.has_pending_work(session_id, record.child_thread_id)
             assert resolver.catalog_store.read_nodes_snapshot() == topology
             assert owner.control_store.get_thread_creation_record(key) == record
             assert resolver.catalog_store.get_fork_source_capture(creation_key=key) == capture

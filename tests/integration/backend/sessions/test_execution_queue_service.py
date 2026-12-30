@@ -518,7 +518,7 @@ async def test_cold_projection_reads_canonical_body_and_frozen_identity(queue_ca
     case = queue_case
     plan_id = "frozen-plan"
     record = case.accept(internal=internal, model_plan_id=plan_id)
-    batch = await case.store.load(case.session)
+    batch = await case.store.load(case.session, thread_id=case.thread)
     loaded = await case.store.read_input(batch.records[0], position=0, snapshot_version=batch.snapshot_version)
     assert batch.records == (record,)
     assert loaded.snapshot_version == batch.snapshot_version > 0

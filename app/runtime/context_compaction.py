@@ -279,6 +279,8 @@ class AgentSummarizationCompactor:
     async def close(self) -> None:
         if self._observation_writer is not None:
             await self._observation_writer.close()
+        if self.policy_owner is not None:
+            await run_sync_shielded(self.policy_owner.close)
 
     async def prune_policy(self) -> None:
         if self.policy_owner is not None:

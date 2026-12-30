@@ -199,6 +199,17 @@ class ConfigSourceEditMixin:
         return source_key not in {"inline", service._RUNTIME_OVERRIDE_CONFIG_KEY} and any(
             detail.source_key == source_key for detail in snapshot.source_details)
 
+    def settings_receipt(self, gateway_id: str, operation_id: str) -> dict[str, object]:
+        """只读核实原工作区设置提交。没有证据时不尝试写入或推断成功。"""
+        document = self.get_source_document(
+            gateway_id=gateway_id, source_key=_WORKSPACE_SOURCE, idempotency_key=operation_id,
+        )
+        edit = document.edit
+        if edit is None:
+            return {"operation_id": operation_id, "state": "unknown"}
+        return {"operation_id": operation_id, "state": edit.state, "saved": edit.source_saved,
+                "imported": edit.layer_imported, "restart_required": document.status.restart_required}
+
     @overload
     def get_source_document(
         self, *, source_key: str, gateway_id: str, values_only: Literal[True],

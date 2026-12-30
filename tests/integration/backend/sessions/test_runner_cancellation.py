@@ -625,7 +625,7 @@ async def test_restart_restores_original_child_before_provider_dispatch(
     )
     await _settle_local_recovery_claim(runner_case, admission)
     try:
-        assert await runtime.reconcile_stale_executions() == 0
+        assert await runtime.reconcile_stale_executions(session_id, child.child_thread_id) == 0
         restored = runner_case.container.job_service._jobs[admission.job_id]
         assert (restored.session_id, restored.thread_id) == (session_id, child.child_thread_id)
         assert restored.execution_binding.execution_id == admission.execution_id
@@ -842,7 +842,7 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
         pending_tool_checkpoint_id=runner_case.container.agent_execution_service.pending_tool_checkpoint_id,
         execution_queue_service=runner_case.container.execution_queue_service,
     )
-    assert await runtime.reconcile_stale_executions() == 2
+    assert await runtime.reconcile_stale_executions(session_id, thread_id) == 2
     terminals = [item for item in restarted._storage.storage.read_items(session_id, thread_id)
                  if item.semantic_kind == "tool_result"]
     if committed_outcome is None:
@@ -914,7 +914,7 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
         assert event["event_seq"] < events[-1]["event_seq"]
     assert events[-1]["type"] == "stream.failed"
     recovered_bytes = jsonl_path.read_bytes()
-    assert await runtime.reconcile_stale_executions() == 0
+    assert await runtime.reconcile_stale_executions(session_id, thread_id) == 0
     assert jsonl_path.read_bytes() == recovered_bytes
     reopened = await cold_streams.open_existing(
         session_id=session_id, thread_id=thread_id,

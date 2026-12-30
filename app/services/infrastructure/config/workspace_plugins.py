@@ -30,6 +30,28 @@ def gateway_workspace_bindings(bindings: Sequence[PluginBinding]) -> list[Plugin
             if not is_workspace_host_plugin(binding.package_id, binding.plugin_id)]
 
 
+_PLUGIN_RESOURCE_KINDS = {"terminal": "terminal", "browser": "browser_context", "debugging": "node_debug_process"}
+
+
+def plugin_resource_kinds_for_usage(kinds: frozenset[str]) -> frozenset[str]:
+    """只将工作区插件能持有的外部资源类型交给运行时驻留状态。"""
+    return kinds.intersection(_PLUGIN_RESOURCE_KINDS.values())
+
+
+def resource_plugin_bindings(
+    bindings: Sequence[PluginBinding], kinds: frozenset[str], mcp_dependencies: Sequence[PluginBinding],
+) -> list[PluginBinding]:
+    """匹配工作区已持有的外部资源及 MCP 配置中的运行依赖。"""
+    return [
+        binding for binding in bindings
+        if binding.enabled and (
+            binding in mcp_dependencies or (
+                binding.package_id == "backyard.developer-tools" and _PLUGIN_RESOURCE_KINDS.get(binding.plugin_id) in kinds
+            )
+        )
+    ]
+
+
 def verified_workspace_plugin_entrypoint(binding: PluginBinding) -> Path:
     from app.gateway.plugins.packages import PluginPackageStore
 

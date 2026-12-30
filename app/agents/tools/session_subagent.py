@@ -110,4 +110,5 @@ def create_session_subagent_tool(
             ),
         }
 
-    return task
+    # 原委派 owner 按调用身份串行创建。独立任务不能互相等待对方的结果。
+    return task.model_copy(update={"metadata": {"backyard_independent_operation": True}})

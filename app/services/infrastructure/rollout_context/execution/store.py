@@ -83,6 +83,7 @@ class RolloutExecutionStore(
 ):
     def __init__(self, context: RolloutContextStore) -> None:
         self.on_input_accepted: Callable[[str, str, str, str], None] | None = None
+        self.on_collaboration_settled: Callable[[str, tuple[str, ...]], None] | None = None
         self.on_composer_adopted: Callable[[str, str], None] | None = None
         self.on_turn_finished: Callable[[str, str, str, str], None] | None = None
         self._context = context

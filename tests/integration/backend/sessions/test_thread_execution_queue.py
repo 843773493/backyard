@@ -285,7 +285,7 @@ async def test_acceptance_commit_is_already_a_cold_runnable_queue(queue_case: Qu
         assert connection.execute("SELECT commit_kind FROM storage_commits WHERE commit_id=?", (record.cursor.commit_id,)).fetchone() == ("acceptance",)
         assert connection.execute("SELECT COUNT(*) FROM executions").fetchone() == (1 + int(prior_execution),)
     assert not (case.workspace.session_dir(case.session_id) / "pending_requests.json").exists()
-    await case.jobs.start_restored_executions()
+    await case.jobs.start_restored_executions(case.session_id, case.thread_id)
     assert await asyncio.wait_for(case.executor.started.get(), 5) == identity.job_id
     assert case.jobs._jobs[identity.job_id].message_id == message.message_id
 
@@ -484,7 +484,7 @@ async def test_explicit_resume_still_precedes_preserved_user_input(queue_case: Q
                             continuation_job_id=continuation.cursor.admission.job_id)
     snapshot = await case.store.snapshot(case.session_id, case.thread_id)
     assert [row.job_id for row in snapshot.requests] == [continuation.cursor.admission.job_id, user.job_id]
-    await case.jobs.start_restored_executions()
+    await case.jobs.start_restored_executions(case.session_id, case.thread_id)
     assert await asyncio.wait_for(case.executor.started.get(), 5) == continuation.cursor.admission.job_id
 
 
@@ -540,8 +540,8 @@ async def test_startup_does_not_resume_interrupted_execution_before_first_model(
         pending_tool_checkpoint_id=inspect_checkpoint, execution_queue_service=case.store,
     )
     with workspace_context(case.workspace.workspace_id, case.workspace.workspace_root):
-        await lifecycle.reconcile_stale_executions()
-        await case.jobs.start_restored_executions()
+        await lifecycle.reconcile_stale_executions(case.session_id, case.thread_id)
+        await case.jobs.start_restored_executions(case.session_id, case.thread_id)
 
     assert case.executor.started.empty() and case.jobs._thread_current_job == {}
     outcome = case.saver.execution_terminal_result(admission)
@@ -606,7 +606,7 @@ async def test_task_creation_failure_retains_claim_and_retries_original_job(queu
     frozen = case.saver.execution_queue_record(case.session_id, case.thread_id, job.job_id)
     assert frozen.phase == "started" and frozen.claim_generation == 1
     assert await case.store.claim(frozen) is None
-    await case.jobs.start_restored_executions()
+    await case.jobs.start_restored_executions(case.session_id, case.thread_id)
     assert case.jobs._jobs[job.job_id] is job
     assert await asyncio.wait_for(case.executor.started.get(), 5) == job.job_id
     assert case.executor.started.empty()

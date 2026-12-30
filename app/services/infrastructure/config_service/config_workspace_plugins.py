@@ -51,6 +51,11 @@ class ConfigWorkspacePluginsMixin:
         _CONFIG_DOMAIN: str
         _mcp_plugin_preparation: tuple[asyncio.Task[ConfigPublication], tuple[PluginBinding, ...]] | None
 
+    @property
+    def workspace_plugin_handoff_pending(self) -> bool:
+        """候选占用实际槽位时，旧配置不能驱动该槽位重新休眠或切版。"""
+        return self._mcp_plugin_preparation is not None
+
     async def _prepare_workspace_plugin_candidates(
         self, *, previous: ConfigSnapshot, candidate: ConfigSnapshot, candidate_id: str,
         gateway_id: str | None, apply_id: str, attempt_id: str, fencing_token: str | None,
@@ -64,7 +69,7 @@ class ConfigWorkspacePluginsMixin:
             return await prepare()
         old_by_key = {
             (item.package_id, item.plugin_id): item
-            for item in workspace_plugin_bindings_for_root(previous_config, workspace_root=self._workspace_root)
+            for item in mcp_plugin_bindings(previous_config, workspace_root=self._workspace_root)
         }
         old_parameters, new_parameters = plugin_parameters(previous_config), plugin_parameters(candidate_config)
         changed = []
@@ -433,14 +438,15 @@ class ConfigWorkspacePluginsMixin:
         self, *, previous: ConfigSnapshot, candidate: ConfigSnapshot,
         candidate_id: str,
     ) -> None:
-        previous_bindings = workspace_plugin_bindings_for_root(
-            previous.to_dict(), workspace_root=self._workspace_root,
-        )
-        candidate_bindings = workspace_plugin_bindings_for_root(
-            candidate.to_dict(), workspace_root=self._workspace_root,
-        )
-        if (previous_bindings or candidate_bindings) and (previous_bindings != candidate_bindings
-            or plugin_parameters(previous.to_dict()) != plugin_parameters(candidate.to_dict())):
+        old, new = previous.to_dict(), candidate.to_dict()
+        root = self._workspace_root
+        previous_bindings = workspace_plugin_bindings_for_root(old, workspace_root=root)
+        candidate_bindings = workspace_plugin_bindings_for_root(new, workspace_root=root)
+        if (previous_bindings or candidate_bindings) and (
+            previous_bindings != candidate_bindings or plugin_parameters(old) != plugin_parameters(new)
+            or mcp_plugin_bindings(old, workspace_root=root, bindings=previous_bindings)
+            != mcp_plugin_bindings(new, workspace_root=root, bindings=candidate_bindings)
+        ):
             await self.notify_gateway_workspace_plugins(
                 workspace_id=(previous_bindings or candidate_bindings)[0].workspace_id,
                 change_id=candidate_id,

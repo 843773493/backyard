@@ -259,7 +259,7 @@ class RuntimeWakeupStorageMixin:
         self, session_id: str, thread_id: str, execution_id: str, *, snapshot: RolloutReadSnapshot | None = None,
     ) -> tuple[str, str | None]:
         if snapshot is None:
-            with self._storage._connect(thread_id, "", session_id=session_id, read_only=True) as connection:
+            with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
                 return self._execution_outcome_row(connection, session_id, thread_id, execution_id)
         with self._storage.read_connection(session_id, thread_id, snapshot=snapshot) as connection:
             return self._execution_outcome_row(connection, session_id, thread_id, execution_id)

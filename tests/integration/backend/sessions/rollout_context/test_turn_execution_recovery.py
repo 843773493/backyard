@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import sqlite3
@@ -2931,7 +2930,7 @@ async def test_committed_result_survives_startup_before_stream_closure(
     with monkeypatch.context() as observe:
         observe.setattr(TraceDatabase, "_connect", observe_connection)
         observe.setattr(queue, "_snapshots", observe_queue)
-        assert await runtime.reconcile_stale_executions() == 1
+        assert await runtime.reconcile_stale_executions(SESSION_ID, thread) == 1
     assert body_reads == 0
     assert queue_reads == [(1, 0)]
     print("STARTUP_READS=" + json.dumps({
@@ -2950,7 +2949,7 @@ async def test_committed_result_survives_startup_before_stream_closure(
     jobs.restore_active_job.assert_not_awaited()
     inspector.assert_not_awaited()
     before = await cold.list_events(session_id=SESSION_ID, turn_stream_id=writer.turn_stream_id)
-    assert await runtime.reconcile_stale_executions() == 0
+    assert await runtime.reconcile_stale_executions(SESSION_ID, thread) == 0
     await cold.open_existing(session_id=SESSION_ID, thread_id=thread, turn_id="turn-user-1")
     assert await cold.list_events(session_id=SESSION_ID, turn_stream_id=writer.turn_stream_id) == before
     page = restarted.load_history(SESSION_ID, thread, TurnHistoryLoadRequest(turn_ids=[str(accepted["turn_id"])]))
@@ -2994,7 +2993,7 @@ async def test_startup_preserves_already_closed_streams(
     assert not stream_path.exists()
     cold = MessageStreamStore(path_resolver=resolver)
     for _ in range(2):
-        assert await cold.reconcile_unfinished_streams(terminal_status_writer=saver) == 0
+        assert await cold.reconcile_thread(SESSION_ID, thread, terminal_status_writer=saver) == 0
         assert cold._states == {} and cold._event_ids == {}
         assert not stream_path.exists()
     await cold.open_existing(session_id=SESSION_ID, thread_id=thread, turn_id="turn-user-1")
@@ -3030,7 +3029,7 @@ async def test_lost_mirror_accepts_only_new_committed_control_correction(
         outcome="cancelled", turn_status="cancelled")
     corrected = saver.execution_terminal_result(admission)
     assert corrected is not None and corrected.commit_id > lost.commit_id
-    assert await store.reconcile_unfinished_streams(terminal_status_writer=saver) == 1
+    assert await store.reconcile_thread(SESSION_ID, thread, terminal_status_writer=saver) == 1
     await store.open_existing(session_id=SESSION_ID, thread_id=thread, turn_id="turn-user-1")
     second = await store.mirror_terminal_result(writer.turn_stream_id, admission, corrected)
     assert first["event_id"] != second["event_id"]

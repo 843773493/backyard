@@ -500,7 +500,10 @@ async def test_crash_after_interrupt_request_recovers_execution_lost(
     )
 
     restarted = MessageStreamStore(path_resolver=resolver)
-    assert await restarted.reconcile_unfinished_streams(terminal_status_writer=admit_message_stream_writer(writer, resolver)) == 1
+    thread_id = resolver.main_thread_id(session_id)
+    assert await restarted.reconcile_thread(
+        session_id, thread_id, terminal_status_writer=admit_message_stream_writer(writer, resolver),
+    ) == 1
     state = await restarted.get_state(writer.turn_stream_id)
     assert state["stream_status"] == "failed"
     assert state["failure"]["code"] == "execution_lost"

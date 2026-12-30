@@ -209,11 +209,14 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         assert result.edit is not None and result.edit.state == "active", result
         return result
 
+    source_base_url = f"http://127.0.0.1:{source_server.server_port}"
+
     def install(artifact: PluginSourceArtifact, catalog_revision: str, *,
                 expected_status: Literal["succeeded", "failed"] = "succeeded") -> PluginInstallOperationDTO:
         operation_id = f"relay-plugin-install-{artifact.package_version}"
         accepted = PluginInstallOperationDTO.model_validate(exchange(client_a, "/api/gateway/service-plugins/install", {
-            "gateway_id": gateway_b, "source_id": "relay-proof", "catalog_revision": catalog_revision,
+            "gateway_id": gateway_b, "source_id": "relay-proof", "source_base_url": source_base_url,
+            "source_query": "", "catalog_revision": catalog_revision,
             "artifact": artifact.model_dump(mode="json"), "operation_id": operation_id,
         }, f"relay-install-{artifact.package_version}"))
         assert accepted.status in {"running", "pending"}
@@ -229,6 +232,13 @@ def test_plugin_management_and_call_relay_to_original_gateway(
             time.sleep(0.05)
         assert installed.status == expected_status, installed
         return installed
+
+    def installed_package_id(version: str) -> str:
+        inventory = PluginInventoryResultDTO.model_validate(exchange(client_a, "/api/gateway/service-plugins/inventory",
+            target, f"relay-inventory-for-uninstall-{version}-{len(evidence)}"))
+        package, = [item for item in inventory.packages if item.manifest.package_id == "relay.management.probe"
+                    and item.manifest.version == version]
+        return package.installation_id
 
     def command_publication(*, relay: bool) -> dict:
         snapshot = PluginCommandSnapshotDTO.model_validate(exchange(client_a if relay else client_b,
@@ -282,7 +292,7 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         initial_document = commentjson.loads(initial["jsonc"])
         initial_document.setdefault("settings", {}).setdefault("gateway", {}).setdefault("plugins", {})["sources"] = {"entries": [{
             "source_id": "relay-proof", "protocol_version": 1,
-            "base_url": f"http://127.0.0.1:{source_server.server_port}", "enabled": True,
+            "base_url": source_base_url, "enabled": True,
         }]}
         source_edit = client_b.put(source_path, json={
             "gateway_id": gateway_b, "source_key": "gateway_mutable_override",
@@ -496,6 +506,8 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         assert called.headers["X-Request-ID"] == "relay-new-instance-call"
         exchange(client_a, "/api/gateway/service-plugins/uninstall", {
             **target, "package_id": "relay.management.probe", "package_version": "1.0.0",
+            "installation_id": installed_package_id("1.0.0"),
+            "operation_id": "relay-uninstall-retired-version",
         }, "relay-uninstall-retired-version")
 
         # 健康隧道上的 RPC 重验保留原观察。实际退役由后面的解除登记验证。
@@ -549,6 +561,8 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         skill_request(relay=True, uri=second_entry["display_uri"], expected_status=404)
         exchange(client_a, "/api/gateway/service-plugins/uninstall", {
             **target, "package_id": "relay.management.probe", "package_version": "1.1.0",
+            "installation_id": installed_package_id("1.1.0"),
+            "operation_id": "relay-uninstall-still-referenced",
         }, "relay-disabled-still-referenced", expected_status=409)
         assert "configuration:streams" in json.dumps(evidence[-1]["body"])
 
@@ -560,6 +574,8 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         edit_gateway_b(unbind, remote=True)
         exchange(client_a, "/api/gateway/service-plugins/uninstall", {
             **target, "package_id": "relay.management.probe", "package_version": "1.1.0",
+            "installation_id": installed_package_id("1.1.0"),
+            "operation_id": "relay-uninstall-unbound-version",
         }, "relay-uninstall-unbound-version")
         with client_a.stream("POST", "/api/gateway/service-plugins/commands/events", json=target,
                              headers={**headers, "X-Request-ID": "relay-command-retire"}, timeout=25) as stream:

@@ -95,7 +95,8 @@ try {
   const targetB = { gateway_id: input.gatewayB, gateway_connection_id: input.connectionId, log_id: input.slots[1].log_id };
   assert(targetA.log_id && targetB.log_id && targetA.log_id !== targetB.log_id);
   const panel = page.locator('.part.panel'), output = panel.locator('.output-view .monaco-editor');
-  const outputChannel = panel.getByRole('toolbar', { name: '输出操作', exact: true }).getByLabel('切换输出', { exact: true });
+  // 面板标题和视图标题各持有一个选择器，切换目标后只操作实际展示的那一个。
+  const outputChannel = panel.locator('select[aria-label="切换输出"]:visible');
   const readResponse = async target => {
     await expect.poll(() => snapshots.get(target.log_id)?.target.gateway_id).toBe(target.gateway_id);
     return snapshots.get(target.log_id);
@@ -345,6 +346,9 @@ try {
 
   result.phase = 'stale-reference-no-tail-fallback';
   result.staleReferences = [];
+  // 上一段显式回到了实时尾部。先定位一条有效记录，再核实轮转后仍保留这段历史。
+  await command('backyard.output.openLog', { ...targetB, location: coordinateLocation });
+  await expect(output.locator('.view-lines')).toContainText(coordinateText);
   const rejectedNavigation = target => page.evaluate(target => globalThis.workbench.commands.executeCommand('backyard.output.openLog', target)
     .then(() => ({ ok: true }), error => ({ ok: false, message: error.message })), target);
   const checkStale = async (testCase, reason) => {
@@ -359,6 +363,7 @@ try {
     if (testCase === 'replace') await page.waitForTimeout(3400);
     assert(!result.requests.slice(requestStart).some(item => item.path === '/api/gateway/diagnostics' && item.include_tail !== 'false'), '旧引用失败不能转为尾读');
     await expect(output.locator('.view-lines')).not.toContainText('REPLACEMENT_ONLY');
+    await expect(output.locator('.view-lines')).toContainText(coordinateText);
     result.staleReferences.push({ case: testCase, reason, request_id: denied.request_id, operation });
   };
   try {
@@ -439,11 +444,15 @@ try {
   const slot = runtime.data.plugins.find(item => item.binding.package_id === input.packageId && item.binding.plugin_id === input.pluginId);
   assert.equal(slot.instance.instance_id, input.slots[1].instance.instance_id);
   const replacementStart = new Set(subscriptions.keys());
+  const operationId = crypto.randomUUID();
   const restarted = await api('/api/gateway/service-plugins/restart', { method: 'POST', body: {
     gateway_id: input.gatewayB, gateway_connection_id: secondConnection, package_id: input.packageId,
     package_version: '1.0.0', plugin_id: input.pluginId, revision: slot.revision,
+    operation_id: operationId, expected_instance_id: slot.instance.instance_id,
   } });
   const replacement = restarted.data;
+  assert.equal(replacement.operation_id, operationId);
+  assert.equal(replacement.gateway_id, input.gatewayB);
   assert(replacement.log_id && replacement.log_id !== targetB.log_id);
   assert.notEqual(replacement.instance.instance_id, slot.instance.instance_id);
   const replacementDescriptor = (await api(`/api/gateway/diagnostics?gateway_connection_id=${secondConnection}&log_id=${encodeURIComponent(replacement.log_id)}&include_tail=false`, {}, input.gatewayB))

@@ -23,6 +23,7 @@ from app.services.infrastructure.config.assisted_models import (
     preview_model_action,
 )
 from app.services.infrastructure.config.assisted_plugins import (
+    PluginAction,
     PluginChange,
     PluginFields,
     plugin_edit_contract,
@@ -38,6 +39,9 @@ from app.services.infrastructure.config.source_document import (
     set_source_value,
 )
 from app.services.infrastructure.config.state import ConfigConflictError
+from app.services.infrastructure.config.workspace_plugins import (
+    workspace_plugin_entries,
+)
 
 if TYPE_CHECKING:
     from app.services.infrastructure.config.snapshot import ConfigSnapshot
@@ -108,21 +112,47 @@ class AgentChange(_Change):
 
 class SettingsChange(DerivedChange):
     plugin: PluginChange | None = None
+    plugin_action: PluginAction | None = None
     model_action: ModelAction | None = None
     task: Task | None = None
     clear_override: bool = False
     providers: dict[Identity, ProviderChange] = Field(default_factory=dict, max_length=4)
-    models: list[ModelChange] = Field(default_factory=list, max_length=12)
+    models: list[ModelChange] = Field(default_factory=list, max_length=100)
     model_plans: dict[Identity, PlanChange] = Field(default_factory=dict, max_length=8)
     agents: dict[Identity, AgentChange] = Field(default_factory=dict, max_length=4)
+    draft_action: Literal["stage", "replace", "undo", "discard", "finalize"] | None = None
+    draft_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    draft_revision: int | None = Field(default=None, ge=1)
+    draft_change: dict | None = None
+    field_path: str | None = Field(default=None, min_length=1, max_length=512)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=50)
 
     @model_validator(mode="after")
     def validate_operation(self) -> SettingsChange:
+        if self.draft_action is not None:
+            if any((self.plugin, self.plugin_action, self.model_action, self.task, self.enabled is not None,
+                    self.model_plan_id is not None, self.clear_override, self.providers, self.models,
+                    self.model_plans, self.agents)):
+                raise ValueError("草稿动作不能与直接设置变更混用")
+            if self.draft_action in {"stage", "replace"} and self.draft_change is None:
+                raise ValueError("暂存草稿需要 draft_change")
+            if self.draft_action not in {"stage", "replace"} and self.draft_change is not None:
+                raise ValueError("该草稿动作不接受 draft_change")
+            if self.draft_action == "undo" and self.field_path is None:
+                raise ValueError("撤销草稿字段需要 field_path")
+            if self.draft_action != "undo" and self.field_path is not None:
+                raise ValueError("field_path 仅用于撤销草稿字段")
+            if self.draft_action == "stage" and ((self.draft_id is None) != (self.draft_revision is None)):
+                raise ValueError("追加草稿需要同时提供 draft_id 和 draft_revision")
+            if self.draft_action != "stage" and (self.draft_id is None or self.draft_revision is None):
+                raise ValueError("草稿操作需要确切 draft_id 和 draft_revision")
+            return self
         direct = self.enabled is not None or self.model_plan_id is not None
         if (self.task is not None) != (direct or self.clear_override) or direct and self.clear_override:
             raise ValueError("请选择设置字段或清除本层覆盖")
         definitions = bool(self.task or self.providers or self.models or self.model_plans or self.agents)
-        if sum((self.plugin is not None, self.model_action is not None, definitions)) != 1:
+        if sum((self.plugin is not None, self.plugin_action is not None, self.model_action is not None, definitions)) != 1:
             raise ValueError("请单独提交插件字段、模型操作或设置变更")
         return self
 
@@ -228,7 +258,7 @@ class SettingsPreview:
     change: SettingsChange
     request_digest: str
     candidate_digest: str
-    details: dict[str, str]
+    details: dict[str, object]
     plugin_digest: str | None = None
 
 
@@ -319,15 +349,17 @@ def _projection(values: Mapping, paths: dict, *, source: bool) -> dict:
         if path[0] == "profiles":
             continue
         key = "/".join(path)
-        value = _fields(values, path[:-1], (path[-1],)).get(path[-1])
+        leaf = _fields(values, path[:-1], (path[-1],))
+        if path[-1] not in leaf:
+            continue
+        value = leaf[path[-1]]
         if path[0] == "agents" and path[-1] == "system_prompt" and value is not None:
             value = {"length": len(value), "digest": config_revision({"text": value})}
         if path[0] == "agents" and path[-1] == "enabled" and not source and value is None:
             value = False
-        if value is not None:
-            if path[:2] == ("llm", "providers") and len(path) == 3:
-                value = _fields(value, (), ("name",))
-            result[key] = value
+        if path[:2] == ("llm", "providers") and len(path) == 3:
+            value = _fields(value, (), ("name",))
+        result[key] = value
     return result
 
 
@@ -339,6 +371,8 @@ def _draft(document: ConfigSourceDocumentDTO, agent_id: str, change: SettingsCha
         if plugin is None:
             raise ConfigConflictError("缺少插件字段声明")
         paths = {(*plugin.path, change.plugin.field): change.plugin.value}
+    elif change.plugin_action is not None:
+        raise ValueError("插件管理动作由插件设置入口预检")
     else:
         paths = _edits(document, agent_id, change, operation_id)
     text = document.jsonc
@@ -369,6 +403,8 @@ def _source_request(document: ConfigSourceDocumentDTO, text: str, operation_id: 
 
 async def _preflight(service: ConfigService, document: ConfigSourceDocumentDTO, request: ConfigSourceEditRequest) -> ConfigSnapshot:
     snapshot = await service.preflight_source_snapshot(source_key=request.source_key, gateway_id=request.gateway_id, request=request)
+    if workspace_plugin_entries(snapshot.read_only) != workspace_plugin_entries(service.get_active_snapshot().read_only):
+        raise ConfigConflictError("候选将改变 plugins.runtime.entries，必须通过具名插件操作核对运行管理权限")
     if any(file.digest != document.source_baseline[snapshot.graph.source_keys[uri]].file_digest
            for uri, path in snapshot.graph.source_locations.items()
            if (file := snapshot.graph.dependencies.get(path)) is not None):
@@ -394,7 +430,7 @@ async def preview_settings(service: ConfigService, document: ConfigSourceDocumen
     snapshot = await _preflight(service, document, request)
     # 所有实际目的地均来自同一个已校验候选，包括本次新建的 Provider 和备用模型。
     values = snapshot.to_dict()
-    outbound = []
+    outbound_impacts: list[dict[str, object]] = []
     plans = set(change.model_plans)
 
     def destination(plan_id: str) -> str:
@@ -409,7 +445,9 @@ async def preview_settings(service: ConfigService, document: ConfigSourceDocumen
         settings = values["agents"][key].get("derived_tasks", {})
         data = _fields(settings, _TASKS[task][0], ("enabled", "model_plan_id", "quiet_after", "trigger"))
         if not data.get("enabled"):
-            outbound.append(f"{key} · {task} 已关闭")
+            outbound_impacts.append({"kind": "derived_task", "agent_id": key, "task": task,
+                                     "enabled": False, "verified": True, "may_charge": False,
+                                     "summary": f"{key} · {task} 已关闭"})
             continue
         plan = data.get("model_plan_id")
         if not plan:
@@ -424,24 +462,45 @@ async def preview_settings(service: ConfigService, document: ConfigSourceDocumen
             with service.use_snapshot(snapshot):
                 scope = service.get_agent_derived_tasks(key).session_naming.input_scope
             exposure = "最近会话上下文" if scope == "recent_context" else "最新用户消息"
-        outbound.append(f"{key} · {task} · {exposure} → {destination(plan)}")
+        outbound_impacts.append({"kind": "derived_task", "agent_id": key, "task": task,
+                                 "enabled": True, "input_scope": exposure,
+                                 "model_plan_id": plan, "destination": destination(plan),
+                                 "verified": True, "authorization": "not_checked", "tested": False,
+                                 "may_charge": True,
+                                 "summary": f"{key} · {task} · {exposure} → {destination(plan)}"})
         plans.discard(plan)
     for key, agent in change.agents.items():
         if agent.model_plan_id:
-            outbound.append(f"{key} · 新会话消息与上下文 → {destination(agent.model_plan_id)}")
+            outbound_impacts.append({"kind": "agent_model_plan", "agent_id": key,
+                                     "model_plan_id": agent.model_plan_id,
+                                     "destination": destination(agent.model_plan_id), "verified": True,
+                                     "may_charge": True,
+                                     "summary": f"{key} · 新会话消息与上下文 → {destination(agent.model_plan_id)}"})
             plans.discard(agent.model_plan_id)
         if agent.system_prompt is not None:
-            after[f"agents/{key}/instructions/system_prompt"] = agent.system_prompt
-            outbound.append(f"{key} · 新指令将随该 Agent 后续模型请求发送")
+            outbound_impacts.append({"kind": "agent_instruction", "agent_id": key,
+                                     "verified": True, "may_charge": False,
+                                     "summary": f"{key} · 新指令将随该 Agent 后续模型请求发送"})
     for key, provider in change.providers.items():
         if provider.connection:
             after[f"llm/providers/{key}/connection"] = provider.connection.model_dump()
             if provider.connection.custom_llm_provider == "chatgpt":
-                outbound.append(f"{key} · 后续使用目标机 Codex 登录，授权状态未验证")
+                authorization = "not_checked"
+                summary = f"{key} · 后续使用目标机 Codex 登录，授权状态未验证"
             else:
-                outbound.append(f"{key} · 未绑定凭据，未测试")
+                authorization = "unbound"
+                summary = f"{key} · 未绑定凭据，未测试"
+            outbound_impacts.append({"kind": "provider_connection", "provider_id": key,
+                                     "provider": provider.connection.custom_llm_provider,
+                                     "endpoint": public_endpoint(provider.connection.endpoint),
+                                     "authorization": authorization, "tested": False,
+                                     "verified": True, "may_charge": False, "summary": summary})
     for plan in sorted(plans):
-        outbound.append(f"方案使用者的消息与上下文 → {destination(plan)}")
+        outbound_impacts.append({"kind": "model_plan", "model_plan_id": plan,
+                                 "destination": destination(plan), "verified": True,
+                                 "may_charge": True,
+                                 "summary": f"方案使用者的消息与上下文 → {destination(plan)}"})
+    outbound = [str(item["summary"]) for item in outbound_impacts]
     prior = _projection(document.effective, paths, source=False)
     proposed = _projection(values, paths, source=False)
     details = {
@@ -451,17 +510,35 @@ async def preview_settings(service: ConfigService, document: ConfigSourceDocumen
         "effective_diff": f"{json.dumps(prior, ensure_ascii=False)} → {json.dumps(proposed, ensure_ascii=False)}",
         "outbound": "；".join(outbound) or "仅保存定义，本次不会测试或调用模型",
         "activation": "保存并应用后在下次满足触发条件时使用，当前任务不变。模型调用可能产生费用。",
+        "target_info": {"gateway_id": document.gateway_id, "workspace_id": document.workspace_id},
+        "source_info": {"source_key": request.source_key, "writable": document.writable,
+                        "layer_revision": document.layer_revision, "layer_digest": document.layer_digest},
+        "source_changes": {"before": before, "after": after, "paths": ["/" + "/".join(path) for path in paths]},
+        "effective_changes": {"before": prior, "after": proposed},
+        "outbound_impacts": outbound_impacts,
+        "activation_conditions": {"when": "after_save_and_apply", "current_execution_unchanged": True,
+                                  "may_charge": any(item["may_charge"] for item in outbound_impacts)},
     }
     if change.plugin and plugin:
         for value in (*prior.values(), *proposed.values()):
             plugin.check(change.plugin.field, value)
+        impact = "由目标 Gateway 校验插件配置，不授予工具执行权限"
         details.update(scope=f"{request.source_key} · 插件 {change.plugin.identity}",
-                       outbound="由目标 Gateway 校验插件配置，不授予工具执行权限",
-                       activation="保存后按工作区插件绑定应用，可能重新准备插件实例。")
+                       outbound=impact,
+                       activation="保存后按工作区插件绑定应用，可能重新准备插件实例。",
+                       outbound_impacts=[{"kind": "plugin_configuration", "identity": change.plugin.identity,
+                                           "verified": True, "may_charge": False, "may_restart_plugin": True,
+                                           "summary": impact}],
+                       activation_conditions={"when": "after_save_and_apply", "current_execution_unchanged": True,
+                                              "may_charge": False, "may_restart_plugin": True})
     if change.clear_override:
         origins = {origin.path: origin.source_key for origin in document.source_inherited_origins
                    if origin.path in {"/" + "/".join(path) for path in paths}}
+        details["source_changes"] = {**details["source_changes"], "inherited_origins": origins}
         details["effective_diff"] += " · 恢复来源 " + json.dumps(origins, ensure_ascii=False)
+    if len(json.dumps(details, ensure_ascii=False).encode()) > 32768:
+        details["source_diff"] = f"{len(paths)} 个来源字段的完整差异见 source_changes"
+        details["effective_diff"] = f"{len(paths)} 个生效字段的完整差异见 effective_changes"
     if len(json.dumps(details, ensure_ascii=False).encode()) > 32768:
         raise ValueError("变更超出预览展示范围，请拆分后预览")
     return SettingsPreview(change, config_revision(request.model_dump()), snapshot.revision, details, plugin.digest if plugin else None)

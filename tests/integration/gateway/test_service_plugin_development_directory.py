@@ -107,6 +107,21 @@ def test_development_directory_update_requires_immutable_publication_and_explici
         return {path.relative_to(root): (stat.S_IMODE(path.stat().st_mode), path.read_bytes())
                 for path in root.rglob("*") if path.is_file()}
 
+    def uninstall(version: str, operation_id: str, expected: int = 200) -> httpx.Response:
+        package = next(item for item in post("/api/gateway/service-plugins/inventory", target)
+            .raise_for_status().json()["data"]["packages"]
+            if item["manifest"]["package_id"] == "development.probe" and item["manifest"]["version"] == version)
+        response = post("/api/gateway/service-plugins/uninstall", {**target,
+            "package_id": "development.probe", "package_version": version,
+            "installation_id": package["installation_id"], "operation_id": operation_id})
+        assert response.status_code == expected, response.text
+        if expected == 200:
+            receipt = response.json()["data"]
+            assert receipt["operation_id"] == operation_id
+            assert receipt["package_id"] == "development.probe" and receipt["package_version"] == version
+            assert receipt["uninstalled"] is True
+        return response
+
     try:
         package = source
         if initial_source == "zip":
@@ -132,10 +147,13 @@ def test_development_directory_update_requires_immutable_publication_and_explici
 
         value.write_text("export const marker = 'edited';\n", encoding="utf-8")
         assert status().instance == first.instance
+        restart_operation_id = "restart-development-directory-instance"
         restarted = PluginSlotStatusDTO.model_validate(post("/api/gateway/service-plugins/restart", {
             **target, "package_id": "development.probe", "package_version": "1.0.0", "plugin_id": "node",
-            "revision": first.revision}).raise_for_status().json()["data"])
+            "revision": first.revision, "expected_instance_id": first.instance.instance_id,
+            "operation_id": restart_operation_id}).raise_for_status().json()["data"])
         assert restarted.instance is not None and restarted.instance != first.instance
+        assert restarted.operation_id == restart_operation_id
         assert not psutil.pid_exists(first.instance.process_id)
         assert call(restarted).raise_for_status().json()["marker"] == "original", "重启只消费原已发布快照"
         conflict = expect_plugin_install_failure(post, gateway_id=gateway_id, path=str(source), development_directory=True)
@@ -179,13 +197,11 @@ def test_development_directory_update_requires_immutable_publication_and_explici
         assert rejected.status_code == 409, rejected.text
         assert client.get(source_path).raise_for_status().json()["data"] == document
         assert status() == disabled
-        blocked = post("/api/gateway/service-plugins/uninstall", {**target,
-            "package_id": "development.probe", "package_version": "3.0.0"})
-        assert blocked.status_code == 409 and "引用" in blocked.text
+        blocked = uninstall("3.0.0", "development-uninstall-referenced", expected=409)
+        assert "引用" in blocked.text
         bind(None)
         for version in ("1.0.0", "2.0.0", "3.0.0"):
-            post("/api/gateway/service-plugins/uninstall", {**target,
-                "package_id": "development.probe", "package_version": version}).raise_for_status()
+            uninstall(version, f"development-uninstall-{version}")
         assert post("/api/gateway/service-plugins/inventory", target).json()["data"]["packages"] == []
         assert value.read_text(encoding="utf-8") == "export const marker = 'edited';\n", "卸载不删除开发原件"
     finally:

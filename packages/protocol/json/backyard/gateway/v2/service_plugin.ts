@@ -402,6 +402,7 @@ export interface InstalledPluginPackageDTO {
   manifest: PluginPackageManifest | undefined;
   digest: string;
   bundled_state?: string | undefined;
+  installation_id: string;
 }
 
 export interface PluginSourceStatusDTO {
@@ -491,6 +492,7 @@ export interface PluginInventoryResultDTO {
   packages: InstalledPluginPackageDTO[];
   sources: PluginSourceStatusDTO | undefined;
   runtime_catalog: RuntimePluginCatalog | undefined;
+  gateway_id: string;
 }
 
 export interface PluginSlotStatusDTO {
@@ -506,6 +508,8 @@ export interface PluginSlotStatusDTO {
   workspace_instance_id?: string | undefined;
   workspace_attempt_id?: string | undefined;
   workspace_config_revision?: string | undefined;
+  attempt_id?: string | undefined;
+  operation_id?: string | undefined;
 }
 
 export interface PluginRuntimeStatusDTO {
@@ -536,10 +540,17 @@ export interface WorkspacePluginRefreshRequest {
   bindings: PluginBinding[];
 }
 
+export interface WorkspacePluginActivityRequest {
+  activity_revision: number;
+  active: boolean;
+}
+
 export interface PluginUninstallResultDTO {
   package_id: string;
   package_version: string;
   uninstalled: boolean;
+  gateway_id: string;
+  operation_id: string;
 }
 
 export interface PluginTarget {
@@ -624,6 +635,9 @@ export interface InstallPluginRequest {
   catalog_revision?: string | undefined;
   runtime_digest?: string | undefined;
   shared: PluginShareSelection | undefined;
+  source_base_url?: string | undefined;
+  source_query: string;
+  source_cursor?: string | undefined;
 }
 
 export interface PluginVersionRequest {
@@ -631,6 +645,15 @@ export interface PluginVersionRequest {
   gateway_connection_id?: string | undefined;
   package_id: string;
   package_version: string;
+}
+
+export interface PluginUninstallRequest {
+  gateway_id: string;
+  gateway_connection_id?: string | undefined;
+  package_id: string;
+  package_version: string;
+  operation_id: string;
+  installation_id: string;
 }
 
 export interface RestartPluginRequest {
@@ -641,9 +664,10 @@ export interface RestartPluginRequest {
   plugin_id: string;
   revision: string;
   workspace_id?: string | undefined;
-  workspace_attempt_id?: string | undefined;
   workspace_config_revision?: string | undefined;
-  operation_id?: string | undefined;
+  operation_id: string;
+  expected_instance_id?: string | undefined;
+  expected_attempt_id?: string | undefined;
 }
 
 /** 业务连接冻结的精确服务身份；不发布监听地址或管理凭据。 */
@@ -3372,7 +3396,7 @@ export const PluginInstanceView: MessageFns<PluginInstanceView> = {
 };
 
 function createBaseInstalledPluginPackageDTO(): InstalledPluginPackageDTO {
-  return { manifest: undefined, digest: "", bundled_state: undefined };
+  return { manifest: undefined, digest: "", bundled_state: undefined, installation_id: "" };
 }
 
 export const InstalledPluginPackageDTO: MessageFns<InstalledPluginPackageDTO> = {
@@ -3381,6 +3405,7 @@ export const InstalledPluginPackageDTO: MessageFns<InstalledPluginPackageDTO> = 
       manifest: isSet(object.manifest) ? PluginPackageManifest.fromJSON(object.manifest) : undefined,
       digest: isSet(object.digest) ? globalThis.String(object.digest) : "",
       bundled_state: isSet(object.bundled_state) ? globalThis.String(object.bundled_state) : undefined,
+      installation_id: isSet(object.installation_id) ? globalThis.String(object.installation_id) : "",
     };
   },
 
@@ -3395,6 +3420,9 @@ export const InstalledPluginPackageDTO: MessageFns<InstalledPluginPackageDTO> = 
     if (message.bundled_state !== undefined) {
       obj.bundled_state = message.bundled_state;
     }
+    if (message.installation_id !== "") {
+      obj.installation_id = message.installation_id;
+    }
     return obj;
   },
 
@@ -3408,6 +3436,7 @@ export const InstalledPluginPackageDTO: MessageFns<InstalledPluginPackageDTO> = 
       : undefined;
     message.digest = object.digest ?? "";
     message.bundled_state = object.bundled_state ?? undefined;
+    message.installation_id = object.installation_id ?? "";
     return message;
   },
 };
@@ -3982,7 +4011,7 @@ export const RuntimePluginCatalog: MessageFns<RuntimePluginCatalog> = {
 };
 
 function createBasePluginInventoryResultDTO(): PluginInventoryResultDTO {
-  return { packages: [], sources: undefined, runtime_catalog: undefined };
+  return { packages: [], sources: undefined, runtime_catalog: undefined, gateway_id: "" };
 }
 
 export const PluginInventoryResultDTO: MessageFns<PluginInventoryResultDTO> = {
@@ -3995,6 +4024,7 @@ export const PluginInventoryResultDTO: MessageFns<PluginInventoryResultDTO> = {
       runtime_catalog: isSet(object.runtime_catalog)
         ? RuntimePluginCatalog.fromJSON(object.runtime_catalog)
         : undefined,
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
     };
   },
 
@@ -4008,6 +4038,9 @@ export const PluginInventoryResultDTO: MessageFns<PluginInventoryResultDTO> = {
     }
     if (message.runtime_catalog !== undefined) {
       obj.runtime_catalog = RuntimePluginCatalog.toJSON(message.runtime_catalog);
+    }
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
     }
     return obj;
   },
@@ -4024,6 +4057,7 @@ export const PluginInventoryResultDTO: MessageFns<PluginInventoryResultDTO> = {
     message.runtime_catalog = (object.runtime_catalog !== undefined && object.runtime_catalog !== null)
       ? RuntimePluginCatalog.fromPartial(object.runtime_catalog)
       : undefined;
+    message.gateway_id = object.gateway_id ?? "";
     return message;
   },
 };
@@ -4042,6 +4076,8 @@ function createBasePluginSlotStatusDTO(): PluginSlotStatusDTO {
     workspace_instance_id: undefined,
     workspace_attempt_id: undefined,
     workspace_config_revision: undefined,
+    attempt_id: undefined,
+    operation_id: undefined,
   };
 }
 
@@ -4066,6 +4102,8 @@ export const PluginSlotStatusDTO: MessageFns<PluginSlotStatusDTO> = {
       workspace_config_revision: isSet(object.workspace_config_revision)
         ? globalThis.String(object.workspace_config_revision)
         : undefined,
+      attempt_id: isSet(object.attempt_id) ? globalThis.String(object.attempt_id) : undefined,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : undefined,
     };
   },
 
@@ -4107,6 +4145,12 @@ export const PluginSlotStatusDTO: MessageFns<PluginSlotStatusDTO> = {
     if (message.workspace_config_revision !== undefined) {
       obj.workspace_config_revision = message.workspace_config_revision;
     }
+    if (message.attempt_id !== undefined) {
+      obj.attempt_id = message.attempt_id;
+    }
+    if (message.operation_id !== undefined) {
+      obj.operation_id = message.operation_id;
+    }
     return obj;
   },
 
@@ -4131,6 +4175,8 @@ export const PluginSlotStatusDTO: MessageFns<PluginSlotStatusDTO> = {
     message.workspace_instance_id = object.workspace_instance_id ?? undefined;
     message.workspace_attempt_id = object.workspace_attempt_id ?? undefined;
     message.workspace_config_revision = object.workspace_config_revision ?? undefined;
+    message.attempt_id = object.attempt_id ?? undefined;
+    message.operation_id = object.operation_id ?? undefined;
     return message;
   },
 };
@@ -4370,8 +4416,44 @@ export const WorkspacePluginRefreshRequest: MessageFns<WorkspacePluginRefreshReq
   },
 };
 
+function createBaseWorkspacePluginActivityRequest(): WorkspacePluginActivityRequest {
+  return { activity_revision: 0, active: false };
+}
+
+export const WorkspacePluginActivityRequest: MessageFns<WorkspacePluginActivityRequest> = {
+  fromJSON(object: any): WorkspacePluginActivityRequest {
+    return {
+      activity_revision: isSet(object.activity_revision) ? globalThis.Number(object.activity_revision) : 0,
+      active: isSet(object.active) ? globalThis.Boolean(object.active) : false,
+    };
+  },
+
+  toJSON(message: WorkspacePluginActivityRequest): unknown {
+    const obj: any = {};
+    if (message.activity_revision !== 0) {
+      obj.activity_revision = Math.round(message.activity_revision);
+    }
+    if (message.active !== false) {
+      obj.active = message.active;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspacePluginActivityRequest>, I>>(base?: I): WorkspacePluginActivityRequest {
+    return WorkspacePluginActivityRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspacePluginActivityRequest>, I>>(
+    object: I,
+  ): WorkspacePluginActivityRequest {
+    const message = createBaseWorkspacePluginActivityRequest();
+    message.activity_revision = object.activity_revision ?? 0;
+    message.active = object.active ?? false;
+    return message;
+  },
+};
+
 function createBasePluginUninstallResultDTO(): PluginUninstallResultDTO {
-  return { package_id: "", package_version: "", uninstalled: false };
+  return { package_id: "", package_version: "", uninstalled: false, gateway_id: "", operation_id: "" };
 }
 
 export const PluginUninstallResultDTO: MessageFns<PluginUninstallResultDTO> = {
@@ -4380,6 +4462,8 @@ export const PluginUninstallResultDTO: MessageFns<PluginUninstallResultDTO> = {
       package_id: isSet(object.package_id) ? globalThis.String(object.package_id) : "",
       package_version: isSet(object.package_version) ? globalThis.String(object.package_version) : "",
       uninstalled: isSet(object.uninstalled) ? globalThis.Boolean(object.uninstalled) : false,
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
     };
   },
 
@@ -4394,6 +4478,12 @@ export const PluginUninstallResultDTO: MessageFns<PluginUninstallResultDTO> = {
     if (message.uninstalled !== false) {
       obj.uninstalled = message.uninstalled;
     }
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
     return obj;
   },
 
@@ -4405,6 +4495,8 @@ export const PluginUninstallResultDTO: MessageFns<PluginUninstallResultDTO> = {
     message.package_id = object.package_id ?? "";
     message.package_version = object.package_version ?? "";
     message.uninstalled = object.uninstalled ?? false;
+    message.gateway_id = object.gateway_id ?? "";
+    message.operation_id = object.operation_id ?? "";
     return message;
   },
 };
@@ -4885,6 +4977,9 @@ function createBaseInstallPluginRequest(): InstallPluginRequest {
     catalog_revision: undefined,
     runtime_digest: undefined,
     shared: undefined,
+    source_base_url: undefined,
+    source_query: "",
+    source_cursor: undefined,
   };
 }
 
@@ -4906,6 +5001,9 @@ export const InstallPluginRequest: MessageFns<InstallPluginRequest> = {
       catalog_revision: isSet(object.catalog_revision) ? globalThis.String(object.catalog_revision) : undefined,
       runtime_digest: isSet(object.runtime_digest) ? globalThis.String(object.runtime_digest) : undefined,
       shared: isSet(object.shared) ? PluginShareSelection.fromJSON(object.shared) : undefined,
+      source_base_url: isSet(object.source_base_url) ? globalThis.String(object.source_base_url) : undefined,
+      source_query: isSet(object.source_query) ? globalThis.String(object.source_query) : "",
+      source_cursor: isSet(object.source_cursor) ? globalThis.String(object.source_cursor) : undefined,
     };
   },
 
@@ -4944,6 +5042,15 @@ export const InstallPluginRequest: MessageFns<InstallPluginRequest> = {
     if (message.shared !== undefined) {
       obj.shared = PluginShareSelection.toJSON(message.shared);
     }
+    if (message.source_base_url !== undefined) {
+      obj.source_base_url = message.source_base_url;
+    }
+    if (message.source_query !== "") {
+      obj.source_query = message.source_query;
+    }
+    if (message.source_cursor !== undefined) {
+      obj.source_cursor = message.source_cursor;
+    }
     return obj;
   },
 
@@ -4967,6 +5074,9 @@ export const InstallPluginRequest: MessageFns<InstallPluginRequest> = {
     message.shared = (object.shared !== undefined && object.shared !== null)
       ? PluginShareSelection.fromPartial(object.shared)
       : undefined;
+    message.source_base_url = object.source_base_url ?? undefined;
+    message.source_query = object.source_query ?? "";
+    message.source_cursor = object.source_cursor ?? undefined;
     return message;
   },
 };
@@ -5017,6 +5127,69 @@ export const PluginVersionRequest: MessageFns<PluginVersionRequest> = {
   },
 };
 
+function createBasePluginUninstallRequest(): PluginUninstallRequest {
+  return {
+    gateway_id: "",
+    gateway_connection_id: undefined,
+    package_id: "",
+    package_version: "",
+    operation_id: "",
+    installation_id: "",
+  };
+}
+
+export const PluginUninstallRequest: MessageFns<PluginUninstallRequest> = {
+  fromJSON(object: any): PluginUninstallRequest {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      gateway_connection_id: isSet(object.gateway_connection_id)
+        ? globalThis.String(object.gateway_connection_id)
+        : undefined,
+      package_id: isSet(object.package_id) ? globalThis.String(object.package_id) : "",
+      package_version: isSet(object.package_version) ? globalThis.String(object.package_version) : "",
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      installation_id: isSet(object.installation_id) ? globalThis.String(object.installation_id) : "",
+    };
+  },
+
+  toJSON(message: PluginUninstallRequest): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.gateway_connection_id !== undefined) {
+      obj.gateway_connection_id = message.gateway_connection_id;
+    }
+    if (message.package_id !== "") {
+      obj.package_id = message.package_id;
+    }
+    if (message.package_version !== "") {
+      obj.package_version = message.package_version;
+    }
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.installation_id !== "") {
+      obj.installation_id = message.installation_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PluginUninstallRequest>, I>>(base?: I): PluginUninstallRequest {
+    return PluginUninstallRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PluginUninstallRequest>, I>>(object: I): PluginUninstallRequest {
+    const message = createBasePluginUninstallRequest();
+    message.gateway_id = object.gateway_id ?? "";
+    message.gateway_connection_id = object.gateway_connection_id ?? undefined;
+    message.package_id = object.package_id ?? "";
+    message.package_version = object.package_version ?? "";
+    message.operation_id = object.operation_id ?? "";
+    message.installation_id = object.installation_id ?? "";
+    return message;
+  },
+};
+
 function createBaseRestartPluginRequest(): RestartPluginRequest {
   return {
     gateway_id: "",
@@ -5026,9 +5199,10 @@ function createBaseRestartPluginRequest(): RestartPluginRequest {
     plugin_id: "",
     revision: "",
     workspace_id: undefined,
-    workspace_attempt_id: undefined,
     workspace_config_revision: undefined,
-    operation_id: undefined,
+    operation_id: "",
+    expected_instance_id: undefined,
+    expected_attempt_id: undefined,
   };
 }
 
@@ -5044,13 +5218,16 @@ export const RestartPluginRequest: MessageFns<RestartPluginRequest> = {
       plugin_id: isSet(object.plugin_id) ? globalThis.String(object.plugin_id) : "",
       revision: isSet(object.revision) ? globalThis.String(object.revision) : "",
       workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : undefined,
-      workspace_attempt_id: isSet(object.workspace_attempt_id)
-        ? globalThis.String(object.workspace_attempt_id)
-        : undefined,
       workspace_config_revision: isSet(object.workspace_config_revision)
         ? globalThis.String(object.workspace_config_revision)
         : undefined,
-      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : undefined,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      expected_instance_id: isSet(object.expected_instance_id)
+        ? globalThis.String(object.expected_instance_id)
+        : undefined,
+      expected_attempt_id: isSet(object.expected_attempt_id)
+        ? globalThis.String(object.expected_attempt_id)
+        : undefined,
     };
   },
 
@@ -5077,14 +5254,17 @@ export const RestartPluginRequest: MessageFns<RestartPluginRequest> = {
     if (message.workspace_id !== undefined) {
       obj.workspace_id = message.workspace_id;
     }
-    if (message.workspace_attempt_id !== undefined) {
-      obj.workspace_attempt_id = message.workspace_attempt_id;
-    }
     if (message.workspace_config_revision !== undefined) {
       obj.workspace_config_revision = message.workspace_config_revision;
     }
-    if (message.operation_id !== undefined) {
+    if (message.operation_id !== "") {
       obj.operation_id = message.operation_id;
+    }
+    if (message.expected_instance_id !== undefined) {
+      obj.expected_instance_id = message.expected_instance_id;
+    }
+    if (message.expected_attempt_id !== undefined) {
+      obj.expected_attempt_id = message.expected_attempt_id;
     }
     return obj;
   },
@@ -5101,9 +5281,10 @@ export const RestartPluginRequest: MessageFns<RestartPluginRequest> = {
     message.plugin_id = object.plugin_id ?? "";
     message.revision = object.revision ?? "";
     message.workspace_id = object.workspace_id ?? undefined;
-    message.workspace_attempt_id = object.workspace_attempt_id ?? undefined;
     message.workspace_config_revision = object.workspace_config_revision ?? undefined;
-    message.operation_id = object.operation_id ?? undefined;
+    message.operation_id = object.operation_id ?? "";
+    message.expected_instance_id = object.expected_instance_id ?? undefined;
+    message.expected_attempt_id = object.expected_attempt_id ?? undefined;
     return message;
   },
 };

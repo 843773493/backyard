@@ -35,7 +35,7 @@ from tests.support.channel_gateway import (
 from tests.support.channel_gateway import (
     HISTORICAL_CHANNEL_PLUGIN as _PLUGIN_ID,
 )
-from tests.support.plugin_package import install_plugin_async
+from tests.support.plugin_package import install_plugin_async, plugin_uninstall_payload
 
 _HISTORICAL_ACCOUNT_ID = "cha_historical_unbound"
 _UNRELATED_PACKAGE = "proof.unrelated-settings"
@@ -304,11 +304,11 @@ async def test_channel_plugin_uninstall_preserves_owned_state_until_explicit_cle
         "thread_id": thread_id,
     }
 
-    uninstall_payload = {
-        "gateway_id": case.gateway_id,
-        "package_id": _PACKAGE_ID,
-        "package_version": _PACKAGE_VERSION,
-    }
+    inventory = (await case.client.post("/api/gateway/service-plugins/inventory",
+        json={"gateway_id": case.gateway_id})).raise_for_status().json()["data"]
+    uninstall_payload = plugin_uninstall_payload(
+        inventory, package_id=_PACKAGE_ID, package_version=_PACKAGE_VERSION,
+    )
     running_rejection = await case.client.post(
         "/api/gateway/service-plugins/uninstall",
         json=uninstall_payload,
@@ -334,7 +334,7 @@ async def test_channel_plugin_uninstall_preserves_owned_state_until_explicit_cle
     )
     stopped_rejection = await case.client.post(
         "/api/gateway/service-plugins/uninstall",
-        json=uninstall_payload,
+        json=plugin_uninstall_payload(inventory, package_id=_PACKAGE_ID, package_version=_PACKAGE_VERSION),
     )
     assert stopped_rejection.status_code == 409, stopped_rejection.text
     stopped_detail = cast(str, stopped_rejection.json()["detail"])
@@ -343,6 +343,9 @@ async def test_channel_plugin_uninstall_preserves_owned_state_until_explicit_cle
 
     source_edit = await _remove_runtime_binding(case)
     runtime_status = await _wait_for_runtime_binding_removal(case)
+    uninstall_payload = plugin_uninstall_payload(
+        inventory, package_id=_PACKAGE_ID, package_version=_PACKAGE_VERSION,
+    )
     uninstalled = await case.client.post(
         "/api/gateway/service-plugins/uninstall",
         json=uninstall_payload,
@@ -350,6 +353,8 @@ async def test_channel_plugin_uninstall_preserves_owned_state_until_explicit_cle
     uninstalled.raise_for_status()
     uninstall_result = cast(dict[str, object], uninstalled.json()["data"])
     assert uninstall_result == {
+        "gateway_id": case.gateway_id,
+        "operation_id": uninstall_payload["operation_id"],
         "package_id": _PACKAGE_ID,
         "package_version": _PACKAGE_VERSION,
         "uninstalled": True,

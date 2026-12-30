@@ -18,8 +18,6 @@ from app.schemas.internal_v2.message import (
 )
 
 MACHINE_REPLY_TIMEOUT_SECONDS = 3
-# 安装与启用会完成包校验、配置提交和实际状态回读，仍只允许等待原窗口的机器回执。
-PACKAGE_REPLY_TIMEOUT_SECONDS = 15
 
 
 @dataclass
@@ -147,8 +145,7 @@ async def request_client_action(kind: str, payload: dict) -> dict:
     pending = channel.pending[action_id] = _Pending(asyncio.get_running_loop().create_future())
     channel.events.put_nowait(request)
     try:
-        timeout = PACKAGE_REPLY_TIMEOUT_SECONDS if payload.get("action") in ("install_package", "enable_plugin") else MACHINE_REPLY_TIMEOUT_SECONDS
-        async with asyncio.timeout(timeout):
+        async with asyncio.timeout(MACHINE_REPLY_TIMEOUT_SECONDS):
             return await pending.result
     except TimeoutError:
         return pending.unavailable()

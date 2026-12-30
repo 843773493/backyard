@@ -64,6 +64,13 @@ def test_multi_plugin_package_install_enable_restart_switch_and_uninstall(
     def inventory() -> dict[str, object]:
         return exchange("POST", "/api/gateway/service-plugins/inventory", target).raise_for_status().json()["data"]
 
+    def uninstall(version: str, operation_id: str) -> httpx.Response:
+        package, = [item for item in inventory()["packages"] if item["manifest"]["package_id"] == "probe.tools"
+                    and item["manifest"]["version"] == version]
+        return exchange("POST", "/api/gateway/service-plugins/uninstall", {**target,
+            "package_id": "probe.tools", "package_version": version, "installation_id": package["installation_id"],
+            "operation_id": operation_id})
+
     def states() -> dict[str, dict[str, object]]:
         data = exchange("POST", "/api/gateway/service-plugins/status", target).raise_for_status().json()["data"]
         return {item["binding"]["plugin_id"]: item for item in data["plugins"]}
@@ -209,17 +216,18 @@ def test_multi_plugin_package_install_enable_restart_switch_and_uninstall(
         try:
             rejected = exchange("POST", "/api/gateway/service-plugins/restart", {**target,
                 "package_id": "probe.tools", "package_version": "1.0.0", "plugin_id": "python",
-                "revision": before_python["revision"]})
+                "revision": before_python["revision"], "expected_instance_id": before_python["instance"]["instance_id"],
+                "operation_id": "restart-missing-private-input"})
             assert rejected.status_code == 409 and "私有输入版本不存在" in rejected.text
             assert states() == before_missing_input, "重启预校验失败不能改变原绑定、revision或实际实例"
             assert echo(before_python).raise_for_status().json()["credential_digest"] == digest
         finally:
             unavailable_private_path.rename(private_path)
-        blocked = exchange("POST", "/api/gateway/service-plugins/uninstall",
-            {**target, "package_id": "probe.tools", "package_version": "1.0.0"})
+        blocked = uninstall("1.0.0", "uninstall-referenced-probe")
         assert blocked.status_code == 409
         restarted = exchange("POST", "/api/gateway/service-plugins/restart", {**target,
-            "package_id": "probe.tools", "package_version": "1.0.0", "plugin_id": "python", "revision": python["revision"]})
+            "package_id": "probe.tools", "package_version": "1.0.0", "plugin_id": "python", "revision": python["revision"],
+            "expected_instance_id": python["instance"]["instance_id"], "operation_id": "restart-python-instance-1"})
         restarted.raise_for_status()
         python_new = restarted.json()["data"]
         assert echo(python_new).raise_for_status().json()["credential_digest"] == digest
@@ -240,7 +248,8 @@ def test_multi_plugin_package_install_enable_restart_switch_and_uninstall(
         assert states()["node"]["instance"] == node["instance"]
         recovered = exchange("POST", "/api/gateway/service-plugins/restart", {**target,
             "package_id": "probe.tools", "package_version": "1.0.0", "plugin_id": "python",
-            "revision": python_new["revision"]}).raise_for_status().json()["data"]
+            "revision": python_new["revision"], "expected_attempt_id": python_new["attempt_id"],
+            "operation_id": "recover-python-after-crash"}).raise_for_status().json()["data"]
         assert recovered["state"] == "ready" and recovered["instance"] != python_new["instance"]
         crash, = plugin_events()
         assert crash["instance_id"] == python_new["instance"]["instance_id"]
@@ -337,15 +346,15 @@ def test_multi_plugin_package_install_enable_restart_switch_and_uninstall(
         assert bind(entries("1.0.0"))["python"]["state"] == "failed", "无关配置提交不能继续未完成的换版"
         explicitly_restarted = exchange("POST", "/api/gateway/service-plugins/restart", {**target,
             "package_id": "probe.tools", "package_version": "1.0.0", "plugin_id": "python",
-            "revision": replacement_failed.revision}).raise_for_status().json()["data"]
+            "revision": replacement_failed.revision, "expected_instance_id": running_again.instance.instance_id,
+            "operation_id": "restart-python-after-stop-failure"}).raise_for_status().json()["data"]
         assert explicitly_restarted["state"] == "ready"
         assert echo(explicitly_restarted).raise_for_status().json()["version"] == "1.0.0"
         assert not psutil.pid_exists(running_again.instance.process_id)
         assert bind([]) == {}, "解除全部绑定后不得继续展示幽灵插件"
         assert skill_versions() == {}
         for version in ("1.0.0", "2.0.0", "3.0.0", "4.0.0", "5.0.0"):
-            exchange("POST", "/api/gateway/service-plugins/uninstall", {**target,
-                "package_id": "probe.tools", "package_version": version}).raise_for_status()
+            uninstall(version, f"uninstall-probe-{version}").raise_for_status()
         assert inventory()["packages"] == []
     finally:
         (context.artifacts_dir / "plugin-flow.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -502,7 +511,9 @@ def test_saved_plugin_without_runtime_reports_failure_and_preserves_other_bindin
             assert document["active_revision"] == saved["active_revision"]
             failed_restart = client.post("/api/gateway/service-plugins/restart", json={
                 "gateway_id": gateway_id, "package_id": bindings[0]["package_id"], "package_version": "1.0.0",
-                "plugin_id": "node", "revision": current["node"]["revision"]})
+                "plugin_id": "node", "revision": current["node"]["revision"],
+                "expected_attempt_id": current["node"]["attempt_id"] or current["node"]["workspace_attempt_id"],
+                "operation_id": "reject-node-missing-runtime"})
             assert failed_restart.status_code == 409 and expected_error in failed_restart.text
             assert states(client) == current, "被拒的显式重启不能改变原绑定、revision或实际实例"
             if runtime_change == "missing-package":
@@ -511,7 +522,9 @@ def test_saved_plugin_without_runtime_reports_failure_and_preserves_other_bindin
                 assert states(client) == current, "补齐确切包不隐式重启失败绑定"
                 recovered = client.post("/api/gateway/service-plugins/restart", json={
                     "gateway_id": gateway_id, "package_id": bindings[0]["package_id"], "package_version": "1.0.0",
-                    "plugin_id": "node", "revision": current["node"]["revision"]}).raise_for_status().json()["data"]
+                    "plugin_id": "node", "revision": current["node"]["revision"],
+                    "expected_attempt_id": current["node"]["attempt_id"] or current["node"]["workspace_attempt_id"],
+                    "operation_id": "recover-node-after-install"}).raise_for_status().json()["data"]
                 assert recovered["state"] == "ready" and recovered["instance"] is not None
                 path = (f"/api/gateway/service-plugins/{bindings[0]['package_id']}/node/instances/"
                     f"{recovered['instance']['instance_id']}/services/echo/value?package_version=1.0.0")
@@ -546,20 +559,33 @@ def test_saved_plugin_without_runtime_reports_failure_and_preserves_other_bindin
             assert final["node"]["binding"]["enabled"] is False
             assert final["python"]["instance"] == python["instance"], "失败候选不能停止仍可用的兄弟实例"
             blocked = client.post("/api/gateway/service-plugins/uninstall", json={
-                "gateway_id": gateway_id, "package_id": bindings[0]["package_id"], "package_version": "1.0.0"})
+                "gateway_id": gateway_id, "package_id": bindings[0]["package_id"], "package_version": "1.0.0",
+                "installation_id": next(item["installation_id"] for item in client.post(
+                    "/api/gateway/service-plugins/inventory", json={"gateway_id": gateway_id}).raise_for_status()
+                    .json()["data"]["packages"] if item["manifest"]["package_id"] == bindings[0]["package_id"]
+                    and item["manifest"]["version"] == "1.0.0"), "operation_id": "blocked-cold-uninstall"})
             assert blocked.status_code == 409 and "引用" in blocked.text, "失败或已关闭的配置绑定仍阻止卸载"
             document = client.get(source_path).raise_for_status().json()["data"]
             assert save(client, document, None).raise_for_status().json()["data"]["edit"]["state"] == "active"
             assert states(client) == {}
             assert not psutil.pid_exists(python["instance"]["process_id"])
             for package_id in {binding["package_id"] for binding in bindings}:
+                package = next(item for item in client.post("/api/gateway/service-plugins/inventory",
+                    json={"gateway_id": gateway_id}).raise_for_status().json()["data"]["packages"]
+                    if item["manifest"]["package_id"] == package_id and item["manifest"]["version"] == "1.0.0")
                 client.post("/api/gateway/service-plugins/uninstall", json={
-                    "gateway_id": gateway_id, "package_id": package_id, "package_version": "1.0.0"}).raise_for_status()
+                    "gateway_id": gateway_id, "package_id": package_id, "package_version": "1.0.0",
+                    "installation_id": package["installation_id"], "operation_id": f"uninstall-{package_id}-1.0.0"}).raise_for_status()
                 assert not (home / "plugins/packages" / package_id / "1.0.0").exists()
             if runtime_change != "missing-package":
+                package = next(item for item in client.post("/api/gateway/service-plugins/inventory",
+                    json={"gateway_id": gateway_id}).raise_for_status().json()["data"]["packages"]
+                    if item["manifest"]["package_id"] == bindings[0]["package_id"]
+                    and item["manifest"]["version"] == "2.0.0")
                 client.post("/api/gateway/service-plugins/uninstall", json={
                     "gateway_id": gateway_id, "package_id": bindings[0]["package_id"],
-                    "package_version": "2.0.0"}).raise_for_status()
+                    "package_version": "2.0.0", "installation_id": package["installation_id"],
+                    "operation_id": "uninstall-cold-2.0.0"}).raise_for_status()
                 assert not (home / "plugins/packages" / bindings[0]["package_id"] / "2.0.0").exists()
             inventory = client.post("/api/gateway/service-plugins/inventory", json={"gateway_id": gateway_id})
             assert inventory.raise_for_status().json()["data"]["packages"] == []

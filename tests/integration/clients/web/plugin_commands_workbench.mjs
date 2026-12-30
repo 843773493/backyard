@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { observeRealtime } from '../../../support/workbench/realtime.mjs';
+import { newOperationId } from '../../../support/operation_ids.mjs';
 
 const input = JSON.parse(process.env.BACKYARD_COMMAND_UI_INPUT);
 const commandEventsPath = '/api/gateway/service-plugins/commands/events';
@@ -272,13 +273,21 @@ try {
   assert.equal((await runtime()).state, 'stopped');
   receipt.exitedPids.push(updated.instance.process_id);
   receipt.phase = 'unbind-uninstall';
+  const blockedInstallation = (await api('/api/gateway/service-plugins/inventory', { method: 'POST', body: { gateway_id: gatewayId } }))
+    .packages.find(pkg => pkg.manifest.package_id === 'proof.command-ui' && pkg.manifest.version === '2.0.0');
+  assert(blockedInstallation, '缺少仍受绑定引用的待卸载制品');
   await assert.rejects(api('/api/gateway/service-plugins/uninstall', { method: 'POST', body: {
     gateway_id: gatewayId, package_id: 'proof.command-ui', package_version: '2.0.0',
+    installation_id: blockedInstallation.installation_id, operation_id: newOperationId(),
   } }), /409/);
   await bind(null);
   for (const version of ['1.0.0', '2.0.0']) {
+    const installation = (await api('/api/gateway/service-plugins/inventory', { method: 'POST', body: { gateway_id: gatewayId } }))
+      .packages.find(pkg => pkg.manifest.package_id === 'proof.command-ui' && pkg.manifest.version === version);
+    assert(installation, `缺少待卸载制品 ${version}`);
     const removed = await api('/api/gateway/service-plugins/uninstall', { method: 'POST', body: {
       gateway_id: gatewayId, package_id: 'proof.command-ui', package_version: version,
+      installation_id: installation.installation_id, operation_id: newOperationId(),
     } });
     assert.equal(removed.uninstalled, true);
     assert.equal(removed.package_version, version);

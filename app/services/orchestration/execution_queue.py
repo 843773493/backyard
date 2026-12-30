@@ -197,11 +197,6 @@ class ExecutionQueueService:
             _, snapshots = await run_sync_shielded(self._read_scope, session_id)
         return tuple(record for _owner, snapshot in snapshots for record in snapshot.records)
 
-    async def pending_sessions(self) -> tuple[str, ...]:
-        return tuple(dict.fromkeys(
-            owner.session_id for owner, snapshot in await self._workspace_snapshots() if snapshot.entries
-        ))
-
     async def unpaused_composer_inputs(self) -> tuple[ComposerPendingRecord, ...]:
         return tuple(
             entry for _, snapshot in await self._workspace_snapshots() if snapshot.pause is None
@@ -236,9 +231,11 @@ class ExecutionQueueService:
         if results.outcomes.get(entry.message_id) != "withdrawn":
             raise QueueOrderConflictError("Composer 输入已不再等待")
 
-    async def startup_state(self) -> tuple[tuple[ExecutionQueuePause, ...], tuple[ExecutionQueueRecord, ...]]:
-        """恢复只读取一次目录及各 Thread 的持久准入和暂停门。"""
-        snapshots = await self._workspace_snapshots()
+    async def startup_state(self, session_id: str, thread_id: str) -> tuple[tuple[ExecutionQueuePause, ...], tuple[ExecutionQueueRecord, ...]]:
+        """只取本次恢复对象的一致快照，不因兄弟 Thread 的故障阻塞本项。"""
+        async with self._session_gate.shared(session_id):
+            self._require_current_input(session_id)
+            _, snapshots = await run_sync_shielded(self._read_scope, session_id, thread_id)
         pauses = tuple(snapshot.pause for _, snapshot in snapshots if snapshot.pause is not None)
         records = tuple(record for _, snapshot in snapshots for record in snapshot.records)
         return pauses, records
@@ -365,9 +362,9 @@ class ExecutionQueueService:
     def _pending(entry: ExecutionQueueRecord | ComposerPendingRecord) -> bool:
         return isinstance(entry, ComposerPendingRecord) or entry.phase == "queued"
 
-    async def load(self, session_id: str, *, include_composer_payloads: bool = False) -> ExecutionQueueLoad:
+    async def load(self, session_id: str, *, thread_id: str | None = None, include_composer_payloads: bool = False) -> ExecutionQueueLoad:
         version, snapshots = await run_sync_shielded(
-            self._read_scope, session_id, include_composer_payloads=include_composer_payloads,
+            self._read_scope, session_id, thread_id, include_composer_payloads=include_composer_payloads,
         )
         return ExecutionQueueLoad(
             tuple(entry for _owner, snapshot in snapshots for entry in snapshot.entries if self._pending(entry)),

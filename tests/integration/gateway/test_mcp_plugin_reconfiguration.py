@@ -79,21 +79,6 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
             "env": {"MCP_TEST_VERSION": "old", "MCP_TEST_CATALOG_GATE": str(live_catalog_gate)},
         }}}},
     }}, f"mcp-plugin-reconfigure-enable-{uuid4().hex}")
-    enabled_plugin = await _plugin(case, state="ready")
-    slot_revision = enabled_plugin["revision"]
-    restarted = await case.client.post("/api/gateway/service-plugins/restart", json={
-        "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
-        "package_id": "backyard.mcp-stdio", "plugin_id": "stdio",
-        "package_version": case.package_version, "revision": slot_revision,
-    })
-    restarted.raise_for_status()
-    assert restarted.json()["data"]["state"] == "ready", restarted.text
-    stale = await case.client.post("/api/gateway/service-plugins/restart", json={
-        "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
-        "package_id": "backyard.mcp-stdio", "plugin_id": "stdio",
-        "package_version": case.package_version, "revision": enabled_plugin["revision"] + "-stale",
-    })
-    assert stale.status_code == 409, stale.text
     await _publish(case, {"mcp": {"servers": {"probe": {
         "enabled": True, "transport": "plugin", "service": {
             "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
@@ -101,6 +86,40 @@ async def test_parameter_reconfiguration_orders_plugin_handoff_before_mcp_promot
             "plugin_id": "stdio", "service_id": "mcp",
         },
     }}}}, f"mcp-plugin-reconfigure-connect-{uuid4().hex}")
+    enabled_plugin = await _plugin(case, state="ready")
+    slot_revision = enabled_plugin["revision"]
+    restarted = await case.client.post("/api/gateway/service-plugins/restart", json={
+        "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
+        "package_id": "backyard.mcp-stdio", "plugin_id": "stdio",
+        "package_version": case.package_version, "revision": slot_revision,
+        "expected_instance_id": enabled_plugin["instance"]["instance_id"],
+        "operation_id": "mcp-reconfiguration-restart-1",
+    })
+    restarted.raise_for_status()
+    assert restarted.json()["data"]["state"] == "ready", restarted.text
+    stale = await case.client.post("/api/gateway/service-plugins/restart", json={
+        "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
+        "package_id": "backyard.mcp-stdio", "plugin_id": "stdio",
+        "package_version": case.package_version, "revision": enabled_plugin["revision"] + "-stale",
+        "expected_instance_id": enabled_plugin["instance"]["instance_id"],
+        "operation_id": "mcp-reconfiguration-restart-stale",
+    })
+    assert stale.status_code == 409, stale.text
+    reconnect = await case.client.post("/api/v1/mcp/connection-operations", json={
+        "operation_id": "mcp-reconfiguration-explicit-reconnect", "server_id": "probe", "action": "connect",
+    })
+    reconnect.raise_for_status()
+    async with asyncio.timeout(15):
+        while True:
+            operation_response = await case.client.get(
+                "/api/v1/mcp/connection-operations/mcp-reconfiguration-explicit-reconnect",
+                params={"wait_timeout_ms": 1000},
+            )
+            operation_response.raise_for_status()
+            operation = operation_response.json()["data"]
+            if operation["status"] == "succeeded":
+                break
+            assert operation["status"] in {"pending", "verifying"}, operation
     before_catalog = await _catalog(case)
     before_plugin = await _plugin(case, state="ready")
     before_pid = before_plugin["instance"]["process_id"]
@@ -310,7 +329,6 @@ async def test_close_cancels_mcp_candidate_without_waiting_for_catalog(
             "cwd": str(Path.cwd()), "env": {"MCP_TEST_VERSION": "old"},
         }}}},
     }}, f"mcp-close-enable-{uuid4().hex}")
-    await _plugin(case, state="ready")
     await _publish(case, {"mcp": {"servers": {"probe": {
         "enabled": True, "transport": "plugin", "service": {
             "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
@@ -318,6 +336,7 @@ async def test_close_cancels_mcp_candidate_without_waiting_for_catalog(
             "plugin_id": "stdio", "service_id": "mcp",
         },
     }}}}, f"mcp-close-connect-{uuid4().hex}")
+    await _plugin(case, state="ready")
     await _catalog(case)
 
     # 真实目录屏障只阻塞 MCP 候选；关闭必须由原配置 owner 撤销它，不能等 tools/list。

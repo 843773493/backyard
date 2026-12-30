@@ -143,6 +143,11 @@ export class BrowserStateStore {
     return Buffer.concat([decipher.update(bytes.subarray(CHECKPOINT_OVERHEAD)), decipher.final()]);
   }
 
+  hasCheckpoint(browserId) {
+    // 冷启动已建立的大小索引，仅用于判断是否有正式文件，正文仍须认证。
+    return this.checkpointSizeBytesByBrowserId?.has(browserId) ?? false;
+  }
+
   async readCheckpoint(browserId, summary) {
     const filePath = this.checkpointPath(browserId);
     const execution = this.checkpointOperationTail.then(async () => {

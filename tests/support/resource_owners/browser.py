@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -41,6 +42,9 @@ class BrowserTransportFake:
             }], **options,
         }
         return dict(self.records[browser_id])
+
+    def use_runtime(self) -> nullcontext[None]:
+        return nullcontext()
 
     async def list_resources(self, *, resource_ids: frozenset[str] | None = None) -> list[dict[str, object]]:
         return [dict(record) for identifier, record in self.records.items()

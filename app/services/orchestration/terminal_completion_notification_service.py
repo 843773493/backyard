@@ -241,16 +241,20 @@ class TerminalCompletionNotificationService:
 
     async def _observe(self) -> None:
         loop = asyncio.get_running_loop()
-        reconcile_at = loop.time() + self._reconcile_interval_seconds
+        # 订阅首帧表明资源服务已就绪。等待休眠中的工作区时不启动周期对账。
+        reconcile_at: float | None = None
         async with aclosing(self._terminal_client.runtime_changes()) as changes:
             pending = asyncio.create_task(anext(changes))
             try:
                 while not self._stop_requested:
-                    done, _ = await asyncio.wait((pending,), timeout=max(0, reconcile_at - loop.time()))
+                    timeout = None if reconcile_at is None else max(0, reconcile_at - loop.time())
+                    done, _ = await asyncio.wait((pending,), timeout=timeout)
                     resource_ids = None
                     if done:
                         resource_ids = pending.result()
                         pending = asyncio.create_task(anext(changes))
+                    if reconcile_at is None:
+                        reconcile_at = loop.time() + self._reconcile_interval_seconds
                     # 连续变化不推迟全量对账；平时仅处理变化的摘要，不扫描其它终端或孤儿。
                     if loop.time() >= reconcile_at:
                         resource_ids = None

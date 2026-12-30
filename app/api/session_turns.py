@@ -10,6 +10,7 @@ from pydantic import FiniteFloat, ValidationError
 
 from app.api.deps import (
     get_llm_request_log_reader,
+    get_runtime_service,
     get_session_service,
     get_session_turn_history_service,
     get_trace_event_store,
@@ -67,7 +68,10 @@ from app.services.business.session_navigation.history_sources import (
     read_history_source_page,
 )
 from app.services.business.session_service import SessionService
-from app.services.business.session_turn_history import SessionTurnHistoryService
+from app.services.business.session_turn_history import (
+    SessionTurnHistoryService,
+    ThreadRecoveryFailed,
+)
 from app.services.business.session_turn_history.workspace_search import (
     WorkspaceMessageSearchCursorError,
 )
@@ -81,6 +85,9 @@ from app.services.infrastructure.rollout_history.errors import (
     StaleTurnReferenceError,
 )
 from app.services.infrastructure.session_trace.store import TraceEventStore
+from app.services.orchestration.workspace_runtime_lifecycle import (
+    WorkspaceRuntimeLifecycleService,
+)
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
@@ -326,11 +333,31 @@ async def get_session_turn_bootstrap(
 ):
     try:
         result = await turn_history_service.bootstrap(session_id, thread_id=thread_id)
+    except ThreadRecoveryFailed as error:
+        raise workspace_business_error(503, {
+            "owner": "thread_recovery", "code": "thread_recovery_failed", **error.failure,
+        }) from error
     except NotFoundError as error:
         raise not_found_http_error(error) from error
     except Exception as error:
         raise _turn_history_http_error(session_id, error) from error
     return APIResponse(data=result, request_id=request_id)
+
+
+@router.post(
+    "/{session_id}/threads/{thread_id}/recovery/retry",
+    response_model=APIResponse[dict[str, bool]],
+    summary="重试指定 Thread 的恢复对账",
+)
+async def retry_thread_recovery(
+    session_id: CanonicalSessionId,
+    thread_id: CanonicalThreadId,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    runtime: Annotated[WorkspaceRuntimeLifecycleService, Depends(get_runtime_service)],
+):
+    retried = await runtime.retry_thread_recovery(session_id, thread_id)
+    return APIResponse(data={"retried": retried}, request_id=request_id)
 
 
 @router.post(

@@ -800,7 +800,9 @@ class ThreadCreationService:
         preimage_hash = compute_thread_creation_preimage_hash(
             workspace_id=self._workspace_id,
             session_id=session_id,
-            thread_id=thread_id,
+            # 继承上下文的 Thread ID 是创建 owner 的结果，不参与冻结来源授权 preimage；
+            # 这样调用方可在写前登记精确 Thread 候选，而重试仍沿相同操作身份。
+            thread_id=None if request_intent is not None and (purpose == "fork" or initial_state == "running") else thread_id,
             delegation_id=delegation_id,
             initial_state=initial_state,
             session_metadata=session_metadata,

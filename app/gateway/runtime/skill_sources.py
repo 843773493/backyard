@@ -552,7 +552,9 @@ class GatewaySkillSourceOwner:
         user = self._selected_user()
         available = self._user_gateway_id is None or (user is not None and user.available)
         available = available and all(entry.available for entry in self._network)
-        visible = tuple(skills for key, skills in self._plugin_skills.items()
+        # 独立进程的就绪顺序不属于 Skill 版本，接管时沿稳定绑定身份排列。
+        visible = tuple(skills for key, skills in sorted(self._plugin_skills.items(),
+                        key=lambda item: (item[0][0], item[0][1], item[0][2] or ""))
                         if key[2] in {None, workspace_id} and skills.binding.enabled)
         entries = (*(user.entries if user is not None else ()), *self._network,
                    *(entry for skills in visible for entry in skills.entries))

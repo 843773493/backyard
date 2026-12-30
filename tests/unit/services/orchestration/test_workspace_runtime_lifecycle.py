@@ -145,8 +145,10 @@ class EmptyExecutionQueueService:
             queue_dispatch_policy="after_execution",
         )
 
-    async def startup_state(self):
-        return (), tuple(self._records)
+    async def startup_state(self, session_id: str, thread_id: str):
+        records = tuple(record for record in self._records
+                        if (record.cursor.admission.session_id, record.cursor.admission.thread_id) == (session_id, thread_id))
+        return (), records
 
     async def snapshot_version(self, _session_id: str) -> int:
         return len(self._records)
@@ -265,7 +267,7 @@ async def test_force_interrupt_persists_event_and_cancels_job(pending_checkpoint
     request = _created_request("ses_runtime", create_prefixed_id("thr"), "job_running")
     queue = runtime._execution_queue_service
     queue.add_started(request)
-    _, (queue_record,) = await queue.startup_state()
+    _, (queue_record,) = await queue.startup_state(request.payload.session_id, request.payload.thread_id)
     task = asyncio.create_task(asyncio.sleep(60))
     job = JobState(
         job_id=request.job_id,
@@ -326,7 +328,9 @@ async def test_trace_diagnostics_reject_invalid_events_without_blocking_job_reco
         tmp_path=tmp_path, session_lifecycle_guard=session_lifecycle_guard
     )
 
-    assert await runtime.reconcile_stale_executions() == 0
+    session_id = "ses_019b7e56befb747788f3efc9aace9dbc"
+    thread_id = get_session_path_resolver(tmp_path / ".bkyd" / "sessions").main_thread_id(session_id)
+    assert await runtime.reconcile_stale_executions(session_id, thread_id) == 0
     with pytest.raises(RuntimeError, match="Trace 事件协议无效"):
         runtime._trace_event_store.read_events("ses_019b7e56befb747788f3efc9aace9dbc")
 
@@ -366,7 +370,7 @@ async def test_terminal_trace_without_active_queue_admission_does_not_restore_or
     ))
     events_before = trace.read_events(session_id)
 
-    assert await runtime.reconcile_stale_executions() == 0
+    assert await runtime.reconcile_stale_executions(session_id, thread_id) == 0
     assert jobs._jobs == {}
     assert writer.calls == []
     assert trace.read_events(session_id) == events_before
@@ -436,7 +440,7 @@ async def test_startup_restores_only_the_matching_created_and_started_owner(
         ))
     runtime._execution_queue_service.add_started(request)
 
-    assert await runtime.reconcile_stale_executions() == 0
+    assert await runtime.reconcile_stale_executions(session_id, thread_id) == 0
 
     assert [kind for kind, _ in calls] == ["pending_checkpoint"]
     restored = jobs._jobs[request.job_id]
@@ -453,7 +457,7 @@ async def test_startup_restores_only_the_matching_created_and_started_owner(
 
 
 @pytest.mark.asyncio
-async def test_startup_rejects_duplicate_active_job_owners_before_recovery_side_effects(
+async def test_startup_rejects_conflicting_job_before_second_owner_side_effects(
     tmp_path: Path, session_bundle_factory, session_lifecycle_guard, recovery_inspectors,
 ) -> None:
     sessions_dir = tmp_path / ".bkyd" / "sessions"
@@ -475,13 +479,13 @@ async def test_startup_rejects_duplicate_active_job_owners_before_recovery_side_
         _created_request(other_session, resolver.main_thread_id(other_session), "job-conflicted"),
     )
 
+    await runtime.reconcile_stale_executions(session_id, resolver.main_thread_id(session_id))
     with pytest.raises(RuntimeError, match="活跃执行队列中的 Job owner 冲突"):
-        await runtime.reconcile_stale_executions()
+        await runtime.reconcile_stale_executions(other_session, resolver.main_thread_id(other_session))
 
-    assert calls == []
+    assert calls == [("pending_checkpoint", jobs._jobs["job-conflicted"])]
     assert writer.calls == []
-    assert jobs._jobs == {}
-    assert jobs._thread_current_job == {}
+    assert jobs._thread_current_job == {(session_id, resolver.main_thread_id(session_id)): "job-conflicted"}
 
 
 @pytest.mark.asyncio
@@ -530,7 +534,9 @@ async def test_startup_does_not_read_other_session_trace_bodies(
     monkeypatch.setattr(store, "iter_events", unexpected_trace_read)
     monkeypatch.setattr(runtime._message_stream_store, "has_unconfirmed_interrupt", AsyncMock(return_value=False))
 
-    assert await runtime.reconcile_stale_executions() == 0
+    for session_id in session_ids:
+        thread_id = get_session_path_resolver(sessions_dir).main_thread_id(session_id)
+        assert await runtime.reconcile_stale_executions(session_id, thread_id) == 0
 
     assert len(calls) == 2
     assert len(jobs._jobs) == 2

@@ -322,6 +322,35 @@ class OperationLeaseMixin:
         ).fetchone()
         return None if row is None else _lease_from_row(row)
 
+    def pending_context_controls(
+        self, thread_id: str | None, *, operation_prefix: str, reference_prefix: str = "",
+        first_only: bool = False,
+    ) -> tuple[SessionOperationLease, ...]:
+        """在原库选择本 Thread 的短写。无法归属的同类引用阻止核销，不能当成空结果。"""
+        self._ensure_open()
+        if not operation_prefix or thread_id == "":
+            raise ValueError("控制操作必须明确原操作前缀和查询范围")
+        rows = self._connection.execute(
+            "WITH pending AS ("
+            "SELECT *,substr(recovery_ref,:start) AS body FROM session_operation_leases "
+            "WHERE state IN ('active','settling') AND operation_kind='context_control' "
+            "AND substr(operation_identity,1,length(:identity))=:identity "
+            "AND (:prefix='' OR substr(recovery_ref,1,length(:prefix))=:prefix)"
+            "), scoped AS ("
+            "SELECT *, CASE WHEN json_valid(body) AND :thread IS NOT NULL THEN "
+            "CASE WHEN json_type(body,'$.thread_id')='text' THEN nullif(json_extract(body,'$.thread_id'),'') END "
+            "END AS owner_thread FROM pending) "
+            "SELECT * FROM scoped WHERE owner_thread=:thread OR owner_thread IS NULL LIMIT :limit",
+            {"identity": operation_prefix, "prefix": reference_prefix, "start": len(reference_prefix) + 1,
+             "thread": thread_id, "limit": 1 if first_only else -1},
+        )
+        result = []
+        for row in rows:
+            if thread_id is not None and row["owner_thread"] is None:
+                raise RuntimeError(f"控制操作缺少可核验的 Thread 恢复引用: {row['operation_identity']}")
+            result.append(_lease_from_row(row))
+        return tuple(result)
+
     def list_non_terminal_leases(self) -> tuple[SessionOperationLease, ...]:
         """列出全部非终态（active|settling）lease（删除 drain/恢复路径）。"""
         self._ensure_open()

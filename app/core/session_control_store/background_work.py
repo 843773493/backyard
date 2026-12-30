@@ -148,11 +148,13 @@ class BackgroundWorkMixin:
             (thread_id, MCP_CONNECTION_WAIT_KIND, limit),
         )]
 
-    def list_unsettled_background_tasks(self) -> list[BackgroundTaskHandle]:
+    def list_unsettled_background_tasks(self, *, thread_id: str | None = None) -> list[BackgroundTaskHandle]:
         self._ensure_open()
         return [background_task_from_row(row) for row in self._connection.execute(
             "SELECT t.* FROM background_tasks t JOIN session_operation_leases l ON l.lease_id=t.lease_id "
-            "WHERE t.status NOT IN ('pending','running','reconcile_required') AND l.state IN ('active','settling')"
+            "WHERE t.status NOT IN ('pending','running','reconcile_required') AND l.state IN ('active','settling') "
+            + ("AND t.thread_id=? " if thread_id is not None else ""),
+            (thread_id,) if thread_id is not None else (),
         )]
 
     def claim_background_task(

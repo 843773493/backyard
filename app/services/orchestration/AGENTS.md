@@ -34,7 +34,9 @@ orchestration/
 ├── owner_thread_creation_factory.py      按操作作用域装配 Thread 创建依赖并显式关闭控制连接
 ├── runtime_source_dispatcher.py           内部 runtime source/wakeup 的准入与恢复派发
 ├── mcp_wait/                              MCP 连接终态观察、原子通知与原 thread 独立执行投递
-├── thread_residency.py                    runtime admission、generation、blocker 与 idle 回收流程
+├── thread_recovery.py                     工作区未结 Thread 的登记、接管、推进、定点重试及核销
+├── thread_residency.py                    Thread runtime admission、generation、blocker 与 idle 回收
+├── workspace_residency.py                 聚合工作区真实使用者及 30 分钟空闲判定
 ├── thread_residency_state.py               驻留内存状态、runtime slot 和 lease
 ├── session_subagent_service.py            Session subagent 委派
 ├── session_title_service.py               消费首次有效用户准入与快捷 Fork 发布，生成标题并交原目录提交
@@ -66,12 +68,12 @@ orchestration/
 
 - 以流程控制为中心，不承担数据持久化职责。
 - 会话停止在 Job owner 关闭准入期间结算执行，再等待原 holder 并在 Session gate 外排空资源；各 owner 的短写取得原 gate，不能持有等待者结算所需的 gate。每次冻结一份 `runtime.session_stop` 策略。普通停止完成后允许显式新操作，旧队列保留或丢弃；删除前必要排空不可由配置禁用，资源未核实停止时禁止继续数据删除。
-- `execution_queue.py` 的全工作区恢复扫描逐个取得短 topology 准入和 Session read guard，重新核对 catalog active 状态后读取 main/child 队列；guard 覆盖同步读取线程及取消结算，不并持两个 Session 锁。删除排空中的精确 Session 读取沿用调用方已有准入，不重入该锁；原存储故障继续抛出。执行数据由 rollout owner 保存，既有 v5 显式迁移仍经同一 owner 导入。
+- 新来源优先走原输入、回执、后台工作或流入口。跨库首写前由公共入口取得 `ThreadRecovery.writing`，退出时自动合并复核。仅在已有登记的异步义务结清后使用 `changed`。新增持久义务在工作区容器把精确检查和必要的接管、推进操作绑定在一起。启动只读候选，存量覆盖与显式预检另走原 owner。
 - 由装配入口显式传入依赖，通过 owner 的公开操作编排流程。
 - 组合根为每一代 Thread 准备资源注册表、激活协调器和 Skill 目录，并将各来源接入原生命周期。执行器只在图构建后启动已装配的发布，不读取 MCP 发布内部状态。
 - `AgentExecutionService` 只驱动真实执行，不承担工具定义查询或缓存。当前目录由 `business/agent_tool_settings/catalog.py` 独立读取；冻结工具发现继续消费原调用的封存目录，不能用最新管理定义替换。
 - 失败必须立即暴露，不能默认继续。
-- `workspace_runtime_lifecycle.py` 从已登记 Session、持久准入、队列及原提交终态确定启动恢复范围，校验活跃记录身份后再处理恢复。Trace 的格式预检和诊断正文读取由 `session_trace` owner 负责。
+- `workspace_runtime_lifecycle.py` 按精确 Thread 核对持久准入、队列及原提交终态，校验活跃记录身份后再处理恢复。Trace 的格式预检和诊断正文读取由 `session_trace` owner 负责。
 - 启动恢复在领取执行队列前装载持久 Thread 暂停门；暂停中的丢失执行只结算，不自动续接工具 checkpoint。显式继续由 `runtime_source_dispatcher.py` 按原 pause_id 幂等准入新执行。已有任务 Turn 保留原根及 Turn，恢复提示和队列一起提交；无 Turn 的原执行沿其既有 source 准入。
 - 工具参数流只在累计正文可能以 JSON 对象结束时调用标准 JSON 解析器；不完整、格式无效或非对象的输入仍保留 raw 和未完成标记，不能提前触发工具执行。
 - Terminal完成监控的关闭每次最多观察原任务30秒；到期保留句柄和关闭准入，重入不再次取消原扫描或重启监控。正常轮询中的可重试错误在关闭阶段须交回原异常，不能消耗后返回成功。原结果交回Workspace后才继续后续依赖，不能把观察到期当作扫描已停止或整个shutdown已有硬期限。

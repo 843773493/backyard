@@ -1625,6 +1625,7 @@ def test_abort_record_preparing_to_aborted_then_idempotent(
     again = store.abort_thread_creation_record("key-1", "另一个原因")
     assert again.state == "aborted"
     assert again.abort_reason == "定点清理完成"
+    assert store.find_context_thread_creation(aborted.child_thread_id) == aborted
     # aborted 拒绝发布
     with pytest.raises(RuntimeError, match="已中止"):
         store.publish_thread_creation_record("key-1", session_id=PUBLISHED_OWNER_SESSION_ID)
@@ -3751,9 +3752,9 @@ def test_thread_catalog_primary_key_frozen_for_uuidv7(
         for statement, index in (
             ("SELECT thread_id FROM thread_catalog WHERE deletion_revision IS NULL AND directory_pending IS NOT NULL",
              "thread_directory_pending"),
-            ("SELECT thread_id FROM thread_catalog WHERE kind='child' AND archived_at IS NULL "
+            (("SELECT thread_id FROM thread_catalog WHERE kind='child' AND archived_at IS NULL "
              "AND deletion_revision IS NULL AND (directory_sort_at,thread_id)<('2026','thr') "
-             "ORDER BY directory_sort_at DESC,thread_id DESC LIMIT 65", "thread_directory_page"),
+             "ORDER BY directory_sort_at DESC,thread_id DESC LIMIT 65"), "thread_directory_page"),
         ):
             plan = [row[3] for row in store.connection.execute("EXPLAIN QUERY PLAN " + statement)]
             assert any(index in row for row in plan), plan
@@ -3947,6 +3948,28 @@ def test_remote_page_database_unique_ordinal_and_call(store: SessionControlStore
     with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
         raw_execute(store, "INSERT INTO remote_observation_pages VALUES(?,?,?,?,?,NULL,NULL)", ("obs_constraint", "target", "call-one", 1, "{}"))
     assert len(store.list_remote_pages("obs_constraint", side="target")) == 1
+
+
+def test_remote_observations_can_be_listed_by_exact_thread(store: SessionControlStore) -> None:
+    store.admit_remote_observation(
+        "obs_source_thread", side="source",
+        request={"input": {}, "envelope": {"source": {"thread_id": "thr_source"},
+                                            "target": {"thread_id": "thr_target"}}},
+        expires_at=JUNE_2.isoformat(),
+    )
+    store.admit_remote_observation(
+        "obs_target_thread", side="target",
+        request={"source": {"thread_id": "thr_source"}, "target": {"thread_id": "thr_target"}},
+        expires_at=JUNE_2.isoformat(),
+    )
+
+    assert tuple(item.observation_id for item in store.list_remote_observations(thread_id="thr_source")) == (
+        "obs_source_thread", "obs_target_thread",
+    )
+    assert tuple(item.observation_id for item in store.list_remote_observations(thread_id="thr_target")) == (
+        "obs_source_thread", "obs_target_thread",
+    )
+    assert store.list_remote_observations(thread_id="thr_unrelated") == ()
 
 
 def test_operation_replay_store_is_read_only_without_initialization(tmp_path: Path) -> None:

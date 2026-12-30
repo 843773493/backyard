@@ -3,13 +3,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import httpx
 
+from app.abstractions.workspace_resources import ResourceActivity
 from app.protocol.gateway_http import GATEWAY_ID_HEADER
 from app.schemas.internal_v2.node_debug import (
     NodeDebugBreakpointEdits,
@@ -148,6 +149,7 @@ class NodeDebugService(
         session_store: NodeDebugSessionStore | None = None,
         session_admission: NodeDebugSessionAdmission,
         external_resource_leases: ExternalResourceLeaseLedger,
+        resource_activity: ResourceActivity | None = None,
         residency_tracker: ThreadResidencyTracker | None = None,
         state_events: ResourceStateEventPublisher | None = None,
         workspace_id: str | None = None,
@@ -161,6 +163,7 @@ class NodeDebugService(
         #: 唯一 external_resource_leases 账本。只登记/结清 typed ``node_debug_process``
         #: 占用，不参与任何进程状态判断（见 claim_runtime 的职责说明）。
         self._external_resource_leases = external_resource_leases
+        self._resource_activity = resource_activity
         #: ThreadResidency 的 blocker 上报目标（R5b）：把已核实的 claim 相位变化单向
         #: 推送为 thread 的 idle blocker；本服务绝不反向读取 residency 推断进程状态。
         self._residency_tracker = residency_tracker
@@ -457,6 +460,23 @@ class NodeDebugService(
                 f"gateway_id={gateway_id}, workspace_id={self._workspace_id}, count={len(candidates)}"
             )
         return candidates[0]
+
+    async def prepare_debugger_contributions(
+        self, *, workspace_id: str, gateway_id: str, request_id: str,
+    ) -> NodeDebugDebuggerContributionsDTO:
+        """显式准备 Node Debug 后再读取真实 ready 注册。"""
+        if self._workspace_id is None or workspace_id != self._workspace_id:
+            raise ValueError("Debug 声明准备 workspace_id 与当前 Backend owner 不匹配")
+        async with self.use_debugger_runtime():
+            return await self.get_debugger_contributions(
+                workspace_id=workspace_id, gateway_id=gateway_id, request_id=request_id,
+            )
+
+    def use_debugger_runtime(self):
+        """覆盖 Node Debug 启动握手，进程 claim 建立后由其原 lease 继续持有。"""
+        if self._resource_activity is None:
+            return nullcontext()
+        return self._resource_activity.use_resource("debugging")
 
     def _owner_lock(self, owner: NodeDebugRunOwner) -> asyncio.Lock:
         """取（或懒建）该 owner 的临界区：串行化 start/stop/restart/close 的整段序列。

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,7 +27,8 @@ from app.schemas.internal_v2.thread_notices import (
 
 _MIGRATION_FILES: Annotated[
     tuple[str, ...], "backyard.version:message-stream-activity.sqlite", "backyard.contract-files:migrations/*.sql",
-] = ("migrations/001_activity_index.sql", "migrations/v1_sqlite_to_v2_sqlite.sql", "migrations/v2_sqlite_to_v3_sqlite.sql")
+] = ("migrations/001_activity_index.sql", "migrations/v1_sqlite_to_v2_sqlite.sql", "migrations/v2_sqlite_to_v3_sqlite.sql",
+     "migrations/v3_sqlite_to_v4_sqlite.sql")
 _MIGRATIONS = tuple(load_sql(__package__, file) for file in _MIGRATION_FILES)
 ACTIVITY_INDEX_SCHEMA_VERSION = len(_MIGRATIONS)
 _ActivityRows = dict[str, tuple[int, str, str, str | None]]
@@ -114,7 +115,7 @@ class MessageStreamIndex:
             value = self._required.read_text(encoding="utf-8").strip()
         except FileNotFoundError:
             return 0
-        if value not in {"2", "3"}:
+        if value not in {"2", "3", "4"}:
             raise RuntimeError(f"未知消息流索引发布版本，保留原件: {self.path}")
         return int(value)
 
@@ -232,6 +233,40 @@ class MessageStreamIndex:
                 f"SELECT {_STREAM_COLUMNS} FROM activity_streams WHERE retirement_state=0"
             )}
 
+    def recovery_streams(self, thread_id: str) -> dict[str, StreamRecord]:
+        """只返回一个 Thread 尚需核对或终态修正的流。"""
+        with self._connection() as connection:
+            return {row[0]: StreamRecord(*row) for row in connection.execute(
+                f"SELECT {_STREAM_COLUMNS} FROM activity_streams "
+                "WHERE thread_id=? AND retirement_state=0 "
+                "AND (terminal_commit_id IS NULL OR terminal_outcome='execution_lost')",
+                (thread_id,),
+            )}
+
+    def streams_for_thread(self, thread_id: str, stream_ids: Sequence[str]) -> dict[str, StreamRecord]:
+        """批量核对 Thread 导航索引中的流，避免逐流打开 SQLite。"""
+        if not stream_ids:
+            return {}
+        with self._connection() as connection:
+            records: dict[str, StreamRecord] = {}
+            for start in range(0, len(stream_ids), 500):
+                chunk = stream_ids[start : start + 500]
+                rows = connection.execute(
+                    f"SELECT {_STREAM_COLUMNS} FROM activity_streams WHERE thread_id=? "
+                    f"AND stream_id IN ({','.join('?' for _ in chunk)})",
+                    (thread_id, *chunk),
+                )
+                records.update((row[0], StreamRecord(*row)) for row in rows)
+            return records
+
+    def has_recovery_streams(self, thread_id: str) -> bool:
+        with self._connection() as connection:
+            return connection.execute(
+                "SELECT 1 FROM activity_streams WHERE thread_id=? AND retirement_state=0 "
+                "AND (terminal_commit_id IS NULL OR terminal_outcome='execution_lost') LIMIT 1",
+                (thread_id,),
+            ).fetchone() is not None
+
     def expired_streams(self, stream_ids: set[str]) -> set[str]:
         if not stream_ids:
             return set()
@@ -346,6 +381,37 @@ class MessageStreamIndex:
                     self._insert_attempt(connection, stream, payload, sequence)
 
             yield register
+
+    def record_subcall(
+        self, stream: str, attempt: str, sequence: int, operation_id: str, tool_name: str,
+        target: str | None, status: str, settings_key: str | None, settings_ack: str | None,
+    ) -> None:
+        """按原 attempt 和分配序号绑定。重复开始或已结清的父调用不能再接纳子操作。"""
+        with self._connection(write=True) as connection:
+            if status == "running":
+                connection.execute(
+                    "INSERT INTO stream_pending_subcalls VALUES (?,?,?,?,?,?,?,NULL,NULL)",
+                    (stream, attempt, sequence, operation_id, tool_name, target, status),
+                )
+                return
+            result = connection.execute(
+                "UPDATE stream_pending_subcalls SET status=?, settings_key=coalesce(settings_key,?), "
+                "settings_ack=CASE WHEN settings_key IS NOT NULL THEN ? END "
+                "WHERE stream_id=? AND tool_execution_id=? AND sequence=? AND operation_id=? "
+                "AND status IN ('running','submitting') AND (settings_key IS NULL OR ? IS NULL)",
+                (status, settings_key, settings_ack, stream, attempt, sequence, operation_id, settings_key),
+            )
+            if result.rowcount != 1:
+                raise RuntimeError(f"找不到待结算的原工具子调用: {operation_id}")
+
+    def pending_subcalls(self, stream: str, attempt: str) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            connection.row_factory = sqlite3.Row
+            return [dict(row) for row in connection.execute(
+                "SELECT sequence,operation_id,tool_name,target,status,settings_key,settings_ack "
+                "FROM stream_pending_subcalls WHERE stream_id=? AND tool_execution_id=? ORDER BY sequence",
+                (stream, attempt),
+            )]
 
     def confirm_attempts(self, stream: str, attempts: list[tuple[str, str, int]]) -> None:
         """按已提交结果的原 attempt 结清，不能按调用 ID 一并删除后续重试。"""

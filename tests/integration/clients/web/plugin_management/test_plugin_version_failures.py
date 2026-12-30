@@ -48,12 +48,17 @@ with attempts.open('a', encoding='utf-8') as stream:
 if identity['package_version'] == '2.0.0' and sum(
     json.loads(line)['version'] == '2.0.0' for line in attempts.read_text().splitlines()) == 1:
     sys.exit(23)
-async def shutdown(): server.should_exit = True
+async def shutdown():
+    if attempts.with_suffix('.slow').exists():
+        attempts.with_suffix('.slow').unlink()
+        await asyncio.sleep(17)
+    server.should_exit = True
 app = FastAPI()
 app.add_middleware(TraceMiddleware)
 @app.middleware('http')
 async def fail_shutdown(request, call_next):
-    if identity['package_version'] == '3.0.0' and request.url.path == '/internal/plugin/shutdown':
+    if (identity['package_version'] == '3.0.0' or attempts.with_suffix('.reject').exists()) and request.url.path == '/internal/plugin/shutdown':
+        attempts.with_suffix('.reject').unlink(missing_ok=True)
         return JSONResponse({'detail': 'controlled shutdown failure'}, status_code=500)
     return await call_next(request)
 app.include_router(plugin_command_router({}, shutdown=shutdown))
@@ -120,11 +125,11 @@ def test_workbench_version_failure_keeps_desired_and_requires_explicit_restart(
             "BACKYARD_PLUGIN_VERSION_FAILURE_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{version_failure_port}",
                 "packages": packages, "attempts": str(attempts), "resultPath": str(result_path),
                 "phase": phase, "expectedStarts": expected_starts})}
-        command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",
+        command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "320", "--",
             "bun", str(Path(__file__).with_name("plugin_version_failures.mjs"))]
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / phase / "chromium-tmp") as temporary:
             run = subprocess.run(command, cwd=context.project_root, env=environment | temporary,
-                capture_output=True, text=True, timeout=195, check=False)
+                capture_output=True, text=True, timeout=335, check=False)
         (context.artifacts_dir / f"{phase}.stdout.raw").write_text(run.stdout, encoding="utf-8")
         (context.artifacts_dir / f"{phase}.stderr.raw").write_text(run.stderr, encoding="utf-8")
         (context.artifacts_dir / f"{phase}.process.json").write_text(json.dumps({"command": command,

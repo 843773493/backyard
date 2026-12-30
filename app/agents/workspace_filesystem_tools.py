@@ -526,7 +526,8 @@ def configure_workspace_filesystem_tools(
         middleware.tools[index] = tool_type.from_function(
             name=tool.name,
             metadata={"ui": {"activity": {"running": running[tool.name]}},
-                      "backyard_read_only": tool.name in {"read_file", "glob", "grep"}},
+                      "backyard_read_only": tool.name in {"read_file", "glob", "grep"},
+                      "backyard_parallel_safe": tool.name in {"read_file", "glob", "grep"}},
             description=FILESYSTEM_TOOL_DESCRIPTIONS[tool.name],
             func=sync_implementation,
             coroutine=async_implementation,

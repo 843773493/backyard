@@ -4,7 +4,7 @@ import asyncio
 import logging
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -60,8 +60,9 @@ class ReloadLifecycleMixin:
     @asynccontextmanager
     async def mutation_guard(self) -> AsyncIterator[None]:
         """包删除／显式重启与配置提交共享原准入，不新增配置事实源。"""
-        async with self._reload_lock:
+        async with self._mutation_lock:
             yield
+
     def __init__(
         self,
         *,
@@ -90,6 +91,7 @@ class ReloadLifecycleMixin:
         self._watcher: ConfigFileWatcher | None = None
         self._event_prune_task: asyncio.Task[None] | None = None
         self._reload_lock = asyncio.Lock()
+        self._mutation_lock = asyncio.Lock()
         now = datetime.now(UTC)
         self._state_store.recover_expired_config_applies(
             config_domain=self._CONFIG_DOMAIN
@@ -386,17 +388,19 @@ class ReloadLifecycleMixin:
         self, *, before_build: Callable[[], bool] | None = None,
         idempotency_key: str | None = None, source_edit: dict[str, object] | None = None,
     ) -> None:
-        async with self._reload_lock:
+        async with self._reload_lock, AsyncExitStack() as admission:
+            await admission.enter_async_context(self.mutation_guard())
             if before_build is not None and not before_build():
                 return
-            await self._reload_candidate(idempotency_key=idempotency_key, source_edit=source_edit)
+            await self._reload_candidate(admission, idempotency_key=idempotency_key, source_edit=source_edit)
 
     async def prepare_installed_upgrade_restart(self, *, inline_uri: str) -> GatewayRestartIntentRecord | None:
-        async with self._reload_lock:
-            return await self._reload_candidate(idempotency_key=None, source_edit=None, release_upgrade=inline_uri)
+        async with self._reload_lock, AsyncExitStack() as admission:
+            await admission.enter_async_context(self.mutation_guard())
+            return await self._reload_candidate(admission, idempotency_key=None, source_edit=None, release_upgrade=inline_uri)
 
     async def _reload_candidate(
-        self, *, idempotency_key: str | None, source_edit: dict[str, object] | None,
+        self, admission: AsyncExitStack, *, idempotency_key: str | None, source_edit: dict[str, object] | None,
         release_upgrade: str | None = None,
     ) -> GatewayRestartIntentRecord | None:
         service = cast("GatewayConfigReloadService", self)
@@ -846,6 +850,8 @@ class ReloadLifecycleMixin:
                                 )
                             except BaseException as cleanup_error:  # noqa: BLE001 - 私密输入退役错误独立结算。
                                 settlement.record_settlement_error(cleanup_error)
+                # 期望已发布，运行句柄仍保护旧包。配置写入保持顺序，独立管理操作无需等进程退出。
+                await admission.aclose()
                 if promoted and self._on_committed_config is not None:
                     try:
                         # active 已提交；运行消费失败不得改写配置提交事实。

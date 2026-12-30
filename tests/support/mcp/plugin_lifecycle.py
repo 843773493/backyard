@@ -23,7 +23,7 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
 from tests.support.api_helpers import create_session, with_message_run_operation_id
-from tests.support.api_waiters import wait_for_job_done, wait_for_workspace_ready
+from tests.support.api_waiters import wait_for_workspace_ready
 from tests.support.mcp.http_endpoint import (
     http_schema_endpoint_factory as http_schema_endpoint_factory,  # noqa: PLC0414 - 唯一真实 HTTP MCP 装具
 )
@@ -332,10 +332,25 @@ async def _agent_call(case: McpPluginCase, *, phase: str, load_skill: bool = Fal
     assert response.headers["X-Request-ID"] == request_id
     assert response.json()["request_id"] == request_id
     admission = response.json()["data"]
-    await wait_for_job_done(client, admission["job_id"], max_attempts=120)
-    activity = await client.get(f"/api/v1/sessions/{session}/turns/{admission['turn_id']}/message-stream/events")
-    activity.raise_for_status()
-    events = activity.json()["data"]
+    # 原始流在 Turn 结算后会回收，必须在活动期采样，不能结算后再读历史。
+    events: list[dict] = []
+    async with asyncio.timeout(120):
+        while True:
+            status = await client.get(f"/api/v1/jobs/{admission['job_id']}")
+            status.raise_for_status()
+            job = status.json()["data"]
+            if job["status"] in {"completed", "succeeded"}:
+                break
+            if job["status"] in {"failed", "cancelled", "timed_out"}:
+                raise AssertionError(f"MCP plugin Job failed: {job}")
+            activity = await client.get(
+                f"/api/v1/sessions/{session}/turns/{admission['turn_id']}/message-stream/events"
+            )
+            if activity.is_success:
+                events = activity.json()["data"]
+            elif activity.status_code not in {410, 503}:
+                activity.raise_for_status()
+            await asyncio.sleep(0.05)
     progress = [event["payload"]["detail"] for event in events
                 if event["type"] == "activity.updated" and "progress" in event["payload"].get("detail", {})]
     assert [(detail["progress"], detail["total"]) for detail in progress] == [(1, 2), (2, 2)]

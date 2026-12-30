@@ -21,7 +21,11 @@ from app.gateway.runtime.service_plugins.runtime import (
 )
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
 from app.gateway.secrets.vault import SecretVault
-from app.schemas.gateway.service_plugin import PluginBinding
+from app.schemas.gateway.service_plugin import (
+    PluginBinding,
+    PluginInstanceStatus,
+    RestartPluginRequest,
+)
 from app.schemas.gateway.skill_sources import GatewaySkillPublicationRequest
 from app.schemas.internal_v2.resource_navigation import ResourceNavigationRequest
 from app.services.infrastructure.resource_platform.sources.resource_navigation import (
@@ -117,13 +121,17 @@ async def test_code_restart_preserves_static_skill_publication(
     async def started(_key, slot, *, parameters):
         assert parameters == {}
         slot.state = "ready"
+        slot.receipt = PluginInstanceStatus(gateway_id=GATEWAY, **binding.model_dump(exclude={"enabled"}),
+            instance_scope="workspace", instance_id=slot.attempt_id, process_id=1, status="ready",
+            management_protocol_version=1, extension_contract_version=1, services=[])
 
+    case.runtime.set_workspace_active(WORKSPACE_A, True)
     monkeypatch.setattr(case.runtime, "_start", started)
     await case.runtime.apply_scope([binding], revision="first", workspace_id=WORKSPACE_A)
     accepted = case.owner.snapshot(workspace_id=WORKSPACE_A)
     uri = accepted.entries[0].display_uri
 
-    async def stopped(_key, slot):
+    async def stopped(_key, slot, _window):
         # 旧进程停止期间说明仍可读取；显式重启不能使静态来源短暂失效。
         assert case.owner.snapshot(workspace_id=WORKSPACE_A) == accepted
         result = await case.owner.navigate(ResourceNavigationRequest(uri=uri, operation="read"),
@@ -132,7 +140,12 @@ async def test_code_restart_preserves_static_skill_publication(
         slot.state = "stopped"
 
     monkeypatch.setattr(case.runtime, "_stop", stopped)
-    status = await case.runtime.apply_binding(binding, revision="restart", restart=True, parameters={})
+    request = RestartPluginRequest(
+        gateway_id=GATEWAY, workspace_id=WORKSPACE_A, package_id=binding.package_id,
+        package_version=binding.package_version, plugin_id=binding.plugin_id, revision="first",
+        expected_instance_id=case.runtime.slots[case.runtime.key(binding)].receipt.instance_id, operation_id="restart",
+    )
+    status = await case.runtime.apply_binding(binding, revision="first", restart=request, parameters={})
     assert status["state"] == "ready"
     assert case.owner.snapshot(workspace_id=WORKSPACE_A) == accepted
 

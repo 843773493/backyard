@@ -282,6 +282,9 @@ async def _route(references: ExitStack, connection: HTTPConnection, auth: Gatewa
         else:
             endpoint = owner.service_endpoint(binding, service_id=service_id,
                 instance_id=selected_instance, websocket=websocket)
+        # 观察和资源变化流随实例退役，只有业务请求持有运行实例。
+        if not policy.resource_stream:
+            references.callback(await owner.hold_service_request(binding, endpoint.instance_id))
     if expected_digest is not None and expected_digest != endpoint.package_digest:
         raise LookupError("插件制品已变化，请重新核对原授权")
     headers.update({"X-Local-Token": endpoint.token, "X-Request-ID": get_request_id(connection),

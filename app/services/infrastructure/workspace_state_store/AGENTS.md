@@ -26,6 +26,7 @@ workspace_state_store/
     ├── 026.sql          Goal 同步命令的最小原身份回执
     ├── 027.sql          原 MCP 连接操作的有界安全原因
     ├── 028.sql          下线会话生成动作：运行账本与会话索引只保留持久任务动作
+    ├── v36_sqlite_to_v37_sqlite.sql  未结 Thread 定位、覆盖进度与通信观察的最早到期时间
     └── legacy_config/   仅供一次性旧表迁移的 SQL
 ```
 
@@ -48,6 +49,8 @@ workspace_state_store/
 
 - `WorkspaceStateStore` 是唯一数据库 owner；mixins 只使用 owner 提供的 `_database`。
 - 保持配置生命周期的事务、revision、冲突及错误归属语义。
+- v37 的恢复索引只登记精确 Session 和 Thread 身份。先持久登记再提交跨库工作，业务结果与领取资格仍由原 owner 核对。覆盖进度只在当前批已查证或已持久登记后推进。
+- 通信观察只按 Session 登记最早清理期限，通信原件和租约仍在原控制库。到期按索引限量领取，不遍历会话。
 - 静默结构在 v33 登记。到期读取只查部分索引并按 64 条交付，首个请求按精确 Thread、收敛边界和执行身份消费。策略及是否生成摘要由调用方裁决。
 - SQL 迁移由 Python 显式排序和执行；迁移资源缺失时直接失败。
 - 修改后运行 `uv run ruff check` 和受保护的对应 pytest。

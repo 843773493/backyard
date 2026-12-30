@@ -5,6 +5,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { parse, modify, applyEdits } from 'jsonc-parser';
 import { installPlugin } from '../../../support/plugin_package.mjs';
+import { newOperationId } from '../../../support/operation_ids.mjs';
 
 const input = JSON.parse(process.env.BACKYARD_SETTINGS_SCHEMA_FIXTURE);
 const result = { phase: 'initialization', pageErrors: [], requests: [], writes: [], oldHostRequests: [], schemaRequests: [] };
@@ -179,10 +180,15 @@ try {
   const residue = await api(sourcePath, { headers: headers(b) });
   assert.equal(parse(residue.jsonc).plugins.configuration.values['schema.probe'].preference.mode, 'saved-B');
   result.unbind_released_only_owner = true; result.residue_preserved = true;
-  await api('/api/gateway/service-plugins/uninstall', { method: 'POST', body: {
-    gateway_id: health.gateway_id, package_id: 'schema.probe', package_version: '2.0.0' } });
-  await api('/api/gateway/service-plugins/uninstall', { method: 'POST', body: {
-    gateway_id: health.gateway_id, package_id: 'schema.probe', package_version: '3.0.0' } });
+  for (const version of ['2.0.0', '3.0.0']) {
+    const installation = (await api('/api/gateway/service-plugins/inventory', { method: 'POST', body: { gateway_id: health.gateway_id } }))
+      .packages.find(item => item.manifest.package_id === 'schema.probe' && item.manifest.version === version);
+    assert(installation, `缺少待卸载制品 ${version}`);
+    await api('/api/gateway/service-plugins/uninstall', { method: 'POST', body: {
+      gateway_id: health.gateway_id, package_id: 'schema.probe', package_version: version,
+      installation_id: installation.installation_id, operation_id: newOperationId(),
+    } });
+  }
   const schemas = await api('/api/gateway/service-plugins/configuration-schemas', { method: 'POST', body: { gateway_id: health.gateway_id, workspace_id: b.workspace_id } });
   assert(!schemas.plugins.some(plugin => plugin.package_id === 'schema.probe' && plugin.package_version === '2.0.0'));
   assert(!schemas.plugins.some(plugin => plugin.package_id === 'schema.probe' && plugin.package_version === '3.0.0'));
@@ -210,8 +216,13 @@ try {
   assert.equal(result.writes.length - writesBeforeResidueEdit, 2);
   assert(result.writes.slice(-2).every(write => write.workspace_id === b.workspace_id && write.gateway_id === health.gateway_id));
   result.unbound_residue_edit_delete = true;
+  const blockedInstallation = (await api('/api/gateway/service-plugins/inventory', { method: 'POST', body: { gateway_id: health.gateway_id } }))
+    .packages.find(item => item.manifest.package_id === 'schema.probe' && item.manifest.version === '1.0.0');
+  assert(blockedInstallation, '缺少仍被引用的待卸载制品');
   await api('/api/gateway/service-plugins/uninstall', { method: 'POST', body: {
-    gateway_id: health.gateway_id, package_id: 'schema.probe', package_version: '1.0.0' } }, 409);
+    gateway_id: health.gateway_id, package_id: 'schema.probe', package_version: '1.0.0',
+    installation_id: blockedInstallation.installation_id, operation_id: newOperationId(),
+  } }, 409);
   const runtime = await api('/api/gateway/service-plugins/status', { method: 'POST', body: { gateway_id: health.gateway_id } });
   assert(runtime.plugins.filter(plugin => plugin.binding.package_id === 'schema.probe').every(plugin => !plugin.instance));
   result.zero_runtime = true;

@@ -5,7 +5,7 @@ import { DeferredPromise, raceTimeout } from '../../../upstream/src/vs/base/comm
 import { Action } from '../../../upstream/src/vs/base/common/actions.js';
 import type { IQuickInputService } from '../../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import type { INotificationService } from '../../../upstream/src/vs/platform/notification/common/notification.js';
-import { DEFAULT_API_REQUEST_TIMEOUT_MS } from '../../../../web/src/api/http.js';
+import { DEFAULT_API_REQUEST_TIMEOUT_MS, HttpRequestError } from '../../../../web/src/api/http.js';
 import { watchPluginRuntimeStatus } from '../../../../web/src/api/pluginRuntimeStatus.js';
 import { watchConfigChanges } from '../../../../web/src/api/configSources.js';
 import type { PluginBinding, PluginInventoryResultDTO, PluginRuntimeStatusDTO, PluginTarget } from '@backyard/protocol/json/gateway/v2/service_plugin';
@@ -50,6 +50,7 @@ export function pluginDescription(plugin: PackagePlugin, manifest: PackageManife
 export function pluginStateLabel(state: string): string {
   switch (state) {
     case 'stopped': return t('plugins.state.stopped');
+    case 'sleeping': return t('plugins.state.sleeping');
     case 'starting': return t('plugins.state.starting');
     case 'ready': return t('plugins.state.ready');
     case 'stopping': return t('plugins.state.stopping');
@@ -128,8 +129,14 @@ export class PluginScope extends Disposable {
     this.changed.fire();
   }
   observeInventory(inventory: PluginInventoryResultDTO): void {
+    if (inventory.gateway_id !== this.target.gateway_id) throw new Error(t('plugins.inventoryOwnerMismatch'));
     this.inventory = inventory;
     void watchPluginInventory(this.target, this.controller.signal, snapshot => {
+      if (snapshot.gateway_id !== this.target.gateway_id) {
+        this.error = new Error(t('plugins.inventoryOwnerMismatch'));
+        this.changed.fire();
+        return;
+      }
       this.inventory = snapshot;
       this.changed.fire();
     }).catch(error => {
@@ -238,6 +245,47 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
   }
   const configure = (enabled: boolean | null | 'preserve', parameters = false, secret?: ReturnType<typeof writeOnlyFields>[number]) =>
     manageConfig(scope, target, workspace, quickInput, notifications, value, enabled, parameters, secret, lifecycle.check, lifecycle.token, lifecycle.signal);
+  // 只观察原操作。运行状态始终由原目标的订阅更新，迟到回执不能写回新代次。
+  const restart = async (recovery?: { operation_id: string; expected_attempt_id: string; workspace_config_revision?: string }) => {
+    const current = state.slot(manifest.package_id, plugin.id);
+    if (!status || !current || current.revision !== status.revision || current.binding?.package_version !== manifest.version
+      || current.instance?.instance_id !== status.instance?.instance_id || current.workspace_attempt_id !== status.workspace_attempt_id
+      || current.workspace_config_revision !== status.workspace_config_revision || current.attempt_id !== status.attempt_id) {
+      throw new Error(t('plugins.operationTargetChanged'));
+    }
+    const restartIdentity: { expected_instance_id?: string; expected_attempt_id?: string; workspace_config_revision?: string } = recovery
+      ? { expected_attempt_id: recovery.expected_attempt_id, workspace_config_revision: recovery.workspace_config_revision }
+      : status.instance ? { expected_instance_id: status.instance.instance_id } : {};
+    const envelope = { ...target, package_id: manifest.package_id, package_version: manifest.version,
+      plugin_id: plugin.id, revision: status.revision, workspace_id: workspace?.workspace_id,
+      operation_id: recovery?.operation_id ?? generateUuid(), ...restartIdentity };
+    if (!envelope.expected_instance_id && !envelope.expected_attempt_id) throw new Error(t('plugins.operationTargetChanged'));
+    let requestId: string | null = null;
+    let result: PluginRuntimeStatusDTO['plugins'][number];
+    try {
+      result = await gateway.request('/api/gateway/service-plugins/restart', {
+        method: 'POST', target, timeoutMs: 60_000, signal: lifecycle.signal, body: JSON.stringify(envelope),
+        onResponse: id => { requestId = id; },
+      });
+      if (result.gateway_id !== envelope.gateway_id || result.operation_id !== envelope.operation_id || result.binding?.package_id !== envelope.package_id
+        || result.binding.plugin_id !== envelope.plugin_id || result.binding.package_version !== envelope.package_version
+        || (result.binding.workspace_id ?? undefined) !== envelope.workspace_id
+        || (recovery && (result.revision !== envelope.revision || (recovery.workspace_config_revision
+          ? result.workspace_config_revision !== recovery.workspace_config_revision || !result.workspace_attempt_id
+          : !result.attempt_id)))
+        || (!recovery && result.state !== 'failed' && (result.state !== 'ready' || !result.instance
+          || result.instance.instance_id === status.instance?.instance_id))) {
+        throw new Error(t('plugins.receiptMismatch'));
+      }
+    } catch (error) {
+      if (error instanceof HttpRequestError && error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
+      const identity = [envelope.plugin_id, envelope.operation_id, recovery?.expected_attempt_id ?? status.instance?.instance_id,
+        target.gateway_id, target.gateway_connection_id, envelope.workspace_id,
+        envelope.package_id, envelope.package_version, envelope.revision, recovery?.expected_attempt_id, requestId].filter(Boolean).join(' / ');
+      throw new Error(t('plugins.lifecycleUnknown', identity, errorMessage(error)), { cause: error });
+    }
+    if (result.state === 'failed') throw new Error(result.error || t('plugins.state.failed'));
+  };
   if (workspaceHosted) {
     const reason = new Action('plugin.followsApplication', t('plugins.followsApplication'), undefined, false);
     actions.push(reason);
@@ -247,12 +295,10 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
         : binding?.enabled ? 'plugins.disableScope' : 'plugins.enableScope'), () => configure(!binding?.enabled));
       if (workspace && status?.state === 'failed' && status.binding?.package_version === manifest.version
         && status.workspace_attempt_id && status.workspace_config_revision) {
-        const envelope = { ...target, package_id: manifest.package_id, package_version: manifest.version,
-          plugin_id: plugin.id, workspace_id: workspace.workspace_id, revision: status.revision,
-          workspace_attempt_id: status.workspace_attempt_id, workspace_config_revision: status.workspace_config_revision,
-          operation_id: generateUuid() };
+        const expected_attempt_id = status.workspace_attempt_id;
+        const { workspace_config_revision } = status;
         action('plugin.recover', t(status.binding.enabled ? 'plugins.retryStart' : 'plugins.retryStop'), () =>
-          gateway.request('/api/gateway/service-plugins/restart', { method: 'POST', target, body: JSON.stringify(envelope) }), false);
+          restart({ expected_attempt_id, workspace_config_revision, operation_id: generateUuid() }), false);
       }
     }
     return actions;
@@ -285,11 +331,14 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
     for (const field of writeOnlyFields(configuration)) {
       action(`plugin.secret.${field.pointer}`, field.pointer ? t('plugins.manageSecret', field.pointer) : t('plugins.manageSecretLocation'), () => configure(null, false, field));
     }
-    if (status?.revision && plugin.runtime && binding?.enabled && status.binding?.package_version === manifest.version) {
-      action('plugin.restart', t('plugins.restartInstance'), () => gateway.request('/api/gateway/service-plugins/restart', {
-        method: 'POST', target, body: JSON.stringify({ ...target, package_id: manifest.package_id, package_version: manifest.version,
-          plugin_id: plugin.id, revision: status.revision, ...(workspace ? { workspace_id: workspace.workspace_id } : {}) }),
-      }));
+    if (status?.state === 'ready' && status.instance && plugin.runtime && binding?.enabled
+      && status.binding?.package_version === manifest.version) {
+      action('plugin.restart', t('plugins.restartInstance'), () => restart());
+    } else if (status?.state === 'failed' && status.attempt_id && plugin.runtime && binding?.enabled
+      && status.binding?.package_version === manifest.version) {
+      action('plugin.recover', t('plugins.retryStart'), () => restart({
+        operation_id: generateUuid(), expected_attempt_id: status.attempt_id!,
+      }), false);
     }
   }
   if (status?.error || state.error) actions.push(new Action('plugin.copyDiagnostic', t('shell.copyDiagnostic'), undefined, true, async () => {

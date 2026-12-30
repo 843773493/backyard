@@ -37,7 +37,11 @@ from app.gateway.server.developer_tools_proxy_policy import (
 )
 from app.gateway.server.service_plugin_proxy import register_service_plugin_proxy
 from app.gateway.server.service_plugins import router as service_plugins_router
-from app.schemas.gateway.service_plugin import PluginBinding
+from app.schemas.gateway.service_plugin import (
+    PluginBinding,
+    RestartPluginRequest,
+    WorkspacePluginActivityRequest,
+)
 from app.schemas.gateway.service_plugin_workspace import WorkspacePluginSnapshot
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.resource_platform.observation.source_update_policy import (
@@ -101,6 +105,7 @@ class InProcessWorkspacePluginBindings(WorkspacePluginBindings):
         if snapshot.workspace_id != target.workspace_id:
             raise ValueError("ConfigService 快照 Workspace 身份与 Gateway Registry 不一致")
         return WorkspacePluginSnapshot(
+            activity=WorkspacePluginActivityRequest(activity_revision=1, active=True),
             workspace_id=target.workspace_id,
             backend_id=self.backend_id,
             backend_generation=self.backend_generation,
@@ -163,7 +168,13 @@ class DeveloperToolsGateway(PluginServiceEndpoint):
     async def restart(self) -> None:
         """经原 Gateway 插件 owner 重启精确绑定。"""
 
-        await self.runtime.apply_binding(self.binding, revision=self.revision, restart=True,
+        restart = RestartPluginRequest(
+            gateway_id=self.runtime.gateway_id, workspace_id=self.workspace_id,
+            package_id=self.binding.package_id, plugin_id=self.binding.plugin_id,
+            package_version=self.binding.package_version, revision=self.revision,
+            expected_instance_id=str(self.instance["instance_id"]), operation_id=uuid4().hex,
+        )
+        await self.runtime.apply_binding(self.binding, revision=self.revision, restart=restart,
             parameters=self.runtime.slots[self.runtime.key(self.binding)].parameters)
         slot = self.runtime.slots[(self.binding.package_id, self.binding.plugin_id, self.workspace_id)]
         if slot.receipt is None or slot.state != "ready":

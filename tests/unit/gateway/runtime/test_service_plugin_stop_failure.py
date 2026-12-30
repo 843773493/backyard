@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+import time
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
@@ -22,6 +23,7 @@ from app.gateway.runtime.service_plugins.runtime import (
     GatewayPluginRuntime,
     PluginSlot,
     _ProcessRecord,
+    _StopWindow,
 )
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
 from app.gateway.secrets.vault import SecretVault
@@ -29,9 +31,21 @@ from app.schemas.gateway.service_plugin import (
     PluginBinding,
     PluginInstanceStatus,
     PluginSlotStatusDTO,
+    RestartPluginRequest,
     ServicePluginManifest,
 )
 from tests.support.plugin_package import native_plugin_target
+
+
+def _restart(owner: GatewayPluginRuntime, binding: PluginBinding) -> RestartPluginRequest:
+    slot = owner.slots[owner.key(binding)]
+    return RestartPluginRequest(
+        gateway_id=owner.gateway_id, package_id=binding.package_id, plugin_id=binding.plugin_id,
+        package_version=binding.package_version, workspace_id=binding.workspace_id, revision=slot.revision,
+        operation_id=f"restart-{slot.attempt_id}",
+        expected_instance_id=slot.receipt.instance_id if slot.ready and slot.receipt else None,
+        expected_attempt_id=slot.attempt_id if not slot.ready else None,
+    )
 
 
 @pytest.fixture
@@ -72,7 +86,9 @@ async def blocked_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         assert parameters == slot.parameters
         assert slot.declaration is not None
         process = Mock(spec=ManagedProcess)
+        process.close_failure = None
         process.is_alive.return_value = True
+        process.release_if_exited.return_value = False
         processes.append(process)
         slot.process, slot.process_version = process, slot.binding.package_version
         slot.base_url, slot.token, slot.state = "http://127.0.0.1:12345", "private", "ready"
@@ -254,12 +270,12 @@ async def test_failed_stop_keeps_actual_version_and_does_not_retry_unchanged_des
     assert len(processes) == 1 and processes[0].close.call_count == 1
     if operation == "disable":
         with pytest.raises(ValueError):
-            await owner.apply_binding(desired, revision="unrelated", restart=True, parameters={})
+            await owner.apply_binding(desired, revision="unrelated", restart=_restart(owner, desired), parameters={})
         assert processes[0].close.call_count == 1
     else:
         processes[0].close.side_effect = None
         restarted = PluginSlotStatusDTO.model_validate(await owner.apply_binding(
-            desired, revision="explicit", restart=True, parameters={}))
+            desired, revision="unrelated", restart=_restart(owner, desired), parameters={}))
         assert restarted.state == "ready" and restarted.instance is not None
         assert restarted.instance.package_version == "2.0.0"
         assert restarted.instance.instance_id == "instance-2" and len(processes) == 2
@@ -276,10 +292,10 @@ async def test_scope_removal_closes_instance_installed_while_waiting_for_binding
     finish_stop = asyncio.Event()
     stop = owner._stop
 
-    async def wait_before_stopping(key, slot: PluginSlot) -> None:
+    async def wait_before_stopping(key, slot: PluginSlot, window) -> None:
         entered_stop.set()
         await finish_stop.wait()
-        await stop(key, slot)
+        await stop(key, slot, window)
 
     monkeypatch.setattr(owner, "_stop", wait_before_stopping)
     desired = original.model_copy(update={"package_version": "2.0.0"})
@@ -599,7 +615,7 @@ async def test_desktop_setting_failure_revokes_old_endpoint_until_explicit_resta
     unchanged = await owner.apply_binding(desktop_binding, revision="unrelated", parameters=disabled)
     assert unchanged["state"] == "failed" and processes[-1] is previous and previous.close.call_count == 1
     previous.close.side_effect = None
-    restored = await owner.apply_binding(desktop_binding, revision="recover", parameters=disabled, restart=True)
+    restored = await owner.apply_binding(desktop_binding, revision="unrelated", parameters=disabled, restart=_restart(owner, desktop_binding))
     assert restored["state"] == "ready" and restored["instance"]["instance_id"] != instance
     assert owner.slots[owner.key(desktop_binding)].parameters == disabled
 
@@ -668,7 +684,7 @@ async def test_desktop_activation_excludes_protected_website_delivery(blocked_pl
         reading.clear()
         resume.clear()
         async with asyncio.timeout(5):
-            activation = asyncio.create_task(owner.apply_binding(desktop, revision="retry", parameters={}, restart=True))
+            activation = asyncio.create_task(owner.apply_binding(desktop, revision="start", parameters={}, restart=_restart(owner, desktop)))
             await reading.wait()
             delivery = asyncio.create_task(fill())
             await asyncio.sleep(0)
@@ -690,3 +706,165 @@ async def test_desktop_activation_excludes_protected_website_delivery(blocked_pl
     finally:
         resume.set()
         owner.slots.pop(owner.key(browser), None)
+
+
+async def test_explicit_retry_releases_verified_group_without_replaying_stop(blocked_plugin):
+    owner, processes, binding = blocked_plugin
+    first = await owner.apply_binding(binding, revision="v1", restart=_restart(owner, binding), parameters={})
+    assert first["state"] == "failed"
+    processes[0].close_failure = TimeoutError("首次强制结束")
+    processes[0].release_if_exited.return_value = True
+    second = await owner.apply_binding(binding, revision="v1", restart=_restart(owner, binding), parameters={})
+    assert second["state"] == "ready" and len(processes) == 2
+    processes[0].close.assert_called_once()
+    assert first["state"] == "failed" and "原进程仍未退出" in first["error"]
+
+
+async def test_shutdown_joins_cancelled_restart_and_rejects_late_start(blocked_plugin):
+    owner, processes, binding = blocked_plugin
+    process, = processes
+    process.close.side_effect = None
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def accept(request):
+        calls.append(str(request.url))
+        entered.set()
+        await release.wait()
+        return httpx.Response(200, json={"accepted": True, "instance_id": "instance-1", "process_id": 1})
+
+    await owner.client.aclose()
+    owner.client = httpx.AsyncClient(transport=httpx.MockTransport(accept))
+    restart = asyncio.create_task(owner.apply_binding(binding, revision="v1", restart=_restart(owner, binding), parameters={}))
+    await asyncio.wait_for(entered.wait(), 2)
+    assert owner.references(binding.package_id, "1.0.0")
+    restart.cancel()
+    owner.begin_shutdown(time.monotonic() + 12)
+    shutdown = asyncio.create_task(owner.close())
+    await asyncio.sleep(0)
+    release.set()
+    await shutdown
+    with pytest.raises(asyncio.CancelledError):
+        await restart
+    assert len(calls) == len(processes) == 1
+    process.close.assert_called_once()
+    assert not owner.references(binding.package_id, "1.0.0")
+
+
+async def test_short_outer_window_charges_queue_and_reserves_force_time(blocked_plugin):
+    owner, processes, binding = blocked_plugin
+    key = owner.key(binding)
+    slot = owner.slots[key]
+    now = time.monotonic()
+    window = _StopWindow(start=now, outer=now + 12)
+    budget = window.process(now + 3)
+    assert (budget.graceful, budget.final) == (now + 7, now + 12)
+    async with owner._locks[key]:
+        with pytest.raises(TimeoutError, match="排队超时"):
+            async with owner._binding_lock(key, _StopWindow(outer=time.monotonic() + 0.1)):
+                pytest.fail("不可越过绑定锁")
+    assert not processes[0].close.called and slot.process is processes[0]
+
+
+async def test_unverified_adoption_cannot_republish_or_kill(blocked_plugin, monkeypatch):
+    owner, processes, binding = blocked_plugin
+    original = owner.slots[owner.key(binding)]
+    record = _ProcessRecord(binding=binding, revision="v1", parameters_revision=original.parameters_revision,
+        process_id=12345, created_at=1.0, instance_id="old-instance",
+        base_url="http://127.0.0.1:12346", token="private")
+    process = Mock()
+    process.is_alive.return_value = True
+    process.release_if_exited.return_value = False
+    monkeypatch.setattr("app.gateway.runtime.service_plugins.runtime.AdoptedManagedProcess", Mock(return_value=process))
+    monkeypatch.setattr("app.gateway.runtime.service_plugins.runtime.psutil.Process",
+                        Mock(return_value=Mock(create_time=Mock(return_value=1.0))))
+    stopping = original.receipt.model_dump(mode="json") | {"process_id": 12345, "status": "stopping"}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=stopping))) as client:
+        saved_client, owner.client = owner.client, client
+        slot = await owner._adopt(record)
+        assert slot and slot.adoption_unverified and not slot.ready
+        key = owner.key(binding)
+        owner.slots[key] = slot
+        try:
+            result = await owner.apply_binding(binding, revision="v1", restart=_restart(owner, binding), parameters={})
+            assert result["state"] == "failed" and owner.references(binding.package_id, "1.0.0")
+            process.close.assert_not_called()
+            assert len(processes) == 1
+        finally:
+            owner.slots[key] = original
+            owner.client = saved_client
+
+
+async def test_close_blocks_replacement_during_config_change(blocked_plugin):
+    owner, processes, binding = blocked_plugin
+    process, = processes
+    process.close.side_effect = None
+    key = owner.key(binding)
+    first = owner.slots[key]
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def hold(_view):
+        entered.set()
+        await release.wait()
+
+    owner.contribution_hooks = Mock(deactivate=hold)
+    restart = asyncio.create_task(owner.apply_binding(binding, revision="v1", restart=_restart(owner, binding), parameters={}))
+    await asyncio.wait_for(entered.wait(), 2)
+    disabled = binding.model_copy(update={"enabled": False})
+    change = asyncio.create_task(owner.apply_binding(disabled, revision="v2", parameters={}))
+    await asyncio.sleep(0)
+    shutting_down = asyncio.create_task(owner.close())
+    await asyncio.sleep(0)
+    release.set()
+    await shutting_down
+    for task in (restart, change):
+        with pytest.raises(RuntimeError, match="Gateway 正在关闭"):
+            await task
+    process.close.assert_called_once()
+    assert len(processes) == 1
+    assert not first.ready and first.process is None
+    owner.contribution_hooks = None
+
+
+async def test_late_native_close_cannot_unlink_replacement(blocked_plugin):
+    owner, processes, binding = blocked_plugin
+    key = owner.key(binding)
+    original = owner.slots[key]
+    entered, release = asyncio.Event(), asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def late_close(*, budget):
+        loop.call_soon_threadsafe(entered.set)
+        asyncio.run_coroutine_threadsafe(release.wait(), loop).result(timeout=3)
+
+    processes[0].close.side_effect = late_close
+    closing = asyncio.create_task(owner._stop(key, original, _StopWindow(outer=time.monotonic() + 0.4)))
+    await asyncio.wait_for(entered.wait(), 2)
+    with pytest.raises(TimeoutError, match="尚未核实"):
+        await closing
+    assert owner.references(binding.package_id, binding.package_version)
+    replacement = PluginSlot(binding, "other", None, owner.gateway_id, package_digest=None)
+    owner.slots[key] = replacement
+    path = owner._record(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_private(path, b"replacement")
+    release.set()
+    await original.closing
+    assert original.process is None and path.read_bytes() == b"replacement"
+
+async def test_restart_replay_is_bound_to_one_replacement_in_the_same_revision(blocked_plugin):
+    owner, processes, binding = blocked_plugin
+    processes[0].close.side_effect = None
+    request = _restart(owner, binding)
+    first, repeated = await asyncio.gather(*(
+        owner.apply_binding(binding, revision="v1", parameters={}, restart=request) for _ in range(2)
+    ))
+    assert first == repeated and first["operation_id"] == request.operation_id
+    assert first["instance"]["instance_id"] == "instance-2"
+    assert len(processes) == 2 and processes[0].close.call_count == 1
+    for stale in (request.model_copy(update={"operation_id": "late"}),
+                  request.model_copy(update={"expected_instance_id": "instance-2"})):
+        with pytest.raises(ValueError):
+            await owner.apply_binding(binding, revision="v1", parameters={}, restart=stale)
+    processes[1].close.assert_not_called()
+    assert len(processes) == 2

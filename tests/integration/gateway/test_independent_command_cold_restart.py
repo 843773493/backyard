@@ -495,7 +495,10 @@ def test_independent_full_launcher(
                 )
                 assert (
                     reread.get("terminal_id") == independent_id
-                    and reread.get("output", "").strip() == "after"
+                    # 整组关闭已释放 Thread 阅读游标。重绑后用冷快照明确报告重放窗口缺口。
+                    and reread.get("output", "").strip().splitlines() == [
+                        "[... 早期终端输出已超出重放窗口，以下为当前缓冲区快照 ...]", "before", "after",
+                    ]
                 ), reread
                 assert (
                     workspace / "launches"

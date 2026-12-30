@@ -157,11 +157,34 @@ class RolloutComposerQueueMixin:
         ).fetchone()
         return ComposerQueueReceipt(*row) if row is not None else None
 
-    def composer_queue_receipt(self, session_id: str, thread_id: str, operation_id: str) -> ComposerQueueReceipt | None:
+    def composer_queue_receipt(
+        self, session_id: str, thread_id: str, operation_id: str, *, expected_message_id: str | None = None,
+    ) -> ComposerQueueReceipt | None:
         try:
-            with self._storage.read_connection(session_id, thread_id) as connection:
+            with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
+                if expected_message_id is not None:
+                    # 后台回报必须能证明原操作从未接收。队列和接收提交同事务写入。
+                    receipt = self._composer_receipt(connection, operation_id)
+                    if receipt is not None:
+                        if receipt.message_id != expected_message_id:
+                            raise RuntimeError(f"后台结果回执与原消息身份不一致: {operation_id}")
+                        return receipt
+                    if not connection.execute(
+                        "SELECT 1 FROM execution_queue_revision WHERE singleton_id=1",
+                    ).fetchone() or connection.execute(
+                        "SELECT 1 FROM storage_commits WHERE commit_kind=? AND subject_id=? LIMIT 1",
+                        (CommitKind.COMPOSER_RECEIVED.value, expected_message_id),
+                    ).fetchone():
+                        raise RuntimeError(f"无法核实后台结果的原队列回执: {operation_id}")
+                    return None
+                # 老结构没有 composer 回执列；其数据库不能含有此版本引入的接收记录。
+                columns = {row[1] for row in connection.execute("PRAGMA table_info(execution_queue)")}
+                if not {"composer_operation_id", "steering_commit_id", "steering_stopped_by"} <= columns:
+                    return None
                 return self._composer_receipt(connection, operation_id)
         except RolloutNotMaterializedError:
+            if expected_message_id is not None:
+                raise
             return None
 
     def enqueue_composer_input(
@@ -510,9 +533,9 @@ class RolloutComposerQueueMixin:
         self, connection: sqlite3.Connection, snapshot: ContextAssemblySnapshot,
         items: tuple[CanonicalItemRecord, ...], *, checkpoint_ns: str, admission: ExitStack,
         collaboration_eligible: CollaborationEligibility | None,
-    ) -> None:
+    ) -> tuple[str, ...]:
         if not items:
-            return
+            return ()
         # 只比较冻结的前缀，不用队列总 revision；追加未消费尾部不会废弃本请求。
         from itertools import islice
 
@@ -559,7 +582,8 @@ class RolloutComposerQueueMixin:
             commit_kind=CommitKind.ITEM_CONVERGENCE.value, subject_id=snapshot.assembly_id,
             idempotency_key=f"composer-application:{snapshot.assembly_id}", begin_transaction=False,
         )
-        for offset, (item, (received, _, _)) in enumerate(zip(items, prefix, strict=True), 1):
+        settled: list[str] = []
+        for offset, (item, (received, _, source)) in enumerate(zip(items, prefix, strict=True), 1):
             self._storage._bind_canonical_item_execution(
                 connection, item_id=item.item_id, execution_id=snapshot.execution_id,
             )
@@ -568,11 +592,14 @@ class RolloutComposerQueueMixin:
                 checkpoint_ns=checkpoint_ns, commit_id=commit_id, message_sequence=message_sequence + offset,
                 timestamp=item.created_at,
             )
-            connection.execute(
+            operation_id, = connection.execute(
                 "UPDATE execution_queue SET phase='terminal',composer_result='applied',"
-                "composer_target_execution_id=?,composer_assembly_id=?,updated_at=? WHERE composer_received_commit_id=?",
+                "composer_target_execution_id=?,composer_assembly_id=?,updated_at=? WHERE composer_received_commit_id=? "
+                "RETURNING composer_operation_id",
                 (snapshot.execution_id, snapshot.assembly_id, timestamp, received),
-            )
+            ).fetchone()
+            if source == "collaboration":
+                settled.append(operation_id)
             connection.execute("DELETE FROM composer_input_payloads WHERE received_commit_id=?", (received,))
         connection.execute(
             "UPDATE database_meta SET last_message_sequence=?,history_view_revision=history_view_revision+1,"
@@ -582,6 +609,8 @@ class RolloutComposerQueueMixin:
             connection, checkpoint_ns=checkpoint_ns, item_ids=(item.item_id for item in items), require_view=True,
             source_kind="canonical" if snapshot.turn_id is not None else "display_only",
         )
+
+        return tuple(settled)
 
     @staticmethod
     def record_first_root_adoption(
@@ -673,4 +702,6 @@ class RolloutComposerQueueMixin:
             root = self._accepted_root(connection, claimed.cursor.admission, "")
             revision = self._read_queue_revision(connection)
             self.commit_execution(connection, session_id, thread_id)
+        if head[7] == "collaboration" and self.on_collaboration_settled is not None:
+            self.on_collaboration_settled(session_id, (operation_id,))
         return claimed, root, revision

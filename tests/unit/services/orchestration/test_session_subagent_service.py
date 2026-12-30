@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -158,9 +159,12 @@ class _RecordingBinder:
 
 
 async def _bind_initial_execution_for_test(
-    owner_thread_creation_factory: OwnerThreadCreationFactory, session_id: str
+    owner_thread_creation_factory: OwnerThreadCreationFactory, session_id: str, thread_id: str,
 ) -> None:
     with owner_thread_creation_factory.for_owner_session(session_id) as thread_owner:
+        intent = thread_owner.control_store.find_initial_execution_intent_by_thread_id(thread_id)
+        if intent is None:
+            raise AssertionError(f"缺少初始执行 intent: {thread_id}")
         worker = InitialExecutionBindingWorker(
             store=thread_owner.control_store,
             claim_owner="test-binder",
@@ -168,9 +172,18 @@ async def _bind_initial_execution_for_test(
         )
         worker.start()
         try:
-            worker.bind_pending_once()
+            worker.bind_one(intent)
         finally:
             worker.stop()
+
+
+class _TestRecovery:
+    @contextmanager
+    def writing(self, _session_id: str, _thread_id: str):
+        yield
+
+    def changed(self, _session_id: str, _thread_id: str) -> None:
+        pass
 
 
 @pytest.fixture
@@ -202,9 +215,10 @@ def session_subagent_service(
         thread_creation_factory=owner_thread_creation_factory,
         jobs=jobs,
         initial_execution_binder=_RecordingBinder(),
-        bind_owner=lambda session_id: _bind_initial_execution_for_test(
-            owner_thread_creation_factory, session_id
+        recover_thread=lambda session_id, thread_id: _bind_initial_execution_for_test(
+            owner_thread_creation_factory, session_id, thread_id
         ),
+        recovery=_TestRecovery(),
         validate_model_plan=validate_model_plan,
     )
 
@@ -511,7 +525,7 @@ async def test_delegate_binding_failure_preserves_published_pending_intent(
     jobs: Mock,
     validate_model_plan: AsyncMock,
 ) -> None:
-    async def fail_binding(_session_id: str) -> None:
+    async def fail_binding(_session_id: str, _thread_id: str) -> None:
         raise RuntimeError("真实绑定失败")
 
     service = SessionSubagentService(
@@ -521,7 +535,8 @@ async def test_delegate_binding_failure_preserves_published_pending_intent(
         thread_creation_factory=owner_thread_creation_factory,
         jobs=jobs,
         initial_execution_binder=_RecordingBinder(),
-        bind_owner=fail_binding,
+        recover_thread=fail_binding,
+        recovery=_TestRecovery(),
         validate_model_plan=validate_model_plan,
     )
     with pytest.raises(RuntimeError, match="真实绑定失败"):
@@ -628,9 +643,10 @@ async def test_delegate_without_real_binder_fails_closed_before_side_effects(
         thread_creation_factory=owner_thread_creation_factory,
         jobs=jobs,
         initial_execution_binder=None,
-        bind_owner=lambda session_id: _bind_initial_execution_for_test(
-            owner_thread_creation_factory, session_id
+        recover_thread=lambda session_id, thread_id: _bind_initial_execution_for_test(
+            owner_thread_creation_factory, session_id, thread_id
         ),
+        recovery=_TestRecovery(),
         validate_model_plan=validate_model_plan,
     )
 

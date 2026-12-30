@@ -5,10 +5,18 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, aclosing, asynccontextmanager
+from contextlib import (
+    AbstractAsyncContextManager,
+    aclosing,
+    asynccontextmanager,
+    nullcontext,
+)
 from dataclasses import asdict
 from functools import partial
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
+
+if TYPE_CHECKING:
+    from app.services.orchestration.thread_recovery import ThreadRecovery
 
 from backyard_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 from backyard_plugin_sdk.request_context import (
@@ -111,7 +119,9 @@ class AgentMemoryService(MemoryReceiver):
         derived: DerivedExecutionService, require_tool: Callable[[str, str], Awaitable[None]],
         turn_history: SessionTurnHistoryService, transport: GatewaySessionContextClient,
         notify_history_changed: Callable[[str], None],
+        thread_recovery: ThreadRecovery | None = None,
     ) -> None:
+        self._recovery = thread_recovery
         self._workspace_id = workspace_id
         super().__init__(store)
         self._sessions, self._history, self._derived = sessions, history, derived
@@ -402,27 +412,29 @@ class AgentMemoryService(MemoryReceiver):
 
     @asynccontextmanager
     async def history_rewrite(self, session_id: str, thread_id: str) -> AsyncIterator[None]:
-        pending = await run_sync_shielded(
-            self._store.begin_local_history_recheck, self._workspace_id, session_id, thread_id,
-        )
-        try:
-            yield
-        finally:
-            if pending:
-                await self._reconcile_rewritten_history(session_id, thread_id)
-            self._notify_history_changed(session_id)
+        with self._recovery.writing(session_id, thread_id) if self._recovery is not None else nullcontext():
+            pending = await run_sync_shielded(
+                self._store.begin_local_history_recheck, self._workspace_id, session_id, thread_id,
+            )
+            try:
+                yield
+            finally:
+                if pending:
+                    await self._reconcile_rewritten_history(session_id, thread_id)
+                self._notify_history_changed(session_id)
 
-    async def recover_history_rewrites(self) -> None:
-        while pending := await run_sync_shielded(
-            self._store.pending_local_history_rechecks, self._workspace_id, limit=32,
-        ):
-            for session_id, thread_id in pending:
-                try:
-                    async with self._sessions.session_read_admission(session_id):
-                        await self._sessions.resolve_thread(session_id, thread_id)
-                        await self._reconcile_rewritten_history(session_id, thread_id)
-                except (NotFoundError, SessionDeletionPendingError):
-                    await self.retire_local_history(session_id, thread_id)
+    def has_pending_work(self, session_id: str, thread_id: str) -> bool:
+        return self._store.local_history_recheck_pending(self._workspace_id, session_id, thread_id)
+
+    async def recover_history_rewrite(self, session_id: str, thread_id: str) -> None:
+        if not await run_sync_shielded(self.has_pending_work, session_id, thread_id):
+            return
+        try:
+            async with self._sessions.session_read_admission(session_id):
+                await self._sessions.resolve_thread(session_id, thread_id)
+                await self._reconcile_rewritten_history(session_id, thread_id)
+        except (NotFoundError, SessionDeletionPendingError):
+            await self.retire_local_history(session_id, thread_id)
 
     async def _reconcile_rewritten_history(self, session_id: str, thread_id: str) -> None:
         def reconcile() -> None:

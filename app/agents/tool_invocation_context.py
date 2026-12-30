@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import hashlib
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from math import isfinite
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
@@ -17,6 +19,7 @@ from langchain_core.tools import BaseTool
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
 
+from app.agents.builtin_tool_registry import builtin_tool_ids
 from app.agents.file_read_ahead import FileReadAhead
 from app.agents.tool_output_middleware import executed_tool_identity
 from app.agents.tool_result_text import tool_output_status
@@ -58,6 +61,44 @@ from app.services.infrastructure.rollout_context.checkpoint.write_queue import (
     current_execution_writes,
     flush_execution_writes,
 )
+
+if TYPE_CHECKING:
+    from app.services.infrastructure.config.assisted_settings_receipts import (
+        SettingsOperation,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ProgrammaticSubcall:
+    model_call_id: str
+    parent_call_id: str
+    sequence: int
+    operation_id: str
+    tool_name: str
+    target: str | None
+
+    async def record(
+        self, status: str, *, settings_key: str | None = None, settings_ack: str | None = None,
+    ) -> None:
+        if sink := get_current_model_delta_sink():
+            await sink.record_tool_subcall(
+                self.model_call_id, self.parent_call_id, self.sequence, self.operation_id, self.tool_name,
+                self.target, status, settings_key, settings_ack,
+            )
+
+
+# 仅宿主在进入子调用时设置。Provider 配对、冻结目录和图回调仍然归属父调用。
+_SUBCALL = contextvars.ContextVar[ProgrammaticSubcall | None]("programmatic_subcall", default=None)
+
+
+def programmatic_parent_call_id() -> str | None:
+    child = _SUBCALL.get()
+    return child.parent_call_id if child else None
+
+
+async def bind_settings_operation(operation: SettingsOperation) -> None:
+    if child := _SUBCALL.get():
+        await child.record("submitting", settings_key=operation.model_dump_json(exclude_none=True))
 
 
 def tool_requires_commit(tool: BaseTool | None) -> bool:
@@ -118,6 +159,15 @@ class ToolInvocationContext:
         self._extension_catalog_binding: contextvars.ContextVar[
             ExtensionCatalogBindingRef | None
         ] = contextvars.ContextVar("extension_catalog_binding", default=None)
+        self._programmatic_dispatch: contextvars.ContextVar[
+            Callable[[list[tuple[str, dict[str, object]]]], Awaitable[list[dict[str, object]]]] | None
+        ] = contextvars.ContextVar("programmatic_dispatch", default=None)
+        self.confirmation_required_tool_names: frozenset[str] = frozenset()
+        self.programmatic_read_slots = asyncio.Semaphore(10)
+        self._dispatch_condition = asyncio.Condition()
+        self._dispatch_readers = 0
+        self._dispatch_writer = False
+        self._dispatch_waiting_writers = 0
         if tool_timeout_seconds is not None and (
             not isfinite(tool_timeout_seconds) or tool_timeout_seconds <= 0
         ):
@@ -167,6 +217,13 @@ class ToolInvocationContext:
             )
         return identity.model_call_id
 
+    @property
+    def programmatic_parent_call_id(self) -> str | None:
+        return programmatic_parent_call_id()
+
+    def require_catalog_call_id(self) -> str:
+        return self.programmatic_parent_call_id or self.require_tool_call_id()
+
     def require_operation_created_at(self) -> datetime:
         """沿原 emitting model-call 的 UUIDv7 时刻恢复，重试不延长窗口。"""
         identity = UUID(self.require_model_call_id())
@@ -208,6 +265,64 @@ class ToolInvocationContext:
     ) -> ExtensionCatalogBindingRef | None:
         return self._extension_catalog_binding.get()
 
+    def bind_programmatic_dispatch(
+        self,
+        dispatch: Callable[[list[tuple[str, dict[str, object]]]], Awaitable[list[dict[str, object]]]],
+    ) -> contextvars.Token[Callable[[list[tuple[str, dict[str, object]]]], Awaitable[list[dict[str, object]]]] | None]:
+        return self._programmatic_dispatch.set(dispatch)
+
+    def reset_programmatic_dispatch(
+        self,
+        token: contextvars.Token[Callable[[list[tuple[str, dict[str, object]]]], Awaitable[list[dict[str, object]]]] | None],
+    ) -> None:
+        self._programmatic_dispatch.reset(token)
+
+    async def dispatch_programmatic_calls(
+        self, calls: Sequence[tuple[str, dict[str, object]]],
+    ) -> list[dict[str, object]]:
+        """经当前 AgentToolNode 的中间件继续执行子调用。"""
+        dispatch = self._programmatic_dispatch.get()
+        if dispatch is None:
+            raise RuntimeError("run_code 子调用缺少当前执行的公共派发入口")
+        return await dispatch(list(calls))
+
+    def current_projection_identity(self) -> ItemProjectionIdentity | None:
+        invocation = self._invocation.get()
+        return invocation.projection_identity if invocation is not None else None
+
+    @asynccontextmanager
+    async def dispatch_boundary(self, *, read_only: bool) -> AsyncIterator[None]:
+        """让只读调用并发运行，并在写入与读取之间建立同一执行门。"""
+        condition = self._dispatch_condition
+        if read_only:
+            async with condition:
+                while self._dispatch_writer or self._dispatch_waiting_writers:
+                    await condition.wait()
+                self._dispatch_readers += 1
+            try:
+                yield
+            finally:
+                async with condition:
+                    self._dispatch_readers -= 1
+                    condition.notify_all()
+            return
+
+        async with condition:
+            self._dispatch_waiting_writers += 1
+            try:
+                while self._dispatch_writer or self._dispatch_readers:
+                    await condition.wait()
+                self._dispatch_writer = True
+            finally:
+                self._dispatch_waiting_writers -= 1
+                condition.notify_all()
+        try:
+            yield
+        finally:
+            async with condition:
+                self._dispatch_writer = False
+                condition.notify_all()
+
 
 class ToolInvocationContextMiddleware(AgentMiddleware):
     """在统一执行层注入调用身份，业务工具通过闭包读取。"""
@@ -239,6 +354,7 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
             Awaitable[ToolMessage | Command[object]],
         ],
     ) -> ToolMessage | Command[object]:
+        child = programmatic_parent_call_id() is not None
         token = self._bind(request)
         parent_scope = get_current_turn_execution_scope()
         tool_scope = (
@@ -254,6 +370,7 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
             if tool_scope is not None
             else None
         )
+        next_programmatic_sequence = 0
 
         async def invoke_tool() -> ToolMessage | Command[object]:
             if parent_scope is not None:
@@ -272,7 +389,7 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
                 if denial is not None:
                     status = "denied"
                     message = ToolMessage(content=denial, name=request.tool_call["name"], tool_call_id=call_id, status="error")
-                    if sink is not None:
+                    if sink is not None and not child:
                         await sink.complete_tool_without_execution(
                             message, model_call_id=self._context.require_model_call_id(), reason="plugin_denied",
                         )
@@ -288,7 +405,7 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
                 self._hooks.notify("tool.finished", thread.session_id, thread.thread_id, operation,
                                    tool_id=name, status=status)
 
-        async def dispatch() -> ToolMessage | Command[object]:
+        async def dispatch_handler() -> ToolMessage | Command[object]:
             # 准备和审批的收尾可屏蔽任务取消。局部超时仍由本工具处理。
             if parent_scope is not None:
                 parent_scope.cancellation_signal.raise_if_cancelled()
@@ -297,20 +414,224 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
                     return await handler(request)
             return await handler(request)
 
+        async def dispatch() -> ToolMessage | Command[object]:
+            if (request.tool_call.get("name") == "run_code"
+                    or request.tool is not None
+                    and (request.tool.metadata or {}).get("backyard_independent_operation") is True):
+                return await dispatch_handler()
+            async with self._context.dispatch_boundary(read_only=not tool_requires_commit(request.tool)):
+                return await dispatch_handler()
+
+        async def dispatch_programmatic(
+            calls: list[tuple[str, dict[str, object]]],
+        ) -> list[dict[str, object]]:
+            nonlocal next_programmatic_sequence
+            if request.tool_call.get("name") != "run_code":
+                raise RuntimeError("程序化派发只能由 run_code 父调用发起")
+            if not calls:
+                return []
+
+            start = next_programmatic_sequence
+            end = start + len(calls)
+            if end > 100:
+                raise ValueError("单次 run_code 最多派发 100 个子调用")
+            if not start:
+                await flush_execution_writes()
+            next_programmatic_sequence = end
+            parent_id = self._context.require_tool_call_id()
+            parent_operation_id = self._context.require_operation_id("run_code")
+            model_call_id = self._context.require_model_call_id()
+            binding = self._context.thread_binding
+            if binding is None:
+                raise RuntimeError("run_code 子调用缺少 Thread 归属")
+            prepared: list[tuple[str, dict[str, object], str, str, int]] = []
+            for offset, (name, arguments) in enumerate(calls):
+                sequence = start + offset
+                child_id = "ptc_" + hashlib.sha256(
+                    f"{parent_operation_id}:{sequence}".encode()
+                ).hexdigest()[:32]
+                operation_id = software_tool_operation_id(
+                    "programmatic_subcall", binding.session_id, binding.thread_id,
+                    model_call_id, child_id,
+                )
+                prepared.append((name, arguments, child_id, operation_id, sequence))
+
+            tool_by_name = {tool.name: tool for tool in request.runtime.tools}
+            builtins = frozenset(builtin_tool_ids())
+
+            async def invoke_one(
+                item: tuple[str, dict[str, object], str, str, int],
+            ) -> dict[str, object]:
+                name, arguments, child_id, operation_id, sequence = item
+                tool = tool_by_name.get(name)
+                target_name = name
+                if name == "invoke_extension_tool":
+                    requested_target = arguments.get("tool_name")
+                    if isinstance(requested_target, str):
+                        target_name = requested_target.strip()
+                recursive = name == "run_code" or target_name == "run_code" or (
+                    name == "invoke_extension_tool" and target_name == name
+                )
+                if recursive or {name, target_name} & self._context.confirmation_required_tool_names:
+                    reason = (
+                        "run_code 不允许递归调用"
+                        if recursive
+                        else "该子调用需要显式人工确认；当前编排无法安全暂停并续接程序，未执行"
+                    )
+                    return {
+                        "operation_id": operation_id,
+                        "sequence": sequence,
+                        "tool_name": name,
+                        "status": "not_started",
+                        "error": reason,
+                    }
+                if tool is None:
+                    known_builtin = name in builtins
+                    return {
+                        "operation_id": operation_id,
+                        "sequence": sequence,
+                        "tool_name": name,
+                        "status": "not_started" if known_builtin else "unknown",
+                        "error": "工具当前不可用（可能已禁用）" if known_builtin else "未知工具，未执行",
+                    }
+                child_call = {"name": name, "args": arguments, "id": child_id, "type": "tool_call"}
+                child_request = replace(
+                    request,
+                    tool_call=child_call,
+                    tool=tool,
+                    runtime=replace(request.runtime, tool_call_id=child_id),
+                )
+                result = await self.awrap_tool_call(child_request, handler)
+                if not isinstance(result, ToolMessage):
+                    raise TypeError("程序化子调用不得直接修改 Graph 状态")
+                if isinstance(result.artifact, Mapping) and result.artifact.get("non_execution_reason"):
+                    return {
+                        "operation_id": operation_id,
+                        "sequence": sequence,
+                        "tool_name": name,
+                        "status": "not_started",
+                        "error": str(result.content)[:512],
+                    }
+                content: object = result.content
+                if isinstance(content, list):
+                    # 媒体仅按引用或类型传给程序，避免将原始字节回灌脚本或错误摘要。
+                    content = [
+                        {"type": block.get("type"), "omitted": True}
+                        if isinstance(block, Mapping) and block.get("type") not in {"text", "output_text"}
+                        else block for block in content
+                    ]
+                if isinstance(content, str):
+                    try:
+                        content = json.loads(content)
+                    except json.JSONDecodeError:
+                        pass
+                failed = tool_output_status(result) == "error" or (
+                    isinstance(content, Mapping) and content.get("state") in ("failed", "rejected", "denied", "conflict")
+                )
+                unknown = isinstance(content, Mapping) and (
+                    content.get("state") == "unknown" or content.get("code") == "tool_execution_timeout"
+                )
+                entry: dict[str, object] = {
+                    "operation_id": operation_id,
+                    "sequence": sequence,
+                    "tool_name": name,
+                    "status": "unknown" if unknown else "error" if failed else "succeeded",
+                    "result": content,
+                }
+                if failed:
+                    entry["error"] = str(content)[:512]
+                if target_name == "apply_settings" and isinstance(content, Mapping):
+                    entry["receipt"] = {key: content[key] for key in (
+                        "operation_id", "state", "saved", "restart_required",
+                    ) if key in content}
+                artifact = result.artifact
+                output_reference = artifact.get("tool_output") if isinstance(artifact, Mapping) else None
+                if isinstance(output_reference, Mapping):
+                    entry["result_ref"] = {
+                        key: output_reference[key]
+                        for key in ("read_path", "byte_count", "content_sha256", "truncated")
+                        if key in output_reference
+                    }
+                return entry
+
+            async def execute_one(item: tuple[str, dict[str, object], str, str, int]) -> dict[str, object]:
+                name, arguments, _, operation_id, sequence = item
+                requested = arguments.get("tool_name") if name == "invoke_extension_tool" else None
+                target = requested.strip() if isinstance(requested, str) else None
+                child = ProgrammaticSubcall(model_call_id, parent_id, sequence, operation_id, name, target)
+                token = _SUBCALL.set(child)
+                try:
+                    await child.record("running")
+                    await observe_phase(
+                        operation_id, "programmatic.before_dispatch",
+                        details={"session_id": binding.session_id, "thread_id": binding.thread_id,
+                                 "sequence": sequence, "tool_name": name, "target": target},
+                    )
+                    entry = await invoke_one(item)
+                except asyncio.CancelledError:
+                    if asyncio.current_task().cancelling() or (tool_scope and tool_scope.cancellation_signal.is_cancelled):
+                        await run_cleanup_shielded(lambda: child.record("cancelled"))
+                        raise
+                    entry = {"operation_id": operation_id, "sequence": sequence, "tool_name": name, "status": "cancelled"}
+                except ScopeCancelledError:
+                    await run_cleanup_shielded(lambda: child.record("cancelled"))
+                    raise
+                finally:
+                    _SUBCALL.reset(token)
+                receipt = entry.get("receipt")
+                ack = json.dumps(receipt, ensure_ascii=False) if isinstance(receipt, dict) and receipt.get("operation_id") else None
+                await child.record(str(entry["status"]), settings_ack=ack)
+                if target:
+                    entry["target"] = target
+                return entry
+
+            def can_parallel(item: tuple[str, dict[str, object], str, str, int]) -> bool:
+                tool = tool_by_name.get(item[0])
+                return (
+                    tool is not None
+                    and (tool.metadata or {}).get("backyard_read_only") is True
+                    and (tool.metadata or {}).get("backyard_parallel_safe") is True
+                    and item[0] not in self._context.confirmation_required_tool_names
+                )
+
+            async def execute_read(item: tuple[str, dict[str, object], str, str, int]) -> dict[str, object]:
+                async with self._context.programmatic_read_slots:
+                    return await execute_one(item)
+
+            results: list[dict[str, object]] = []
+            index = 0
+            while index < len(prepared):
+                if not can_parallel(prepared[index]):
+                    results.append(await execute_one(prepared[index]))
+                    index += 1
+                    continue
+                stop = index + 1
+                while stop < len(prepared) and can_parallel(prepared[stop]):
+                    stop += 1
+                group = prepared[index:stop]
+                if len(group) == 1:
+                    results.append(await execute_read(group[0]))
+                else:
+                    async with asyncio.TaskGroup() as tasks:
+                        readers = [tasks.create_task(execute_read(item)) for item in group]
+                    results.extend(reader.result() for reader in readers)
+                index = stop
+            return results
+
         async def execute() -> ToolMessage | Command[object]:
-            delta_sink = get_current_model_delta_sink()
+            delta_sink = None if child else get_current_model_delta_sink()
             if delta_sink is not None:
                 await delta_sink.prepare_tool_execution(
                     self._context.require_model_call_id()
                 )
             try:
                 if delta_sink is None:
-                    return await dispatch()
+                    return await dispatch_with_programmatic_scope()
                 model_call_id = self._context.require_model_call_id()
                 tool_call_id = self._context.require_tool_call_id()
                 with model_tool_invocation_scope(model_call_id, tool_call_id):
                     await observe_phase(f"{model_call_id}:tool-call:{tool_call_id}", "agent.tool.before_invoke")
-                    return await dispatch()
+                    return await dispatch_with_programmatic_scope()
             except asyncio.CancelledError as error:
                 mcp_receipt = mcp_cancelled_receipt(error)
                 if delta_sink is not None and mcp_receipt is not None:
@@ -359,6 +680,15 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
                         ),
                     )
                 raise
+
+        async def dispatch_with_programmatic_scope() -> ToolMessage | Command[object]:
+            if request.tool_call.get("name") != "run_code":
+                return await dispatch()
+            token = self._context.bind_programmatic_dispatch(dispatch_programmatic)
+            try:
+                return await dispatch()
+            finally:
+                self._context.reset_programmatic_dispatch(token)
 
         task = asyncio.create_task(invoke_tool())
         abort_hook_id = (
@@ -446,6 +776,8 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
                     for assistant_tool_call in assistant_carrier.tool_calls
                 ):
                     projection_identity = candidate_projection_identity
+        if projection_identity is None:
+            projection_identity = self._context.current_projection_identity()
         return self._context.set_tool_call_id(
             tool_call_id,
             projection_identity=projection_identity,

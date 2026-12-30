@@ -84,10 +84,11 @@ def job_service_factory():
                 metadata=job.message_metadata, attachments=job.attachments,
                 created_at=job.message_created_at, updated_at=job.message_created_at)
 
-        async def load(session_id):
+        async def load(session_id, *, thread_id=None):
             return ExecutionQueueLoad(
                 tuple(record for record in records.values()
-                      if record.cursor.admission.session_id == session_id and record.phase == "queued"),
+                      if record.cursor.admission.session_id == session_id and record.phase == "queued"
+                      and (thread_id is None or record.cursor.admission.thread_id == thread_id)),
                 revision,
             )
 

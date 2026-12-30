@@ -141,8 +141,8 @@ class RuntimeSourceDispatcher:
     def background_result_receipt(
         self, session_id: str, thread_id: str, *, idempotency_key: str,
     ) -> ComposerQueueReceipt | None:
-        operation_id, _ = background_result_identity(session_id, thread_id, idempotency_key)
-        return self._saver.composer_queue_receipt(session_id, thread_id, operation_id)
+        operation_id, message_id = background_result_identity(session_id, thread_id, idempotency_key)
+        return self._saver.composer_queue_receipt(session_id, thread_id, operation_id, expected_message_id=message_id)
 
     async def recover_background_result(
         self, session_id: str, thread_id: str, *, idempotency_key: str,
@@ -311,7 +311,10 @@ class RuntimeSourceDispatcher:
         decision = runtime_context_decision(
             session_id, thread_id, message, source_id=source_id, item_id=item_id, context_mode=context_mode,
         )
-        async with self._sessions.session_write_admission(session_id):
+        async with (
+            self._jobs.thread_input_admission(session_id, thread_id, require_open_admission=False),
+            self._sessions.session_write_admission(session_id),
+        ):
             replay = self.context_published(
                 session_id, thread_id, message, source_id=source_id,
                 idempotency_key=idempotency_key, context_mode=context_mode,
@@ -361,14 +364,20 @@ class RuntimeSourceDispatcher:
             raise RuntimeError("runtime context发布后缺少canonical回执")
         return receipt
 
-    def recover_context_publications(self, session_id: str) -> int:
+    def has_pending_work(self, session_id: str, thread_id: str) -> bool:
+        with self._sessions.path_resolver.control_access.open(session_id, read_only=True) as control:
+            return bool(control.pending_context_controls(
+                thread_id, operation_prefix="radm_", reference_prefix=_CONTEXT_RECOVERY_REF, first_only=True,
+            ))
+
+    def recover_context_publications(self, session_id: str, *, target_thread: str | None) -> int:
         """调用方持 Session exclusive；按具名恢复引用核对原提交，不重放正文。"""
         resolver = self._sessions.path_resolver
         count = 0
         with closing(SessionControlStore(resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME)) as control:
-            for lease in control.list_non_terminal_leases():
-                if lease.operation_kind != "context_control" or lease.recovery_ref is None or not lease.recovery_ref.startswith(_CONTEXT_RECOVERY_REF):
-                    continue
+            for lease in control.pending_context_controls(
+                target_thread, operation_prefix="radm_", reference_prefix=_CONTEXT_RECOVERY_REF,
+            ):
                 reference = json.loads(lease.recovery_ref.removeprefix(_CONTEXT_RECOVERY_REF))
                 if not isinstance(reference, dict) or reference.keys() not in ({"thread_id", "item_id"}, {"thread_id", "item_id", "context_mode"}):
                     raise ValueError("runtime context 恢复引用结构非法")
@@ -601,27 +610,17 @@ class RuntimeSourceDispatcher:
             reset_current_gateway_id(gateway_token)
             reset_current_request_id(request_token)
 
-    async def start(self) -> None:
-        """backend startup 只消费 catalog/thread 与 pending 状态索引。"""
-        _revision, nodes = self._sessions.path_resolver.catalog_store.read_nodes_snapshot(kind="session")
-        for node in nodes:
-            if node.state != "active":
+    async def recover_thread(self, session_id: str, thread_id: str) -> None:
+        """消费本 Thread 的原始 wakeup，不遍历历史意图。"""
+        async with self._sessions.session_write_admission(session_id):
+            self.recover_context_publications(session_id, target_thread=thread_id)
+        for wakeup in self._saver.pending_runtime_wakeups(session_id, thread_id):
+            if self._restore_wakeup is not None:
+                record = self._saver.execution_queue_record(session_id, thread_id, wakeup.job_id)
+                if record.phase == "queued" and not self._restore_wakeup(record):
+                    continue
+            try:
+                await self.dispatch(wakeup)
+            except SessionArchiveConflictError:
+                # 归档停止由原 Job owner 结算已经持久接收的执行。
                 continue
-            session_id = node.node_id
-            async with self._sessions.session_write_admission(session_id):
-                self.recover_context_publications(session_id)
-            with closing(SessionControlStore(
-                self._sessions.path_resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME,
-            )) as control:
-                threads = (str(control.get_main_thread()["thread_id"]), *(row.thread_id for row in control.list_child_thread_rows()))
-            for thread_id in threads:
-                for wakeup in self._saver.pending_runtime_wakeups(session_id, thread_id):
-                    if self._restore_wakeup is not None:
-                        record = self._saver.execution_queue_record(session_id, thread_id, wakeup.job_id)
-                        if record.phase == "queued" and not self._restore_wakeup(record):
-                            continue
-                    try:
-                        await self.dispatch(wakeup)
-                    except SessionArchiveConflictError:
-                        # 归档停止由原 Job owner 结算已经持久接收的执行。
-                        continue

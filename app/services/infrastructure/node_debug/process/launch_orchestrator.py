@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import Callable, Iterable, MutableMapping
+from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
@@ -144,6 +145,7 @@ class NodeDebugLaunchContext:
     read_configuration: NodeDebugLaunchConfigurationReader
     read_runtime_config: NodeDebugLaunchConfigReader
     resolve_binding: DebugBindingResolver
+    use_runtime: Callable[[], AbstractAsyncContextManager[None]]
     persist_state: NodeDebugLaunchStatePersister
     write_claim: NodeDebugLaunchClaimWriter
     mark_claim_running: NodeDebugLaunchClaimMarker
@@ -160,6 +162,12 @@ class NodeDebugLaunchOrchestrator:
         self._context = context
 
     async def launch(self, request: NodeDebugLaunchRequest) -> NodeDebugRuntime:
+        async with AsyncExitStack() as resources:
+            return await self._launch(request, resources)
+
+    async def _launch(
+        self, request: NodeDebugLaunchRequest, resources: AsyncExitStack,
+    ) -> NodeDebugRuntime:
         context = self._context
         session_id, key = request.owner
         thread_id = key if session_id is not None else None
@@ -185,10 +193,14 @@ class NodeDebugLaunchOrchestrator:
             raise ValueError(f"调试启动缺少目标文件，请提供 fileFullPath 或配置 {profile_name}.program")
         python = profile.runtime == "python"
         adapter_label = "Python debugpy" if python else "Node Inspector"
+        if request.registration_id is None:
+            await resources.enter_async_context(context.use_runtime())
         contribution = await context.resolve_binding(
             registration_id=request.registration_id, gateway_id=request.gateway_id,
             request_id=request.request_id, debugger_type="debugpy" if python else "node",
         )
+        if request.registration_id is not None:
+            await resources.enter_async_context(context.use_runtime())
         debugger_binding = NodeDebugBindingSnapshotDTO.model_validate(contribution.model_dump())
         if selected_configuration is not None:
             if request.replace_run_id is not None:
@@ -199,7 +211,7 @@ class NodeDebugLaunchOrchestrator:
                 if (previous.configuration_done and previous.status in {"running", "paused"}
                         and previous.debugger_binding == debugger_binding):
                     return previous
-                raise RuntimeError(f"已有调试运行尚未结清: configuration_id={selected_configuration_id}, run_id={previous.run_id}")
+                raise RuntimeError(f"已有调试运行尚未结清: configuration_id={request.configuration_id}, run_id={previous.run_id}")
 
         def persist_thread_state() -> None:
             if session_id is not None:

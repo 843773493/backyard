@@ -103,13 +103,13 @@ async def test_binding_error_preserves_diagnostics_and_recovers_same_execution(
 
     def consume(
         control: SessionControlStore, binder: InitialExecutionBinder, generation: int,
-    ) -> tuple[InitialExecutionBindingAttempt, ...]:
+    ) -> InitialExecutionBindingAttempt:
         worker = InitialExecutionBindingWorker(
             store=control, claim_owner="initial-execution", claim_generation=generation, binder=binder,
         )
         worker.start()
         try:
-            return worker.bind_pending_once()
+            return worker.bind_one(control.get_initial_execution_intent(original.admission_idempotency_key))
         finally:
             worker.stop()
 
@@ -166,9 +166,9 @@ async def test_binding_error_preserves_diagnostics_and_recovers_same_execution(
         persisted = cold.get_initial_execution_intent(original.admission_idempotency_key)
         assert persisted.last_error == detail and persisted.state == "pending"
         async with container.session_service.session_write_admission(original.session_id):
-            attempts = consume(cold, real_binder, 2)
-            assert consume(cold, real_binder, 2) == ()
-        assert len(attempts) == 1 and attempts[0].outcome == "bound"
+            attempt = consume(cold, real_binder, 2)
+            assert consume(cold, real_binder, 2).outcome == "skipped_not_pending"
+        assert attempt.outcome == "bound"
         recovered = cold.get_initial_execution_intent(original.admission_idempotency_key)
         assert recovered.state == "bound" and recovered.last_error is None
         assert recovered.claim_generation == 2
@@ -205,7 +205,7 @@ async def test_temporary_stop_defers_child_binding_until_recovery(
     await jobs.control_thread_advancement(session_id, thread_id, action="pause", expected_execution_id=None)
 
     async def while_closed() -> None:
-        await initial.start()
+        await initial.recover_thread(session_id, thread_id)
         assert store.get_initial_execution_intent(intent.admission_idempotency_key) == intent
         with pytest.raises(KeyError):
             saver.execution_admission(session_id, thread_id=thread_id, execution_id=intent.execution_binding_id)
@@ -213,8 +213,8 @@ async def test_temporary_stop_defers_child_binding_until_recovery(
     await jobs.run_session_control_operation(
         session_id, while_closed, deadline=None, thread_id=thread_id if scope == "thread" else None,
     )
-    await initial.start()
-    await initial.start()
+    await initial.recover_thread(session_id, thread_id)
+    await initial.recover_thread(session_id, thread_id)
     recovered = store.get_initial_execution_intent(intent.admission_idempotency_key)
     assert (recovered.state, recovered.execution_binding_id, recovered.job_id) == (
         "bound", intent.execution_binding_id, intent.job_id,
@@ -242,7 +242,7 @@ async def test_temporary_stop_rejects_first_delegation_publication(
         try:
             # 如果委派越过准入，阻止它继续绑定或触发模型，以便只观察首次发布。
             with (
-                patch.object(container.session_subagent_service, "_bind_owner", side_effect=RuntimeError("published")),
+                patch.object(container.session_subagent_service, "_recover_thread", side_effect=RuntimeError("published")),
                 pytest.raises(SessionDeletionPendingError),
             ):
                 await container.session_subagent_service.delegate(
@@ -293,14 +293,14 @@ async def test_archival_settles_unbound_initial_execution_without_replaying_it(
         result = await request_archival(True)
         assert result.operation.state == "running"
         await asyncio.wait_for(entered.wait(), 5)
-        await container.thread_initial_execution_service.start()
+        await container.thread_initial_execution_service.recover_thread(session_id, thread_id)
         assert store.get_initial_execution_intent(intent.admission_idempotency_key).state == "pending"
         release.set()
         async with asyncio.timeout(5):
             while not (await sessions.thread_selection(session_id, thread_id)).archived_at:
                 await asyncio.sleep(0.01)
         assert (await request_archival(False)).operation.state == "committed"
-        await container.thread_initial_execution_service.start()
+        await container.thread_initial_execution_service.recover_thread(session_id, thread_id)
         terminal = store.get_initial_execution_intent(intent.admission_idempotency_key)
         assert (terminal.state, terminal.job_id, terminal.execution_binding_id) == (
             "cancelled", intent.job_id, intent.execution_binding_id,

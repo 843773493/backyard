@@ -6,7 +6,11 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from app.schemas.gateway.plugin_installation import PluginCleanupVersion
 from app.schemas.gateway.plugin_private_inputs import PluginParameterDelivery
-from app.schemas.gateway.service_plugin import PluginBinding, PluginSlotStatusDTO
+from app.schemas.gateway.service_plugin import (
+    PluginBinding,
+    PluginSlotStatusDTO,
+    WorkspacePluginActivityRequest,
+)
 from configs.plugin_parameters import PluginParameters
 from configs.plugin_versions import BUNDLED_PLUGIN_VERSION, resolve_plugin_version
 
@@ -112,9 +116,11 @@ class WorkspacePluginCreation(BaseModel):
 
 
 class WorkspacePluginSnapshot(WorkspacePluginCandidate, WorkspacePluginOwnerIdentity):
+    activity: WorkspacePluginActivityRequest
 
     revision: str = Field(min_length=1)
     referenced_bindings: list[PluginBinding]
+    retained_bindings: list[PluginBinding] = Field(default_factory=list)
     host_plugins: list[PluginSlotStatusDTO] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -122,6 +128,8 @@ class WorkspacePluginSnapshot(WorkspacePluginCandidate, WorkspacePluginOwnerIden
         for binding in (*self.bindings, *self.referenced_bindings):
             if binding.workspace_id != self.workspace_id:
                 raise ValueError("Workspace 插件绑定归属与快照 workspace_id 不一致")
+        if any(not item.enabled or item not in self.bindings for item in self.retained_bindings):
+            raise ValueError("持有资源只能保留当前工作区已启用的精确插件绑定")
         if any(slot.binding not in self.bindings or slot.revision != self.revision
                or slot.instance_scope != "workspace" or slot.declarative or slot.instance is not None
                or (slot.state == "ready" and slot.workspace_instance_id is None) for slot in self.host_plugins):

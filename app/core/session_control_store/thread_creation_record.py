@@ -184,6 +184,18 @@ class ThreadCreationRecordMixin:
         ).fetchall()
         return tuple(self._thread_creation_record_from_row(row) for row in rows)
 
+    def find_context_thread_creation(self, thread_id: str) -> ThreadCreationRecord | None:
+        """按精确 child Thread 读取上下文创建义务，不触碰其它创建记录。"""
+        self._ensure_open()
+        row = self._connection.execute(
+            f"SELECT {_THREAD_CREATION_RECORD_COLUMNS} FROM thread_creation_records "
+            "WHERE child_thread_id=? AND (purpose='fork' OR (purpose='task' AND initial_state='running')) "
+            "AND NOT EXISTS (SELECT 1 FROM thread_catalog AS target "
+            "WHERE target.thread_id=thread_creation_records.child_thread_id AND target.deletion_revision IS NOT NULL)",
+            (thread_id,),
+        ).fetchone()
+        return self._thread_creation_record_from_row(row) if row is not None else None
+
     def list_pending_thread_creations(self) -> tuple[ThreadCreationRecord, ...]:
         """按原创建记录枚举待结算操作。"""
         self._ensure_open()

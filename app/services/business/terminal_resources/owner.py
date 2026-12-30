@@ -286,7 +286,6 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
     ) -> AsyncIterator[TerminalOperations]:
         async with AsyncExitStack() as admission:
             ref = await admission.enter_async_context(self.admit_resource_source(session_id, thread_id, created_by_turn_id))
-            await self.recover(())
             async with TerminalOperations(
                 self, ref, holder_id, operation_id, created_by_turn_id, admission=admission,
             ) as operations:

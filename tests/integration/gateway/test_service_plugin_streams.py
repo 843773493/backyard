@@ -74,7 +74,8 @@ def test_declared_observation_uses_one_stream_and_releases_retired_instance(
         assert receive_observation(sibling)["status"] == 200
         replacement = PluginSlotStatusDTO.model_validate(client.post("/api/gateway/service-plugins/restart", json={
             "gateway_id": slot.gateway_id, "package_id": "stream.probe", "package_version": "1.0.0",
-            "plugin_id": "streams", "revision": slot.revision,
+            "plugin_id": "streams", "revision": slot.revision, "expected_instance_id": instance_id,
+            "operation_id": "stream-observation-restart",
         }).raise_for_status().json()["data"])
         assert replacement.instance is not None and replacement.instance.instance_id != instance_id
         assert receive_observation(observer)["status"] == 503
@@ -221,7 +222,8 @@ def test_service_streams_remain_bound_and_retire_with_original_instance(
             def restart() -> PluginSlotStatusDTO:
                 return PluginSlotStatusDTO.model_validate(client.post("/api/gateway/service-plugins/restart", json={"gateway_id": gateway_id,
                     "package_id": "stream.probe", "package_version": "1.0.0", "plugin_id": "streams",
-                    "revision": slot.revision}).raise_for_status().json()["data"])
+                    "revision": slot.revision, "expected_instance_id": instance_id,
+                    "operation_id": "stream-sse-restart"}).raise_for_status().json()["data"])
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                 pending = pool.submit(restart)

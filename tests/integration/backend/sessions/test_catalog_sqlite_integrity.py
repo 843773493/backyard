@@ -112,6 +112,7 @@ async def test_healthy_catalog_reopens_and_verifies_expression_index_backup(
     assert not Path(str(path) + "-wal").exists()
     assert not Path(str(path) + "-shm").exists()
     catalog_path, files = _close_and_files(container)
+    await container.summarization_compactor.close()
     catalog_before = catalog_path.read_bytes()
     restarted = _build_owned_container(container.workspace_root, monkeypatch, request)
     assert (await restarted.session_service.get(session.session_id)).title == session.title

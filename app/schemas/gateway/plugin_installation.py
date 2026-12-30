@@ -62,6 +62,7 @@ class RuntimePluginCatalog(_InstallationValue):
 
 
 class PluginInventoryResultDTO(_InstallationValue):
+    gateway_id: str = Field(min_length=1)
     packages: list[InstalledPluginPackageDTO]
     sources: PluginSourceStatusDTO
     runtime_catalog: RuntimePluginCatalog
@@ -171,11 +172,18 @@ class InstallPluginRequest(PluginTarget):
     source_id: str | None = None
     artifact: PluginSourceArtifact | None = None
     catalog_revision: str | None = None
+    source_base_url: str | None = None
+    source_query: str = Field(default="", max_length=256)
+    source_cursor: str | None = Field(default=None, max_length=1024)
     shared: PluginShareSelection | None = None
     runtime_digest: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
 
     @model_validator(mode="after")
     def one_acquisition(self) -> InstallPluginRequest:
+        if self.source_id is None and (
+            self.source_base_url is not None or self.source_cursor is not None or self.source_query
+        ):
+            raise ValueError("只有来源目录安装可以指定来源地址、查询或游标")
         if self.shared is not None:
             if (self.path or self.development_directory or self.expected_digest is not None
                     or self.source_id is not None or self.artifact is not None or self.catalog_revision is not None
@@ -187,7 +195,8 @@ class InstallPluginRequest(PluginTarget):
                     or self.path or self.development_directory or self.expected_digest is not None):
                 raise ValueError("随附插件只能按目标运行时制品摘要安装")
         elif self.source_id is not None:
-            if self.artifact is None or not self.catalog_revision or self.path or self.development_directory or self.expected_digest is not None:
+            if (self.artifact is None or not self.catalog_revision or not self.source_base_url
+                    or self.path or self.development_directory or self.expected_digest is not None):
                 raise ValueError("来源安装必须使用完整目录制品及其版本，不能混入本机路径参数")
         elif not self.path or self.artifact is not None or self.catalog_revision is not None:
             raise ValueError("本地安装必须指定目标机器的原生路径")

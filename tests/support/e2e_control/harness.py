@@ -118,6 +118,7 @@ class _Barrier:
     acknowledged: threading.Event = field(default_factory=threading.Event)
     released: threading.Event = field(default_factory=threading.Event)
     event: dict[str, object] | None = None
+    disconnect: bool = False
 
 
 @dataclass(slots=True)
@@ -185,6 +186,9 @@ class E2ETestControlHarness:
                         readable, _, _ = select.select([self.request], [], [], 0)
                         return bool(readable) and self.request.recv(1, socket.MSG_PEEK) == b""
                     value = harness._dispatch(request, disconnected=disconnected)
+                    if request["action"] == "phase" and value == "disconnect":
+                        self.request.shutdown(socket.SHUT_RDWR)
+                        return
                     result = {"value": value}
                 except Exception as error:  # noqa: BLE001 —— 端口错误完整返回给调用方。
                     result = {"error": f"{type(error).__name__}: {error}"}
@@ -360,7 +364,9 @@ class E2ETestControlHarness:
         if action == "acknowledged_match":
             return self.acknowledged_match(cast(str, request["barrier_id"]))
         if action == "release_match":
-            self._phase_matches[cast(str, request["barrier_id"])].barrier.released.set()
+            barrier = self._phase_matches[cast(str, request["barrier_id"])].barrier
+            barrier.disconnect = request.get("disconnect") is True
+            barrier.released.set()
             return None
         if action == "acknowledged":
             self.acknowledged(
@@ -497,7 +503,7 @@ class E2ETestControlHarness:
                     barrier.acknowledged.set()
             if barrier is not None and not barrier.released.wait(1200):
                 raise TimeoutError(f"pytest 未释放 phase: {key}")
-            return None
+            return "disconnect" if barrier is not None and barrier.disconnect else None
         with self._condition:
             if action == "identifier":
                 namespace = cast(str, request["namespace"])

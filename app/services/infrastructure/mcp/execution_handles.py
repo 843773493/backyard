@@ -54,6 +54,7 @@ class _Reservation:
     lease_ids: tuple[str, ...]
     deadline: datetime
     pending_operations: dict[str, bool] | None = None
+    programmatic_parent_call_ids: set[str] | None = None
     timer: asyncio.TimerHandle | None = None
     binding_ref: ExtensionCatalogBindingRef | None = None
     execution_owner: McpExecutionOwner | None = None
@@ -207,7 +208,14 @@ class McpExecutionHandles:
                     return
                 identity = ItemProjectionIdentity(model_call_id=model_call_id)
                 operations: dict[str, bool] = {}
+                programmatic_parent_call_ids: set[str] = set()
                 for call in calls:
+                    if call["name"] == "run_code":
+                        call_id = call["id"]
+                        if not isinstance(call_id, str) or not call_id:
+                            raise ValueError("run_code 模型输出缺少稳定 tool_call_id")
+                        programmatic_parent_call_ids.add(provider_tool_call_id(identity, call_id))
+                        continue
                     if call["name"] != "invoke_extension_tool":
                         continue
                     call_id = call["id"]
@@ -224,9 +232,10 @@ class McpExecutionHandles:
                         provider_tool_call_id(identity, call_id),
                     )] = False
                 reservation.pending_operations = operations
+                reservation.programmatic_parent_call_ids = programmatic_parent_call_ids
                 # HITL 的显式 edit 可改为原封存目录内其它目标；不能只保留模型
                 # 初选目标。未进入 MCP 的调用在 canonical 结果提交后结算。
-                if not handles or not reservation.pending_operations:
+                if not handles or (not reservation.pending_operations and not programmatic_parent_call_ids):
                     self._release(key, reservation)
 
         try:
@@ -249,6 +258,13 @@ class McpExecutionHandles:
                 key = (session_id, thread_id, identity.model_call_id)
                 reservation = self._reservations.get(key)
                 if reservation is None or reservation.pending_operations is None:
+                    continue
+                parent_call_ids = reservation.programmatic_parent_call_ids
+                provider_call_id = provider_tool_call_id(identity, item.tool_call_id)
+                if parent_call_ids is not None and provider_call_id in parent_call_ids:
+                    parent_call_ids.remove(provider_call_id)
+                    if not reservation.pending_operations and not parent_call_ids:
+                        self._release(key, reservation)
                     continue
                 operation_id = software_tool_operation_id(
                     "mcp_call", session_id, thread_id, identity.model_call_id,
@@ -280,9 +296,18 @@ class McpExecutionHandles:
             if error := self._retention_error(binding):
                 raise ExtensionTargetResolutionError(error)
             handle = reservation.handles.get(binding.target_id)
+            parent_call_id = use.programmatic_parent_call_id
+            programmatic_child = (
+                parent_call_id is not None
+                and reservation.programmatic_parent_call_ids is not None
+                and parent_call_id in reservation.programmatic_parent_call_ids
+                and use.operation_id not in reservation.pending_operations
+            )
+            if parent_call_id is not None and not programmatic_child:
+                raise ExtensionTargetResolutionError("MCP run_code 子调用的父资格已撤销或不匹配")
             if (handle is None or handle.binding != binding or not handle.runtime.running
                     or reservation.pending_operations is None
-                    or reservation.pending_operations.get(use.operation_id) is not False):
+                    or (reservation.pending_operations.get(use.operation_id) is not False and not programmatic_child)):
                 raise ExtensionTargetResolutionError("MCP 原连接的执行 handle 或调用资格不匹配")
             assert binding.connection_ref is not None
             self._leases.acquire_operation(
@@ -307,7 +332,7 @@ class McpExecutionHandles:
                         unresolved_lease_id=lease_id,
                     )
                 reservation.pending_operations.pop(use.operation_id, None)
-                if not reservation.pending_operations:
+                if not reservation.pending_operations and not reservation.programmatic_parent_call_ids:
                     self._release(key, reservation)
 
     def close(self) -> None:

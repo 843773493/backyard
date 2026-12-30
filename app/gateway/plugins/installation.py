@@ -21,11 +21,12 @@ from app.core.distribution_identity import optional_plugin_archives
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.plugins.dependencies import compatible_package_target
 from app.gateway.plugins.packages import PluginInstallCancelled, PluginPackageStore
-from app.gateway.plugins.sources import enabled_source
+from app.gateway.plugins.sources import enabled_source, read_catalog
 from app.schemas.gateway.plugin_installation import (
     FrozenPluginInstallArtifact,
     InstallPluginRequest,
     PluginInstallOperationDTO,
+    PluginSourceCatalogRequest,
 )
 from app.services.infrastructure.config.state import ConfigConflictError
 
@@ -65,8 +66,6 @@ class PluginInstallations:
             if _dump(existing["request"]) != request_json:
                 raise ConfigConflictError(f"插件安装 operation_id 已绑定不同输入: {request.operation_id}")
             return self.get(request.operation_id)
-        if request.source_id is not None:
-            enabled_source(self.configuration(), request.source_id)
         source_kind: Literal["local_zip", "development_directory"]
         if request.shared is not None:
             item = request.shared.item
@@ -86,6 +85,8 @@ class PluginInstallations:
                 path = Path(request.path)
             if request.development_directory:
                 manifest, digest = await asyncio.to_thread(self.packages.inspect_directory, path)
+                if request.expected_digest and request.expected_digest.lower().removeprefix("sha256:") != digest:
+                    raise ValueError("开发插件目录已在预览后变化，请重新核对制品")
                 source_kind = "development_directory"
             else:
                 manifest, digest = await asyncio.to_thread(self.packages.inspect_zip, path,
@@ -100,6 +101,18 @@ class PluginInstallations:
             artifact = request.artifact
             if artifact is None:
                 raise ValueError("来源安装缺少目录制品")
+            # 只有新操作复核原目录页。已受理的同一输入只读取回执，不重新访问来源。
+            selected = self.configuration()
+            source = enabled_source(selected, request.source_id)
+            if source.base_url != request.source_base_url:
+                raise ConfigConflictError("插件来源地址已变化，请重新读取来源目录")
+            catalog = await read_catalog(self.client, gateway_id=self.gateway_id, source=source,
+                request=PluginSourceCatalogRequest(gateway_id=self.gateway_id, source_id=request.source_id,
+                    query=request.source_query, cursor=request.source_cursor))
+            current = self.configuration()
+            if (current is not selected or enabled_source(current, request.source_id) != source
+                    or catalog.catalog_revision != request.catalog_revision or artifact not in catalog.items):
+                raise ConfigConflictError("插件来源或所选制品已变化，请重新预览")
             frozen = FrozenPluginInstallArtifact(
                 source_kind="source", package_id=artifact.package_id,
                 package_version=artifact.package_version, target=artifact.target,

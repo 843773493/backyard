@@ -212,7 +212,8 @@ async def test_watcher_callback_preserves_caller_cancellation(
     active = store.get_active_config_snapshot("gateway")
     cancellation = asyncio.CancelledError("停止原监听")
 
-    async def cancelled() -> None:
+    async def cancelled(*, before_build) -> None:
+        assert before_build == service._watcher_can_apply
         raise cancellation
 
     monkeypatch.setattr(service, "reload", cancelled)
@@ -540,7 +541,7 @@ async def test_source_read_failure_has_no_native_path_and_preserves_active_state
         if damage == "schema_directory":
             schema_path.mkdir()
 
-    with pytest.raises(exception, match=reason) as failure:
+    with pytest.raises(exception, match=reason):
         await service.reload()
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=application), base_url="http://test",

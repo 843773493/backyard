@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import shutil
 from collections.abc import Awaitable, Callable
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING
 
 from backyard_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
@@ -41,6 +41,7 @@ from app.services.mapping.thread_deletion import thread_delete_result
 if TYPE_CHECKING:
     from app.core.session_catalog_resolver import SessionCatalogPathResolver
     from app.core.session_control_store import SessionControlStore
+    from app.services.orchestration.thread_recovery import ThreadRecovery
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,9 @@ class ThreadDeletionService:
         cleanup: Callable[[str, str], Awaitable[None]],
         queue_revision: Callable[[str, str], int],
         covering_delete: Callable[[str], NavigationMutationReceiptDTO | None],
+        thread_recovery: ThreadRecovery | None = None,
     ) -> None:
+        self._recovery = thread_recovery
         self._resolver = resolver
         self._admit_delete = resolver.directory_write_admission
         self._open_control = open_control
@@ -87,7 +90,8 @@ class ThreadDeletionService:
         async def admit() -> None:
             nonlocal result
             async with self._admit_delete(session_id):
-                result = await run_sync_shielded(self._register, session_id, thread_id, identity, request)
+                with self._recovery.writing(session_id, thread_id) if self._recovery is not None else nullcontext():
+                    result = await run_sync_shielded(self._register, session_id, thread_id, identity, request)
                 if result.state == "deleting":
                     self._schedule(session_id, result.thread_id, identity)
                     for listener in self._commit_listeners:
@@ -206,13 +210,35 @@ class ThreadDeletionService:
         with self._open_control(session_id, True) as control:
             return pending_deletions(control)
 
-    async def recover(self) -> None:
-        def pending():
-            _, nodes = self._resolver.catalog_store.read_nodes_snapshot(kind="session")
-            return [(node.node_id, row) for node in nodes if node.state == "active" for row in self._pending(node.node_id)]
+    def recovery_state(self, session_id: str, thread_id: str) -> str | None:
+        """已提交删除的成员只能交给原删除操作，不能再打开其历史。"""
+        # Session main Thread 由 catalog creation owner 管理。尤其 preparing
+        # Fork 可能尚无可见控制库；让 Fork owner 先结清，删除预检不应打开它。
+        fork_creation = self._resolver.catalog_store.find_context_fork_creation(session_id, thread_id)
+        if fork_creation is not None:
+            if fork_creation.state == "aborted":
+                return "aborted"
+            if fork_creation.state == "preparing":
+                return None
+        try:
+            with self._open_control(session_id, True) as control:
+                child_creation = control.find_context_thread_creation(thread_id)
+                if child_creation is not None and child_creation.state == "aborted":
+                    return "aborted"
+                row = committed_delete(control, thread_id)
+                return row.state if row is not None else None
+        except (KeyError, NotFoundError, SessionDeletionPendingError):
+            if self._covering_delete(session_id) is None:
+                raise
+            return "parent_deletion"
 
-        for session_id, row in await run_sync_shielded(pending):
-            self._schedule(session_id, row.thread_id, row.identity)
+    def pending_roots(self, session_id: str) -> tuple[str, ...]:
+        return tuple(row.thread_id for row in self._pending(session_id))
+
+    async def recover_thread(self, session_id: str, thread_id: str) -> None:
+        for row in await run_sync_shielded(self._pending, session_id):
+            if row.thread_id == thread_id:
+                self._schedule(session_id, thread_id, row.identity)
 
     async def drain_for_session_delete(self, session_id: str) -> None:
         for row in await run_sync_shielded(self._pending, session_id):
@@ -259,3 +285,6 @@ class ThreadDeletionService:
                         raise
                     return
                 await run_sync_shielded(publish, index, last, None)
+            if self._recovery is not None:
+                for target in targets:
+                    self._recovery.changed(session_id, target.thread_id)

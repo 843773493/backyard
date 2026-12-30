@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from contextlib import closing
 from dataclasses import asdict
 
@@ -26,6 +27,10 @@ from app.services.infrastructure.rollout_context.execution.internal_control impo
 )
 
 
+def _interrupt_reference(admission: ExecutionAdmission) -> str:
+    return json.dumps({"thread_id": admission.thread_id, "execution_id": admission.execution_id})
+
+
 class InternalExecutionControlOwnerMixin:
     def internal_execution_interrupt(self, admission: ExecutionAdmission) -> InternalExecutionInterrupt | None:
         return self._storage.executions.internal_execution_interrupt(admission)
@@ -36,7 +41,7 @@ class InternalExecutionControlOwnerMixin:
         lease = control.get_lease(event.lease_id)
         if (lease.operation_kind, lease.operation_identity, lease.preimage_hash, lease.recovery_ref) != (
             "context_control", f"internal-interrupt:{request.interrupt_request_id}",
-            event.lease_preimage_hash, request.admission.execution_id,
+            event.lease_preimage_hash, _interrupt_reference(request.admission),
         ):
             raise RuntimeError("内部中断事件与 lease identity/hash 不一致")
         if lease.state == "active":
@@ -94,7 +99,7 @@ class InternalExecutionControlOwnerMixin:
                 # 不同时持有两库写事务；OS operation lock 覆盖检查、lease 和接受。
                 lease = control.create_or_get_lease(
                     operation_kind="context_control", operation_identity=f"internal-interrupt:{request.interrupt_request_id}",
-                    preimage_hash=preimage_hash, recovery_ref=admission.execution_id,
+                    preimage_hash=preimage_hash, recovery_ref=_interrupt_reference(admission),
                 )
                 if lease.state == "active":
                     lease = control.mark_lease_settling(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token)
@@ -110,34 +115,40 @@ class InternalExecutionControlOwnerMixin:
                 self._settle_internal_interrupt_lease(control, event)
                 return request
 
-    async def recover_internal_interrupts(self) -> int:
-        """启动时收敛未确认停止的请求；不重放模型，也不改写 fork 历史。"""
+    async def recover_internal_interrupts(self, session_id: str, thread_id: str) -> int:
+        """仅处理原 Thread 的中断；其它 Thread 的 lease 不在本次裁决范围。"""
         storage = self._storage.storage
-        sessions = {owner.session_id for owner in self._storage.checkpoints.list_checkpoint_owners()}
         count = 0
-        for session_id in sessions:
-            async with (NavigationTopologyGate(storage.sessions_dir).shared(), SessionLifecycleGate(storage.sessions_dir).exclusive(session_id)):
-                if storage._path_resolver.get_node(session_id).state != "active":
-                    continue
+        async with (NavigationTopologyGate(storage.sessions_dir).shared(),
+                    SessionLifecycleGate(storage.sessions_dir).exclusive(session_id)):
+            if storage._path_resolver.get_node(session_id).state != "active":
+                return 0
+            with closing(SessionControlStore(storage._path_resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME)) as control:
+                await run_sync_shielded(recover_directory, storage, control, session_id, thread_id)
                 accepted_leases = set()
-                with closing(SessionControlStore(storage._path_resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME)) as control:
-                    await run_sync_shielded(recover_directory, storage, control, session_id)
-                    for owner in self._storage.checkpoints.list_checkpoint_owners(session_id=session_id):
-                        for event in self._storage.executions.local_internal_interrupts(session_id, owner.thread_id):
-                            request = event.request
-                            accepted_leases.add(event.lease_id)
-                            outcome = self.runtime_execution_outcome(session_id, owner.thread_id, request.admission.execution_id)
-                            if outcome == "unknown":
-                                self.mark_execution_lost(session_id, thread_id=owner.thread_id, turn_id=None,
-                                                         execution_id=request.admission.execution_id, reason="process_exit_after_interrupt")
-                                count += 1
-                            elif outcome not in {"failed", "cancelled", "interrupted", "execution_lost"}:
-                                raise RuntimeError("内部中断接受后出现冲突 execution 终态")
-                            self._settle_internal_interrupt_lease(control, event)
-                    # lease 先提交、rollout 接受未提交：没有请求可重放，明确失败。
-                    for lease in control.list_non_terminal_leases():
-                        if lease.operation_identity.startswith("internal-interrupt:") and lease.lease_id not in accepted_leases:
-                            lease = control.takeover_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token)
-                            lease = control.mark_lease_settling(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token)
-                            control.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token, outcome="failed")
+                for event in self._storage.executions.local_internal_interrupts(session_id, thread_id):
+                    execution_id = event.request.admission.execution_id
+                    accepted_leases.add(event.lease_id)
+                    outcome = self.runtime_execution_outcome(session_id, thread_id, execution_id)
+                    if outcome == "unknown":
+                        self.mark_execution_lost(session_id, thread_id=thread_id, turn_id=None,
+                                                 execution_id=execution_id, reason="process_exit_after_interrupt")
+                        count += 1
+                    elif outcome not in {"failed", "cancelled", "interrupted", "execution_lost"}:
+                        raise RuntimeError("内部中断接受后出现冲突 execution 终态")
+                    self._settle_internal_interrupt_lease(control, event)
+                for lease in control.pending_context_controls(thread_id, operation_prefix="internal-interrupt:"):
+                    if lease.lease_id in accepted_leases:
+                        continue
+                    execution_id = json.loads(lease.recovery_ref)["execution_id"]
+                    # 同一 Thread 接管前仍须核实原执行，缺少执行不是可以删除租约的证据。
+                    with storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
+                        if not connection.execute(
+                            "SELECT 1 FROM executions WHERE session_id=? AND thread_id=? AND execution_id=?",
+                            (session_id, thread_id, execution_id),
+                        ).fetchone():
+                            raise RuntimeError(f"内部中断原执行不存在: {execution_id}")
+                    lease = control.takeover_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token)
+                    lease = control.mark_lease_settling(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token)
+                    control.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token, outcome="failed")
         return count

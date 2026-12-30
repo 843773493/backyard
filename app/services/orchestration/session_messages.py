@@ -21,6 +21,7 @@ from app.schemas.internal_v2.message import (
 from app.services.business.message_service import MessageService
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.client_actions import ClientActions
+from app.services.orchestration.thread_recovery import ThreadRecovery
 
 _RESERVED_INTERNAL_METADATA_KEYS = frozenset(
     {
@@ -50,7 +51,9 @@ class SessionMessageOrchestrator:
         attachment_holder: OperationHolderGate,
         wake_model_for_steering: Callable[[str, str], None],
         client_actions: ClientActions | None = None,
+        thread_recovery: ThreadRecovery | None = None,
     ) -> None:
+        self._thread_recovery = thread_recovery
         self.client_actions = client_actions or ClientActions()
         self._message_service = message_service
         self._preparation_connections = preparation_connections
@@ -187,6 +190,8 @@ class SessionMessageOrchestrator:
         return ComposerInputAccepted(session_id=session_id, thread_id=thread_id, **asdict(receipt))
 
     async def message_submission(self, session_id: str, thread_id: str, operation_id: str) -> MessageSubmissionResultDTO:
+        if self._thread_recovery is not None:
+            await self._thread_recovery.ensure_ready(session_id, thread_id, observe=True)
         async with self._session_service.session_read_admission(session_id):
             self._session_service.path_resolver.resolve_thread_node(session_id, thread_id)
             receipt = await run_sync_shielded(self._message_service.composer_receipt, session_id, thread_id, operation_id)

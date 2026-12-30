@@ -137,9 +137,17 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
         _, alive = psutil.wait_procs(processes, timeout=5)
         assert not alive, [process.pid for process in alive]
 
+    def installation_id(package_id: str, version: str) -> str:
+        packages = exchange("POST", "/api/gateway/service-plugins/inventory", {"gateway_id": gateway_id}) \
+            .raise_for_status().json()["data"]["packages"]
+        return next(item["installation_id"] for item in packages
+            if item["manifest"]["package_id"] == package_id and item["manifest"]["version"] == version)
+
     def uninstall(package_id: str, version: str) -> None:
         exchange("POST", "/api/gateway/service-plugins/uninstall", {"gateway_id": gateway_id,
-            "package_id": package_id, "package_version": version}).raise_for_status()
+            "package_id": package_id, "package_version": version,
+            "installation_id": installation_id(package_id, version),
+            "operation_id": f"distribution-uninstall-{package_id}-{version}"}).raise_for_status()
         assert not (home / "plugins/packages" / package_id / version).exists()
 
     def package(version: str, *, package_target: dict | None = None, missing_dependency: str | None = None) -> Path:
@@ -247,18 +255,25 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
             echo(current[runtime])
             assert current[runtime]["instance"]["instance_id"] != original[runtime]["instance"]["instance_id"]
         uninstall("distribution.probe", "1.0.0")
+        restart_operation_id = "distribution-python-restart"
+        previous_python_instance_id = current["python"]["instance"]["instance_id"]
         restarted = exchange("POST", "/api/gateway/service-plugins/restart", {"gateway_id": gateway_id,
             "package_id": "distribution.probe", "package_version": "2.0.0", "plugin_id": "python",
-            "revision": current["python"]["revision"]}).raise_for_status().json()["data"]
+            "revision": current["python"]["revision"], "expected_instance_id": previous_python_instance_id,
+            "operation_id": restart_operation_id}).raise_for_status().json()["data"]
         require_exited({"python": current["python"]})
         echo(restarted)
+        assert restarted["operation_id"] == restart_operation_id
+        assert restarted["instance"]["instance_id"] != previous_python_instance_id
         assert states()["node"]["instance"] == current["node"]["instance"]
         current["python"] = restarted
         disabled = bind(entries("2.0.0", enabled=False))
         require_exited(current)
         assert {item["state"] for item in disabled.values()} == {"stopped"}
         blocked = exchange("POST", "/api/gateway/service-plugins/uninstall", {"gateway_id": gateway_id,
-            "package_id": "distribution.probe", "package_version": "2.0.0"})
+            "package_id": "distribution.probe", "package_version": "2.0.0",
+            "installation_id": installation_id("distribution.probe", "2.0.0"),
+            "operation_id": "distribution-blocked-uninstall-probe"})
         assert blocked.status_code == 409, "关闭仍保留绑定，不能卸载"
         assert bind([]) == {}
         uninstall("distribution.probe", "2.0.0")
@@ -322,11 +337,15 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
             time.sleep(0.1)
         stopped = exchange("POST", "/api/v1/debug/node/action", {**owner, "action": "stop"}).raise_for_status().json()["data"]
         assert stopped["status"] == "exited" and not psutil.pid_exists(run["pid"]), stopped
+        restart_operation_id = "distribution-debugging-restart"
+        previous_debug_instance_id = debug_plugin["instance"]["instance_id"]
         restarted = exchange("POST", "/api/gateway/service-plugins/restart", {"gateway_id": gateway_id,
             "package_id": "backyard.developer-tools", "package_version": developer_tools_version, "plugin_id": "debugging",
-            "workspace_id": workspace_id, "revision": debug_plugin["revision"]}).raise_for_status().json()["data"]
+            "workspace_id": workspace_id, "revision": debug_plugin["revision"],
+            "expected_instance_id": previous_debug_instance_id, "operation_id": restart_operation_id}).raise_for_status().json()["data"]
         assert restarted["state"] == "ready"
-        assert restarted["instance"]["instance_id"] != debug_plugin["instance"]["instance_id"]
+        assert restarted["operation_id"] == restart_operation_id
+        assert restarted["instance"]["instance_id"] != previous_debug_instance_id
         require_exited({"debugging": debug_plugin})
         second_run = exchange("POST", "/api/v1/debug/node/start", start).raise_for_status().json()["data"]
         assert second_run["status"] == "paused" and second_run["run_id"] != run["run_id"]
@@ -425,7 +444,9 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
         bind([], scope="workspace")
         require_exited({"browser": browser_plugin})
         blocked = exchange("POST", "/api/gateway/service-plugins/uninstall", {"gateway_id": gateway_id,
-            "package_id": "backyard.developer-tools", "package_version": developer_tools_version})
+            "package_id": "backyard.developer-tools", "package_version": developer_tools_version,
+            "installation_id": installation_id("backyard.developer-tools", developer_tools_version),
+            "operation_id": "distribution-blocked-uninstall-developer-tools"})
         assert blocked.status_code == 409, "新建工作区模板仍引用自带包，不能卸载"
         bind([], scope="defaults")
         uninstall(DEVELOPER_TOOLS_PACKAGE_ID, developer_tools_version)

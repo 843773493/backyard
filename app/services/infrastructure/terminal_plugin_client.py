@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager, nullcontext
 
 from backyard.terminal.v1.terminal_pb2 import TerminalReadCursor, TerminalReadRequest
 from google.protobuf.json_format import MessageToDict
@@ -20,6 +21,7 @@ from app.abstractions.terminal.resources import (
     completed_on_create,
 )
 from app.abstractions.workspace_resources import (
+    ResourceActivity,
     ResourceChanges,
     ResourceRequestNotDispatched,
 )
@@ -49,8 +51,10 @@ class TerminalPluginClient:
     def __init__(
         self, *, workspace_id: str, config_service: ConfigService | None = None,
         gateway_url: str | None = None, binding: PluginBinding | None = None,
+        activity: ResourceActivity | None = None,
     ) -> None:
         self._workspace_id = validate_workspace_id(workspace_id)
+        self._activity = activity
         if binding is not None and (binding.package_id, binding.plugin_id) != ("backyard.developer-tools", "terminal"):
             raise ValueError("Terminal 客户端只能消费 backyard.developer-tools/terminal 插件绑定")
         self._config_service = config_service
@@ -65,6 +69,10 @@ class TerminalPluginClient:
     @property
     def request_timeout_seconds(self) -> float:
         return DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS
+
+    def use_runtime(self) -> AbstractAsyncContextManager[None]:
+        binding = self._current_binding()
+        return self._activity.use_resource(binding.plugin_id) if self._activity is not None else nullcontext()
 
     async def aclose(self) -> None:
         await self._transport.aclose()
@@ -147,6 +155,8 @@ class TerminalPluginClient:
         return result
 
     async def changes(self) -> AsyncIterator[ResourceChanges]:
+        if self._activity is not None:
+            await self._activity.wait_until_active("terminal")
         binding = self._current_binding()
         stage = "打开订阅"
         try:

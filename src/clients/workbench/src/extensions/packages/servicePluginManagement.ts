@@ -565,14 +565,17 @@ export class ServicePluginPackagesView extends ViewPane {
       });
       if (!followsApplication) packageActions.push(new Action('plugin.package.install', t('plugins.reinstall'), undefined, true, () => this.runOperation(() => installPackageFromView(
         this.quickInput, this.notifications, this.progress, pluginTarget, entryGatewayId))));
-      const removable = group.versions.filter(item => !followsApplication || item.version !== group.bundledVersion);
+      const removable = inventory.packages.filter(item => item.manifest?.package_id === manifest.package_id
+        && (!followsApplication || item.bundled_state !== 'current'));
       const uninstall = new Action('plugin.package.uninstall', t('plugins.uninstallWholePackage'), undefined, true, async () => {
         uninstall.enabled = false;
         try {
           const selected = removable.length === 1 ? removable[0] : (await this.quickInput.pick(
-            removable.map(manifest => ({ label: manifest.version, manifest })), { title: t('plugins.uninstallWholePackage'), placeHolder: manifest.name }, state.lifecycle.token))?.manifest;
-          if (selected) await this.runTargetOperation(lifecycle => uninstallPackageFromView(
-            this.quickInput, this.notifications, pluginTarget, manifest.package_id, selected.version, lifecycle), entryGatewayId);
+            removable.map(item => ({ label: item.manifest?.version ?? '', description: item.installation_id, item })),
+            { title: t('plugins.uninstallWholePackage'), placeHolder: manifest.name }, state.lifecycle.token))?.item;
+          if (selected?.manifest) await this.runTargetOperation(lifecycle => uninstallPackageFromView(
+            this.quickInput, this.notifications, pluginTarget, manifest.package_id, selected.manifest!.version,
+            selected.installation_id, lifecycle), entryGatewayId);
         } finally { uninstall.enabled = true; }
       });
       if (removable.length) packageActions.push(uninstall);

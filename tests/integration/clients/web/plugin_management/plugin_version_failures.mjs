@@ -1,4 +1,4 @@
-import { waitForPluginWorkbench, pluginDetailAction, openInstalledPlugin, pluginPackageGroup, pluginScopeAction, selectPluginScope, selectPluginSource } from '../../../../support/workbench/service_plugin_controls.mjs';
+import { waitForPluginWorkbench, pluginDetailAction, openInstalledPlugin, pluginPackageGroup, pluginScopeAction, selectPluginScope, selectPluginWorkspace, pluginScopeSelector, selectPluginSource } from '../../../../support/workbench/service_plugin_controls.mjs';
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
@@ -31,7 +31,12 @@ async function scenario() {
   await page.goto(input.baseUrl, { waitUntil: 'domcontentloaded' });
   await waitForPluginWorkbench(page);
   const health = await read('/api/gateway/health'), workspaces = await read('/api/gateway/workspaces');
-  await read('/api/v1/workspace');
+  await expect.poll(async () => {
+    const response = await api('/api/v1/workspace');
+    if (response.status === 503 && response.detail?.code === 'workspace_starting') return false;
+    assert.equal(response.status, 200, JSON.stringify(response));
+    return true;
+  }, { timeout: 60_000 }).toBe(true);
   assert.equal(workspaces.active_workspace.gateway_id, health.gateway_id);
   const target = { gateway_id: health.gateway_id };
   const status = async () => (await read('/api/gateway/service-plugins/status', { method: 'POST', body: target })).plugins
@@ -158,6 +163,84 @@ async function scenario() {
   const final = await restart('1.0.0');
   assert.equal(final.error, null); assert.equal((await call(final)).version, '1.0.0');
   assert.equal((await starts()).length, 5); result.explicitRecovery = true;
+  result.phase = 'lifecycle-observation';
+  const writes = [];
+  const endpoint = url => url.pathname === '/api/gateway/service-plugins/restart';
+  page.on('request', request => {
+    if (endpoint(new URL(request.url()))) writes.push({ at: Date.now(), body: request.postDataJSON() });
+  });
+  const invoke = async () => (await pluginDetailAction(page, details, '重启实例')).click({ delay: 150 });
+  const label = details.getByLabel('插件配置与运行版本');
+  const response = () => page.waitForResponse(r => endpoint(new URL(r.url())), { timeout: 40_000 });
+  await writeFile(input.attempts.replace(/\.jsonl$/, '.slow'), '');
+  const slow = response();
+  await invoke();
+  await expect(label).toHaveAttribute('title', /实际：正在停止/);
+  const completed = await slow;
+  assert.equal(completed.status(), 200);
+  const slowResult = await completed.json();
+  assert.equal(slowResult.data.state, 'ready');
+  const elapsedMs = Date.now() - writes[0].at;
+  assert.ok(elapsedMs >= 17_000 && elapsedMs < 60_000);
+  await expect(label).toHaveAttribute('title', /实际：已就绪/);
+  assert.equal(writes.length, 1);
+  await writeFile(input.attempts.replace(/\.jsonl$/, '.reject'), '');
+  const failedRestart = response();
+  await invoke();
+  const failedResponse = await failedRestart;
+  assert.equal(failedResponse.status(), 200);
+  const failedBody = await failedResponse.json();
+  assert.equal(failedBody.data.state, 'failed');
+  await expect(details.getByLabel('插件运行失败原因')).toContainText('停止原实例失败');
+  assert.equal((await starts()).length, 6);
+  // 让真实请求到达目标，只扣留原响应。新实例的事件不能代替这次操作的回执。
+  const lost = Promise.withResolvers(), delayed = Promise.withResolvers();
+  await page.route(endpoint, async route => {
+    const actual = await route.fetch({ timeout: 40_000 });
+    lost.resolve(await actual.json());
+    await new Promise(resolve => setTimeout(resolve, 61_000));
+    await route.fulfill({ response: actual });
+    delayed.resolve();
+  }, { times: 1 });
+  await invoke();
+  const receipt = await lost.promise;
+  assert.equal(receipt.data.state, 'ready');
+  await expect(label).toHaveAttribute('title', /实际：已就绪/);
+  await expect(page.locator('.notification-list-item-message').filter({ hasText: '插件操作结果未知' }).first())
+    .toBeVisible({ timeout: 65_000 });
+  assert.equal(writes.length, 3);
+  const current = await status();
+  assert.equal(current.instance.instance_id, receipt.data.instance.instance_id);
+  assert.equal((await starts()).length, 7);
+  await page.screenshot({ path: input.resultPath.replace(/\.json$/, '-unknown.png') });
+  result.phase = 'disconnect-and-switch';
+  await delayed.promise;
+  const accepted = Promise.withResolvers(), disconnect = Promise.withResolvers();
+  await page.route(endpoint, async route => {
+    const actual = await route.fetch({ timeout: 40_000 });
+    accepted.resolve(await actual.json());
+    await disconnect.promise;
+    await route.abort('connectionfailed');
+  }, { times: 1 });
+  await invoke();
+  const late = await accepted.promise;
+  assert.equal(late.data.state, 'ready');
+  assert.notEqual(late.data.instance.instance_id, current.instance.instance_id);
+  const workspaceName = workspaces.items.find(item => item.workspace_id === workspaces.active_workspace.workspace_id).name;
+  await selectPluginWorkspace(page, workspaceName);
+  disconnect.resolve();
+  await expect(pluginScopeSelector(page)).toHaveText(workspaceName);
+  await expect(page.locator('.notification-list-item-message').filter({ hasText: current.instance.instance_id }).first())
+    .toBeVisible({ timeout: 10_000 });
+  await selectPluginScope(page, 'gateway');
+  await open('1.0.0');
+  await expect(label).toHaveAttribute('title', /实际：已就绪/);
+  const confirmed = await status();
+  assert.equal(confirmed.instance.instance_id, late.data.instance.instance_id);
+  assert.equal((await starts()).length, 8);
+  assert.equal(writes.length, 4);
+  assert.ok(writes.every(({ body }) => body.gateway_id === health.gateway_id && !body.workspace_id));
+  result.observation = { elapsedMs, writes, failed: failedBody, current, confirmed, starts: await starts() };
   result.phase = 'complete';
   assert.deepEqual(result.pageErrors, []); assert.deepEqual(result.externalRequests, []);
 }

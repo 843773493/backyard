@@ -4087,6 +4087,12 @@ async def test_assisted_settings_source_edit_and_restore(assisted_settings_works
     clear = SettingsChange(task="automatic", clear_override=True)
     preview = await preview_settings(service, read(), "default", clear, "clear")
     assert '/enabled": false' in preview.details["effective_diff"]
+    enabled_path = "agents/default/derived_tasks/session_naming/automatic/enabled"
+    assert preview.details["source_changes"]["before"][enabled_path] is True
+    assert enabled_path not in preview.details["source_changes"]["after"]
+    assert preview.details["effective_changes"]["before"][enabled_path] is True
+    assert preview.details["effective_changes"]["after"][enabled_path] is False
+    assert preview.details["source_changes"]["inherited_origins"][f"/{enabled_path}"]
     source.write_text("// 其他客户端\n" + source.read_text())
     with pytest.raises(ConfigConflictError):
         await apply_settings(service, read(), "default", preview, "clear")
@@ -4095,8 +4101,9 @@ async def test_assisted_settings_source_edit_and_restore(assisted_settings_works
         await preview_settings(service, read(), "default", clear, "before-reload")
     await service.reload()
     preview = await preview_settings(service, read(), "default", clear, "retry")
-    await apply_settings(service, read(), "default", preview, "retry")
+    saved = await apply_settings(service, read(), "default", preview, "retry")
     naming = service.get_agent_derived_tasks("default").session_naming
+    assert saved.edit.state == "active" and saved.edit.source_saved
     assert not naming.automatic.enabled and naming.automatic.model_plan_id == "default"
     assert naming.suggestion.enabled and "// 其他客户端" in source.read_text()
 
@@ -4141,9 +4148,37 @@ async def test_assisted_settings_rechecks_user_tool_selection(settings_call_cont
     read = create_read_settings_tool(context)
     arguments = {"domain": "task", "identity": "automatic"}
     context.selection.snapshot.return_value = ToolSelectionSnapshot("default", {"read_settings": False}, {})
-    assert "无权" in await read.ainvoke(arguments)
+    assert (await read.ainvoke(arguments))["reason"] == "permission_denied"
     context.selection.snapshot.return_value = ToolSelectionSnapshot("default", {"read_settings": True}, {})
     assert (await read.ainvoke(arguments))["items"][0]["id"] == "automatic"
+
+
+@pytest.mark.asyncio
+async def test_assisted_settings_read_ignores_draft_revision_for_regular_query(settings_call_context) -> None:
+    from app.agents.tools.settings import create_read_settings_tool
+
+    _, _, context, _ = settings_call_context
+    result = await create_read_settings_tool(context).ainvoke({
+        "domain": "task", "identity": "automatic", "draft_revision": 1,
+    })
+    assert result["items"][0]["id"] == "automatic"
+
+
+def test_assisted_settings_skill_schemas_match_runtime() -> None:
+    import re
+    from pathlib import Path
+
+    from app.agents.tools.settings import ReadSettings
+    from app.services.infrastructure.config.assisted_settings import SettingsChange
+
+    expected = {"read_settings": ReadSettings.model_json_schema(),
+                "preview_settings": SettingsChange.model_json_schema()}
+    for relative in ("resources/skills/backyard-settings/SKILL.md",
+                     "resources/skills/model-management/SKILL.md"):
+        text = (Path.cwd() / relative).read_text(encoding="utf-8")
+        documented = {item["tool_name"]: item["arguments_schema"] for item in
+                      (json.loads(block) for block in re.findall(r"```json\n(.*?)\n```", text, re.DOTALL))}
+        assert all(documented[name] == schema for name, schema in expected.items())
 
 
 @pytest.mark.asyncio
@@ -4181,21 +4216,21 @@ async def test_assisted_settings_preview_is_bound_and_consumed(settings_call_con
     result = await invoke("preview_settings", **intent)
     arguments = {"preview_id": result["preview_id"]}
     with execution_admission_scope(replace(admission, execution_id="other"), langgraph_thread_id="thread"):
-        assert "缺少" in await apply.ainvoke(arguments)
+        assert (await apply.ainvoke(arguments))["reason"] == "preview_invalid"
     with (
         session_thread_owner_scope(MutationIntentOwner("other", "thread"), langgraph_thread_id="thread"),
         execution_admission_scope(replace(admission, session_id="other"), langgraph_thread_id="thread"),
     ):
-        assert "缺少" in await apply.ainvoke(arguments)
+        assert (await apply.ainvoke(arguments))["reason"] == "preview_invalid"
     with execution_admission_scope(replace(admission, execution_origin="internal", turn_id=None), langgraph_thread_id="thread"):
-        assert "后台执行无权" in await apply.ainvoke(arguments)
+        assert (await apply.ainvoke(arguments))["reason"] == "permission_denied"
     with monkeypatch.context() as patch:
         patch.setattr(service, "resolve_agent_tool_policy", lambda _: SimpleNamespace(enabled_extension_names={"apply_settings"}))
-        assert "无权" in await apply.ainvoke(arguments)
-    assert "缺少" in await apply.ainvoke(arguments)
+        assert (await apply.ainvoke(arguments))["reason"] == "permission_denied"
+    assert (await apply.ainvoke(arguments))["reason"] == "preview_invalid"
     old = await invoke("preview_settings", **intent)
     arguments = {"preview_id": (await invoke("preview_settings", **intent))["preview_id"]}
-    assert "缺少" in await apply.ainvoke({"preview_id": old["preview_id"]})
+    assert (await apply.ainvoke({"preview_id": old["preview_id"]}))["reason"] == "preview_invalid"
     assert source.read_bytes() == original
     calls = []
     save = service.save_source_edit
@@ -4280,6 +4315,15 @@ async def test_assisted_settings_related_definitions_are_atomic(assisted_setting
     preview = await preview_settings(service, doc, "default", change, "together")
     assert "https://example.test/v1" in preview.details["outbound"]
     assert "输入草稿" in preview.details["outbound"] and "会话历史" in preview.details["outbound"]
+    assert preview.details["target_info"] == {"gateway_id": doc.gateway_id, "workspace_id": doc.workspace_id}
+    assert preview.details["source_info"]["source_key"] == WORKSPACE_SOURCE
+    assert preview.details["source_changes"]["after"] and preview.details["effective_changes"]["after"]
+    assert preview.details["outbound_impacts"] and preview.details["activation_conditions"]["current_execution_unchanged"]
+    assert all(isinstance(item["verified"], bool) for item in preview.details["outbound_impacts"])
+    assert any(item.get("authorization") == "unbound" for item in preview.details["outbound_impacts"])
+    unbound = next(item for item in preview.details["outbound_impacts"] if item.get("authorization") == "unbound")
+    assert unbound["verified"] is True and unbound["tested"] is False
+    assert "按用户指定的语种写作" not in json.dumps(preview.details, ensure_ascii=False)
     assert source.read_bytes() == before
     with pytest.raises(ValueError):
         invalid = SettingsChange.model_validate({**payload, "models": []})
@@ -4320,6 +4364,180 @@ async def test_assisted_settings_related_definitions_are_atomic(assisted_setting
 
 
 @pytest.mark.asyncio
+async def test_assisted_settings_draft_batches_page_undo_and_finalize(settings_call_context) -> None:
+    from types import SimpleNamespace
+
+    from app.agents.tools.settings import (
+        create_apply_settings_tool,
+        create_preview_settings_tool,
+        create_read_settings_tool,
+    )
+    from app.core.execution_admission_context import execution_admission_scope
+    from app.core.session_thread_context import session_thread_owner_scope
+    from app.domain.itemized.execution_admission import ExecutionAdmission
+    from app.domain.itemized.mutation_intents import MutationIntentOwner
+
+    _, source, context, _ = settings_call_context
+    context.invocation_context.thread_binding = SimpleNamespace(session_id="session", thread_id="thread")
+    tool = create_preview_settings_tool(context)
+    first = await tool.ainvoke({"draft_action": "stage", "draft_change": {
+        "model_plans": {"default": {"name": "草稿日常"}},
+    }})
+    assert first["revision"] == 1 and source.read_text().find("草稿日常") < 0
+    appended = await tool.ainvoke({"draft_action": "stage", "draft_id": first["draft_id"],
+        "draft_revision": first["revision"], "draft_change": {
+            "model_plans": {"other": {"name": "草稿备用"}},
+        }})
+    assert appended["revision"] == 2 and appended["field_count"] == 2
+    replaced = await tool.ainvoke({"draft_action": "replace", "draft_id": appended["draft_id"],
+        "draft_revision": appended["revision"], "draft_change": {
+            "model_plans": {"other": {"name": "覆盖后的方案"}},
+        }})
+    assert replaced["revision"] == 3 and replaced["field_count"] == 2
+    page = await create_read_settings_tool(context).ainvoke({"domain": "draft", "identity": appended["draft_id"],
+        "draft_revision": replaced["revision"], "offset": 0, "limit": 1})
+    assert page["total"] == 2 and page["next_offset"] == 1
+    page = await create_read_settings_tool(context).ainvoke({"domain": "draft", "identity": appended["draft_id"],
+        "draft_revision": replaced["revision"], "offset": 1, "limit": 1})
+    assert page["items"][0]["value"] == "覆盖后的方案"
+    rejected = await tool.ainvoke({"draft_action": "undo", "draft_id": appended["draft_id"],
+        "draft_revision": 1, "field_path": "model_plans/default/name"})
+    assert rejected["reason"] == "draft_revision_conflict"
+    oversized_batch = await tool.ainvoke({"draft_action": "replace", "draft_id": appended["draft_id"],
+        "draft_revision": replaced["revision"], "draft_change": {"models": [
+            {"provider_id": "primary", "model_id": f"too-many-{index}", "model": "candidate"}
+            for index in range(13)]}})
+    assert oversized_batch["reason"] == "draft_batch_limit"
+    undone = await tool.ainvoke({"draft_action": "undo", "draft_id": appended["draft_id"],
+        "draft_revision": replaced["revision"], "field_path": "model_plans/default/name"})
+    assert undone["revision"] == 4 and undone["field_count"] == 1
+    admission = ExecutionAdmission("session", "thread", "next-execution", "job", "id", "turn", "turn-next")
+    with session_thread_owner_scope(MutationIntentOwner("session", "thread"), langgraph_thread_id="thread"), \
+            execution_admission_scope(admission, langgraph_thread_id="thread"):
+        preview = await tool.ainvoke({"draft_action": "finalize", "draft_id": undone["draft_id"],
+            "draft_revision": undone["revision"]})
+        result = await create_apply_settings_tool(context).ainvoke({"preview_id": preview["preview_id"]})
+    assert preview["preview_id"] and "effective_diff" in preview and result["saved"]
+    assert source.read_text().find("覆盖后的方案") >= 0
+    fresh = await tool.ainvoke({"draft_action": "stage", "draft_change": {
+        "model_plans": {"default": {"name": "待丢弃"}},
+    }})
+    discarded = await tool.ainvoke({"draft_action": "discard", "draft_id": fresh["draft_id"],
+        "draft_revision": fresh["revision"]})
+    assert discarded["state"] == "discarded" and context.settings_session.draft is None
+
+
+@pytest.mark.asyncio
+async def test_assisted_settings_draft_isolated_from_fork_and_new_runtime(settings_call_context) -> None:
+    from copy import copy
+    from types import SimpleNamespace
+
+    from app.agents.tools.settings import (
+        SettingsSession,
+        create_preview_settings_tool,
+        create_read_settings_tool,
+    )
+
+    _, _, context, _ = settings_call_context
+    context.invocation_context.thread_binding = SimpleNamespace(session_id="session", thread_id="thread")
+    staged = await create_preview_settings_tool(context).ainvoke({
+        "draft_action": "stage", "draft_change": {"model_plans": {"default": {"name": "仅当前运行时"}}},
+    })
+    fork_context = copy(context)
+    fork_context.invocation_context = copy(context.invocation_context)
+    fork_context.settings_session = SettingsSession(context.settings_session.service, "default", context.selection)
+    fork_context.invocation_context.thread_binding = SimpleNamespace(session_id="session", thread_id="fork-thread")
+    read = create_read_settings_tool(fork_context)
+    missing = await read.ainvoke({"domain": "draft", "identity": staged["draft_id"],
+                                 "draft_revision": staged["revision"]})
+    assert missing["reason"] == "draft_revision_conflict"
+    assert context.settings_session.draft is not None
+    assert fork_context.settings_session.draft is None
+
+    restarted_context = copy(context)
+    restarted_context.invocation_context = copy(context.invocation_context)
+    restarted_context.settings_session = SettingsSession(context.settings_session.service, "default", context.selection)
+    restarted = await create_read_settings_tool(restarted_context).ainvoke({
+        "domain": "draft", "identity": staged["draft_id"], "draft_revision": staged["revision"],
+    })
+    assert restarted["reason"] == "draft_revision_conflict"
+    assert restarted_context.settings_session.draft is None
+
+
+@pytest.mark.asyncio
+async def test_assisted_settings_draft_previews_and_commits_fifty_models_once(settings_call_context) -> None:
+    from types import SimpleNamespace
+
+    from app.agents.tools.settings import (
+        create_apply_settings_tool,
+        create_preview_settings_tool,
+        create_read_settings_tool,
+    )
+
+    service, source, context, _ = settings_call_context
+    context.invocation_context.thread_binding = SimpleNamespace(session_id="session", thread_id="thread")
+    preview_tool = create_preview_settings_tool(context)
+    read_tool = create_read_settings_tool(context)
+    oversized = await preview_tool.ainvoke({"draft_action": "stage", "draft_change": {"models": [
+        {"provider_id": "primary", "model_id": f"oversized-{index}", "model": "candidate"}
+        for index in range(50)]}})
+    assert oversized["reason"] == "draft_batch_limit" and context.settings_session.draft is None
+    original = source.read_bytes()
+    first = await preview_tool.ainvoke({"draft_action": "stage", "draft_change": {"model_plans": {
+        "default": {"primary": {"provider_id": "primary", "model_id": "draft-49"}},
+    }}})
+    draft_id, revision = first["draft_id"], first["revision"]
+    assert first["missing_references"] == ["model/primary/draft-49"]
+    missing = await preview_tool.ainvoke({"draft_action": "finalize", "draft_id": draft_id, "draft_revision": revision})
+    assert missing["reason"] == "missing_reference" and "preview_id" not in missing
+    for batch in range(5):
+        change = {"models": [{"provider_id": "primary", "model_id": f"draft-{index:02}",
+                              "model": f"model-{index:02}"}
+                             for index in range(batch * 12, min(50, (batch + 1) * 12))]}
+        staged = await preview_tool.ainvoke({"draft_action": "stage", "draft_change": change,
+            "draft_id": draft_id, "draft_revision": revision})
+        assert staged["missing_references"] == (["model/primary/draft-49"] if batch < 4 else [])
+        draft_id, revision = staged["draft_id"], staged["revision"]
+    pages = []
+    offset = 0
+    while True:
+        page = await read_tool.ainvoke({"domain": "draft", "identity": draft_id,
+            "draft_revision": revision, "offset": offset, "limit": 50})
+        pages.extend(page["items"])
+        if page["next_offset"] is None:
+            break
+        offset = page["next_offset"]
+    assert len([item for item in pages if item["path"].endswith("/model")]) == 50
+    assert source.read_bytes() == original
+    preview = await preview_tool.ainvoke({"draft_action": "finalize", "draft_id": draft_id,
+        "draft_revision": revision})
+    assert source.read_bytes() == original and preview.get("preview_id"), preview
+    applied = await create_apply_settings_tool(context).ainvoke({"preview_id": preview["preview_id"]})
+    assert applied["saved"]
+    assert len(service.get_active_snapshot().to_dict()["llm"]["providers"]["primary"]["models"]) == 51
+
+
+@pytest.mark.asyncio
+async def test_assisted_settings_rejects_structured_preview_over_32k(settings_call_context) -> None:
+    from app.services.infrastructure.config.assisted_settings import (
+        SettingsChange,
+        preview_settings,
+    )
+
+    service, source, _, _ = settings_call_context
+    document = service.get_source_document(source_key="workspace_root_mutable_override",
+                                           gateway_id="gateway_" + "a" * 32)
+    before = source.read_bytes()
+    change = SettingsChange(models=[
+        {"provider_id": "primary", "model_id": f"large-{index:02}", "model": "x" * 200}
+        for index in range(100)
+    ])
+    with pytest.raises(ValueError, match="展示范围"):
+        await preview_settings(service, document, "default", change, "large-structured-preview")
+    assert source.read_bytes() == before
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("state", ["unknown", "pending_restart"])
 async def test_assisted_settings_unconfirmed_commit_is_never_replayed(settings_call_context, monkeypatch, state):
     from app.agents.tools import settings
@@ -4346,11 +4564,99 @@ async def test_assisted_settings_unconfirmed_commit_is_never_replayed(settings_c
     receipt = await tool.ainvoke(arguments)
     assert receipt["state"] == state
     if state == "unknown":
-        assert "缺少" in await tool.ainvoke(arguments) and source.read_bytes() == original
+        assert (await tool.ainvoke(arguments))["reason"] == "preview_invalid" and source.read_bytes() == original
     else:
         assert receipt["restart_required"] and receipt["saved"]
         assert await tool.ainvoke(arguments) == receipt and source.read_bytes() != original
     assert calls == [state]
+
+
+@pytest.mark.asyncio
+async def test_assisted_settings_connection_loss_after_commit_keeps_original_receipt(settings_call_context, monkeypatch):
+    from app.agents.tools import settings
+
+    service, _, context, _ = settings_call_context
+    original = service.save_source_edit
+    committed = []
+
+    async def lost(**kwargs):
+        saved = await original(**kwargs)
+        committed.append(saved.edit.idempotency_key)
+        raise httpx.ReadError("写入已完成后丢失应答")
+
+    monkeypatch.setattr(service, "save_source_edit", lost)
+    preview = await settings.create_preview_settings_tool(context).ainvoke({"task": "automatic", "enabled": True})
+    args = {"preview_id": preview["preview_id"]}
+    tool = settings.create_apply_settings_tool(context)
+    receipt = await tool.ainvoke(args)
+    assert receipt["saved"] and receipt["state"] == "active"
+    assert await tool.ainvoke(args) == receipt
+    assert committed == [receipt["operation_id"]]
+
+
+@pytest.mark.asyncio
+async def test_assisted_settings_draft_returns_pending_restart_receipt(settings_call_context, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.agents.tools import settings
+    from app.core.execution_admission_context import execution_admission_scope
+    from app.core.session_thread_context import session_thread_owner_scope
+    from app.domain.itemized.execution_admission import ExecutionAdmission
+    from app.domain.itemized.mutation_intents import MutationIntentOwner
+
+    service, source, context, _ = settings_call_context
+    context.invocation_context.thread_binding = SimpleNamespace(session_id="session", thread_id="thread")
+    admission = ExecutionAdmission("session", "thread", "draft-restart", "job", "id", "turn", "turn-draft-restart")
+    original = source.read_bytes()
+    calls = []
+
+    async def require_restart(*_args):
+        calls.append("pending_restart")
+        raise ConfigRestartRequiredError("restart required", changed_sections=("agents",))
+
+    monkeypatch.setattr(service, "_candidate_applier", require_restart)
+    preview_tool = settings.create_preview_settings_tool(context)
+    apply_tool = settings.create_apply_settings_tool(context)
+    owner = MutationIntentOwner("session", "thread")
+    with session_thread_owner_scope(owner, langgraph_thread_id="thread"), \
+            execution_admission_scope(admission, langgraph_thread_id="thread"):
+        draft = await preview_tool.ainvoke({"draft_action": "stage", "draft_change": {
+            "task": "automatic", "enabled": True,
+        }})
+        preview = await preview_tool.ainvoke({"draft_action": "finalize", "draft_id": draft["draft_id"],
+                                              "draft_revision": draft["revision"]})
+        assert source.read_bytes() == original
+        receipt = await apply_tool.ainvoke({"preview_id": preview["preview_id"]})
+        repeated = await apply_tool.ainvoke({"preview_id": preview["preview_id"]})
+
+    assert receipt == repeated
+    assert receipt["state"] == "pending_restart" and receipt["saved"] and receipt["restart_required"]
+    assert source.read_bytes() != original
+    assert calls == ["pending_restart"]
+
+
+@pytest.mark.asyncio
+async def test_assisted_draft_preview_matches_source_page_preflight_candidate(settings_call_context):
+    from app.services.infrastructure.config.assisted_settings import (
+        SettingsChange,
+        _draft,
+        preview_settings,
+    )
+
+    service, _, _, _ = settings_call_context
+    target = {"source_key": "workspace_root_mutable_override", "gateway_id": "gateway-test"}
+    document = service.get_source_document(**target)
+    change = SettingsChange(task="automatic", enabled=True)
+    preview = await preview_settings(service, document, "default", change, "draft-preflight-parity")
+    request, _, _, _ = _draft(document, "default", change, "draft-preflight-parity", None)
+
+    page_preflight = await service.preflight_source_edit(**target, request=request)
+
+    assert page_preflight.candidate_digest == preview.candidate_digest
+    assert "/agents/default/derived_tasks/session_naming/automatic/enabled" in page_preflight.changed_paths
+    assert preview.details["effective_changes"]["after"][
+        "agents/default/derived_tasks/session_naming/automatic/enabled"
+    ] is True
 
 
 @pytest.mark.asyncio
@@ -4425,7 +4731,7 @@ async def test_assisted_settings_diagnostics_only_bound_metering(settings_call_c
         assert not (await tool.ainvoke(dict(request, identity=other.attempt_id)))["items"]
         assert (await tool.ainvoke(dict(request, start=start.isoformat(), end=failed.started_at)))["items"] == [ok]
         for delta in (-31, -2, 1):
-            assert "时间范围" in await tool.ainvoke(dict(request, start=(now + timedelta(days=delta)).isoformat()))
+            assert "时间范围" in (await tool.ainvoke(dict(request, start=(now + timedelta(days=delta)).isoformat())))["message"]
         with pytest.raises(ValidationError):
             await tool.ainvoke(dict(request, thread_id="other"))
         store.commit([success.model_copy(update={"attempt_id": f"{i:032x}"}) for i in range(21)])
@@ -4433,13 +4739,13 @@ async def test_assisted_settings_diagnostics_only_bound_metering(settings_call_c
         assert len(page["items"]) == 20 and page["more"]
         token = set_current_gateway_id("gateway_" + "b" * 32)
         try:
-            assert "没有匹配" in await tool.ainvoke(request)
+            assert "没有匹配" in (await tool.ainvoke(request))["message"]
         finally:
             reset_current_gateway_id(token)
         context.invocation_context.thread_binding = None
-        assert "无法访问" in await tool.ainvoke(request)
+        assert "无法访问" in (await tool.ainvoke(request))["message"]
         monkeypatch.setattr(service, "resolve_agent_tool_policy", Mock(return_value=Mock(enabled_extension_names=())))
-        assert "无权" in await tool.ainvoke(request)
+        assert (await tool.ainvoke(request))["reason"] == "permission_denied"
     finally:
         store.close()
 
@@ -4490,6 +4796,21 @@ async def test_assisted_settings_bound_plugin_fields(settings_call_context, monk
         return httpx.Response(200, json={"code": 0, "data": data, "request_id": request.headers["X-Request-ID"]})
 
     config_gateway(service, respond)
+    plugin_binding = SimpleNamespace(package_id="proof", package_version="1.0.0", plugin_id="probe",
+                                     workspace_id=service._source_owner_workspace_id, enabled=True)
+    plugin_package = SimpleNamespace(manifest=SimpleNamespace(package_id="proof", version="1.0.0", name="Proof", target=None,
+        plugins=[SimpleNamespace(id="probe", name="Probe", instance_scope="workspace", contributes=SimpleNamespace(services=[], configuration=schema))]),
+        bundled_state=None, installation_id="installed-proof")
+
+    class Management:
+        async def inventory(self, _target):
+            return SimpleNamespace(packages=[plugin_package], sources=SimpleNamespace(entries=[]),
+                                   runtime_catalog=SimpleNamespace(items=[]))
+
+        async def status(self, _target):
+            return SimpleNamespace(plugins=[], configured_bindings=[plugin_binding])
+
+    monkeypatch.setattr(context.settings_session, "_plugin_client", lambda: Management())
     search = settings.create_search_settings_tool(context)
     read = settings.create_read_settings_tool(context)
     preview = settings.create_preview_settings_tool(context)
@@ -4497,15 +4818,15 @@ async def test_assisted_settings_bound_plugin_fields(settings_call_context, monk
     identity = "proof/1.0.0/probe"
     found = await search.ainvoke({"domain": "plugin", "query": "count"})
     item, = found["items"]
-    assert item["id"] == identity and set(item["fields"]) == {"count", "quiet"}
-    assert not item["fields"]["quiet"]["writable"]
+    assert item["id"] == identity and set(item["settings"]["fields"]) == {"count", "quiet"}
+    assert not item["settings"]["fields"]["quiet"]["writable"]
     current = await read.ainvoke({"domain": "plugin", "identity": identity})
-    assert current["items"][0]["effective"] == {"count": 2, "quiet": True}
+    assert current["items"][0]["settings"]["effective"] == {"count": 2, "quiet": True}
     assert "4321" not in json.dumps(current) and "do-not-expose" not in json.dumps(current)
     assert calls == ["schemas", "schemas"]
     change = {"identity": identity, "field": "count", "value": 3}
     for field in ("quiet", "hidden", "command", "env", "unset"):
-        assert "冲突" in await preview.ainvoke({"plugin": {**change, "field": field}})
+        assert (await preview.ainvoke({"plugin": {**change, "field": field}}))["reason"] == "source_baseline_conflict"
     with pytest.raises(ValueError):
         SettingsChange(plugin={**change, "value": {"hidden": 42}})
     with pytest.raises(ValueError):
@@ -4514,23 +4835,251 @@ async def test_assisted_settings_bound_plugin_fields(settings_call_context, monk
         granted = {"read_settings", "search_settings", "preview_settings"}
         patch.setattr(service, "resolve_agent_tool_policy", lambda _: SimpleNamespace(enabled_extension_names=granted))
         listed = await search.ainvoke({"domain": "plugin"})
-        assert listed["items"][0]["writable_source"] is None
+        assert listed["items"][0]["settings"]["writable_source"] is None
         granted.remove("read_settings")
-        assert not (await search.ainvoke({"domain": "plugin"}))["items"]
-        assert "无权" in await preview.ainvoke({"plugin": change})
+        assert (await search.ainvoke({"domain": "plugin"}))["reason"] == "permission_denied"
+        assert (await preview.ainvoke({"plugin": change}))["reason"] == "permission_denied"
     for revoked in (True, False):
         result = await preview.ainvoke({"plugin": change})
         assert identity in result["scope"] and "4321" not in json.dumps(result)
         arguments = {"preview_id": result["preview_id"]}
         if revoked:
             schema["properties"]["count"]["x-backyard-agent"] = "read"
-            assert "冲突" in await apply.ainvoke(arguments)
+            assert (await apply.ainvoke(arguments))["reason"] == "source_baseline_conflict"
             assert source.read_bytes() == original
             schema["properties"]["count"]["x-backyard-agent"] = "read-write"
         else:
             assert (await apply.ainvoke(arguments))["saved"]
     assert "do-not-expose" in source.read_text() and "4321" in source.read_text()
-    assert (await read.ainvoke({"domain": "plugin", "identity": identity}))["items"][0]["saved"]["count"] == 3
+    assert (await read.ainvoke({"domain": "plugin", "identity": identity}))["items"][0]["settings"]["saved"]["count"] == 3
+
+
+@pytest.mark.asyncio
+async def test_assisted_plugin_search_reads_inventory_and_runtime(settings_call_context, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.agents.tools import settings
+
+    _, _, context, _ = settings_call_context
+    service = SimpleNamespace(service_id="events", service_type="http", protocol="ndjson",
+                              observations=[SimpleNamespace(id="changes", query=["state"])])
+    manifest_plugin = SimpleNamespace(id="probe", name="Probe", instance_scope="workspace", contributes=SimpleNamespace(services=[service]))
+    package = SimpleNamespace(manifest=SimpleNamespace(package_id="proof", version="1.0.0", name="Proof",
+                                                       target=SimpleNamespace(model_dump=lambda **_: {"os": "linux"}),
+                                                       plugins=[manifest_plugin]), bundled_state="current",
+                              installation_id="install-proof")
+    source = SimpleNamespace(source_id="stable", protocol_version=1, base_url="https://plugins.example", enabled=True)
+
+    class Management:
+        async def inventory(self, _target):
+            return SimpleNamespace(packages=[package], sources=SimpleNamespace(entries=[source]),
+                                   runtime_catalog=SimpleNamespace(items=[]))
+
+        async def status(self, _target):
+            return SimpleNamespace(plugins=[], configured_bindings=[])
+
+    monkeypatch.setattr(context.settings_session, "_plugin_client", lambda: Management())
+    result = await settings.create_search_settings_tool(context).ainvoke({"domain": "plugin", "query": "probe"})
+    item, = result["items"]
+    assert item["id"] == "proof/1.0.0/probe" and item["installed"]
+    assert item["bindings"] == [] and result["gateway_id"] == "gateway_" + "a" * 32
+    assert item["instance_scope"] == "workspace" and item["target"] == {"os": "linux"}
+    assert item["services"] == [{"service_id": "events", "service_type": "http", "protocol": "ndjson",
+                                  "observations": [{"id": "changes", "query": ["state"]}]}]
+    assert item["available_sources"] == [{"source_id": "stable", "protocol_version": 1,
+                                          "base_url": "https://plugins.example", "enabled": True}]
+
+
+@pytest.mark.asyncio
+async def test_assisted_plugin_install_preview_displays_exact_source(settings_call_context, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.schemas.gateway.plugin_installation import PluginSourceArtifact
+    from app.services.infrastructure.config.assisted_plugins import PluginAction
+
+    _, _, context, _ = settings_call_context
+    artifact = PluginSourceArtifact(package_id="proof", package_version="1.0.0", digest="sha256:" + "a" * 64,
+                                    url="https://plugins.example/proof.zip", filename="proof.zip")
+    package = SimpleNamespace(manifest=SimpleNamespace(package_id="proof", version="1.0.0",
+        plugins=[SimpleNamespace(id="probe", instance_scope="workspace")]))
+
+    class Management:
+        async def inventory(self, _target):
+            return SimpleNamespace(gateway_id=_target.gateway_id, packages=[package], sources=SimpleNamespace(entries=[SimpleNamespace(
+                source_id="stable", enabled=True, base_url="https://plugins.example")]))
+
+        async def source_catalog(self, _target, *_args):
+            return SimpleNamespace(catalog_revision="catalog-7", items=[artifact])
+
+    monkeypatch.setattr(context.settings_session, "_plugin_client", lambda: Management())
+    action = PluginAction(action="install", identity="proof/1.0.0/probe", source_id="stable",
+        source_base_url="https://plugins.example", source_query="proof", source_cursor="page-2",
+        catalog_revision="catalog-7", artifact=artifact)
+    preview = await context.settings_session._prepare_plugin_action(action, "gateway_" + "a" * 32, "operation-7")
+    assert preview.details["install_source"] == {"kind": "source", "source_id": "stable",
+        "base_url": "https://plugins.example", "query": "proof", "cursor": "page-2",
+        "catalog_revision": "catalog-7", "artifact": artifact.model_dump(mode="json")}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("scope", "workspace_id", "expected_plugin", "expected_workspace"), [
+    ("gateway", None, "gateway-probe", None),
+    ("workspace", "workspace-a", "workspace-probe", "workspace-a"),
+    ("template", None, "workspace-probe", None),
+])
+async def test_assisted_plugin_catalog_keeps_target_scope_and_runtime_identity(
+    settings_call_context, monkeypatch, scope, workspace_id, expected_plugin, expected_workspace,
+):
+    from types import SimpleNamespace
+
+    from app.agents.tools.settings import SettingsTarget
+
+    _, _, context, _ = settings_call_context
+    packages = [
+        SimpleNamespace(manifest=SimpleNamespace(package_id="proof", version="1.0.0", name="Proof",
+            target=None, plugins=[SimpleNamespace(id="gateway-probe", name="Gateway Probe",
+                instance_scope="gateway", contributes=SimpleNamespace(services=[]))]), bundled_state=None, installation_id="gateway-install"),
+        SimpleNamespace(manifest=SimpleNamespace(package_id="proof", version="1.0.0", name="Proof",
+            target=None, plugins=[SimpleNamespace(id="workspace-probe", name="Workspace Probe",
+                instance_scope="workspace", contributes=SimpleNamespace(services=[]))]), bundled_state=None, installation_id="workspace-install"),
+    ]
+    gateway_binding = SimpleNamespace(package_id="proof", package_version="1.0.0", plugin_id="gateway-probe",
+                                      workspace_id=None, enabled=True)
+    workspace_binding = SimpleNamespace(package_id="proof", package_version="1.0.0", plugin_id="workspace-probe",
+                                        workspace_id="workspace-a", enabled=True)
+    gateway_slot = SimpleNamespace(binding=gateway_binding, state="ready", declarative=False, revision="r-gateway",
+                                   instance=SimpleNamespace(instance_id="instance-gateway"), attempt_id=None,
+                                   workspace_config_revision=None, workspace_attempt_id=None)
+    workspace_slot = SimpleNamespace(binding=workspace_binding, state="sleeping", declarative=False, revision="r-workspace",
+                                     instance=None, attempt_id="attempt-workspace", workspace_instance_id=None,
+                                     workspace_config_revision=None, workspace_attempt_id=None)
+    calls = []
+
+    class Management:
+        async def inventory(self, target):
+            calls.append(("inventory", target.gateway_id, target.gateway_connection_id))
+            return SimpleNamespace(packages=packages, sources=SimpleNamespace(entries=[]),
+                                   runtime_catalog=SimpleNamespace(items=[]))
+
+        async def status(self, target):
+            calls.append(("status", target.gateway_id, target.gateway_connection_id))
+            return SimpleNamespace(plugins=[gateway_slot, workspace_slot],
+                                   configured_bindings=[gateway_binding, workspace_binding])
+
+    monkeypatch.setattr(context.settings_session, "_plugin_client", lambda: Management())
+    target = SettingsTarget(gateway_id="gateway-target", gateway_connection_id="connection-target",
+                            workspace_id=workspace_id, scope=scope)
+    result = await context.settings_session._plugin_catalog(target, "", None, 0, 10)
+    item, = result["items"]
+    assert item["plugin_id"] == expected_plugin and result["scope"] == scope
+    assert result["gateway_id"] == "gateway-target" and result["workspace_id"] == workspace_id
+    assert calls == [("inventory", "gateway-target", "connection-target"),
+                     ("status", "gateway-target", "connection-target")]
+    if scope == "template":
+        assert item["bindings"] == []
+    else:
+        binding, = item["bindings"]
+        assert binding["workspace_id"] == expected_workspace
+        assert binding["status"] == ("ready" if scope == "gateway" else "sleeping")
+        assert binding["revision"] == ("r-gateway" if scope == "gateway" else "r-workspace")
+
+
+@pytest.mark.asyncio
+async def test_assisted_plugin_uninstall_and_restart_preview_freeze_owner_evidence(settings_call_context, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services.infrastructure.config.assisted_plugins import PluginAction
+
+    _, _, context, _ = settings_call_context
+    plugin = SimpleNamespace(id="probe", instance_scope="workspace")
+    package = SimpleNamespace(manifest=SimpleNamespace(package_id="proof", version="1.0.0", plugins=[plugin]),
+                              installation_id="installation-4")
+    binding = SimpleNamespace(package_id="proof", package_version="1.0.0", plugin_id="probe",
+                              workspace_id="workspace-a", enabled=True)
+    slot = SimpleNamespace(binding=binding, revision="revision-9", state="failed", instance=None, declarative=False,
+                           attempt_id="attempt-9", workspace_instance_id=None, workspace_attempt_id="attempt-9")
+
+    class Management:
+        async def inventory(self, _target):
+            return SimpleNamespace(packages=[package], sources=SimpleNamespace(entries=[]))
+
+        async def preflight_uninstall(self, request):
+            assert request.installation_id == "installation-4"
+            assert request.operation_id == "operation-uninstall"
+
+        async def status(self, _target):
+            return SimpleNamespace(plugins=[slot])
+
+    monkeypatch.setattr(context.settings_session, "_plugin_client", lambda: Management())
+    uninstall = PluginAction(action="uninstall", identity="proof/1.0.0/probe", installation_id="installation-4")
+    prepared_uninstall = await context.settings_session._prepare_plugin_action(
+        uninstall, "gateway_" + "a" * 32, "operation-uninstall")
+    assert prepared_uninstall.details["installation_id"] == "installation-4"
+    with pytest.raises(ValueError, match="安装实例已变化"):
+        await context.settings_session._prepare_plugin_action(
+            uninstall.model_copy(update={"installation_id": "replaced-installation"}),
+            "gateway_" + "a" * 32, "operation-uninstall-stale")
+
+    restart = PluginAction(action="restart", identity="proof/1.0.0/probe", workspace_id="workspace-a",
+        revision="revision-9", expected_attempt_id="attempt-9")
+    prepared_restart = await context.settings_session._prepare_plugin_action(
+        restart, "gateway_" + "a" * 32, "operation-restart")
+    assert prepared_restart.details["state"] == "failed"
+    assert prepared_restart.details["attempt_id"] == "attempt-9"
+    with pytest.raises(ValueError, match="身份已变化"):
+        await context.settings_session._prepare_plugin_action(
+            restart.model_copy(update={"expected_attempt_id": "replacement-attempt"}),
+            "gateway_" + "a" * 32, "operation-restart-stale")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("assisted_settings_workspace", [{"runtime": {"entries": [
+    {"package_id": "proof", "package_version": "1.0.0", "plugin_id": "probe", "enabled": True},
+]}}], indirect=True)
+async def test_assisted_plugin_binding_action_uses_one_config_preview(settings_call_context, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services.infrastructure.config.assisted_plugins import PluginAction
+    from app.services.infrastructure.config.assisted_settings import (
+        SettingsChange,
+        _draft,
+    )
+
+    service, source, context, _ = settings_call_context
+    manifest_plugin = SimpleNamespace(id="probe", name="Probe", instance_scope="workspace")
+    package = SimpleNamespace(manifest=SimpleNamespace(package_id="proof", version="1.0.0", name="Proof",
+                                                       plugins=[manifest_plugin]), bundled_state=None,
+                              installation_id="install-proof")
+
+    class Management:
+        async def status(self, _target):
+            return SimpleNamespace(plugins=[])
+
+        async def inventory(self, _target):
+            return SimpleNamespace(packages=[package])
+
+    monkeypatch.setattr(context.settings_session, "_plugin_client", lambda: Management())
+    document = service.get_source_document(source_key="workspace_root_mutable_override",
+                                           gateway_id="gateway_" + "a" * 32)
+
+    async def read_document(_target, _source_key=None):
+        return document, document.source_key
+
+    async def preflight(_target, _path, _call, _model, _payload=None):
+        from app.services.infrastructure.config.source_document import parse_source_text
+        return SimpleNamespace(changed_paths=["/plugins/runtime/entries"], candidate_digest="candidate-proof",
+                               candidate=parse_source_text(_payload.jsonc)["settings"]["workspace"])
+
+    monkeypatch.setattr(context.settings_session, "_read_scope_document", read_document)
+    monkeypatch.setattr(context.settings_session, "_owner_request", preflight)
+    action = PluginAction(action="disable", identity="proof/1.0.0/probe")
+    admission = context.settings_session
+    operation = "settings-action-operation"
+    prepared = await admission._config_plugin_preview(action, "gateway_" + "a" * 32, operation)
+    assert prepared.details["candidate_digest"] == "candidate-proof"
+    with pytest.raises(ValueError, match="插件管理动作由插件设置入口预检"):
+        _draft(document, "default", SettingsChange(plugin_action=action), operation, None)
+    assert source.read_text().count('"enabled": true') == 1
 
 
 @pytest.mark.asyncio
@@ -4575,7 +5124,7 @@ async def test_assisted_settings_probe_consumes_one_preview(settings_call_contex
     receipt = await tool.ainvoke(args)
     assert marker not in str(receipt) and receipt["observed_at"]
     assert receipt["state"] == ("complete" if action == "discover" else "passed")
-    assert "缺少" in await tool.ainvoke(args)
+    assert (await tool.ainvoke(args))["reason"] == "preview_invalid"
     assert calls == ["https://example.com/v1/models" if action == "discover" else probes.MODEL_TEST_PROMPT]
     assert source.read_bytes() == original
 
@@ -4597,7 +5146,7 @@ async def test_assisted_settings_credential_requires_owner(settings_call_context
     if oauth:
         endpoint, protocol = CHATGPT_TEMPLATE
         connection.update(custom_llm_provider="chatgpt", protocol=protocol)
-        assert "无效" in await preview.ainvoke(change)
+        assert (await preview.ainvoke(change))["reason"] == "invalid_setting"
         connection["endpoint"] = endpoint
     created = await preview.ainvoke(change)
     assert (await apply.ainvoke({"preview_id": created["preview_id"]}))["saved"]
@@ -4614,7 +5163,7 @@ async def test_assisted_settings_credential_requires_owner(settings_call_context
             assert result["state"] == "user_action_required" and not result["verified"]
             assert ("codex login" if oauth else "设置 API 密钥") in result["entry"]
             assert "reference" not in result and "saved" not in result
-            assert "缺少" in await apply.ainvoke(args)
+            assert (await apply.ainvoke(args))["reason"] == "preview_invalid"
         intent = await preview.ainvoke(action)
         result = await apply.ainvoke({"preview_id": intent["preview_id"]})
         assert result["state"] == "unavailable" and result["entry"]
@@ -4632,7 +5181,7 @@ async def test_assisted_settings_probe_rejects_changed_source(settings_call_cont
     args = {"preview_id": preview["preview_id"]}
     source.write_text(source.read_text() + "\n// 来源基线变化")
     monkeypatch.setattr(service, "discover_llm_models", lambda *_a, **_kw: pytest.fail("过期预览不能发起发现请求"))
-    assert "冲突" in await settings.create_apply_settings_tool(context).ainvoke(args)
+    assert (await settings.create_apply_settings_tool(context).ainvoke(args))["reason"] == "source_baseline_conflict"
 
 
 @pytest.mark.parametrize("proof", ["matched", "old_attempt", "missing", "old_request", "lost_and_failed_query"])

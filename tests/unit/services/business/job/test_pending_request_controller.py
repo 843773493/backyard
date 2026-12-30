@@ -157,13 +157,13 @@ async def test_pending_reorder_and_remove_preserve_original_admissions(job_servi
         original = connection.execute("SELECT turn_id,turn_ordinal,root_input_item_id FROM turn_records ORDER BY turn_ordinal").fetchall()
     removed = await service.remove_pending(session_id, "msg_queued")
     assert [item.message_id for item in removed.requests] == ["msg_tail"]
-    assert [item.input.message_id for item in (await store.load(session_id)).records] == ["msg_tail"]
+    assert [item.input.message_id for item in (await store.load(session_id, thread_id=thread_id)).records] == ["msg_tail"]
     extra = await accepted("also queued", "msg_extra")
     assert len((await service.list_pending(session_id)).requests) == 2
     withdrawn = await service.withdraw_pending(session_id, thread_id, message_ids=("msg_tail", "msg_extra"))
     assert withdrawn.outcomes == {"msg_tail": "withdrawn", "msg_extra": "withdrawn"}
     assert withdrawn.snapshot.requests == [] and withdrawn.snapshot.active_job_id == active.job_id
-    assert (await store.load(session_id)).records == ()
+    assert (await store.load(session_id, thread_id=thread_id)).records == ()
     cancelled_jobs = {queued.job_id, tail.job_id, extra.job_id}
     with saver._storage.storage.read_connection(session_id, thread_id, "") as connection:
         assert connection.execute("SELECT turn_id,turn_ordinal,root_input_item_id FROM turn_records ORDER BY turn_ordinal").fetchall()[:3] == original
@@ -527,14 +527,14 @@ async def test_clear_thread_pending_preserves_sibling_fifo_active_jobs_and_durab
         (item.message_id, item.enqueue_sequence, item.position, item.queue_dispatch_policy) for item in sibling.requests
     ]
     assert child_snapshot.active_job_id == sibling.active_job_id
-    assert [item.input.message_id for item in (await store.load(session_id)).records] == ["msg_child_queued", "msg_child_tail"]
+    assert [item.input.message_id for item in (await store.load(session_id, thread_id=child)).records] == ["msg_child_queued", "msg_child_tail"]
     with saver._storage.storage.read_connection(session_id, main, "") as connection:
         assert {row[0] for row in connection.execute("SELECT job_id FROM executions WHERE outcome='cancelled'")} == {
             jobs["msg_main_queued"].job_id, jobs["msg_main_tail"].job_id,
         }
     child_withdrawn = await service.withdraw_pending(session_id, child, message_ids=("msg_child_queued", "msg_child_tail"))
     assert child_withdrawn.snapshot.thread_id == child and child_withdrawn.snapshot.requests == []
-    assert (await store.load(session_id)).records == ()
+    assert (await store.load(session_id, thread_id=child)).records == ()
     assert service._jobs[jobs["msg_child_active"].job_id].status == "running"
 
 

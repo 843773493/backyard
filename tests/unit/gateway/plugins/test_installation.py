@@ -157,7 +157,16 @@ async def test_source_cancel_settles_idle_download_without_affecting_sibling(
         async def aclose(self) -> None:
             settled.set()
 
+    artifacts = {name: PluginSourceArtifact(
+        package_id=f"install.{name}", package_version="1.0.0", target=None,
+        digest="sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest(),
+        filename=f"{name}.zip", url=f"https://plugins.test/{name}.zip",
+    ) for name, archive in archives.items()}
+
     async def serve(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/catalog":
+            return httpx.Response(200, json={"source_id": "official", "protocol_version": 1,
+                "catalog_revision": "catalog-1", "items": [item.model_dump(mode="json") for item in artifacts.values()]})
         if request.url.path == "/blocked.zip":
             if stall == "headers":
                 entered.set()
@@ -168,20 +177,17 @@ async def test_source_cancel_settles_idle_download_without_affecting_sibling(
             return httpx.Response(200, stream=IdleBody())
         return httpx.Response(200, content=archives["healthy"].read_bytes())
 
-    def configuration() -> dict[str, object]:
-        return {"plugins": {"sources": {"entries": [{"source_id": "official", "protocol_version": 1,
-            "base_url": "https://plugins.test", "enabled": True}]}}}
+    configuration = {"plugins": {"sources": {"entries": [{"source_id": "official", "protocol_version": 1,
+        "base_url": "https://plugins.test", "enabled": True}]}}}
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
-        owner = PluginInstallations("gateway-source-cancel", packages, database, client, configuration)
-        observer = PluginInstallations(owner.gateway_id, packages, observer_database, client, configuration)
+        owner = PluginInstallations("gateway-source-cancel", packages, database, client, lambda: configuration)
+        observer = PluginInstallations(owner.gateway_id, packages, observer_database, client, lambda: configuration)
         try:
-            for name, archive in archives.items():
+            for name, artifact in artifacts.items():
                 await owner.start(InstallPluginRequest(gateway_id=owner.gateway_id, operation_id=name,
-                    source_id="official", catalog_revision="catalog-1", artifact=PluginSourceArtifact(
-                        package_id=f"install.{name}", package_version="1.0.0", target=None,
-                        digest="sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest(),
-                        filename=f"{name}.zip", url=f"https://plugins.test/{name}.zip")))
+                    source_id="official", source_base_url="https://plugins.test", catalog_revision="catalog-1",
+                    artifact=artifact))
             blocked = owner._tasks["blocked"]
             healthy = owner._tasks["healthy"]
             await entered.wait()
@@ -249,18 +255,18 @@ async def test_source_zip_identity_is_checked_before_publish_and_url_is_not_pers
     source_url = "https://plugins.test/download.zip?token=private-query-token"
 
     async def serve(incoming: httpx.Request) -> httpx.Response:
+        if incoming.url.path == "/catalog":
+            return httpx.Response(200, json={"source_id": "official", "protocol_version": 1,
+                "catalog_revision": "catalog-1", "items": [artifact]})
         assert str(incoming.url) == source_url
         content = archive.read_bytes() if http_status == 200 else b"private-query-token denied"
         return httpx.Response(http_status, content=content, request=incoming)
 
-    def configuration() -> dict[str, object]:
-        return {"plugins": {"sources": {"entries": [{
-            "source_id": "official", "protocol_version": 1,
-            "base_url": "https://plugins.test", "enabled": True,
-        }]}}}
+    configuration = {"plugins": {"sources": {"entries": [{"source_id": "official", "protocol_version": 1,
+        "base_url": "https://plugins.test", "enabled": True}]}}}
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
-        owner = PluginInstallations(gateway_id, packages, database, client, configuration)
+        owner = PluginInstallations(gateway_id, packages, database, client, lambda: configuration)
         artifact = {
             "package_id": "install.source", "package_version": "1.0.0",
             "target": None,
@@ -269,7 +275,8 @@ async def test_source_zip_identity_is_checked_before_publish_and_url_is_not_pers
         }
         request = InstallPluginRequest(
             gateway_id=gateway_id, operation_id=f"source-{archive_id}-{http_status}",
-            source_id="official", artifact=PluginSourceArtifact.model_validate(artifact), catalog_revision="catalog-1",
+            source_id="official", source_base_url="https://plugins.test", catalog_revision="catalog-1",
+            artifact=PluginSourceArtifact.model_validate(artifact),
         )
         accepted = await owner.start(request)
         assert "url" not in accepted.artifact.model_dump()

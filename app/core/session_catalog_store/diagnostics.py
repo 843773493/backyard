@@ -10,4 +10,6 @@ def catalog_failure(error: BaseException, *, database_path: object, stage: str, 
     note = f"Session catalog 校验位置: {database_path}"
     if note not in getattr(error, "__notes__", ()):
         error.add_note(note)
-    return failure_detail(error, stage=stage, label=f"{reason}: artifact=session_catalog")
+    return failure_detail(
+        error, stage=stage, label=f"{reason}: artifact=session_catalog", include_reason=False,
+    )

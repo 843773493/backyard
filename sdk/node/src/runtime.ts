@@ -153,6 +153,8 @@ export function createPluginRuntimeManagement(options: {
   const observation = createRuntimeObservation(environment.identity.instance_id, options.service,
     JSON.parse(readRequiredEnvironment("BACKYARD_RUNTIME_OBSERVATION")));
 
+  let stopping = false;
+  let shutdownPending = false;
   return Object.freeze({
     ...environment,
     async handleRequest(request: IncomingMessage, response: ServerResponse, pathname: string) {
@@ -160,6 +162,11 @@ export function createPluginRuntimeManagement(options: {
       if (await handleRuntimeLoggingRequest(request, response, {
         pathname, service: options.service, readJson: options.readJson, token: environment.token,
       })) return true;
+      if (stopping && !["/internal/plugin/status", "/internal/plugin/shutdown",
+        "/internal/plugin/commands/cancel"].includes(pathname)) {
+        sendJson(response, 503, { detail: "插件正在关闭" });
+        return true;
+      }
       if (channels.handles(pathname)) {
         verifyLocalRuntimeControlRequest(request);
         verifyRuntimeControlToken(request.headers["x-local-token"], environment.token);
@@ -190,7 +197,7 @@ export function createPluginRuntimeManagement(options: {
         }
         sendJson(response, 200, {
           ...environment.identity,
-          status: "ready",
+          status: stopping ? "stopping" : "ready",
           process_id: process.pid,
           capabilities: ["status", "shutdown", "observation",
             ...(commands.registrations.commands.length ? ["commands"] : []),
@@ -209,9 +216,15 @@ export function createPluginRuntimeManagement(options: {
       }
       const receipt = { accepted: true, process_id: process.pid, instance_id: environment.identity.instance_id };
       response.once("finish", () => {
+        if (shutdownPending) return;
+        const first = !stopping;
+        stopping = true;
+        shutdownPending = true;
         void Promise.resolve().then(async () => {
-          observation.close();
-          await channels.close();
+          if (first) {
+            observation.close();
+            await channels.close();
+          }
           await options.shutdown();
         }).catch((error) => {
           try {
@@ -219,7 +232,7 @@ export function createPluginRuntimeManagement(options: {
           } finally {
             process.exit(1);
           }
-        });
+        }).finally(() => { shutdownPending = false; });
       });
       sendJson(response, 200, receipt);
       return true;

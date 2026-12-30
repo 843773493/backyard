@@ -1,4 +1,3 @@
-import { IProgressService } from '../../upstream/src/vs/platform/progress/common/progress.js';
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { IWorkbenchThemeService } from '../../upstream/src/vs/workbench/services/themes/common/workbenchThemeService.js';
 import { IUserDataProfileService } from '../../upstream/src/vs/workbench/services/userDataProfile/common/userDataProfile.js';
@@ -65,10 +64,9 @@ registerWorkbenchContribution2('backyard.threadOutline', ThreadOutlineCreator, W
 class ThreadAttentionContribution extends Disposable {
   constructor(@IEditorService editors: IEditorService, @ILogService log: ILogService,
     @IConfigurationService configuration: IConfigurationService, @IWorkbenchThemeService themes: IWorkbenchThemeService,
-    @IUserDataProfileService profiles: IUserDataProfileService,
-    @IProgressService progress: IProgressService, @INotificationService notifications: INotificationService) {
+    @IUserDataProfileService profiles: IUserDataProfileService, @INotificationService notifications: INotificationService) {
     super();
-    this._register(toDisposable(registerWorkbenchSettings(configuration, themes, profiles, { notifications, progress })));
+    this._register(toDisposable(registerWorkbenchSettings(configuration, themes, profiles)));
     const observations = new Map<string, { editor: ThreadInput; route: string; stop: () => void }>();
     const actionStops = new Map<string, () => void>();
     const activityStops = new Map<string, () => void>();

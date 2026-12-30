@@ -362,7 +362,7 @@ async def test_message_stream_recovery_and_periodic_retirement_leave_v82_rollout
     connection.close()
     before = index.read_bytes()
     cold = MessageStreamStore(path_resolver=storage._path_resolver)
-    assert await cold.reconcile_unfinished_streams(terminal_status_writer=saver) == 1
+    assert await cold.reconcile_thread(session, thread, terminal_status_writer=saver) == 1
     batch = await cold.retire_settled_streams(saver, lambda _: nullcontext())
     assert batch.expired == batch.cleaned == 1
     runtime = RolloutCheckpointRuntime(storage.sessions_dir)
@@ -400,6 +400,12 @@ def test_pending_v42_queue_upgrades_only_when_recovery_reads_its_input(registry_
     connection.close()
     original = index.read_bytes()
     assert saver.execution_queue_pause(session, thread) is None
+    assert saver.composer_queue_receipt(session, thread, "missing-composer-operation") is None
+    assert saver.thread_has_pending_execution_work(session, thread)
+    _terminal_admission, terminal = saver.job_settlement(
+        session, thread_id=thread, job_id=accepted["job_id"],
+    )
+    assert terminal is not None and terminal.outcome == "cancelled"
     queued, = saver.execution_queue_activity(session, thread, limit=1)["queue"]
     assert queued["job_id"] == identity.job_id and not queued["pending_steering"]
     assert saver.execution_queue_phase(session, thread, identity.job_id) == "queued"

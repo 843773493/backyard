@@ -38,6 +38,12 @@ class ModelDeltaSink(Protocol):
         self, model_call_id: str, tool_call_id: str, callback_run_id: str,
     ) -> None: ...
 
+    async def record_tool_subcall(
+        self, model_call_id: str, parent_call_id: str, sequence: int, operation_id: str,
+        tool_name: str, target: str | None, status: str,
+        settings_key: str | None = None, settings_ack: str | None = None,
+    ) -> None: ...
+
     def reject_tool_start(self, callback_run_id: str, error: BaseException) -> None: ...
 
     async def fail_tool_invocation(

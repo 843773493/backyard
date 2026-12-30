@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   getSessionTurnBootstrap,
   loadSessionHistory,
+  retryThreadRecovery,
   searchThreadHistoryMessages,
   StaleTurnCursorHttpError,
 } from "./sessionTurnHistory";
@@ -42,6 +43,19 @@ afterEach(() => {
 });
 
 describe("Turn 历史 API client", () => {
+  test("定点重试只提交指定 Thread 的恢复操作", async () => {
+    let observed: { path: string; method: string; workspace: string | null } | undefined;
+    installSessionApiFetchMock(({ path, method, init }) => {
+      observed = { path, method, workspace: new Headers(init?.headers).get("X-Backyard-Workspace-Id") };
+      return apiResponse({ retried: true });
+    });
+    await retryThreadRecovery(49_219, "ses_api", "thr_00000000000070008000000000000001", WORKSPACE_KEY);
+    expect(observed).toEqual({
+      path: "/api/v1/sessions/ses_api/threads/thr_00000000000070008000000000000001/recovery/retry",
+      method: "POST", workspace: OWNER.workspaceId,
+    });
+  });
+
   test("正文查询固定精确 Thread，定位沿原 around 请求传递独立引用", async () => {
     const requests: Array<{ path: string; body: unknown; workspace: string | null }> = [];
     const reference = { item_id: "item-1", item_sequence: 17, start_codepoint: 2, end_codepoint: 5 };

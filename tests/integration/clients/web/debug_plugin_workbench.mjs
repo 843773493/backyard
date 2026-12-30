@@ -116,14 +116,17 @@ try {
     assert.equal(saved.edit.state, 'active');
   };
   await bindDebugger(owner, input.installedVersion, 'debug-ui-enable');
-  let ready;
-  await expect.poll(async () => {
-    const snapshot = await api('/api/gateway/service-plugins/status', { method: 'POST', body: { gateway_id: owner.gatewayId } });
-    ready = snapshot.plugins.find(item => item.binding.plugin_id === 'debugging' && item.binding.workspace_id === owner.workspaceId);
-    if (ready?.state === 'failed') throw new Error(`Debug 插件启动失败: ${JSON.stringify(ready)}`);
-    return ready?.state;
-  }, { timeout: 45_000 }).toBe('ready');
-  result.instance = ready.instance;
+  const debuggerSlot = async target => {
+    const snapshot = await api('/api/gateway/service-plugins/status', { method: 'POST', body: { gateway_id: target.gatewayId } });
+    const slot = snapshot.plugins.find(item => item.binding.plugin_id === 'debugging'
+      && item.binding.workspace_id === target.workspaceId);
+    if (slot?.state === 'failed') throw new Error(`Debug 插件启动失败: ${JSON.stringify(slot)}`);
+    return slot;
+  };
+  const declarationsPath = target => `/api/v1/debug/node/debugger-contributions?workspace_id=${target.workspaceId}`;
+  await expect.poll(async () => (await debuggerSlot(owner))?.state).toBe('sleeping');
+  assert.deepEqual((await api(declarationsPath(owner), {}, owner)).debuggers, []);
+  assert.equal((await debuggerSlot(owner)).state, 'sleeping');
   if (input.scenario === 'python') {
     const { inspectPythonDebug } = await import('./debug_native_ux.mjs');
     await inspectPythonDebug({ page, api, owner, result });
@@ -151,14 +154,7 @@ try {
   const otherOwner = { gatewayId: owner.gatewayId, workspaceId: sibling.workspace_id };
   await waitForStartup(otherOwner);
   await bindDebugger(otherOwner, input.installedVersion, 'debug-ui-enable-sibling');
-  let siblingReady;
-  await expect.poll(async () => {
-    const snapshot = await api('/api/gateway/service-plugins/status', { method: 'POST', body: { gateway_id: owner.gatewayId } });
-    siblingReady = snapshot.plugins.find(item => item.binding.plugin_id === 'debugging' && item.binding.workspace_id === otherOwner.workspaceId);
-    if (siblingReady?.state === 'failed') throw new Error(`兄弟工作区Debug启动失败: ${JSON.stringify(siblingReady)}`);
-    return siblingReady?.state;
-  }, { timeout: 45_000 }).toBe('ready');
-  assert.notEqual(siblingReady.instance.instance_id, ready.instance.instance_id);
+  await expect.poll(async () => (await debuggerSlot(otherOwner))?.state).toBe('sleeping');
   const otherSession = await api('/api/v1/sessions', { method: 'POST', body: { title: 'Debug focus destination' } }, otherOwner);
   const otherThread = await api(`/api/v1/sessions/${otherSession.session_id}/main-thread`, {}, otherOwner);
   Object.assign(otherOwner, { sessionId: otherSession.session_id, threadId: otherThread.thread_id });
@@ -237,8 +233,8 @@ try {
   await expect(threadPane.getByTestId('composer-input')).toBeVisible();
   await threadPane.getByTestId('composer-input').click();
   result.phase = 'stale-launch-after-version-change';
-  const originalPlugin = ready;
-  const originalDeclaration = (await api(`/api/v1/debug/node/debugger-contributions?workspace_id=${owner.workspaceId}`, {}, owner)).debuggers.find(item => item.type === 'node');
+  assert.equal((await debuggerSlot(owner)).state, 'sleeping', '查看或编辑断点不应启动调试插件');
+  let ready, siblingReady;
   await installPlugin(api, { gateway_id: owner.gatewayId, path: input.upgradedPackage });
   const promptForScript = async () => {
     await quick.getByText('node-default', { exact: true }).click();
@@ -256,6 +252,16 @@ try {
   try {
     await promptForScript();
     await Promise.race([staleEntered, staleLaunching.then(() => { throw new Error('旧声明没有发出冻结的启动请求'); })]);
+    const originalPlugin = await debuggerSlot(owner);
+    assert.equal(originalPlugin.state, 'ready');
+    const originalDeclaration = (await api(declarationsPath(owner), {}, owner)).debuggers.find(item => item.type === 'node');
+    assert.equal(originalDeclaration.instance_id, originalPlugin.instance.instance_id);
+    assert.equal((await debuggerSlot(otherOwner)).state, 'sleeping');
+    const siblingPrepared = await api(declarationsPath(otherOwner), { method: 'POST' }, otherOwner);
+    siblingReady = await debuggerSlot(otherOwner);
+    assert.equal(siblingReady.state, 'ready');
+    assert.equal(siblingPrepared.debuggers.find(item => item.type === 'node').instance_id, siblingReady.instance.instance_id);
+    assert.notEqual(siblingReady.instance.instance_id, originalPlugin.instance.instance_id);
     await bindDebugger(owner, '0.2.0', 'debug-ui-switch-while-resolving');
     await expect.poll(async () => {
       const snapshot = await api('/api/gateway/service-plugins/status', { method: 'POST', body: { gateway_id: owner.gatewayId } });
@@ -267,7 +273,7 @@ try {
     const siblingState = (await api('/api/gateway/service-plugins/status', { method: 'POST', body: { gateway_id: owner.gatewayId } }))
       .plugins.find(item => item.binding.workspace_id === otherOwner.workspaceId && item.binding.plugin_id === 'debugging');
     assert.equal(siblingState.instance.instance_id, siblingReady.instance.instance_id);
-    const declaration = async target => (await api(`/api/v1/debug/node/debugger-contributions?workspace_id=${target.workspaceId}`, {}, target)).debuggers.find(item => item.type === 'node');
+    const declaration = async target => (await api(declarationsPath(target), {}, target)).debuggers.find(item => item.type === 'node');
     const currentDeclaration = await declaration(owner), siblingDeclaration = await declaration(otherOwner);
     assert.equal(currentDeclaration.package_version, '0.2.0'); assert.equal(currentDeclaration.label, 'Node.js v2');
     assert.deepEqual(currentDeclaration.configuration_schema.properties.v2Only, { type: 'string' });
@@ -282,7 +288,7 @@ try {
     assert.equal(sent.debugger_registration_id, originalDeclaration.registration_id);
     assert.equal(sent.session_id, owner.sessionId); assert.equal(sent.thread_id, owner.threadId);
     assert.equal(failure.request_id, response.headers()['x-request-id']);
-    assert(JSON.stringify(failure).includes('冻结的 node 调试插件注册已失效'));
+    assert.match(JSON.stringify(failure), /冻结的 node 调试插件注册已失效/);
     const outcome = await staleLaunching;
     assert.match(outcome.error, /冻结的 node 调试插件注册已失效/);
     const unchanged = await state();
@@ -777,11 +783,16 @@ try {
   } finally { await page.unroute(lostLaunchPattern, dropLaunchResponse); }
   await bindDebugger(otherOwner, null, 'debug-ui-unbind-sibling');
   result.uninstalled = [];
+  const inventory = await api('/api/gateway/service-plugins/inventory', { method: 'POST', body: { gateway_id: owner.gatewayId } });
   for (const version of [input.installedVersion, '0.2.0']) {
-    const removed = await api('/api/gateway/service-plugins/uninstall', { method: 'POST', body: {
-      gateway_id: owner.gatewayId, package_id: 'backyard.developer-tools', package_version: version,
-    } });
-    assert.deepEqual(removed, { package_id: 'backyard.developer-tools', package_version: version, uninstalled: true });
+    const installation = inventory.packages.find(item => item.manifest.package_id === 'backyard.developer-tools'
+      && item.manifest.version === version);
+    assert(installation, `缺少待卸载制品 ${version}`);
+    const operation = { gateway_id: owner.gatewayId, package_id: 'backyard.developer-tools',
+      package_version: version, operation_id: newOperationId() };
+    const removed = await api('/api/gateway/service-plugins/uninstall', { method: 'POST',
+      body: { ...operation, installation_id: installation.installation_id } });
+    assert.deepEqual(removed, { ...operation, uninstalled: true });
     result.uninstalled.push(removed);
   }
   }

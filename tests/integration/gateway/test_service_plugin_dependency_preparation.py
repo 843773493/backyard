@@ -252,6 +252,8 @@ def test_gateway_installs_runs_and_restarts_prepared_dependency_package(
             "package_version": "1.0.0",
             "plugin_id": "probe",
             "revision": ready["revision"],
+            "expected_instance_id": ready["instance"]["instance_id"],
+            "operation_id": "dependency-probe-restart",
         }).raise_for_status().json()["data"]
         assert restarted["instance"]["instance_id"] != ready["instance"]["instance_id"]
         assert call(restarted).raise_for_status().json()["value"] == "locked-dependency-ready"

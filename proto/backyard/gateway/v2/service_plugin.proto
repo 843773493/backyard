@@ -375,6 +375,7 @@ message InstalledPluginPackageDTO {
   PluginPackageManifest manifest = 1;
   string digest = 2;
   optional string bundled_state = 3;
+  string installation_id = 4;
 }
 
 message PluginSourceStatusDTO {
@@ -465,6 +466,7 @@ message PluginInventoryResultDTO {
   repeated InstalledPluginPackageDTO packages = 1;
   PluginSourceStatusDTO sources = 2;
   RuntimePluginCatalog runtime_catalog = 3;
+  string gateway_id = 4;
 }
 
 message PluginSlotStatusDTO {
@@ -480,6 +482,8 @@ message PluginSlotStatusDTO {
   optional string workspace_instance_id = 10;
   optional string workspace_attempt_id = 11;
   optional string workspace_config_revision = 12;
+  optional string attempt_id = 13;
+  optional string operation_id = 14;
 }
 
 message PluginRuntimeStatusDTO {
@@ -505,10 +509,17 @@ message WorkspacePluginRefreshRequest {
   repeated PluginBinding bindings = 1;
 }
 
+message WorkspacePluginActivityRequest {
+  uint64 activity_revision = 1;
+  bool active = 2;
+}
+
 message PluginUninstallResultDTO {
   string package_id = 1;
   string package_version = 2;
   bool uninstalled = 3;
+  string gateway_id = 4;
+  string operation_id = 5;
 }
 
 message PluginTarget {
@@ -593,6 +604,9 @@ message InstallPluginRequest {
   optional string catalog_revision = 9;
   optional string runtime_digest = 10;
   PluginShareSelection shared = 11;
+  optional string source_base_url = 12;
+  string source_query = 13;
+  optional string source_cursor = 14;
 }
 
 message PluginVersionRequest {
@@ -600,6 +614,15 @@ message PluginVersionRequest {
   optional string gateway_connection_id = 2;
   string package_id = 3;
   string package_version = 4;
+}
+
+message PluginUninstallRequest {
+  string gateway_id = 1;
+  optional string gateway_connection_id = 2;
+  string package_id = 3;
+  string package_version = 4;
+  string operation_id = 5;
+  string installation_id = 6;
 }
 
 message RestartPluginRequest {
@@ -610,9 +633,11 @@ message RestartPluginRequest {
   string plugin_id = 5;
   string revision = 6;
   optional string workspace_id = 7;
-  optional string workspace_attempt_id = 8;
+  reserved 8;
   optional string workspace_config_revision = 9;
-  optional string operation_id = 10;
+  string operation_id = 10;
+  optional string expected_instance_id = 11;
+  optional string expected_attempt_id = 12;
 }
 
 // 业务连接冻结的精确服务身份；不发布监听地址或管理凭据。

@@ -152,6 +152,49 @@ async def test_child_replay_reuses_original_operation_without_changing_main(
     assert await history(case, session, main) == main_before
 
 
+async def test_fork_of_programmatic_tool_turn_keeps_only_parent_provider_pair(
+    communication_case: CommunicationCase,
+) -> None:
+    case = communication_case
+    session = await create_session(case.client, "Fork 保留编排父调用的 Provider 配对")
+    main_response = await case.client.get(f"/api/v1/sessions/{session}/main-thread")
+    assert main_response.status_code == 200, main_response.text
+    main = main_response.json()["data"]["thread_id"]
+    await case.plan(session, [
+        {"tool_calls": [{
+            "index": 0, "id": "ptc-parent", "type": "function", "function": {
+                "name": "run_code",
+                "arguments": json.dumps({
+                    "code": 'return call("search_settings", {"query": "Agent"})',
+                }),
+            },
+        }]},
+        {"content": "编排父调用已完成"},
+    ], thread_id=main)
+    accepted = await submit(case, session, main, "用编排只读搜索 Agent 设置，然后继续")
+    await _completed(case.client, accepted.job_id)
+
+    source_history = await history(case, session, main)
+    assert source_history.items[-1].final_response == "编排父调用已完成"
+    child = (await fork_child(case, session, "programmatic-parent-pair-fork")).thread_id
+    child_call, = await case.plan(session, [{"content": "Fork 子 Thread 已收到结果"}], thread_id=child)
+    child_accepted = await submit(case, session, child, "核对继承的编排结果")
+    await _completed(case.client, child_accepted.job_id)
+
+    wire = case.request(child_call)
+    messages = wire["messages"]
+    calls = [call for message in messages if message.get("role") == "assistant" for call in message.get("tool_calls", [])]
+    replies = [message for message in messages if message.get("role") == "tool"]
+    assert len(calls) == 1
+    assert calls[0]["function"]["name"] == "run_code"
+    assert calls[0]["id"] == "ptc-parent"
+    assert len(replies) == 1 and replies[0]["tool_call_id"] == "ptc-parent"
+    assert "search_settings" in replies[0]["content"]
+    case.record("programmatic-parent-pair-fork", {
+        "calls": calls, "replies": replies, "child_thread_id": child,
+    })
+
+
 async def _assert_main_replay_isolated(case: CommunicationCase, *, action: str, tail_turns: int) -> None:
     session = await create_session(case.client, "main 回退与 child 独立恢复")
     main_response = await case.client.get(f"/api/v1/sessions/{session}/main-thread")

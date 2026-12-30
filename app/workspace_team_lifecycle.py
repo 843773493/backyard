@@ -95,19 +95,19 @@ class WorkspaceTeamLifecycle:
                 or (request.workspace_id, request.package_id, request.plugin_id, request.package_version)
                 != (binding.workspace_id, binding.package_id, binding.plugin_id, binding.package_version)
                 or request.revision != revision or request.workspace_config_revision != str(commit_revision)
-                or request.workspace_attempt_id is None):
+                or request.expected_attempt_id is None):
             raise ConfigConflictError("团队恢复所依据的绑定或配置已变化")
         if (self._transition is not None and not self._transition.done()
                 and (running := self._recovering) is not None
-                and running[:2] == (request.workspace_attempt_id, request.workspace_config_revision)):
+                and running[:2] == (request.expected_attempt_id, request.workspace_config_revision)):
             self._recoveries[operation] = request, running[2]
             return running[2]
-        if request.workspace_attempt_id != self.attempt_id or self.status()[0] != "failed":
+        if request.expected_attempt_id != self.attempt_id or self.status()[0] != "failed":
             raise ConfigConflictError("团队失败尝试已变化，请刷新后重试")
         self._error = None
         self._schedule()
         result = self.slot(request.gateway_id, revision, commit_revision)
-        self._recovering = request.workspace_attempt_id, str(commit_revision), result
+        self._recovering = request.expected_attempt_id, str(commit_revision), result
         self._recoveries[operation] = request, result
         return result
 

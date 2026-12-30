@@ -257,7 +257,7 @@ class PluginEditorPane extends AbstractEditorWithViewState<PluginEditorViewState
         handoff.textContent = input.workspace ? failureSummary(t('plugins.workspaceHandoff', input.workspace.workspace_id,
           handoffState ? pluginStateLabel(handoffState.state) : t('plugins.notReceived'), handoffState?.error ? ` · ${handoffState.error}` : '')) : '';
         const bundled = state.inventory?.packages.find(item => item.bundled_state === 'current' && item.manifest?.package_id === input.packageId)?.manifest;
-        const key = JSON.stringify([state.themes(input.packageId, input.pluginId).map(({ theme }) => theme.id), binding?.enabled, binding?.package_version, binding?.pinned, state.pendingToggle(input.packageId, input.pluginId), bundled?.version, status?.revision, status?.state, status?.workspace_attempt_id, status?.workspace_config_revision, status?.error,
+        const key = JSON.stringify([state.themes(input.packageId, input.pluginId).map(({ theme }) => theme.id), binding?.enabled, binding?.package_version, binding?.pinned, state.pendingToggle(input.packageId, input.pluginId), bundled?.version, status?.revision, status?.state, status?.instance?.instance_id, status?.workspace_attempt_id, status?.workspace_config_revision, status?.error,
           state.error === undefined ? undefined : errorMessage(state.error)]);
         if (key !== actionKey) {
           actionKey = key; actions.clear(); actionLifetime.clear();

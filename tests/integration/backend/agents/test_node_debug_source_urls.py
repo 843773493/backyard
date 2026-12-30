@@ -14,6 +14,7 @@ from tests.harness.python.run_context import TestRunContext
 from tests.support.developer_tools import (
     enable_developer_tools_plugins,
     seed_developer_tools_package,
+    wait_for_developer_tools_plugins,
 )
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
@@ -107,20 +108,23 @@ async def test_native_source_urls_use_the_same_file_owner_as_file_urls(
                 client, gateway_id=gateway_id, workspace_id=workspace_id,
                 package_version=prepared_developer_tools_package.name, plugin_ids=("debugging",),
             )
-            assert installed["debugging"]["state"] == "ready"
+            assert installed["debugging"]["state"] == "sleeping"
             client.headers.update({
                 "X-Backyard-Target-Gateway-Id": gateway_id,
                 "X-Backyard-Gateway-Id": gateway_id,
                 "X-Backyard-Workspace-Id": workspace_id,
             })
-            contributions = await client.get(
-                "/api/v1/debug/node/debugger-contributions",
-                params={"workspace_id": workspace_id},
+            cold = await client.get(
+                "/api/v1/debug/node/debugger-contributions", params={"workspace_id": workspace_id},
             )
-            assert contributions.status_code == 200, contributions.text
-            debugger = [item for item in contributions.json()["data"]["debuggers"] if item["type"] == "node"]
-            assert len(debugger) == 1, debugger
-            registration_id = debugger[0]["registration_id"]
+            assert cold.status_code == 200, cold.text
+            assert cold.json()["data"]["debuggers"] == []
+            still_sleeping = await wait_for_developer_tools_plugins(
+                client, gateway_id=gateway_id, workspace_id=workspace_id,
+                package_version=prepared_developer_tools_package.name, plugin_ids=("debugging",),
+                states=("sleeping",),
+            )
+            assert still_sleeping["debugging"]["state"] == "sleeping"
             created = await client.post("/api/v1/sessions", json={"title": "Inspector 源码寻址"})
             assert created.status_code == 200, created.text
             session_id = created.json()["data"]["session_id"]
@@ -130,11 +134,15 @@ async def test_native_source_urls_use_the_same_file_owner_as_file_urls(
             for scope, form, source, code, entry in cases:
                 started = await client.post("/api/v1/debug/node/start", json={
                     **owner, "path": str(entry),
-                    "debugger_registration_id": registration_id,
                 })
                 assert started.status_code == 200, started.text
                 try:
                     state = started.json()["data"]
+                    slots = await wait_for_developer_tools_plugins(
+                        client, gateway_id=gateway_id, workspace_id=workspace_id,
+                        package_version=prepared_developer_tools_package.name, plugin_ids=("debugging",),
+                    )
+                    assert slots["debugging"]["instance"]["instance_id"] == state["debugger_binding"]["instance_id"]
                     evidence.append({"scope": scope, "form": form, "state": state})
                     (context.artifacts_dir / "source-url-states.json").write_text(
                         json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",

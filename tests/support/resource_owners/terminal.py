@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -65,6 +65,9 @@ class TerminalTransportFake:
             "transport_owner_revision": owner_revision,
         }
         return dict(self.records[terminal_id])
+
+    def use_runtime(self) -> nullcontext[None]:
+        return nullcontext()
 
     async def list_resources(self, *, resource_ids: frozenset[str] | None = None) -> list[dict[str, object]]:
         return [{key: value for key, value in record.items() if key not in {"buffer", "display_buffer"}}

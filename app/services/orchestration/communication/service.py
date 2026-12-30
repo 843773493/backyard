@@ -6,11 +6,11 @@ import asyncio
 import hashlib
 import logging
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager, closing, contextmanager
+from contextlib import asynccontextmanager, closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from backyard_plugin_sdk.request_context import (
     require_current_request_id,
@@ -109,6 +109,11 @@ from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDi
 if TYPE_CHECKING:
     from sqlite3 import Connection
 
+    from app.services.infrastructure.workspace_state_store.collaboration_maintenance import (
+        CollaborationMaintenance,
+    )
+    from app.services.orchestration.thread_recovery import ThreadRecovery
+
 
 class TeamCommunicationPolicy(Protocol):
     """团队 owner 提供资格与活动，通信持有写入事务和最终回执。"""
@@ -161,10 +166,11 @@ class SessionCommunicationService:
         self, *, sessions: SessionService, saver: RolloutCheckpointSaver,
         dispatcher: RuntimeSourceDispatcher, transport: GatewayCommunicationClient,
         query_service: SessionContextQueryService, persistent_tasks: PersistentTaskStore,
-        jobs: JobService,
+        jobs: JobService, maintenance: CollaborationMaintenance,
         wait_clock: WaitClock | None = None, deadline_timer: DeadlineTimer | None = None,
         team_policy: TeamCommunicationPolicy | None = None,
         team_availability: Callable[[], bool | None] | None = None,
+        thread_recovery: ThreadRecovery,
     ) -> None:
         self._sessions = sessions
         self._saver = saver
@@ -174,6 +180,7 @@ class SessionCommunicationService:
         self._jobs = jobs
         self._team_policy = team_policy
         self._team_availability = team_availability
+        self._recovery = thread_recovery
         self._require_team_ready: Callable[[], None] | None = None
         self._locks = KeyLockPool()
         # Inbox 排空和批量撤回都在批次锁内取得逐条通信锁，不能使用同一分片池。
@@ -182,10 +189,10 @@ class SessionCommunicationService:
         self._holder = OperationHolderGate(sessions.path_resolver.sessions_root, namespace="communication")
         self._tasks: dict[asyncio.Task[None], CommunicationOutboxRecord | None] = {}
         self._failure: BaseException | None = None
-        self._started = False
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._observe_local_report_delivery: Callable[[str, str], None] | None = None
         self.observations = CommunicationObservationService(
-            self, query_service, clock=wait_clock, deadline_timer=deadline_timer,
+            self, query_service, maintenance=maintenance, clock=wait_clock, deadline_timer=deadline_timer,
         )
 
     def _store(self, session_id: str, *, read_only: bool = False) -> SessionControlStore:
@@ -196,6 +203,14 @@ class SessionCommunicationService:
 
     def bind_local_report_delivery(self, observe: Callable[[str, str], None]) -> None:
         self._observe_local_report_delivery = observe
+
+    def inputs_settled(self, session_id: str, admission_ids: tuple[str, ...]) -> None:
+        """队列持久采用或中止后只唤醒本次原回报。写入线程不直接操作事件循环。"""
+        loop = self._loop
+        if loop is not None and self._observe_local_report_delivery is not None:
+            with self._sessions.path_resolver.read_session_control(session_id) as store:
+                for operation in store.local_result_operations(admission_ids):
+                    loop.call_soon_threadsafe(self._observe_local_report_delivery, session_id, operation)
 
     def _local_report_delivery_changed(self, store: SessionControlStore, inbox: CommunicationInboxRecord) -> None:
         if self._observe_local_report_delivery is None or inbox.kind != "result" or (
@@ -414,22 +429,26 @@ class SessionCommunicationService:
         async with self._holder.lock_for(session_id, exclusive=False), self._locks.lock_for(send_operation_id):
             yield
 
-    async def has_effective_local_send(self, session_id: str, *, send_operation_id: str) -> bool:
-        """同 Session 发送仍待结算或已被采用时，调用方保留原发送。"""
-        async with self._sessions.session_read_admission(session_id):
-            with closing(self._store(session_id, read_only=True)) as store, store.read_transaction():
-                outgoing = store.get_communication_outbox(send_operation_id)
-                if outgoing is None:
-                    return False
-                try:
-                    incoming = store.get_communication_inbox(outgoing.communication_id)
-                except KeyError:
-                    # routing 可能已经转交，等待原通信对账。
-                    return outgoing.state not in {"failed", "cancelled"}
+    def local_send_status(
+        self, store: SessionControlStore, *, send_operation_id: str, target_thread_id: str,
+    ) -> Literal["pending", "adopted", "absent"]:
+        """显式回报排队期间仍可能撤回。只有目标已采用才能解除最后一份来源登记。"""
+        outgoing = store.get_communication_outbox(send_operation_id)
+        if outgoing is None:
+            return "absent"
+        try:
+            incoming = store.get_communication_inbox(outgoing.communication_id)
+        except KeyError:
+            # 已经开始路由的操作可能被目标接收，缺少回执不能证明未投递。
+            return "absent" if outgoing.state in {"failed", "cancelled"} else "pending"
+        if incoming.target_thread_id != target_thread_id:
+            raise RuntimeError("委派回报的收件目标与原父 Thread 不一致")
         if incoming.state in {"failed", "cancelled"} or incoming.terminal_outcome == "withdrawn":
-            return False
-        receipt = self._saver.composer_queue_receipt(session_id, incoming.target_thread_id, incoming.admission_id)
-        return receipt is None or receipt.disposition not in {"withdrawn", "not_applied"}
+            return "absent"
+        receipt = self._saver.composer_queue_receipt(incoming.session_id, target_thread_id, incoming.admission_id)
+        if receipt is None or receipt.disposition in {"queued", "pending_steering"}:
+            return "pending"
+        return "adopted" if receipt.disposition in {"opened", "applied"} else "absent"
 
     async def _send(
         self, *, source: GlobalThreadAddress, target: GlobalThreadAddress,
@@ -470,10 +489,12 @@ class SessionCommunicationService:
                 delivery = (CollaborationDelivery(start_or_steer_turn=start_or_steer_turn, mailbox=mailbox, team=team)
                             if start_or_steer_turn or mailbox or team is not None else None)
                 request = CommunicationSendRequest(source, target, send_operation_id, payload, delivery)
-                await ledger.admit_outgoing_send(
-                    request=request, communication_id=communication_id,
-                    request_id=require_current_request_id("send"), target_ref=target_ref,
-                )
+                with (self._recovery.writing(session_id, thread_id)
+                      if existing is None else nullcontext()):
+                    await ledger.admit_outgoing_send(
+                        request=request, communication_id=communication_id,
+                        request_id=require_current_request_id("send"), target_ref=target_ref,
+                    )
                 outbox = store.get_communication_outbox(send_operation_id)
                 lease = store.find_lease_by_operation("communication-source|" + send_operation_id)
                 if lease is None:
@@ -507,6 +528,7 @@ class SessionCommunicationService:
                         async with ledger.settlement(lease):
                             store.advance_communication_outbox_state(send_operation_id, new_state="failed", abort_reason=error.code)
                             ledger.settle_lease(lease, outcome="failed")
+                        self._recovery.changed(session_id, thread_id)
                     elif not initial_attempt and not error.unconfirmed and outbox.latest_receipt is None:
                         raise CommunicationRelayRefused(error.code, "重试授权被拒，原发送结果仍未确认", unconfirmed=True) from error
                     raise
@@ -514,6 +536,7 @@ class SessionCommunicationService:
                     async with ledger.settlement(lease):
                         store.advance_communication_outbox_state(send_operation_id, new_state="cancelled", abort_reason="target-archived")
                         ledger.settle_lease(lease, outcome="cancelled")
+                    self._recovery.changed(session_id, thread_id)
                     raise
                 try:
                     receipt = CommunicationReceipt.model_validate(data)
@@ -536,6 +559,7 @@ class SessionCommunicationService:
                 async with ledger.settlement(lease):
                     store.advance_communication_outbox_state(send_operation_id, new_state="target_accepted", receipt_json=receipt_json)
                     ledger.settle_lease(lease)
+                self._recovery.changed(session_id, thread_id)
                 return receipt
 
     async def accept(self, request: CommunicationAcceptanceRequest) -> CommunicationReceipt:
@@ -555,14 +579,17 @@ class SessionCommunicationService:
         async with self._holder.lock_for(target.session_id, exclusive=False):
             with closing(self._store(target.session_id)) as store:
                 try:
-                    inbox = await self._ledger(target.session_id, store).accept_incoming_send(
-                        communication_id=request.communication_id, source=request.source, target=target,
-                        payload=request.payload, request_id=request.request_id, delivery=delivery,
-                        authorize=(None if team is None else partial(
-                            self._require_team_operations().authorize_communication, store, request.source, target, team,
-                            coordinator=delivery.start_or_steer_turn,
-                        )),
-                    )
+                    with (self._recovery.writing(target.session_id, target.thread_id)
+                          if not request.mailbox
+                          else nullcontext()):
+                        inbox = await self._ledger(target.session_id, store).accept_incoming_send(
+                            communication_id=request.communication_id, source=request.source, target=target,
+                            payload=request.payload, request_id=request.request_id, delivery=delivery,
+                            authorize=(None if team is None else partial(
+                                self._require_team_operations().authorize_communication, store, request.source, target, team,
+                                coordinator=delivery.start_or_steer_turn,
+                            )),
+                        )
                 except SessionDeletionPendingError:
                     # 普通停止也会关闭 Job 准入。只以持久归档状态拒绝远端重放。
                     async with self._sessions.session_read_admission(target.session_id):
@@ -571,7 +598,7 @@ class SessionCommunicationService:
             # worker 已取得同一 shared holder 后才交出 acceptance 持有期；
             # 删除不能在调度空隙隔离原库，取消也不会遗留转交的 fd。
             if inbox.state == "target_accepted" and not request.mailbox:
-                await self._schedule(target.session_id)
+                await self._schedule(target.session_id, inbox.communication_id, target.thread_id)
             await observe_phase(request.communication_id, "communication.target.accepted")
         return CommunicationReceipt(
             communication_id=inbox.communication_id, source=request.source, target=target,
@@ -869,20 +896,46 @@ class SessionCommunicationService:
                     async for attempt in worker.admit_pending(communication_id=communication_id):
                         if attempt.inbox is not None:
                             self._local_report_delivery_changed(store, attempt.inbox)
+                            self._recovery.changed(session_id, attempt.inbox.target_thread_id)
                 finally:
                     await self.observations.notify()
 
-    async def _schedule(self, session_id: str) -> None:
-        if not self._started:
+    def has_pending_work(self, session_id: str, thread_id: str) -> bool:
+        """按通信账本核实该 Thread 的未结发送或收件。"""
+        with self._sessions.path_resolver.read_session_control(session_id) as store:
+            return bool(store.list_pending_communication_outboxes(source_thread_id=thread_id, first_only=True)
+                        or store.list_target_accepted_communication_inboxes(target_thread_id=thread_id, first_only=True)
+                        or next(self.observations.pending(store, thread_id), None))
+
+    async def recover_thread(self, session_id: str, thread_id: str) -> None:
+        """只在读取精确身份期间借用控制库，不跨异步交接持有读事务。"""
+        with self._sessions.path_resolver.read_session_control(session_id) as store:
+            outboxes = store.list_pending_communication_outboxes(source_thread_id=thread_id)
+            inbox_ids = tuple(inbox.communication_id for inbox in
+                              store.list_target_accepted_communication_inboxes(target_thread_id=thread_id))
+            observations = tuple(self.observations.pending(store, thread_id))
+        for outbox in outboxes:
+            await self._recover_outbox(outbox)
+        for communication_id in inbox_ids:
+            await self.admit_session(session_id, communication_id=communication_id)
+        for side, observation_id in observations:
+            await self.observations.recover_observation(session_id, side, observation_id, wait=True)
+
+    async def _schedule(self, session_id: str, communication_id: str, thread_id: str) -> None:
+        if self._loop is None:
             raise RuntimeError("通信 inbox worker 未启动，acceptance 已持久化可恢复")
         ready: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        task = asyncio.create_task(self.admit_session(session_id, holder_ready=ready), name="communication-inbox-admission")
+        task = asyncio.create_task(
+            self.admit_session(session_id, holder_ready=ready, communication_id=communication_id),
+            name="communication-inbox-admission",
+        )
         self._tasks[task] = None
-        task.add_done_callback(lambda done: self._finished(done, holder_ready=ready))
+        task.add_done_callback(lambda done: self._finished(done, holder_ready=ready, target=(session_id, thread_id)))
         await asyncio.shield(ready)
 
     def _finished(
         self, task: asyncio.Task[None], *, holder_ready: asyncio.Future[None] | None = None,
+        target: tuple[str, str] | None = None,
     ) -> None:
         self._tasks.pop(task)
         if holder_ready is not None and not holder_ready.done():
@@ -894,7 +947,11 @@ class SessionCommunicationService:
             return
         error = task.exception()
         if error is not None:
-            self._failure = error
+            if target is None:
+                self._failure = error
+            else:
+                self._recovery.report_failure(*target, "communication", error)
+                return
             logger.error("通信恢复任务失败: %s", task.get_name(), exc_info=(type(error), error, error.__traceback__))
 
     def _check_failure(self) -> None:
@@ -902,20 +959,10 @@ class SessionCommunicationService:
             raise RuntimeError(f"通信恢复任务已失败: {self._failure}") from self._failure
 
     async def start(self) -> None:
-        self._started = True
+        self._loop = asyncio.get_running_loop()
         gc_task = asyncio.create_task(self.observations.gc_loop(), name="communication-observation-gc")
         self._tasks[gc_task] = None
         gc_task.add_done_callback(self._finished)
-        _revision, nodes = self._sessions.path_resolver.catalog_store.read_nodes_snapshot(kind="session")
-        for node in nodes:
-            if node.state == "active":
-                await self.admit_session(node.node_id)
-                with closing(self._store(node.node_id)) as store:
-                    pending = store.list_pending_communication_outboxes()
-                for outbox in pending:
-                    task = asyncio.create_task(self._recover_outbox(outbox), name="communication-outbox-recovery")
-                    self._tasks[task] = outbox
-                    task.add_done_callback(self._finished)
 
     async def _recover_outbox(self, outbox: CommunicationOutboxRecord) -> None:
         gateway_token = set_current_gateway_id(outbox.source_gateway_id)
@@ -996,7 +1043,7 @@ class SessionCommunicationService:
                 task.cancel()
 
     async def stop(self) -> None:
-        self._started = False
+        self._loop = None
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)

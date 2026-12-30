@@ -39,7 +39,7 @@ ExtensionPoint = Literal[
 ]
 PluginRuntime = Literal["python", "node"]
 PluginScope = Literal["gateway", "workspace"]
-PluginState = Literal["stopped", "starting", "ready", "stopping", "failed"]
+PluginState = Literal["stopped", "starting", "ready", "stopping", "sleeping", "failed"]
 
 
 class _PluginValue(BaseModel):
@@ -99,6 +99,11 @@ class PluginVersionRequest(PluginTarget):
     package_version: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9.+_-]*$")
 
 
+class PluginUninstallRequest(PluginVersionRequest):
+    operation_id: str = Field(min_length=1, max_length=128)
+    installation_id: str = Field(min_length=1, max_length=256)
+
+
 class PluginPresentationImageRequest(PluginVersionRequest):
     plugin_id: str = Field(min_length=1)
     image: str = Field(min_length=1, max_length=256)
@@ -109,9 +114,16 @@ class RestartPluginRequest(PluginVersionRequest):
     plugin_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
     revision: str = Field(min_length=1)
     workspace_id: CanonicalWorkspaceId | None = None
-    workspace_attempt_id: str | None = Field(default=None, min_length=1, max_length=64)
+    expected_instance_id: str | None = Field(default=None, min_length=1, max_length=128)
+    expected_attempt_id: str | None = Field(default=None, min_length=1, max_length=128)
     workspace_config_revision: str | None = Field(default=None, min_length=1, max_length=32)
-    operation_id: str | None = Field(default=None, min_length=1, max_length=128)
+    operation_id: str = Field(min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def expected_runtime_identity(self) -> RestartPluginRequest:
+        if (self.expected_instance_id is None) == (self.expected_attempt_id is None):
+            raise ValueError("插件恢复必须且只能指定一个实例或启动尝试身份")
+        return self
 
 
 class PluginToolBinding(_PluginValue):
@@ -567,6 +579,7 @@ class PluginInstanceStatus(_plugin_commands.PluginInstanceStatus):
 class InstalledPluginPackageDTO(_PluginValue):
     manifest: PluginPackageManifest
     digest: str
+    installation_id: str = Field(min_length=1, max_length=256)
     bundled_state: Literal["current", "historical"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
@@ -579,6 +592,8 @@ class PluginSlotStatusDTO(_PluginValue):
     error: str | None = None
     declarative: bool
     instance: PluginInstanceView | None = None
+    attempt_id: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    operation_id: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     workspace_instance_id: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     workspace_attempt_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     workspace_config_revision: str | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -596,6 +611,11 @@ class WorkspacePluginRefreshRequest(_PluginValue):
     bindings: list[PluginBinding]
 
 
+class WorkspacePluginActivityRequest(_PluginValue):
+    activity_revision: int = Field(ge=0)
+    active: bool
+
+
 class WorkspacePluginConfigurationDTO(_PluginValue):
     workspace_id: CanonicalWorkspaceId
     state: Literal["waiting", "ready", "stopped", "failed"]
@@ -611,6 +631,8 @@ class PluginRuntimeStatusDTO(_PluginValue):
 
 
 class PluginUninstallResultDTO(_PluginValue):
+    gateway_id: str = Field(min_length=1)
+    operation_id: str = Field(min_length=1, max_length=128)
     package_id: str
     package_version: str
     uninstalled: bool
@@ -649,6 +671,7 @@ __all__ = [
     "PluginThemeSurface",
     "PluginThemeTint",
     "PluginToolBinding",
+    "PluginUninstallRequest",
     "PluginUninstallResultDTO",
     "PluginVersionRequest",
     "RestartPluginRequest",

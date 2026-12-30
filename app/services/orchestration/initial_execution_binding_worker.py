@@ -8,7 +8,7 @@ Job；claim 与 bound 状态由唯一 store 管理。失败保留 pending 与 la
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -106,7 +106,7 @@ class InitialExecutionBindingWorker:
     - ``start()``：显式启动入口；缺 binder 明确报告 unavailable，
       不消费任何 intent、不把任何 intent 标成 bound。
     - ``stop()``：显式关闭入口；幂等 no-op。
-    - ``bind_pending_once()``：单轮消费全部 ``pending`` intent；
+    - ``bind_one(intent)``：消费原 owner 精确读取的单条 ``pending`` intent；
       必须先 ``start()``。崩溃恢复以同一 ``(claim_owner,
       claim_generation)``` 幂等重入，或同 owner 更高 generation 接管。
     """
@@ -148,39 +148,21 @@ class InitialExecutionBindingWorker:
         """显式关闭；重复关闭是幂等 no-op。"""
         self._started = False
 
-    def bind_pending_once(
-        self, *, eligible: Callable[[ThreadExecutionIntent], bool] | None = None,
-    ) -> tuple[InitialExecutionBindingAttempt, ...]:
-        """单轮消费全部 pending intent；失败在本轮结束后显式抛出。
-
-        逐条流程：claim（冲突按并发契约分类跳过）→ binder → identity
-        复验 → ``mark_initial_execution_bound``。binder 异常 /
-        identity 漂移先写 ``last_error``（intent 保持 ``pending``
-        可恢复），全部 intent 处理完后抛
-        :class:`InitialExecutionBindingError`` 汇总显式暴露。
-        """
+    def bind_one(self, intent: ThreadExecutionIntent) -> InitialExecutionBindingAttempt:
+        """按已精确读取的 intent 执行一次绑定，不枚举 Session 内其它 Thread。"""
         if not self._started:
-            raise RuntimeError(
-                "InitialExecutionBindingWorker 未启动（必须先 start()）"
-            )
+            raise RuntimeError("InitialExecutionBindingWorker 未启动（必须先 start()）")
         if self._binder is None:
-            raise RuntimeError(
-                "InitialExecutionBindingWorker 缺少 binder，unavailable："
-                "不消费任何 intent"
+            raise RuntimeError("InitialExecutionBindingWorker 缺少 binder，不消费任何 intent")
+        if intent.initial_state == "idle" or intent.state != "pending":
+            return InitialExecutionBindingAttempt(
+                admission_idempotency_key=intent.admission_idempotency_key,
+                outcome="skipped_not_pending",
             )
-        binder = self._binder
-        attempts: list[InitialExecutionBindingAttempt] = []
-        failures: list[str] = []
-        for intent in self._store.list_pending_initial_execution_intents():
-            if intent.initial_state == "idle" or eligible is not None and not eligible(intent):
-                continue
-            attempt = self._consume_one(intent, binder)
-            attempts.append(attempt)
-            if attempt.error is not None:
-                failures.append(attempt.error)
-        if failures:
-            raise InitialExecutionBindingError(failures)
-        return tuple(attempts)
+        attempt = self._consume_one(intent, self._binder)
+        if attempt.error is not None:
+            raise InitialExecutionBindingError((attempt.error,))
+        return attempt
 
     def _consume_one(
         self,

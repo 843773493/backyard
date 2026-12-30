@@ -19,6 +19,48 @@ class CollaborationMaintenance:
                 (session_id, datetime.now(UTC).isoformat()),
             )
 
+    def register_expiry(self, session_id: str, deadline: datetime) -> None:
+        """在原操作落库前登记最早检查时间。空登记在到期时一并结清。"""
+        with closing(self._connection()) as connection:
+            connection.execute(
+                "INSERT INTO communication_observation_expiry VALUES (?,?) "
+                "ON CONFLICT(session_id) DO UPDATE SET due_at=excluded.due_at WHERE excluded.due_at<due_at",
+                (session_id, deadline.astimezone(UTC).isoformat()),
+            )
+
+    def due_observations(self, now: datetime, *, limit: int = 32) -> tuple[str, ...]:
+        with closing(self._connection()) as connection:
+            return tuple(row[0] for row in connection.execute(
+                "SELECT session_id FROM communication_observation_expiry WHERE due_at<=? "
+                "ORDER BY due_at,session_id LIMIT ?", (now.astimezone(UTC).isoformat(), limit),
+            ))
+
+    def next_expiry(self) -> datetime | None:
+        with closing(self._connection()) as connection:
+            row = connection.execute(
+                "SELECT due_at FROM communication_observation_expiry ORDER BY due_at,session_id LIMIT 1",
+            ).fetchone()
+            return datetime.fromisoformat(row[0]) if row else None
+
+    def finish_expiry(self, session_id: str, deadline: datetime | None) -> None:
+        """仅在原 Session 写入门内用本次账本复核的期限替换旧值。"""
+        with closing(self._connection()) as connection:
+            if deadline is None:
+                connection.execute("DELETE FROM communication_observation_expiry WHERE session_id=?", (session_id,))
+            else:
+                connection.execute(
+                    "UPDATE communication_observation_expiry SET due_at=? WHERE session_id=?",
+                    (deadline.astimezone(UTC).isoformat(), session_id),
+                )
+
+    def defer_expiry(self, session_id: str, now: datetime, retry: datetime) -> None:
+        """故障离开写入门后仅推迟原到期项，不能覆盖已复核的新期限。"""
+        with closing(self._connection()) as connection:
+            connection.execute(
+                "UPDATE communication_observation_expiry SET due_at=? WHERE session_id=? AND due_at<=?",
+                (retry.astimezone(UTC).isoformat(), session_id, now.astimezone(UTC).isoformat()),
+            )
+
     def bootstrap_after(self) -> str | None:
         with closing(self._connection()) as connection:
             row = connection.execute("SELECT after_session FROM collaboration_maintenance_bootstrap").fetchone()

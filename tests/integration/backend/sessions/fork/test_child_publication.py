@@ -98,6 +98,11 @@ async def test_child_publication_failure_preserves_original_fork_and_retries(
         assert capture.target_session_id == source.session_id
         claims = attachments._catalog.fork_attachment_claim_ids(capture.copy_operation_id)
         assert claims
+        assert context.forks.has_pending_work(source.session_id, capture.target_thread_id)
+        main_thread_id = await context.sessions.resolve_main_thread(source.session_id)
+        assert not context.forks.has_pending_work(source.session_id, main_thread_id)
+        await context.forks.recover_thread(source.session_id, capture.target_thread_id)
+        assert not context.forks.has_pending_work(source.session_id, capture.target_thread_id)
         with context.forks._threads.for_owner_session(source.session_id) as service:
             control = service.control_store
             record = control.get_thread_creation_record(key)
@@ -108,7 +113,7 @@ async def test_child_publication_failure_preserves_original_fork_and_retries(
             assert target_bytes == source_bytes
             settlements = [item for item in read_copy_attachment_settlements(control) if item.copy_operation_id == key]
             assert len(settlements) == 1
-            assert settlements[0].state == ("preparing" if fault == "before_callback" else "published_pending_attachment_commit")
+            assert settlements[0].state == "committed"
             assert control.connection.execute("SELECT COUNT(*) FROM thread_catalog").fetchone()[0] == 2
             assert control.connection.execute("SELECT COUNT(*) FROM thread_execution_intents").fetchone()[0] == 0
 

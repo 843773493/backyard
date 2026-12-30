@@ -875,14 +875,14 @@ describe("浏览器状态持久化", () => {
     expect(browsers.every((browser) => browser.operationQueue.acceptedOperationExecutions.size === 0)).toBe(true);
   });
 
-  test.each(["release_context", "delete_checkpoint", "persist", "unknown_persist"])("检查点失败后的%s收尾错误保留首因并继续其它资源，原身份可重试", async (stage) => {
+  test.each(["release_context", "persist", "unknown_persist"])("检查点失败后的%s收尾错误保留首因并继续其它资源，原身份可重试", async (stage) => {
     const states = [];
     let failing = true;
     const checkpointError = new Error("原检查点采集失败");
     const cleanupError = new Error(`收尾失败: ${stage}`);
     const unknownSaveError = new Error("unknown状态保存失败");
     const manager = createBrowserManagerWithStateWriter(async (state) => {
-      if (failing && stage === "persist" && state.browsers.some((record) => record.status === "lost")) throw cleanupError;
+      if (failing && ["persist", "unknown_persist"].includes(stage) && state.browsers.some((record) => record.status === "lost")) throw cleanupError;
       if (failing && stage === "unknown_persist" && state.browsers.some((record) => record.reconciliation_status === "unknown")) throw unknownSaveError;
       states.push(structuredClone(state));
     });
@@ -911,7 +911,7 @@ describe("浏览器状态持久化", () => {
       if (failing && stage === "release_context") throw cleanupError;
     };
     manager.runtimePool.shutdown = async () => { poolCloses += 1; };
-    manager.stateStore.deleteCheckpoint = async () => { if (failing && ["delete_checkpoint", "unknown_persist"].includes(stage)) throw cleanupError; };
+    manager.stateStore.deleteCheckpoint = async () => { throw new Error("捕获失败不应删除检查点"); };
 
     const failure = await manager.shutdown().catch((error) => error);
 
@@ -951,4 +951,74 @@ describe("浏览器状态持久化", () => {
     expect(attempted).toEqual([peer.id, peer.id]);
   });
 
+});
+
+describe("关闭期间的检查点发布与记录提交", () => {
+  const checkpoint = (browserId, title) => {
+    const created = title === "旧" ? "2026-07-27T00:00:00Z" : "2026-07-28T00:00:00Z";
+    return { version: 1, browser_id: browserId, created_at: created, active_page_id: "page_a",
+      pages: [{ page_id: "page_a", title, url: "https://example.test/", created_at: created }], capabilities: {} };
+  };
+  async function prepare(previous) {
+    const manager = createBrowserManagerWithStateWriter(null);
+    const store = manager.stateStore;
+    const { browserId } = createOptions();
+    const file = store.checkpointPath(browserId);
+    const record = { browser_id: browserId, workspace_id: WORKSPACE_ID, transport_owner_revision: 1,
+      status: "running", resource_state: "background", reconciliation_status: "verified" };
+    if (previous) {
+      const old = checkpoint(browserId, "旧");
+      const saved = await store.writeCheckpoint(browserId, old);
+      record.checkpoint = { version: 1, size_bytes: saved.size_bytes, created_at: old.created_at };
+    }
+    await store.write({ browsers: [record] });
+    const restored = new BrowserManager({ workspaceRoot: manager.workspaceRoot, stateDir: store.stateDir, workspaceId: WORKSPACE_ID });
+    return { store, file, browserId, restored };
+  }
+
+  for (const previous of [false, true]) {
+    for (const phase of ["捕获失败", "发布前", "发布后"]) {
+      test((previous ? "替换" : "首次") + phase + "中断只恢复已发布正文", async () => {
+        const { store, file, browserId, restored } = await prepare(previous);
+        const temp = file + "." + process.pid + "." + randomUUID() + ".tmp";
+        if (phase === "发布前") {
+          mkdirSync(path.dirname(file), { recursive: true });
+          writeFileSync(temp, "partial");
+        }
+        if (phase === "发布后") await store.writeCheckpoint(browserId, checkpoint(browserId, "新"));
+        const bytes = existsSync(file) && readFileSync(file);
+        await restored.init();
+        const result = restored.get(browserId).record;
+        expect(existsSync(temp)).toBeFalse();
+        if (!bytes) {
+          expect(result.status).toBe("lost");
+          expect(existsSync(file)).toBeFalse();
+          return;
+        }
+        const title = phase === "发布后" ? "新" : "旧";
+        expect(result.discarded_pages[0].title).toBe(title);
+        expect(result.checkpoint.created_at).toBe(checkpoint(browserId, title).created_at);
+        expect(result.checkpoint.size_bytes).toBe(bytes.length);
+        expect(result.error_message).toContain("未核实");
+        expect(readFileSync(file)).toEqual(bytes);
+      });
+    }
+  }
+  for (const fault of ["错目标", "损坏", "缺钥", "删除"]) {
+    test(fault + "不从残留文件构造资源", async () => {
+      const { store, file, browserId, restored } = await prepare(true);
+      if (fault === "错目标") await store.writeCheckpoint(browserId, checkpoint(createOptions().browserId, "新"));
+      if (fault === "损坏") writeFileSync(file, readFileSync(file).subarray(0, 40));
+      if (fault === "缺钥") rmSync(store.checkpointKeyPath);
+      if (fault === "删除") await store.write({ browsers: [] });
+      const bytes = readFileSync(file);
+      if (fault === "删除") {
+        await restored.init();
+        expect(restored.runningSessions()).toHaveLength(0);
+      } else {
+        await expect(restored.init()).rejects.toThrow();
+      }
+      expect(readFileSync(file)).toEqual(bytes);
+    });
+  }
 });

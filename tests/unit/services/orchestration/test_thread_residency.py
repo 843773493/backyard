@@ -491,3 +491,38 @@ def test_tracker_configuration_fails_loud() -> None:
     tracker = _make_tracker(clock)
     with pytest.raises(TypeError, match="residency_blockers"):
         tracker.add_blocker_source(object())  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_tracker_publishes_only_real_lease_edges() -> None:
+    tracker = _make_tracker(_FakeMonotonicClock())
+    events: list[tuple[str, str, bool]] = []
+    tracker.add_lease_listener(lambda session, thread, active: events.append((session, thread, active)))
+
+    lease = await _resident_runtime(tracker)
+    lease.release()
+
+    assert events == [(*_OWNER, True), (*_OWNER, False)]
+
+
+@pytest.mark.asyncio
+async def test_workspace_activity_starts_before_thread_runtime_build() -> None:
+    tracker = _make_tracker(_FakeMonotonicClock())
+    events: list[tuple[str, str, bool]] = []
+    tracker.add_lease_listener(lambda session, thread, active: events.append((session, thread, active)))
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def build(_session: str, _thread: str, _scope: LifetimeScope) -> object:
+        entered.set()
+        await release.wait()
+        return object()
+
+    pending = asyncio.create_task(
+        tracker.acquire(MutationIntentOwner(*_OWNER), _unit_admission(), "build", build)
+    )
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    assert events == [(*_OWNER, True)]
+    release.set()
+    lease = await asyncio.wait_for(pending, timeout=5)
+    lease.release()
+    assert events == [(*_OWNER, True), (*_OWNER, False)]

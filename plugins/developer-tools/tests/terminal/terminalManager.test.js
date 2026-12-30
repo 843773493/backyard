@@ -477,6 +477,48 @@ test("终端管理器只保留有界的近期终态历史", async () => {
   assert.deepEqual(disposed, ["term_1", "term_0"]);
 });
 
+test("Windows 冷启动时根进程已消失的终端只保留历史，不补造停止回执或再发信号", async (t) => {
+  const options = { workspaceRoot: createTerminalTestWorkspace(), workspaceId: "00000000-0000-4000-8000-000000000001" };
+  const manager = createManager(options);
+  const record = {
+    terminal_id: `term_${randomUUID().replaceAll("-", "")}`, workspace_id: manager.workspaceId,
+    transport_owner_revision: 3, cwd_relative: ".", status: "running", reconciliation_status: "unknown",
+    os_pid: 70212, last_command_status: "running", buffer: "历史输出\r\n",
+  };
+  const session = new TerminalSession({ manager, record });
+  manager.terminalsById.set(session.id, session);
+  await manager.persist();
+  await manager.stateStore.close();
+  const cold = createManager(options);
+  const platform = process.platform;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  const probe = t.mock.method(process, "kill", (pid, signal) => {
+    assert.equal(signal, 0);
+    if (pid === record.os_pid) throw Object.assign(new Error("进程不存在"), { code: "ESRCH" });
+    return true;
+  });
+  try {
+    await cold.init();
+    const restored = cold.get(session.id).toRecord();
+    assert.equal(restored.status, "exited");
+    assert.equal(restored.last_command_status, "exited");
+    assert.equal(restored.reconciliation_status, "unknown");
+    assert.equal(restored.exit_code, null);
+    assert.equal(restored.ended_at, null);
+    assert.equal(restored.buffer, record.buffer);
+    for (const os_pid of [null, 70213]) {
+      const live = await cold.restoreRecord({ ...record, os_pid, reconciliation_status: "verified" });
+      assert.equal(live.status, "running");
+      assert.equal(live.reconciliation_status, "unknown");
+    }
+    await cold.shutdown("terminal_plugin_control");
+    assert.deepEqual(probe.mock.calls.map(call => call.arguments), [[70212, 0], [70213, 0]]);
+  } finally {
+    probe.mock.restore();
+    Object.defineProperty(process, "platform", { value: platform });
+  }
+});
+
 test("Windows 冷启动结清插件升级期间正常退出的终端，但不处置仍占用的 PID 或未知记录", async (t) => {
   const options = { workspaceRoot: createTerminalTestWorkspace(), workspaceId: "00000000-0000-4000-8000-000000000001" };
   const manager = createManager(options);

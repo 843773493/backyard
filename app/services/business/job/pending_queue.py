@@ -130,9 +130,18 @@ class JobPendingQueue:
         entries: list[QueueEntry],
         *,
         queue_snapshot_version: int = 0,
+        thread_id: str | None = None,
     ) -> None:
         """恢复队列内容与所属 Session 的聚合快照版本。"""
-        if self._waiting.get(session_id) or any(
+        if thread_id is not None:
+            if any(entry.thread_id != thread_id for entry in entries):
+                raise RuntimeError("恢复队列包含目标 Thread 之外的记录")
+            for job_id in self.queued_job_ids(session_id, thread_id):
+                self._entries.pop(job_id)
+            self._waiting[session_id] = deque(
+                job_id for job_id in self._waiting.get(session_id, ()) if job_id in self._entries
+            )
+        if (thread_id is None and self._waiting.get(session_id)) or any(
             entry.job_id in self._entries for entry in entries
         ):
             raise RuntimeError(f"不能覆盖已加载的待处理队列: session_id={session_id}")
@@ -145,8 +154,11 @@ class JobPendingQueue:
             seen_threads.add(entry.thread_id)
             self._entries[entry.job_id] = entry
         if entries:
-            self._waiting[session_id] = deque(entry.job_id for entry in entries)
-        self._snapshot_versions[session_id] = queue_snapshot_version
+            self._waiting.setdefault(session_id, deque()).extend(entry.job_id for entry in entries)
+        elif not self._waiting.get(session_id):
+            self._waiting.pop(session_id, None)
+        if thread_id is None:
+            self._snapshot_versions[session_id] = queue_snapshot_version
 
     def peek_head(self, session_id: str, thread_id: str) -> QueueEntry | None:
         return self._thread_head_entry(session_id, thread_id)

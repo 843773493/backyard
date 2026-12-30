@@ -129,7 +129,7 @@ def _save_gateway_config(
     return saved
 
 
-def _write_package(path: Path, version: str) -> None:
+def _write_package(path: Path, version: str, *, delay_first_stop: bool = False) -> None:
     manifest = {
         "manifest_version": 1,
         "package_id": _PACKAGE_ID,
@@ -165,6 +165,16 @@ def _write_package(path: Path, version: str) -> None:
         "    import time\n"
         "    time.sleep(2.0)",
     )
+    if delay_first_stop:
+        marker = path.with_suffix(".delay")
+        marker.touch()
+        entry = entry.replace("async def shutdown(): server.should_exit = True",
+            "async def shutdown():\n"
+            f"    marker = {str(marker)!r}\n"
+            "    if os.path.exists(marker):\n"
+            "        os.unlink(marker)\n"
+            "        await asyncio.sleep(20)\n"
+            "    server.should_exit = True")
     # 日志专项由真实插件输出固定字节；关闭访问噪声，保证用户显式续查期间原文件不变。
     entry = entry.replace(
         "    if resource == 'failure':",
@@ -393,7 +403,7 @@ def test_workbench_extension_title_target_keeps_remote_plugin_state_on_original_
     package_b_v2 = context.artifacts_dir / "target-ui-2.0.0.zip"
     package_b_v3 = context.artifacts_dir / "target-ui-3.0.0.zip"
     _write_package(package_a, "2.0.0")
-    _write_package(package_b_v1, "1.0.0")
+    _write_package(package_b_v1, "1.0.0", delay_first_stop=True)
     _write_package(package_b_v2, "2.0.0")
     _write_package(package_b_v3, "3.0.0")
     _install(client_a, gateway_a, package_a)

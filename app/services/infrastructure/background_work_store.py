@@ -36,9 +36,11 @@ class BackgroundWorkStore:
             return
         SessionControlStore.notify_change(path, thread_id=thread_id, topic=kind)
 
-    def session_ids(self) -> list[str]:
-        _revision, nodes = self._resolver.catalog_store.read_nodes_snapshot(kind="session")
-        return [node.node_id for node in nodes if node.state == "active"]
+    def session_active(self, session_id: str) -> bool:
+        try:
+            return self._resolver.get_node(session_id).state == "active"
+        except KeyError:
+            return False
 
     def resolve_thread(self, session_id: str, thread_id: str) -> None:
         self._resolver.resolve_thread_node(session_id, thread_id)

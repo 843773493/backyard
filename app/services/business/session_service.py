@@ -11,6 +11,7 @@ from contextlib import (
     aclosing,
     asynccontextmanager,
     closing,
+    nullcontext,
 )
 from datetime import datetime
 from pathlib import Path
@@ -120,6 +121,7 @@ from app.services.mapping.trace_event_mapper import trace_event_to_dto
 
 if TYPE_CHECKING:
     from app.services.business.thread_idle_compaction import ThreadIdleCompaction
+    from app.services.orchestration.thread_recovery import ThreadRecovery
 
 
 class _ChildThreadCursor(BaseModel):
@@ -145,7 +147,9 @@ class SessionService:
         workspace_id: str,
         path_resolver: SessionCatalogPathResolver,
         creation_service: SessionCreationService,
+        thread_recovery: ThreadRecovery | None = None,
     ):
+        self._recovery = thread_recovery
         self._workspace_id = validate_workspace_id(workspace_id)
         self._config_service = config_service
         self._trace_event_store = trace_event_store
@@ -385,6 +389,8 @@ class SessionService:
         }
         await observe_phase(operation_id, "context.control.before_admission", details=details)
         async with AsyncExitStack() as admission:
+            if self._recovery is not None:
+                admission.enter_context(self._recovery.writing(session_id, thread_id))
             lease: SessionOperationLease | None = None
             try:
                 async with self._session_lifecycle_gate.admit(
@@ -412,7 +418,7 @@ class SessionService:
                             "operation_id": operation_id, "input": dict(payload),
                         }).rsplit(":", 1)[1],
                         expected_generation=generation,
-                        recovery_ref=recovery_ref,
+                        recovery_ref=json.dumps({"thread_id": thread_id, "ref": recovery_ref}, ensure_ascii=False),
                     )
                     if lease.state == "active":
                         lease = control.mark_lease_settling(
@@ -449,15 +455,13 @@ class SessionService:
                     "captured_lifecycle_generation": lease.captured_lifecycle_generation,
                 })
 
-    def settle_abandoned_context_controls(self, session_id: str) -> int:
+    def settle_abandoned_context_controls(self, session_id: str, thread_id: str | None = None) -> int:
         """调用者已持 Session exclusive；遗留短写不能有仍存活的 holder。"""
         count = 0
         with closing(SessionControlStore(
             self._path_resolver.resolve_session_node(session_id) / "session-control.sqlite",
         )) as control:
-            for lease in control.list_non_terminal_leases():
-                if lease.operation_kind != "context_control" or not lease.operation_identity.startswith("context-control:"):
-                    continue
+            for lease in control.pending_context_controls(thread_id, operation_prefix="context-control:"):
                 lease = control.takeover_lease(
                     lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token,
                 )
@@ -474,19 +478,10 @@ class SessionService:
                 count += 1
         return count
 
-    async def recover_context_controls(self) -> int:
-        """启动时按权威 catalog 定点终结崩溃遗留控制，不扫描物理目录。"""
-        _, nodes = self._path_resolver.catalog_store.read_nodes_snapshot(kind="session")
-        count = 0
-        for node in nodes:
-            if node.state != "active":
-                continue
-            async with (
-                self._navigation_topology_gate.shared(),
-                self._session_lifecycle_gate.exclusive(node.node_id),
-            ):
-                count += self.settle_abandoned_context_controls(node.node_id)
-        return count
+    async def recover_context_controls(self, session_id: str, thread_id: str) -> int:
+        """独占期间没有尚在提交的本地持有者，只结算当前 Thread 的短写。"""
+        async with self._navigation_topology_gate.shared(), self._session_lifecycle_gate.exclusive(session_id):
+            return await run_sync_shielded(self.settle_abandoned_context_controls, session_id, thread_id)
 
     async def get(self, session_id: str) -> SessionDTO:
         # 按 ID 的单节点查询（不触发全 catalog BFS）：单会话读取的工作量
@@ -644,7 +639,8 @@ class SessionService:
 
         async def register() -> ThreadArchiveResultDTO:
             async with self.archive_admission(session_id):
-                result, sequence = await run_sync_shielded(write)
+                with self._recovery.writing(session_id, thread_id) if self._recovery is not None else nullcontext():
+                    result, sequence = await run_sync_shielded(write)
                 if sequence is not None:
                     self._schedule_thread_archive(session_id, thread_id, sequence)
                 return result
@@ -668,22 +664,20 @@ class SessionService:
         self._thread_archive_tasks.add(key)
         task.add_done_callback(lambda _: self._thread_archive_tasks.discard(key))
 
-    async def recover_thread_archives(self) -> None:
-        def pending() -> list[tuple[str, str, int]]:
-            resolver = self._path_resolver
-            _, catalog = resolver.catalog_store.read_nodes_snapshot(kind="session")
-            operations = []
-            for node in catalog:
-                if node.state != "active":
-                    continue
-                path = resolver.resolve_session_node(node.node_id) / CONTROL_DATABASE_NAME
-                with closing(SessionControlStore(path, read_only=True)) as control:
-                    operations.extend((node.node_id, row["thread_id"], row["sequence"])
-                                      for row in control.running_thread_archives())
-            return operations
+    def has_pending_work(self, session_id: str, thread_id: str) -> bool:
+        with self._path_resolver.control_access.open(session_id, read_only=True) as control:
+            archive = control.thread_archive_operation(thread_id)
+            if archive is not None and archive["state"] == "running":
+                return True
+            return bool(control.pending_context_controls(
+                thread_id, operation_prefix="context-control:", first_only=True,
+            ))
 
-        for session_id, thread_id, sequence in await run_sync_shielded(pending):
-            self._schedule_thread_archive(session_id, thread_id, sequence)
+    async def recover_thread_archive(self, session_id: str, thread_id: str) -> None:
+        with self._path_resolver.control_access.open(session_id, read_only=True) as control:
+            operation = control.thread_archive_operation(thread_id)
+        if operation is not None and operation["state"] == "running":
+            self._schedule_thread_archive(session_id, thread_id, operation["sequence"])
 
     async def close_thread_archives(self) -> None:
         await self._thread_archives.close()
@@ -712,6 +706,9 @@ class SessionService:
             await write("rejected", str(error))
         else:
             self._notify_changed("archive_thread", session_id)
+        finally:
+            if self._recovery is not None:
+                self._recovery.changed(session_id, thread_id)
 
     async def initial_main_thread_selection(self, session_id: str) -> ThreadSelection:
         record = await run_sync_shielded(

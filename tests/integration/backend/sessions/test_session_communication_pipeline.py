@@ -913,11 +913,12 @@ async def test_c1_real_send_worker_wait_read(communication_case: CommunicationCa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("withdraw_explicit", [False, True], ids=["explicit-adopted", "explicit-withdrawn"])
+@pytest.mark.parametrize("scenario", ["explicit-adopted", "explicit-withdrawn", "paused-until-settled"])
 async def test_delegated_result_uses_one_report_when_explicit_steering_races_child_terminal(
-    communication_case: CommunicationCase, withdraw_explicit: bool,
+    communication_case: CommunicationCase, scenario: str,
 ) -> None:
     case = communication_case
+    withdraw_explicit = scenario == "explicit-withdrawn"
     session = await create_session(case.client, "委派显式回报与子执行结算交错")
     parent = (await case.client.get(f"/api/v1/sessions/{session}/main-thread")).raise_for_status().json()["data"]["thread_id"]
     child = "thr_" + case.replay.control.next_uuid("thr")
@@ -954,6 +955,11 @@ async def test_delegated_result_uses_one_report_when_explicit_steering_races_chi
             delegation_id = store.get_thread_creation_record(intent.creation_idempotency_key).delegation_id
             assert store.get_communication_inbox(communication_id).state == "target_accepted"
         await _completed(case.client, intent.job_id)
+        database = case.workspace / ".bkyd/state/workspace.sqlite"
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
+            assert connection.execute(
+                "SELECT 1 FROM thread_recovery_candidates WHERE session_id=? AND thread_id=?", (session, child),
+            ).fetchone()
         if withdraw_explicit:
             address = {"session_id": session, "gateway_id": case.gateway_id, "workspace_id": case.backend.workspace_id}
             source, target = {**address, "thread_id": child}, {**address, "thread_id": parent}
@@ -964,11 +970,36 @@ async def test_delegated_result_uses_one_report_when_explicit_steering_races_chi
             assert withdrawal.raise_for_status().json()["data"]["outcome"] == "withdrawn"
         control.release(parent_tail, "model.response_ready")
         await _completed(case.client, parent_job)
+        params = {"session_id": session, "thread_id": parent}
+        if scenario == "paused-until-settled":
+            paused = (await case.client.post("/api/v1/jobs/control", params=params, json={
+                "action": "pause", "operation_id": uuid4().hex,
+            })).raise_for_status().json()["data"]
         control_request(control_address, {"action": "release_match", "barrier_id": "hold-report-submission"})
+        if scenario == "paused-until-settled":
+            # 收件已确认、尚未采用时仍可撤回。直到目标真正开轮才结清来源。
+            async with asyncio.timeout(15):
+                with closing(SessionControlStore(session_node / CONTROL_DATABASE_NAME, read_only=True)) as store:
+                    while store.list_target_accepted_communication_inboxes(target_thread_id=parent):
+                        await asyncio.sleep(.05)
+            assert not any(event["operation_id"] == result_call for event in control.events)
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
+                assert connection.execute(
+                    "SELECT 1 FROM thread_recovery_candidates WHERE session_id=? AND thread_id=?", (session, child),
+                ).fetchone()
+            (await case.client.post("/api/v1/jobs/control", params=params, json={
+                "action": "resume", "expected_execution_id": None, "expected_pause_id": paused["pause_id"],
+            })).raise_for_status()
         async with asyncio.timeout(30):
             while not any(event["phase"] == "model.response_ready" and event["operation_id"] == result_call
                           for event in control.events):
                 await asyncio.sleep(0.05)
+        async with asyncio.timeout(10):
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
+                while connection.execute(
+                    "SELECT 1 FROM thread_recovery_candidates WHERE session_id=? AND thread_id=?", (session, child),
+                ).fetchone():
+                    await asyncio.sleep(0.05)
         wire = json.dumps(case.request(result_call)["messages"], ensure_ascii=False)
         expected, excluded = ("actual-child-terminal-result", "explicit-child-report") if withdraw_explicit else (
             "explicit-child-report", "actual-child-terminal-result",

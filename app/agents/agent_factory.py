@@ -635,7 +635,7 @@ def assemble_deep_agent(
         def resolve_skill_snapshot(name: str):
             catalog = checkpointer.load_tool_call_skill_catalog(
                 session_id, thread_id=thread_id, skill_name=name,
-                tool_call_id=tool_invocation_context.require_tool_call_id(),
+                tool_call_id=tool_invocation_context.require_catalog_call_id(),
                 model_call_id=tool_invocation_context.require_model_call_id(),
             )
             require_current_user_skill_access(catalog, registry=resource_registry)
@@ -646,7 +646,7 @@ def assemble_deep_agent(
         def discovery_catalog_resolver() -> FrozenToolCatalog:
             return checkpointer.load_tool_call_extension_catalog(
                 session_id, thread_id=thread_id,
-                tool_call_id=tool_invocation_context.require_tool_call_id(),
+                tool_call_id=tool_invocation_context.require_catalog_call_id(),
                 model_call_id=tool_invocation_context.require_model_call_id(),
             )
 
@@ -656,7 +656,7 @@ def assemble_deep_agent(
                 raise ExtensionTargetResolutionError("扩展工具缺少原执行批次")
             return batch.require(
                 owner=(session_id, thread_id), model_call_id=tool_invocation_context.require_model_call_id(),
-                tool_call_id=tool_invocation_context.require_tool_call_id(),
+                tool_call_id=tool_invocation_context.require_catalog_call_id(),
             ).dispatch.binding_ref
 
         def reserve_extension_call(snapshot: ResourceActivationSnapshotRef, reference: SealedContextDispatchRef):
@@ -722,6 +722,9 @@ def assemble_deep_agent(
         target_resolver=target_resolver,
         is_tool_execution_enabled=permission_check,
         invocation_context=tool_invocation_context,
+    )
+    tool_invocation_context.confirmation_required_tool_names = frozenset(
+        set(resolved_interrupt_on) | extension_confirmation_names
     )
     resolved_tools.append(extension_invoker)
     declared_tools.append(extension_invoker)

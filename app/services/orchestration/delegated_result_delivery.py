@@ -22,6 +22,7 @@ from app.core.job_event_bus import EventType
 from app.core.phase_observer import observe_phase
 from app.core.session_control_store import SessionControlStore
 from app.core.session_control_store.access import SessionControlOpener
+from app.core.session_control_store.execution_intent import ThreadExecutionIntent
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.event import Event
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
     from app.services.orchestration.communication.service import (
         SessionCommunicationService,
     )
+    from app.services.orchestration.thread_recovery import ThreadRecovery
 
 logger = logging.getLogger(__name__)
 
@@ -186,11 +188,13 @@ def delegated_report_obligation(
 class DelegatedResultDelivery:
     def __init__(self, *, open_control: SessionControlOpener,
                  saver: RolloutCheckpointSaver, dispatcher: RuntimeSourceDispatcher,
-                 communication: SessionCommunicationService) -> None:
+                 communication: SessionCommunicationService,
+                 recovery: ThreadRecovery) -> None:
         self._open_control = open_control
         self._saver = saver
         self._dispatcher = dispatcher
         self._communication = communication
+        self._recovery = recovery
         self._tasks: set[asyncio.Task[None]] = set()
         self._error: BaseException | None = None
         self._closed = False
@@ -205,22 +209,55 @@ class DelegatedResultDelivery:
 
     async def _settle_job(self, session_id: str, job_id: str) -> None:
         with self._open_control(session_id, read_only=True) as control:
-            operations = control.local_result_operations_for_job(job_id)
-        await self.deliver(session_id, job_id)
-        for operation_id in operations:
-            await self._reconsider_report(session_id, operation_id)
+            intent = control.find_initial_execution_intent_by_job_id(job_id)
+        if intent is not None:
+            await self._settle_report(intent)
 
     def observe_report_delivery(self, session_id: str, operation_id: str) -> None:
         """收件结算或撤回后复核回报，即使目标 Job 先结束或输入仍在排队。"""
         if not self._closed and operation_id.startswith(_EXPLICIT_REPORT_PREFIX):
             self._spawn(self._reconsider_report(session_id, operation_id))
 
+    def delegated_work_pending(
+        self, control: SessionControlStore, intent: ThreadExecutionIntent, outcome: str,
+    ) -> bool:
+        """使用 Thread owner 已读取的 intent/outcome 判断委派回报是否仍未结清。"""
+        if intent.initial_state != "running" or intent.state != "bound" or outcome == "unknown":
+            return False
+        record = control.get_thread_creation_record(intent.creation_idempotency_key)
+        if record.delegation_id is None:
+            return False
+        if record.task_reference is None or record.task_seed is None:
+            raise RuntimeError("delegated child 缺少冻结 parent thread address 或 task seed")
+        frozen = frozen_thread_seed(record)
+        if not frozen.auto_report_result:
+            return False
+        reference = json.loads(record.task_reference)
+        parent_session_id = reference["parent_session_id"]
+        parent_thread_id = reference["parent_thread_id"]
+        if self._dispatcher.background_result_receipt(
+            parent_session_id, parent_thread_id, idempotency_key=_automatic_report_identity(intent.admission_idempotency_key),
+        ) is not None:
+            return False
+        return self._communication.local_send_status(
+            control, send_operation_id=_explicit_report_identity(intent.admission_idempotency_key),
+            target_thread_id=parent_thread_id,
+        ) != "adopted"
+
     async def _reconsider_report(self, session_id: str, operation_id: str) -> None:
         if not operation_id.startswith(_EXPLICIT_REPORT_PREFIX):
             return
         with self._open_control(session_id, read_only=True) as control:
             intent = control.get_initial_execution_intent(operation_id.removeprefix(_EXPLICIT_REPORT_PREFIX))
-        await self.deliver(session_id, intent.job_id)
+        await self._settle_report(intent)
+
+    async def _settle_report(self, intent: ThreadExecutionIntent) -> None:
+        try:
+            await self.deliver_intent(intent)
+        except Exception as error:  # noqa: BLE001 — 已知来源的交接失败按原 Thread 重试。
+            self._recovery.report_failure(intent.session_id, intent.thread_id, "delegated_result", error)
+        else:
+            self._recovery.changed(intent.session_id, intent.thread_id)
 
     def _spawn(self, coroutine: Coroutine[object, object, None]) -> None:
         task = asyncio.create_task(coroutine)
@@ -233,11 +270,11 @@ class DelegatedResultDelivery:
             self._error = task.exception()
             logger.error("child initial execution 回报失败", exc_info=(type(self._error), self._error, self._error.__traceback__))
 
-    async def deliver(self, session_id: str, job_id: str) -> None:
+    async def deliver_intent(self, intent: ThreadExecutionIntent, outcome: str | None = None) -> None:
+        if intent.initial_state != "running":
+            return
+        session_id = intent.session_id
         with self._open_control(session_id, read_only=True) as control:
-            intent = control.find_initial_execution_intent_by_job_id(job_id)
-            if intent is None or intent.initial_state != "running":
-                return
             record = control.get_thread_creation_record(intent.creation_idempotency_key)
         if record.task_reference is None or record.task_seed is None:
             raise RuntimeError("delegated child 缺少冻结 parent thread address 或 task seed")
@@ -254,11 +291,13 @@ class DelegatedResultDelivery:
                 session_id, parent_thread_id, idempotency_key=idempotency_key,
             ):
                 return
-            if await self._communication.has_effective_local_send(
-                session_id, send_operation_id=operation_id,
-            ):
-                return
-            outcome = self._saver.runtime_execution_outcome(session_id, intent.thread_id, intent.execution_binding_id)
+            with self._open_control(session_id, read_only=True) as control, control.read_transaction():
+                if self._communication.local_send_status(
+                    control, send_operation_id=operation_id, target_thread_id=parent_thread_id,
+                ) != "absent":
+                    return
+            if outcome is None:
+                outcome = self._saver.runtime_execution_outcome(session_id, intent.thread_id, intent.execution_binding_id)
             if outcome == "unknown":
                 return
             parent_execution = self._saver.execution_admission_for_job(

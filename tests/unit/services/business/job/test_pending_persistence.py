@@ -176,6 +176,7 @@ async def test_loaded_queue_reuses_input_and_still_checks_job_identity(
     store = service._pending_requests.execution_queue
     reader = store._input_reader
     reads = []
+    thread_id = requests[0].thread_id
 
     def read(reference):
         reads.append(reference.message_id)
@@ -183,7 +184,7 @@ async def test_loaded_queue_reuses_input_and_still_checks_job_identity(
 
     monkeypatch.setattr(store, "_input_reader", read)
     try:
-        await service.start_restored_executions()
+        await service.start_restored_executions(session_id, thread_id)
         assert reads == [request.message_id for request in requests]
         reads.clear()
         initial = await service.list_pending(session_id)
@@ -237,8 +238,9 @@ async def test_job_service_restores_only_messages_still_in_queue(
     service = _service(sessions_dir, session_lifecycle_guard=session_lifecycle_guard, input_owner=pending_input_owner)
     started_jobs: list[str] = []
     _prevent_background_execution(service, monkeypatch, started_jobs)
+    thread_id = pending_input_owner._resolve_main_thread_id("ses_019c018e721e70b38f769ca61010e13a")
 
-    await service.start_restored_executions()
+    await service.start_restored_executions("ses_019c018e721e70b38f769ca61010e13a", thread_id)
     restored = await service.list_pending("ses_019c018e721e70b38f769ca61010e13a")
 
     assert restored.active_job_id == "job_first"
@@ -263,6 +265,7 @@ async def test_cancelled_pending_restore_settles_worker_before_session_delete(
     sessions_dir = tmp_path / "sessions"
     session_bundle_factory(sessions_dir, session_id)
     record = request_factory(session_id, job_id="job_restore", message_id="msg_restore", sequence=1)
+    thread_id = record.thread_id
     service = _service(sessions_dir, session_lifecycle_guard, pending_input_owner)
     async def do_nothing(*_args, **_kwargs):
         return None
@@ -282,7 +285,7 @@ async def test_cancelled_pending_restore_settles_worker_before_session_delete(
     if entrypoint == "refresh_pending":
         operation = service._refresh_pending(session_id)
     elif entrypoint == "start_restored_executions":
-        operation = service.start_restored_executions()
+        operation = service.start_restored_executions(session_id, thread_id)
     else:
         operation = service.notify_execution_boundary(
             session_id,
@@ -349,7 +352,8 @@ async def test_cancelled_restore_finishes_queue_persistence_and_launch(
 
     monkeypatch.setattr(service, "_dispatch_next_queued_execution", blocked_dispatch)
     monkeypatch.setattr(service, "_load_pending_records", blocked_load)
-    restore = asyncio.create_task(service.start_restored_executions())
+    thread_id = pending_input_owner._resolve_main_thread_id(session_id)
+    restore = asyncio.create_task(service.start_restored_executions(session_id, thread_id))
     try:
         await asyncio.wait_for(reached.wait(), timeout=5)
         restore.cancel()
@@ -366,7 +370,7 @@ async def test_cancelled_restore_finishes_queue_persistence_and_launch(
     assert snapshot.active_job_id == "job_restore"
     assert snapshot.requests == []
     assert started_jobs == ["job_restore"]
-    assert (await store.load(session_id)).records == ()
+    assert (await store.load(session_id, thread_id=pending_input_owner._resolve_main_thread_id(session_id))).records == ()
 
 
 @pytest.mark.asyncio
@@ -404,8 +408,8 @@ async def test_failed_canonical_restore_keeps_pending_available_for_retry(
         await service.list_pending(session_id)
     assert str(captured.value.__cause__) == "canonical queue 读取失败"
     assert started_jobs == []
-    assert [item.cursor.admission.job_id for item in (await store.load(session_id)).records] == ["job_restore"]
-    await service.start_restored_executions()
+    assert [item.cursor.admission.job_id for item in (await store.load(session_id, thread_id=pending_input_owner._resolve_main_thread_id(session_id))).records] == ["job_restore"]
+    await service.start_restored_executions(session_id, pending_input_owner._resolve_main_thread_id(session_id))
     restored = await service.list_pending(session_id)
     assert restored.active_job_id == "job_restore"
     assert restored.requests == []
@@ -438,7 +442,7 @@ async def test_closed_admission_allows_existing_pending_restore_but_rejects_new_
     service.close_admission()
 
     if entrypoint == "start_restored_executions":
-        assert await service.start_restored_executions() == 0
+        assert await service.start_restored_executions(session_id, thread_id) == 0
         assert service._jobs["job_restore"].status == JobStatus.queued
     else:
         snapshot = await service.notify_execution_boundary(
@@ -479,7 +483,7 @@ async def test_queue_cooldown_expiring_during_drain_resumes_original_job(
         return QueuedModelWait(0.15) if len(attempts) == 1 else None
 
     monkeypatch.setattr(service, "_model_queue_wait", retry_delay)
-    await service.start_restored_executions()
+    await service.start_restored_executions(session_id, pending_input_owner._resolve_main_thread_id(session_id))
     pending = await service.list_pending(session_id)
     assert pending.active_job_id is None
     assert [request.waiting_reason for request in pending.requests] == ["等待模型恢复"]
@@ -487,7 +491,7 @@ async def test_queue_cooldown_expiring_during_drain_resumes_original_job(
     service.close_admission()
     await asyncio.sleep(0.2)
     assert started_jobs == []
-    assert [record.cursor.admission.job_id for record in (await store_factory(sessions_dir).load(session_id)).records] == ["job_restore"]
+    assert [record.cursor.admission.job_id for record in (await store_factory(sessions_dir).load(session_id, thread_id=pending_input_owner._resolve_main_thread_id(session_id))).records] == ["job_restore"]
 
     service.open_admission()
     async with asyncio.timeout(3):
@@ -523,7 +527,7 @@ async def test_shared_model_recovery_wakes_only_waiting_queue_heads(
         return cooldowns.plan_queue_wait(["primary"])
 
     monkeypatch.setattr(service, "_model_queue_wait", wait)
-    await service.start_restored_executions()
+    await service.start_restored_executions(session_id, pending_input_owner._resolve_main_thread_id(session_id))
     waiting, = (await service.list_pending(session_id)).requests
     assert waiting.model_wait is not None and waiting.model_wait.retry_at is None
     assert started == []
@@ -560,7 +564,7 @@ async def test_removing_head_during_model_cooldown_check_rechecks_next_message(
 
     monkeypatch.setattr(service, "_model_queue_wait", retry_delay)
     async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
-        tasks.create_task(service.start_restored_executions())
+        tasks.create_task(service.start_restored_executions(session_id, pending_input_owner._resolve_main_thread_id(session_id)))
         await checking_first.wait()
         removed = tasks.create_task(service.remove_pending(session_id, "msg_first"))
         while any(item.job_id == "job_first" for item in (await service.list_pending(session_id)).requests):
@@ -591,11 +595,11 @@ async def test_shutdown_preserves_unstarted_fifo_for_next_backend(
         await asyncio.Future()
 
     monkeypatch.setattr(service._job_executor, "run", hold_active_job)
-    await service.start_restored_executions()
+    await service.start_restored_executions(session_id, pending_input_owner._resolve_main_thread_id(session_id))
     await asyncio.wait_for(started.wait(), timeout=3)
     await service.shutdown()
     assert (await service.get("job_1")).status == JobStatus.cancelled
-    remaining = await store_factory(sessions_dir).load(session_id)
+    remaining = await store_factory(sessions_dir).load(session_id, thread_id=pending_input_owner._resolve_main_thread_id(session_id))
     assert [(record.cursor.admission.job_id, record.phase) for record in remaining.records] == [
         ("job_2", "queued"), ("job_3", "queued"),
     ]
@@ -603,7 +607,7 @@ async def test_shutdown_preserves_unstarted_fifo_for_next_backend(
     restored = _service(sessions_dir, session_lifecycle_guard, pending_input_owner)
     started_jobs: list[str] = []
     _prevent_background_execution(restored, monkeypatch, started_jobs)
-    await restored.start_restored_executions()
+    await restored.start_restored_executions(session_id, pending_input_owner._resolve_main_thread_id(session_id))
     snapshot = await restored.list_pending(session_id)
     assert started_jobs == ["job_2"]
     assert snapshot.active_job_id == "job_2"
@@ -644,7 +648,7 @@ async def test_restore_and_new_send_keep_one_session_fifo_order(
         queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=new_created.isoformat(),
     ))
     _snapshot, new_dispatch = await asyncio.gather(
-        service.start_restored_executions(),
+        service.start_restored_executions("ses_019b8605a35b7fd6829e9dfec660d38c", new_thread),
         service.start_job(
             "ses_019b8605a35b7fd6829e9dfec660d38c",
             "后发送",
@@ -692,13 +696,13 @@ async def test_dispatch_removes_started_head_from_persistent_queue(
     started_jobs: list[str] = []
     _prevent_background_execution(service, monkeypatch, started_jobs)
 
-    await service.start_restored_executions()
+    await service.start_restored_executions(session_id, pending_input_owner._resolve_main_thread_id(session_id))
     pending = await service.list_pending(session_id)
 
     assert pending.active_job_id == "job_started"
     assert pending.requests == []
     assert started_jobs == ["job_started"]
-    assert (await store.load(session_id)).records == ()
+    assert (await store.load(session_id, thread_id=pending_input_owner._resolve_main_thread_id(session_id))).records == ()
 
 
 @pytest.mark.asyncio
@@ -733,7 +737,7 @@ async def test_restored_pending_job_carries_persisted_gateway_id(
     service = _service(sessions_dir, session_lifecycle_guard=session_lifecycle_guard, input_owner=pending_input_owner)
     _prevent_background_execution(service, monkeypatch)
 
-    await service.start_restored_executions()
+    await service.start_restored_executions(session_id, pending_input_owner._resolve_main_thread_id(session_id))
     restored = await service.list_pending(session_id)
 
     assert restored.active_job_id == "job_head"
@@ -766,7 +770,7 @@ async def test_restored_pending_job_carries_persisted_request_id(
     service = _service(sessions_dir, session_lifecycle_guard=session_lifecycle_guard, input_owner=pending_input_owner)
     _prevent_background_execution(service, monkeypatch)
 
-    await service.start_restored_executions()
+    await service.start_restored_executions(session_id, pending_input_owner._resolve_main_thread_id(session_id))
     restored = await service.list_pending(session_id)
 
     assert restored.active_job_id == "job_head"
@@ -793,12 +797,12 @@ async def test_restore_discards_reference_after_canonical_cancel_before_queue_sa
     service = _service(sessions_dir, session_lifecycle_guard, restarted_owner)
     started = []
     _prevent_background_execution(service, monkeypatch, started)
-    await service.start_restored_executions()
+    await service.start_restored_executions(session_id, pending_input_owner._resolve_main_thread_id(session_id))
     snapshot = await service.list_pending(session_id)
     assert started == [successor.job_id]
     assert service._jobs[successor.job_id].message == successor.content
     assert snapshot.active_job_id == successor.job_id and snapshot.requests == []
-    assert (await store.load(session_id)).records == ()
+    assert (await store.load(session_id, thread_id=cancelled.thread_id)).records == ()
     assert restarted_owner._checkpointer.accepted_user_message(
         session_id, thread_id=cancelled.thread_id, job_id=cancelled.job_id, message_id=cancelled.message_id,
     )[1].content == cancelled.content
@@ -847,17 +851,17 @@ async def test_restore_retries_hard_error_without_reloading_fifo(
     if failure == "task_start":
         monkeypatch.setattr(service, "_start_job_task", fail_start_once)
     with pytest.raises(OSError, match="injected pending"):
-        await service.start_restored_executions()
+        await service.start_restored_executions(session_id, pending_input_owner._resolve_main_thread_id(session_id))
     original_jobs = dict(service._jobs)
     assert started == []
-    await service.start_restored_executions()
+    await service.start_restored_executions(session_id, pending_input_owner._resolve_main_thread_id(session_id))
     restored = await service.list_pending(session_id)
     assert restored.active_job_id == records[0].job_id
     assert [item.job_id for item in restored.requests] == [records[1].job_id]
     assert started == [records[0].job_id]
     assert all(service._jobs[key] is job for key, job in original_jobs.items())
     assert service._jobs[records[0].job_id].execution_binding == records[0].execution_binding
-    assert [item.input.message_id for item in (await store.load(session_id)).records] == [records[1].message_id]
+    assert [item.input.message_id for item in (await store.load(session_id, thread_id=records[0].thread_id)).records] == [records[1].message_id]
     snapshot_count = snapshot_calls
     assert (await service.list_pending(session_id)).active_job_id == records[0].job_id
     assert started == [records[0].job_id]
@@ -884,7 +888,7 @@ async def test_loaded_dispatch_retries_original_active_slot_once(
     service = _service(sessions_dir, session_lifecycle_guard, pending_input_owner)
     started: list[str] = []
     _prevent_background_execution(service, monkeypatch, started)
-    await service.start_restored_executions()
+    await service.start_restored_executions(session_id, pending_input_owner._resolve_main_thread_id(session_id))
     original_jobs = dict(service._jobs)
     first_job = service._jobs[records[0].job_id]
     assert pending_input_owner._checkpointer.mark_job_terminal_status(
@@ -917,4 +921,4 @@ async def test_loaded_dispatch_retries_original_active_slot_once(
     assert all([item.job_id for item in result.requests] == [records[2].job_id] for result in results)
     assert started == [records[0].job_id, records[1].job_id]
     assert all(service._jobs[key] is job for key, job in original_jobs.items())
-    assert [item.input.message_id for item in (await store.load(session_id)).records] == [records[2].message_id]
+    assert [item.input.message_id for item in (await store.load(session_id, thread_id=records[0].thread_id)).records] == [records[2].message_id]

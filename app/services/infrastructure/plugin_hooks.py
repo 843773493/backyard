@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from threading import BoundedSemaphore
 from typing import TYPE_CHECKING, Literal
@@ -46,10 +48,17 @@ class _Grants(PluginHookAuthorizations):
 
 
 class WorkspacePluginHooks:
-    def __init__(self, workspace_id: str, root: Path, config: ConfigService) -> None:
+    def __init__(
+        self,
+        workspace_id: str,
+        root: Path,
+        config: ConfigService,
+        workspace_activity: Callable[[str], AbstractAsyncContextManager[None]],
+    ) -> None:
         self._workspace_id = workspace_id
         self._path = root / ".bkyd/credentials/plugin-hooks.json"
         self._config = config
+        self._workspace_activity = workspace_activity
         self._loop: asyncio.AbstractEventLoop | None = None
         self._capacity = BoundedSemaphore(MAX_OBSERVATIONS)
         self._scope = LifetimeScope("workspace-plugin-hooks")
@@ -172,11 +181,12 @@ class WorkspacePluginHooks:
 
                 async def deliver() -> None:
                     try:
-                        async with asyncio.timeout(5):
-                            reply = await self._send(item, target, session_id, thread_id, operation_id,
-                                                     status=status, tool_id=tool_id, source=source)
-                            if reply.decision != "continue":
-                                raise ValueError("观察事件不可拒绝")
+                        async with self._workspace_activity(f"plugin-hook:{item.hook.id}"):
+                            async with asyncio.timeout(5):
+                                reply = await self._send(item, target, session_id, thread_id, operation_id,
+                                                         status=status, tool_id=tool_id, source=source)
+                                if reply.decision != "continue":
+                                    raise ValueError("观察事件不可拒绝")
                     except (TimeoutError, httpx.HTTPError, ValueError, RuntimeError) as error:
                         logger.warning("插件 Hook 观察失败：%s %s %s", item.key, operation_id, type(error).__name__)
 

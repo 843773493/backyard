@@ -71,7 +71,9 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from app.services.infrastructure.session_trace.store import TraceEventStore
+from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from app.services.orchestration.communication.service import SessionCommunicationService
+from app.services.orchestration.thread_recovery import ThreadRecovery
 from tests.support.api_helpers import checkpoint_fixture
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
@@ -524,6 +526,7 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
     integration_workspace_root_path: str,
     gateway_local_token_supplier: Callable[[], str],
     local_context_session_service: SessionService,
+    tmp_path: Path,
     frozen_provider_prepare,
     caplog: pytest.LogCaptureFixture,
 ):
@@ -605,6 +608,9 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
         )
         context_client = GatewayContextQueryService(transport=context_transport)
         local_sessions = local_context_session_service
+        # 测试进程只持有调用方装具的调度索引，目标 Backend 独占实际工作区状态库。
+        caller_state = WorkspaceStateStore(workspace_root=tmp_path)
+        request.addfinalizer(caller_state.close)
         caller = await local_sessions.create(SessionCreateRequest(title="跨工作区读取调用方"))
         caller_thread = await local_sessions.resolve_main_thread(caller.session_id)
         model_call_id = await _write_session_context_checkpoint(
@@ -620,6 +626,7 @@ async def test_session_context_tools_query_another_workspace_through_gateway(
             session_id=caller.session_id,
             invocation_context=invocation,
             session_communication_service=SessionCommunicationService(
+                maintenance=caller_state.collaboration_maintenance, thread_recovery=ThreadRecovery(caller_state),
                 sessions=local_sessions,
                 saver=RolloutCheckpointSaver(primary_workspace / ".bkyd" / "sessions"),
                 dispatcher=local_query,

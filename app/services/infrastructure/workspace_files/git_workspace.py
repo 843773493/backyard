@@ -120,6 +120,8 @@ class WorkspaceGit:
         self._watch_tasks: dict[Path, asyncio.Task[None]] = {}
         self._watch_owner: asyncio.Task[None] | None = None
         self._file_commits: asyncio.Task[None] | None = None
+        self._watcher: WorkspaceFileWatchService | None = None
+        self._file_operations: WorkspaceFileOperations | None = None
         self._reads = asyncio.Lock()
         self._writes: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._snapshots: dict[tuple[WorkspaceGitRepository, bool, int], WorkspaceGitRepositoryDTO] = {}
@@ -1098,7 +1100,12 @@ class WorkspaceGit:
         return await run_sync_shielded(read)
 
     async def events(self) -> AsyncIterator[WorkspaceFileChangeBatch]:
+        was_idle = self._subscribers == 0
         self._subscribers += 1
+        if was_idle:
+            # 休眠时没有 Git 订阅，下一位观察者先丢弃旧投影并重新读真实状态。
+            self._invalidate(layout=True, all_repositories=True)
+            self._configure.set()
         try:
             ready = True
             while True:
@@ -1111,12 +1118,15 @@ class WorkspaceGit:
             if not self._subscribers:
                 self._snapshots.clear()
                 self._layouts.clear()
+                self._configure.set()
 
     def start(self, watcher: WorkspaceFileWatchService, files: WorkspaceFileOperations) -> None:
+        if self._watch_owner is not None and not self._watch_owner.done():
+            raise RuntimeError("Workspace Git 观察 owner 已启动")
+        self._watcher = watcher
+        self._file_operations = files
         self._watch_owner = asyncio.create_task(self._reconcile_watchers(watcher), name="workspace-git-watches")
-        self._file_commits = asyncio.create_task(self._observe_file_commits(files), name="workspace-git-file-commits")
-        for task in (self._watch_owner, self._file_commits):
-            task.add_done_callback(self._report_observer_failure)
+        self._watch_owner.add_done_callback(self._report_observer_failure)
 
     @staticmethod
     def _report_observer_failure(task: asyncio.Task[None]) -> None:
@@ -1168,15 +1178,25 @@ class WorkspaceGit:
             while True:
                 await self._configure.wait()
                 self._configure.clear()
-                for root in self._watch_tasks.keys() - self._configured.keys():
+                desired = self._configured if self._subscribers else {}
+                for root in self._watch_tasks.keys() - desired.keys():
                     task = self._watch_tasks[root]
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
                     self._watch_tasks.pop(root)
                     self._watch_state.pop(root, None)
-                for root in self._configured.keys() - self._watch_tasks.keys():
+                for root in desired.keys() - self._watch_tasks.keys():
                     self._watch_tasks[root] = asyncio.create_task(self._watch_repository(root, watcher),
                                                                   name=f"workspace-git-watch:{root}")
+                if self._subscribers and self._file_commits is None and self._file_operations is not None:
+                    self._file_commits = asyncio.create_task(
+                        self._observe_file_commits(self._file_operations), name="workspace-git-file-commits",
+                    )
+                    self._file_commits.add_done_callback(self._report_observer_failure)
+                elif not self._subscribers and self._file_commits is not None:
+                    task, self._file_commits = self._file_commits, None
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
                 self._require_full_status()
                 self._schedule_change()
         finally:
@@ -1186,6 +1206,10 @@ class WorkspaceGit:
             await asyncio.gather(*tasks, return_exceptions=True)
             self._watch_tasks.clear()
             self._watch_state.clear()
+            if self._file_commits is not None:
+                task, self._file_commits = self._file_commits, None
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     async def _watch_repository(self, root: Path, watcher: WorkspaceFileWatchService) -> None:
         self._watch_state[root] = ("starting", None)

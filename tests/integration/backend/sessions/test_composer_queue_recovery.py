@@ -190,10 +190,14 @@ async def test_pending_queue_pages_follow_order_and_reject_an_old_revision(commu
     assert max(sample["bytes"] for sample in samples) <= 512 * 1024
 
 
-@pytest.mark.parametrize("provider_phase", ["model.transport.before_invoke", "model.response_ready"],
-                         ids=["sealed-before-dispatch", "dispatched-before-reply"])
+@pytest.mark.parametrize(
+    ("provider_phase", "complete_after_claim"),
+    [("model.transport.before_invoke", True), ("model.transport.before_invoke", False),
+     ("model.response_ready", False)],
+    ids=["claimed-before-preparation", "sealed-without-transport-evidence", "dispatched-before-reply"],
+)
 async def test_composer_queue_reconciles_original_input_across_restart(
-    communication_case: CommunicationCase, provider_phase: str,
+    communication_case: CommunicationCase, provider_phase: str, complete_after_claim: bool,
 ) -> None:
     case = communication_case
     session = await create_session(case.client, "长历史中的 Composer 待发消息")
@@ -303,11 +307,41 @@ async def test_composer_queue_reconciles_original_input_across_restart(
                 "SELECT phase,composer_result FROM execution_queue WHERE composer_operation_id=?",
                 (second["operation_id"],),
             ).fetchone() == ("queued", None)
+        assert provider_requests() == 0
         await case.hard_restart()
         # 发起端已经丢失响应。结束原 HTTP 等待，直接核对后端接回同一持久 Job。
         resume_request.cancel()
         await asyncio.gather(resume_request, return_exceptions=True)
         await asyncio.to_thread(replay.acknowledged, call, provider_phase, 25)
+        if complete_after_claim:
+            # 强退点在领取后、首次装配前。恢复必须沿原准入继续，并且只发送一次。
+            assert provider_requests() == 0
+            replay.release(call, provider_phase)
+            async with asyncio.timeout(30):
+                while provider_requests() != 1:
+                    await asyncio.sleep(0.02)
+            async with asyncio.timeout(30):
+                opened = await read_receipt(first["operation_id"])
+                while opened["execution_outcome"] not in {"completed", "completed_empty"}:
+                    await asyncio.sleep(0.02)
+                    opened = await read_receipt(first["operation_id"])
+            assert (opened["job_id"], opened["execution_id"], opened["turn_id"]) == claimed[1:4]
+            assert opened["message_id"] == queued_root["message_id"]
+            applied = await read_receipt(second["operation_id"])
+            assert applied["assembly_id"] == opened["assembly_id"] and applied["disposition"] == "applied"
+            expected = [body["message"]["content"] for body in (first, second)]
+            assert [msg["content"] for msg in case.request(call)["messages"]
+                    if msg["role"] == "user" and msg["content"] in expected] == expected
+            with closing(sqlite3.connect(index)) as connection:
+                row = connection.execute(
+                    "SELECT model_call_id,dispatch_state,outcome FROM model_calls WHERE assembly_id=?",
+                    (opened["assembly_id"],),
+                ).fetchone()
+                assert row == (call, "completed", "completed")
+                assert connection.execute("SELECT count(*) FROM executions").fetchone()[0] == turns + 1
+            assert provider_requests() == 1
+            assert (await case.client.get(queue)).raise_for_status().json()["data"]["requests"] == []
+            return
         reached_barrier = time()
         opened, applied = await read_receipt(first["operation_id"]), await read_receipt(second["operation_id"])
         if provider_phase == "model.response_ready":

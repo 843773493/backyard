@@ -6,7 +6,7 @@ import os
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from backyard_plugin_sdk.http import (
@@ -110,8 +110,14 @@ def plugin_management_router(
         process_id=process_id,
         capabilities=["status", "shutdown", *extra_capabilities, "observation"],
     )
+    stopping = False
+
+    async def check_admission(request: Request) -> None:
+        if stopping and request.url.path in {"/internal/plugin/commands", "/internal/plugin/commands/call"}:
+            raise HTTPException(503, "插件正在关闭")
+
     router = APIRouter(include_in_schema=False, dependencies=[
-        Depends(verify_local_control_request), Depends(verify_runtime_control_token),
+        Depends(verify_local_control_request), Depends(verify_runtime_control_token), Depends(check_admission),
     ])
     if log_sink is None:
         router.include_router(runtime_logging_router(
@@ -126,11 +132,14 @@ def plugin_management_router(
     @router.get("/internal/plugin/status")
     async def status() -> PluginInstanceStatus:
         sink = runtime_logging_state().log_sink if log_sink is None else log_sink()
-        return ready.model_copy(update={"log_sink": sink})
+        return ready.model_copy(update={"log_sink": sink, "status": "stopping" if stopping else "ready"})
 
     @router.post("/internal/plugin/shutdown")
     async def stop(background: BackgroundTasks) -> PluginShutdownDTO:
-        background.add_task(shutdown)
+        nonlocal stopping
+        if not stopping:
+            stopping = True
+            background.add_task(shutdown)
         return PluginShutdownDTO(accepted=True, process_id=process_id, instance_id=identity.instance_id)
 
     return router

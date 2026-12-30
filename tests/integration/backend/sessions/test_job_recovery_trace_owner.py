@@ -258,7 +258,7 @@ async def test_current_job_trace_cold_runtime_rejects_live_exact_thread_holder(
     traces_before = _trace_snapshot(case)
     facts_before = _execution_facts(case)
     with pytest.raises(RuntimeError, match="拒绝并存启动"):
-        await cold.runtime_service.reconcile_stale_executions()
+        await cold.runtime_service.reconcile_stale_executions(case.session_id, case.thread_ids[0])
 
     facts = _execution_facts(case)
     assert facts == facts_before and _trace_snapshot(case) == traces_before
@@ -340,7 +340,8 @@ async def test_current_job_recovery_checks_live_claim_even_with_conflicting_trac
     facts_before = _execution_facts(case)
     cold = cold_container_factory()
     with pytest.raises(RuntimeError, match="拒绝并存启动") as rejected:
-        await cold.runtime_service.reconcile_stale_executions()
+        # 恢复作用域由 canonical 队列的实际 Job owner 决定，Trace 注入身份不能改写作用域。
+        await cold.runtime_service.reconcile_stale_executions(case.session_id, case.thread_ids[1])
 
     if fault == "missing_created_thread":
         with pytest.raises(RuntimeError, match="Trace 事件协议无效") as diagnostic:

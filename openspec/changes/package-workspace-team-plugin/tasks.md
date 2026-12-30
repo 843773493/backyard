@@ -48,3 +48,15 @@
   - Workspace 状态库 v31→v32 升级及维护断点重入通过。真实 Gateway 与共享 Backend 验收 `run-7e674f008629` 覆盖停用后回收、普通用户队列、兄弟工作区及重开既有会话。
 - [x] 5.3 用真实团队入口连续写入和结算，核对维护前后的完整快照条数和正文占用，并覆盖并发引用、新旧恢复版本、重复投递保护、同键异载荷拒绝、普通用户队列及已封存历史读取。
   - `run-767c6eb01fc8` 核验并发读取保护、分批复核、恢复版本切换和 CSM 历史读取。该次样本完整快照由 24 份降至 2 份，`payload_json` 由 670009 字节降至 38294 字节。测量记录见 `team-fanout-maintenance.json`，SQLite 释放的页留供后续写入复用。
+
+## 6. 工作区独立插件与休眠的交接
+
+- [x] 6.1 对照工作区资源驻留合同核实绑定、实际活动、休眠、故障和声明发布。覆盖真实发行模板单项编辑、空数组覆盖、保留跟随意图、休眠切版、旧注册失效和下一次有效激活。不得以团队已验收的热启停替代本项。
+  - `template-probe-2.log` 的真实工作区默认模板单项编辑、空数组覆盖及解除引用通过。`bundled-final-6.log` 同一隔离 Home 切换发行清单后先观察 sleeping，激活才出现新实例，跟随版本和 pinned 分别验证，来源文件字节未变。另有 `workspace-slots-1.log` 的双工作区实例隔离、旧注册失效及重新激活，以及 `residency-live.log` 的终端、浏览器和双 Thread 真实入口三项通过。
+- [x] 6.2 在原管理协议及实例槽位落实显式重启和失败恢复的实例、尝试与操作身份校验，迁齐工作台和设置工具调用方。模拟配置修订未变而实例已被另一客户端替换、空闲关闭与完整退出并发，核实实际启动／停止次数、共同截止和失败占用。 根工作区 `plugin-lock2.log` 239 项和 `terminal-lock.log` 3 项通过。核对并发同操作只重启一次、旧实例新操作拒绝、旧连接失效、失败后新尝试及停止占用，真实终端和浏览器由独立插件提供。
+  - 本轮专项检查 `tests/unit/gateway/runtime/test_service_plugin_residency.py` 通过 1 项，覆盖空闲绑定的首次唤醒、在途请求阻止休眠、释放后休眠及下一次激活创建新实例／attempt；`tests/unit/gateway/runtime/test_service_plugin_stop_failure.py` 通过 38 项，覆盖重启恢复、原实例占用、实例身份和关闭竞争。实例替换和 Gateway 停机竞争另见本项的锁内复核及进程回归。
+  - `partial-handoff-final.log` 263 项通过，覆盖同代配置与活动通知竞争、停止后迟到的释放和绑定修订变化。真实终端交接时原实例、插件和终端 PID 均保留，PTY 可继续执行命令，见 `test_terminal_plugin_lifecycle/run-ac1c953baa88` 的 `terminal-actual-idle-handoff.json`。
+  - 双 Gateway 的 Workbench 日志导航、轮转和替换后的旧引用通过，见 `log-remote-select-4.log` 和 `run-8038a7be68ff`。两个独立浏览器及分屏共享一次订阅，空闲 61 秒无业务请求，旧快照不覆盖新结果，最后一端释放后取消观察，见 `test_plugin_realtime_observation/run-f6e9e54abc25`。输出归属回归 `output-owner-verify.log` 10 项通过。
+  - 团队插件 5 个场景中，`team-real-final.log` 通过 4 个。共享后端用例补齐三个 Thread 的实际暂停身份并核对两条撤销提示后重跑通过，见 `test_workspace_team_plugin/run-092c60103c6c`。真实终端和浏览器在两工作区独立激活和卸载释放，见 `test_developer_plugin_workspace_isolation/run-888e30a88370`。工作区 Hook 仅在实际投递时唤醒，目录推荐读取仍休眠，见 `test_workspace_plugin_hooks` 的 `run-9caef1d2ef29` 和 `run-fad0d2120e44`。
+  - 调试插件的真实 Chromium 用例两项通过，见 `test_debug_plugin_workbench/run-c7014ddfafb9`。读取声明和编辑断点保持休眠，显式准备后按真实实例启动。切版时冻结的旧注册返回 400，未创建运行或 DAP，兄弟工作区实例不变。新启动后用户和 Agent 连接同一 DAP 运行，停止和卸载完成。明暗主题共 9 项文字检查零告警，另目检暂停和窄分屏截图。
+  - 最终 OpenAPI 生成和构建后，`test_debug_plugin_workbench/run-e7d7de083ac3` 同组两项再次通过。使用同一资源租约覆盖启动握手，未携带注册的合法启动先唤醒，已冻结注册则先核原实例。真实源码路径、启动失败重试和插件异常退出三项见 `debug-live-consumers.log`。

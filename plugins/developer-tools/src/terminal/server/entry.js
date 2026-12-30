@@ -459,7 +459,8 @@ async function main() {
     }
     let finalExitCode = exitCode;
     try {
-      await manager.shutdown(reason);
+      // 进程入口负责原任务直到 HTTP 收尾，局部观察超时不能截断退出链。
+      await manager.beginShutdown(reason);
     } catch (shutdownError) {
       workspaceLogger.error(hasFatalError ? "[terminal-backend] 致命错误后的关闭失败:"
         : "[terminal-backend] 关闭失败，保留原任务与 HTTP 管理入口；核实后再次发送关闭信号重试:", shutdownError);

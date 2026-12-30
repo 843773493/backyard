@@ -25,6 +25,7 @@ from app.services.infrastructure.gateway_client_common import (
     GatewayTransportConnection,
 )
 from app.services.infrastructure.plugin_hooks import WorkspacePluginHooks
+from app.services.orchestration.workspace_residency import WorkspaceRuntimeResidency
 
 WORKSPACE = "12345678-1234-5678-1234-567812345678"
 THREAD = "thr_01a100c4a1897a2d8d40b568d23fcbe6"
@@ -63,7 +64,7 @@ async def runtime(tmp_path):
         GatewayTransportConnection(gateway_url="http://gateway.invalid"),
         httpx.AsyncClient(transport=httpx.MockTransport(dispatch)), lambda: "test-token",
     )
-    hooks = WorkspacePluginHooks(WORKSPACE, tmp_path, config)
+    hooks = WorkspacePluginHooks(WORKSPACE, tmp_path, config, WorkspaceRuntimeResidency().use_resource)
     hooks.start()
     try:
         yield hooks, config, events, response
@@ -105,7 +106,7 @@ async def test_hooks_order_approval_privacy_restart_and_revocation(runtime, invo
     await hooks.update(grant())
     await hooks.update(grant("alpha"))
     await hooks.update(grant("observe", "tool.finished"))
-    restored = WorkspacePluginHooks(WORKSPACE, tmp_path, config)
+    restored = WorkspacePluginHooks(WORKSPACE, tmp_path, config, WorkspaceRuntimeResidency().use_resource)
     restored.start()
     try:
         result = await execute(restored, approve=False, extension=True)

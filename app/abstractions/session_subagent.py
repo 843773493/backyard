@@ -68,7 +68,7 @@ class TaskContextForkProtocol(Protocol):
     async def create_task_child(
         self, *, service: ThreadCreationService, session_id: str, parent_thread_id: str,
         key: str, context: SessionTaskContext, session_metadata: dict[str, object],
-        title: str | None,
+        title: str | None, child_thread_id: str,
     ) -> ThreadCreationResult: ...
 
 

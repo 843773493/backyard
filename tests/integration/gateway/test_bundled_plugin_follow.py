@@ -55,7 +55,9 @@ def upgrade_home(request: pytest.FixtureRequest):
     return context, home, root
 
 
-def test_bundled_upgrade_switches_only_following_binding(upgrade_home, unused_tcp_port: int) -> None:
+def test_bundled_upgrade_switches_only_following_binding(
+    upgrade_home, unused_tcp_port: int,
+) -> None:
     context, home, root = upgrade_home
     source = root / ".bkyd/workspace.jsonc"
     previous_identity = None
@@ -85,19 +87,46 @@ def test_bundled_upgrade_switches_only_following_binding(upgrade_home, unused_tc
             with httpx.Client(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS,
                               timeout=10, trust_env=False) as client:
                 identity = client.get("/api/gateway/health").raise_for_status().json()["data"]["gateway_id"]
+                template_document = client.get(
+                    "/api/gateway/config/sources/gateway_mutable_override"
+                ).raise_for_status().json()["data"]
+                template_entries = commentjson.loads(template_document["jsonc"])["settings"]["gateway"]["plugins"]["workspace_defaults"]["entries"]
+                template_binding, = [item for item in template_entries if item["package_id"] == "probe.bundled"]
+                assert template_binding["package_version"] == "@bundled"
                 # health 只表示 Gateway 已监听。工作区列表会等待真实 Backend 恢复，
                 # 避免把启动期间的暂不可达当成升级失败。
                 client.get("/api/gateway/workspaces", timeout=65).raise_for_status()
                 deadline = time.monotonic() + 65
+                activated = False
                 while True:
                     status = client.post("/api/gateway/service-plugins/status", json={"gateway_id": identity}).raise_for_status().json()["data"]
                     assert all(item["state"] != "failed" for item in status["workspace_configurations"]), status
                     slots = {slot["binding"]["package_id"]: slot for slot in status["plugins"]}
-                    if set(slots) == {"probe.bundled", "probe.exact", "probe.pinned"} and all(
+                    if not activated and slots.get("probe.bundled", {}).get("state") == "sleeping":
+                        assert slots["probe.exact"]["state"] == "sleeping"
+                        assert slots["probe.bundled"]["binding"]["package_version"] == version
+                        assert slots["probe.bundled"]["instance"] is None
+                        workspace_id = slots["probe.bundled"]["binding"]["workspace_id"]
+                        # 只有工作区自己的健康请求成功后，路由才属于本次启动的 Backend。
+                        health = client.get(f"/api/v1/workspaces/{workspace_id}/health", timeout=65)
+                        if health.status_code == 503 and time.monotonic() < deadline:
+                            time.sleep(0.15)
+                            continue
+                        health.raise_for_status()
+                        workspaces = client.get("/api/gateway/workspaces").raise_for_status().json()["data"]["items"]
+                        workspace = next(item for item in workspaces if item["workspace_id"] == workspace_id)
+                        if workspace["backend_generation"]:
+                            (artifacts / "idle-status.json").write_text(json.dumps(status), encoding="utf-8")
+                            activation = client.post(f"/api/internal/service-plugins/workspaces/{workspace_id}/activity",
+                                json={"activity_revision": 1, "active": True},
+                                headers={"X-Backyard-Backend-Generation": workspace["backend_generation"]})
+                            assert activation.is_success, activation.text
+                            activated = True
+                    if activated and set(slots) == {"probe.bundled", "probe.exact", "probe.pinned"} and all(
                         slots[key]["state"] == "ready" for key in ("probe.bundled", "probe.exact")
                     ):
                         break
-                    assert time.monotonic() < deadline, status
+                    assert time.monotonic() < deadline, {name: (value["state"], value["error"]) for name, value in slots.items()}
                     time.sleep(0.15)
                 (artifacts / "plugin-status.json").write_text(json.dumps(status), encoding="utf-8")
                 slot = slots["probe.bundled"]

@@ -1432,8 +1432,8 @@ async def test_provider_pending_read_crash_recovers_execution_lost(
         with RolloutCheckpointSaver(resolver.sessions_root) as cold:
             terminal = cold.execution_terminal_result(admission)
             assert terminal is not None and (terminal.commit_id, terminal.outcome) == (commit_id, "execution_lost")
-            assert await restarted.reconcile_unfinished_streams(terminal_status_writer=cold) == 1
-            assert await restarted.reconcile_unfinished_streams(terminal_status_writer=cold) == 0
+            assert await restarted.reconcile_thread(session_id, thread_id, terminal_status_writer=cold) == 1
+            assert await restarted.reconcile_thread(session_id, thread_id, terminal_status_writer=cold) == 0
             assert cold.execution_terminal_result(admission) == terminal
             assert_attempt_absent(cold)
             assert tuple(cold.read_canonical_items(session_id, thread_id)) == (original,)

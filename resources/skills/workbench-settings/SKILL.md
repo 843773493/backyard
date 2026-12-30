@@ -9,8 +9,10 @@ description: 工作台主题、编辑器字号与换行、回复通知、Agent �
 
 update_status 查看宿主和进度，check_update 请求联网检查，prepare_update 仅准备已发现的更新。已有下载时查看进度，不重发。准备完成后由用户决定何时重启。遇到 unsupported 或 unavailable 时说明限制，unknown 时先由用户在原客户端核实，不自动重放。
 
-插件与 Skill 的查找、安装和工作区启用流程请先加载 plugin-management。
+插件与 Skill 的查找和管理请加载 plugin-management，并通过四个设置工具执行。
+
+工作区设置及分批草稿请加载 backyard-settings。
 
 ```json
-{"tool_name":"workbench_settings","arguments_schema":{"additionalProperties":false,"properties":{"action":{"enum":["read","set","update_status","check_update","prepare_update","search_packages","install_package","enable_plugin"],"title":"Action","type":"string"},"query":{"anyOf":[{"maxLength":128,"type":"string"},{"type":"null"}],"default":null,"title":"Query"},"digest":{"anyOf":[{"pattern":"^sha256:[a-f0-9]{64}$","type":"string"},{"type":"null"}],"default":null,"title":"Digest"},"plugin_id":{"anyOf":[{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$","type":"string"},{"type":"null"}],"default":null,"title":"Plugin Id"},"setting":{"anyOf":[{"enum":["theme","font_size","word_wrap","notifications","question_notifications","sound"],"type":"string"},{"type":"null"}],"default":null,"title":"Setting"},"value":{"anyOf":[{"type":"boolean"},{"type":"integer"},{"type":"string"},{"type":"null"}],"default":null,"title":"Value"}},"required":["action"],"title":"WorkbenchSettings","type":"object"}}
+{"tool_name":"workbench_settings","arguments_schema":{"additionalProperties":false,"properties":{"action":{"enum":["read","set","update_status","check_update","prepare_update"],"title":"Action","type":"string"},"setting":{"anyOf":[{"enum":["theme","font_size","word_wrap","notifications","question_notifications","sound"],"type":"string"},{"type":"null"}],"default":null,"title":"Setting"},"value":{"anyOf":[{"type":"boolean"},{"type":"integer"},{"type":"string"},{"type":"null"}],"default":null,"title":"Value"}},"required":["action"],"title":"WorkbenchSettings","type":"object"}}
 ```

@@ -18,6 +18,7 @@ from tests.harness.python.run_context import TestRunContext
 from tests.support.developer_tools import (
     enable_developer_tools_plugins,
     seed_developer_tools_package,
+    wait_for_developer_tools_plugins,
 )
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import TestFilePorts
@@ -71,8 +72,8 @@ async def test_packaged_electron_quick_access_stops_runtime_resource(
     })).raise_for_status().json()["data"]
     owner = next(item for item in registered["items"] if item["name"] == "Native Runtime Action")
     enabled = await enable_developer_tools_plugins(client, gateway_id=owner["gateway_id"],
-        workspace_id=owner["workspace_id"], package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"))
-    assert all(plugin["state"] == "ready" for plugin in enabled.values())
+        workspace_id=owner["workspace_id"], package_version=prepared_developer_tools_package.name, plugin_ids=("terminal",))
+    assert enabled["terminal"]["state"] in {"sleeping", "ready"}
     owner_headers = {"X-Backyard-Target-Gateway-Id": owner["gateway_id"],
         "X-Backyard-Workspace-Id": owner["workspace_id"]}
     async with httpx.AsyncClient(base_url=str(client.base_url), headers=client.headers, timeout=30) as api:
@@ -90,6 +91,11 @@ async def test_packaged_electron_quick_access_stops_runtime_resource(
         assert resource_response.status_code == 200, resource_response.text
         resource = resource_response.json()["data"]
         assert resource["status"] == "running"
+        plugins = await wait_for_developer_tools_plugins(
+            api, gateway_id=owner["gateway_id"], workspace_id=owner["workspace_id"],
+            plugin_ids=("terminal",), package_version=prepared_developer_tools_package.name,
+        )
+        assert plugins["terminal"]["state"] == "ready"
     artifacts = context.artifacts_dir
     runtime = context.runtime_root_for_node(request.node.nodeid)
     result_path = artifacts / "native-runtime-action.json"

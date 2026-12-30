@@ -51,8 +51,8 @@ function declaration(name, path = installationPath, code = installationSource) {
 const pluginStateLabel = new Function('t', `${declaration('pluginStateLabel', scopePath, scopeSource)}\nreturn pluginStateLabel;`)(t);
 
 test('插件已知运行态在展示时翻译，未知服务状态保留原文', () => {
-  expect(['stopped', 'starting', 'ready', 'stopping', 'failed', 'waiting'].map(pluginStateLabel))
-    .toEqual(['已停止', '正在启动', '已就绪', '正在停止', '失败', '等待中']);
+  expect(['stopped', 'sleeping', 'starting', 'ready', 'stopping', 'failed', 'waiting'].map(pluginStateLabel))
+    .toEqual(['已停止', '休眠中', '正在启动', '已就绪', '正在停止', '失败', '等待中']);
   expect(pluginStateLabel('server-specific-state {0}')).toBe('server-specific-state {0}');
 });
 
@@ -96,9 +96,10 @@ function managementLifecycleHarness(state) {
 
 function createUninstaller(request, notifications = { info() {} }) {
   const gateway = { request };
-  return localizedFunction('gateway', 'pluginGatewayLabel',
-    `${declaration('uninstallPackageFromView')}\nreturn uninstallPackageFromView;`)(
-    gateway, target => `原生 Gateway ${target.gateway_id}${target.gateway_connection_id ? `（连接 ${target.gateway_connection_id}）` : ''}`);
+  const source = declaration('uninstallPackageFromView');
+  return new Function('t', 'errorMessage', 'GatewayRequestError', 'generateUuid', 'gateway', 'pluginGatewayLabel',
+    `${source}\nreturn uninstallPackageFromView;`)(t, errorMessage, GatewayRequestError, () => 'operation-test', gateway,
+      target => `原生 Gateway ${target.gateway_id}${target.gateway_connection_id ? `（连接 ${target.gateway_connection_id}）` : ''}`);
 }
 
 function classCallback(className, methodName, sourceFragment, bindings = {}) {
@@ -314,7 +315,8 @@ test('来源目录迟到响应不恢复安装资格，普通管理选择改变�
   const calls = [], observed = [], target = { gateway_id: 'gateway-original', gateway_connection_id: 'connection-original' };
   const command = createInstallCommand(async (path, body, options) => {
     calls.push({ path, body });
-    if (path.endsWith('/inventory')) return { sources: { entries: [{ source_id: 'source-original', enabled: true }] } };
+    if (path.endsWith('/inventory')) return { gateway_id: target.gateway_id,
+      sources: { entries: [{ source_id: 'source-original', base_url: 'https://plugins.example', enabled: true }] } };
     if (path.endsWith('/source-catalog')) {
       waiting.resolve(options.signal);
       await release.promise;
@@ -322,7 +324,7 @@ test('来源目录迟到响应不恢复安装资格，普通管理选择改变�
         items: [{ package_id: 'sample.plugin', package_version: '2.4.1' }] };
     }
     throw new Error('过期目录不能继续安装');
-  }, [{ kind: 'source' }, { source: { source_id: 'source-original' } }], ['sample'], observed, { lifecycle, target });
+  }, [{ kind: 'source' }, { source: { source_id: 'source-original', base_url: 'https://plugins.example' } }], ['sample'], observed, { lifecycle, target });
   const pending = command(), signal = await waiting.promise;
   target.gateway_id = 'changed-management-selection';
   expect(calls.every(call => call.body.gateway_id === 'gateway-original')).toBe(true);
@@ -451,10 +453,11 @@ test('插件目录 owner 错误或分页 revision 变化时不提交安装', asy
     ];
     await expect(createInstaller(async (path, body) => {
       calls.push({ path, body });
-      if (path.endsWith('/inventory')) return { sources: { entries: [{ source_id: 'source-original', enabled: true }] } };
+      if (path.endsWith('/inventory')) return { gateway_id: 'gateway-original',
+        sources: { entries: [{ source_id: 'source-original', base_url: 'https://plugins.example', enabled: true }] } };
       if (path.endsWith('/source-catalog')) return pages.shift();
       throw new Error(`目录不一致时不应请求 ${path}`);
-    }, [{ kind: 'source' }, { source: { source_id: 'source-original' } }, { artifact: undefined }], ['plugin'], observed))
+    }, [{ kind: 'source' }, { source: { source_id: 'source-original', base_url: 'https://plugins.example' } }, { artifact: undefined }], ['plugin'], observed))
       .rejects.toThrow(/不属于原 Gateway|版本已变化/);
 
     expect(calls.map(call => call.path.split('/').at(-1))).toEqual(['inventory', 'source-catalog', 'source-catalog']);
@@ -596,7 +599,8 @@ test('卸载菜单在发起确认与请求流程前立即禁用，结算后恢�
   const click = classCallback('ServicePluginPackagesView', 'drawPackages', 'uninstallPackageFromView', {
     uninstall, entryGatewayId: 'entry-gateway', pluginTarget: { gateway_id: 'gateway-original' },
     manifest: { package_id: 'sample', version: '1.0.0' }, uninstallPackageFromView: async () => {},
-    removable: [{ package_id: 'sample', version: '1.0.0' }], state: { lifecycle: { token: {} } },
+    removable: [{ manifest: { package_id: 'sample', version: '1.0.0' }, installation_id: 'installation-original' }],
+    state: { lifecycle: { token: {} } },
   });
   const pending = click.call({ runTargetOperation() { operationStarted = !uninstall.enabled; return release.promise; } });
   expect(uninstall.enabled).toBe(false); expect(operationStarted).toBe(true);
@@ -604,22 +608,24 @@ test('卸载菜单在发起确认与请求流程前立即禁用，结算后恢�
 });
 
 function actionHarness(state, request = async () => {}, manage = async () => {}) {
-  const make = localizedFunction('Action', 'manageConfig', 'writeOnlyFields', 'gateway', 'pluginError',
+  const make = localizedFunction('Action', 'manageConfig', 'writeOnlyFields', 'gateway', 'HttpRequestError', 'generateUuid',
     `${declaration('pluginActions', scopePath, scopeSource)}\nreturn pluginActions;`)(Action, manage,
-    () => [{ pointer: '/credential' }], { request }, error => error.message);
+    () => [{ pointer: '/credential' }], { request }, GatewayRequestError, () => 'operation-test');
   return make(state, { package_id: 'sample', version: state.version ?? '1.0.0' },
     { id: 'command', runtime: 'python' }, {}, { error: message => state.errors.push(message) });
 }
 function actionState() {
   const controller = new AbortController();
+  const binding = { package_id: 'sample', plugin_id: 'command', package_version: '1.0.0', enabled: true };
   return { scope: 'gateway', target: { gateway_id: 'gateway-original', gateway_connection_id: 'connection-original' },
-    errors: [], desired: { package_version: '1.0.0', enabled: true },
-    active: { revision: 'r1', binding: { package_version: '1.0.0', enabled: true } },
+    errors: [], desired: binding,
+    active: { gateway_id: 'gateway-original', revision: 'r1', binding, state: 'ready',
+      instance: { instance_id: 'instance-original' }, attempt_id: 'attempt-original' },
     binding() { return this.desired; }, slot() { return this.active; },
     lifecycle: { signal: controller.signal, check() { if (controller.signal.aborted) throw new Error('原入口失效'); } },
     async refreshBindings() { this.refreshes = (this.refreshes ?? 0) + 1; }, controller };
 }
-for (const id of ['plugin.restart', 'plugin.secret./credential']) test(`${id} 请求或向导开始前立即禁用，结算后恢复`, async () => {
+for (const id of ['plugin.secret./credential']) test(`${id} 请求或向导开始前立即禁用，结算后恢复`, async () => {
   const state = actionState(), release = Promise.withResolvers();
   let disabledAtEntry = false, action;
   const operation = async () => { disabledAtEntry = !action.enabled; await release.promise; };
@@ -637,8 +643,9 @@ test('插件动作与权威回读同时失败只交付一次，并保留两项�
   await action.run();
   expect(state.errors).toHaveLength(1);
   expect(state.errors[0]).toBeInstanceOf(AggregateError);
-  expect(state.errors[0].errors).toEqual([operation, reading]);
-  expect(errorMessage(state.errors[0])).toBe('原实例重启拒绝');
+  expect(state.errors[0].errors[0].cause).toBe(operation);
+  expect(state.errors[0].errors[1]).toBe(reading);
+  expect(errorMessage(state.errors[0])).toContain('原实例重启拒绝');
   expect(errorDiagnostic(state.errors[0])).toContain('原实例重启拒绝');
   expect(errorDiagnostic(state.errors[0])).toContain('原绑定回读不可用');
   expect(action.enabled).toBe(true);
@@ -804,7 +811,9 @@ test('卸载确认前失效不提交，已发送卸载请求在入口变化后�
   const uninstall = createUninstaller(async (path, options) => {
     calls.push({ path, options });
     harness.invalidateGateway('entry-other');
-    return { uninstalled: true, package_id: 'sample', package_version: '1.0.0' };
+    const body = JSON.parse(options.body);
+    return { uninstalled: true, package_id: body.package_id, package_version: body.package_version,
+      gateway_id: body.gateway_id, operation_id: body.operation_id };
   }, notifications);
 
   const stale = harness.create('原 Gateway 已改变', 'entry-gateway');
@@ -812,30 +821,39 @@ test('卸载确认前失效不提交，已发送卸载请求在入口变化后�
     harness.invalidateGateway('entry-other');
     expect(token.isCancellationRequested).toBe(true);
     return { accept: true };
-  } }, notifications, target, 'sample', '1.0.0', stale)).rejects.toThrow('原 Gateway 已改变');
+  } }, notifications, target, 'sample', '1.0.0', 'installation-original', stale)).rejects.toThrow('原 Gateway 已改变');
   stale.dispose();
   expect(calls).toEqual([]);
 
   harness.invalidateGateway('entry-gateway');
   const accepted = harness.create('原 Gateway 已改变', 'entry-gateway');
-  await uninstall({ pick: async () => ({ accept: true }) }, notifications, target, 'sample', '1.0.0', accepted);
+  await uninstall({ pick: async () => ({ accept: true }) }, notifications, target, 'sample', '1.0.0', 'installation-original', accepted);
   accepted.dispose();
   expect(calls).toHaveLength(1);
   expect(calls[0].path).toBe('/api/gateway/service-plugins/uninstall');
   expect(calls[0].options.signal).toBeUndefined();
   expect(JSON.parse(calls[0].options.body)).toMatchObject({ gateway_id: 'gateway-original',
-    gateway_connection_id: 'connection-original', package_id: 'sample', package_version: '1.0.0' });
+    gateway_connection_id: 'connection-original', package_id: 'sample', package_version: '1.0.0',
+    installation_id: 'installation-original', operation_id: 'operation-test' });
   expect(notifications.infos).toBe(1);
 });
 
 test('重启提交前核入口，已经提交后不因入口变化改投目标', async () => {
   const state = actionState(), calls = [];
   const action = actionHarness(state, async (path, options) => {
-    calls.push({ path, options }); state.controller.abort();
+    calls.push({ path, options });
+    const body = JSON.parse(options.body);
+    state.controller.abort();
+    return { gateway_id: body.gateway_id, operation_id: body.operation_id, binding: state.active.binding,
+      revision: body.revision, state: 'ready', instance: { instance_id: 'instance-next' } };
   }).find(item => item.id === 'plugin.restart');
   await action.run(); expect(calls).toHaveLength(1);
-  expect(calls[0].path).toBe('/api/gateway/service-plugins/restart'); expect(calls[0].options.signal).toBeUndefined();
-  expect(JSON.parse(calls[0].options.body)).toEqual({ ...state.target, package_id: 'sample', package_version: '1.0.0', plugin_id: 'command', revision: 'r1' });
+  expect(calls[0].path).toBe('/api/gateway/service-plugins/restart');
+  expect(calls[0].options.timeoutMs).toBe(60_000);
+  expect(calls[0].options.signal).toBe(state.controller.signal);
+  expect(JSON.parse(calls[0].options.body)).toMatchObject({ ...state.target, package_id: 'sample',
+    package_version: '1.0.0', plugin_id: 'command', revision: 'r1', operation_id: 'operation-test',
+    expected_instance_id: 'instance-original' });
   expect(state.refreshes).toBeUndefined();
   await action.run(); expect(calls).toHaveLength(1);
 });
@@ -1050,14 +1068,14 @@ test('本地推荐优先列出绑定版本与状态，再按页显示随附制�
 });
 
 test('来源仅收到明确检索条件；确认后切换路由、同版更换摘要或改版都不安装', async () => {
-  const source = { source_id: 'proof', enabled: true };
+  const source = { source_id: 'proof', base_url: 'https://plugins.example', enabled: true };
   const artifact = { package_id: 'archive', package_version: '1.0.0', digest: 'digest-1', filename: 'a.zip', url: 'https://example.org/a.zip' };
   for (const action of ['cancel', 'route', 'selection', 'digest', 'version', 'accept']) {
     const calls = [], observed = [];
     let invalidate, switchTarget;
     const command = createInstallCommand(async (path, body) => {
       calls.push(path.split('/').at(-1));
-      if (path.endsWith('/inventory')) return { sources: { entries: [source] } };
+      if (path.endsWith('/inventory')) return { gateway_id: 'gateway-original', sources: { entries: [source] } };
       if (path.endsWith('/source-catalog')) {
         expect(body).toEqual({ gateway_id: 'gateway-original', gateway_connection_id: 'connection-original',
           source_id: 'proof', query: 'archive', compatible_only: true });
@@ -1067,6 +1085,8 @@ test('来源仅收到明确检索条件；确认后切换路由、同版更换�
       }
       expect(body.artifact).toEqual(artifact);
       expect(body.catalog_revision).toBe('r1');
+      expect(body).toMatchObject({ source_id: 'proof', source_base_url: 'https://plugins.example', source_query: 'archive' });
+      expect(body.source_cursor).toBeUndefined();
       return operation();
     }, [{ kind: 'source' }, { source }, { label: 'archive@1.0.0', artifact }, { accept: action !== 'cancel' }], ['archive'], observed, {
       onConnectionInvalidated: (_port, target, callback) => { expect(target.gateway_connection_id).toBe('connection-original'); invalidate = callback; return () => {}; },

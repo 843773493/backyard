@@ -64,11 +64,11 @@ async def test_internal_http_interrupt_and_final_commit_have_one_winner(
         try:
             accepted = await container.runtime_source_dispatcher.submit(
                 session_id, thread_id, prepared, source_id="interrupt-product-source",
-                idempotency_key="interrupt-product-operation",
+                idempotency_key="interrupt-product-operation", task_trigger="delegation",
             )
             job = container.job_service._jobs[accepted.job_id]
             assert await asyncio.to_thread(entered.wait, 10)
-            assert accepted.turn_id is None
+            assert accepted.turn_id is not None
             admission = container.message_service.execution_admission_for_job(
                 session_id, thread_id=thread_id, job_id=job.job_id,
             )
@@ -79,13 +79,13 @@ async def test_internal_http_interrupt_and_final_commit_have_one_winner(
             ))
             if winner == "interrupt":
                 async with asyncio.timeout(8):
-                    while case.runner.saver.internal_execution_interrupt(admission) is None:
+                    while case.runner.saver.turn_execution_interrupt(admission) is None:
                         await asyncio.sleep(0.01)
             else:
                 response = await asyncio.wait_for(asyncio.shield(interrupt_task), 8)
                 assert response.status_code == 200, response.text
                 assert response.json()["data"]["status"] == "completed"
-                assert case.runner.saver.internal_execution_interrupt(admission) is None
+                assert case.runner.saver.turn_execution_interrupt(admission) is None
                 assert job.user_interrupt.request_id is None
             release.set()
             response = await asyncio.wait_for(interrupt_task, 8)
@@ -96,34 +96,35 @@ async def test_internal_http_interrupt_and_final_commit_have_one_winner(
             assert case.runner.saver.runtime_execution_outcome(session_id, thread_id, admission.execution_id) == expected
             assert len(case.model_requests) == 1
             with storage.read_connection(session_id, thread_id, "") as connection:
-                assert connection.execute("SELECT count(*) FROM turn_records").fetchone() == (0,)
+                assert connection.execute("SELECT turn_id FROM turn_records").fetchall() == [(accepted.turn_id,)]
                 events = connection.execute(
                     "SELECT payload_json FROM control_events WHERE control_kind='interrupt.requested' "
-                    "AND entity_type='internal_execution'",
+                    "AND entity_type='execution'",
                 ).fetchall()
                 assert len(events) == (1 if winner == "interrupt" else 0)
                 if events:
                     event = json.loads(events[0][0])
-                    assert event["request"]["admission"]["execution_id"] == admission.execution_id
-                    assert event["request"]["admission"]["job_id"] == job.job_id
-                    assert event["request"]["admission"]["thread_id"] == thread_id
-                    assert event["request"]["interrupt_request_id"] == response.json()["data"]["interrupt_request_id"]
+                    assert event["admission"]["execution_id"] == admission.execution_id
+                    assert event["admission"]["job_id"] == job.job_id
+                    assert event["admission"]["thread_id"] == thread_id
+                    assert event["interrupt_request_id"] == response.json()["data"]["interrupt_request_id"]
                     metadata = json.loads(connection.execute(
                         "SELECT metadata_json FROM storage_commits WHERE commit_kind='terminal_convergence' "
-                        "AND subject_id=? ORDER BY commit_id DESC LIMIT 1", (admission.execution_id,),
+                        "AND subject_id=? ORDER BY commit_id DESC LIMIT 1", (admission.turn_id,),
                     ).fetchone()[0])
-                    assert metadata == {"after_interrupt_requested": True,
-                                        "interrupt_request_id": event["request"]["interrupt_request_id"]}
+                    assert metadata["after_interrupt_requested"] is True
+                    assert metadata["interrupt_request_id"] == event["interrupt_request_id"]
             with closing(SessionControlStore(container.session_service.path_resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME)) as control:
                 assert not [lease for lease in control.list_non_terminal_leases()
                             if lease.operation_identity.startswith("internal-interrupt:")]
             if winner == "completion":
                 assert storage.read_items(session_id, thread_id) == before
             else:
-                reminder = case.runner.saver.internal_execution_interrupt(admission)
+                reminder = case.runner.saver.turn_execution_interrupt(admission)
                 assert reminder is not None
                 items = storage.read_items(session_id, thread_id)
-                assert len([item for item in items if item.item_id == reminder.reminder_item_id]) == 1
+                assert sum(item.item_id == f"item-checkpoint:user_interrupt:{reminder.interrupt_request_id}"
+                           for item in items) == 1
                 assert not [item for item in items if item.semantic_kind == "assistant_output" and item.status == "completed"
                             and item.item_id not in {prior.item_id for prior in before}]
             assert SessionInterruptState.get(session_id, thread_id=thread_id).is_default()

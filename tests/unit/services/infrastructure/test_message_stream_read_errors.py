@@ -275,14 +275,18 @@ async def test_startup_recovery_uses_full_cold_validation_before_any_publication
     try:
         for _ in range(2):
             with pytest.raises(MessageStreamError) as caught:
-                await cold.reconcile_unfinished_streams(resumed_job_ids=resumed, terminal_status_writer=owner)
+                await cold.reconcile_thread(
+                    session, thread, resumed_job_ids=resumed, terminal_status_writer=owner,
+                )
             assert f"session_id={session}" in str(caught.value)
             assert marker not in str(caught.value) and str(target) not in str(caught.value)
             assert not cold._states and not cold._event_ids and not cold._replay_events
             assert {p: p.read_bytes() for p in target.parent.iterdir() if p.is_file()} == originals
     finally:
         target.write_bytes(original)
-    assert await cold.reconcile_unfinished_streams(resumed_job_ids=resumed, terminal_status_writer=owner) == (1 if mode == "lost" else 0)
+    assert await cold.reconcile_thread(
+        session, thread, resumed_job_ids=resumed, terminal_status_writer=owner,
+    ) == (1 if mode == "lost" else 0)
     if mode == "completed":
         assert not cold._states and not cold._event_ids
     reopened = await cold.open_existing(session_id=session, thread_id=thread, turn_id=writer.turn_id)
@@ -296,7 +300,9 @@ async def test_startup_recovery_uses_full_cold_validation_before_any_publication
     assert await reopened.commit("block.delta", first["payload"],
                                  block_id="block_startup", event_id=first["event_id"]) == first
     before_second = store._stream_path(session, writer.turn_stream_id).read_bytes()
-    assert await cold.reconcile_unfinished_streams(resumed_job_ids=resumed, terminal_status_writer=owner) == 0
+    assert await cold.reconcile_thread(
+        session, thread, resumed_job_ids=resumed, terminal_status_writer=owner,
+    ) == 0
     assert store._stream_path(session, writer.turn_stream_id).read_bytes() == before_second
 
 
@@ -309,7 +315,7 @@ async def test_startup_still_skips_logs_without_committed_events(
     path = store._stream_path(session, "strm_empty_startup")
     path.parent.mkdir(parents=True)
     path.write_bytes(empty)
-    assert await store.reconcile_unfinished_streams() == 0
+    assert await store.reconcile_thread(session, store._path_resolver.main_thread_id(session)) == 0
     assert path.read_bytes() == empty
     assert not store._states and not store._event_ids and not store._replay_events
 
@@ -403,7 +409,7 @@ async def test_existing_opaque_stream_labels_keep_same_storage_and_restore_contr
                                         turn_stream_id=stream_id)
     assert reopened.turn_stream_id == stream_id
     assert await cold.get_state(stream_id) == await store.get_state(stream_id)
-    assert await cold.reconcile_unfinished_streams() == 0
+    assert await cold.reconcile_thread(session, thread) == 0
 
 
 @pytest.mark.asyncio

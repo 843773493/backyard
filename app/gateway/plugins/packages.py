@@ -129,7 +129,8 @@ class PluginPackageStore:
                 raise ValueError("插件目录清单超过 2 MiB")
             return _parse_manifest(archive.read("plugin.jsonc"))
 
-    def inspect_zip(self, path: Path, expected_digest: str | None = None) -> tuple[PluginPackageManifest, str]:
+    @staticmethod
+    def inspect_zip(path: Path, expected_digest: str | None = None) -> tuple[PluginPackageManifest, str]:
         """受理时校验并冻结 ZIP 的身份；发布仍会再次验证同一文件摘要。"""
         archive_path = path.resolve(strict=True)
         if not archive_path.is_file() or archive_path.stat().st_size > _MAX_ARCHIVE_BYTES:
@@ -149,7 +150,8 @@ class PluginPackageStore:
             _validate_package_files(manifest, files, archive)
         return manifest, digest
 
-    def inspect_directory(self, path: Path) -> tuple[PluginPackageManifest, str]:
+    @staticmethod
+    def inspect_directory(path: Path) -> tuple[PluginPackageManifest, str]:
         """受理时校验并冻结开发目录的身份与内容摘要。"""
         if path.is_symlink():
             raise ValueError("开发插件源不能是符号链接")

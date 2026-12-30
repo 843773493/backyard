@@ -39,6 +39,7 @@ def test_agent_includes_background_message_collection_tool(
     assert "test_tool" in tool_names
     assert "apply_patch" in tool_names
     assert "python_exec" in tool_names
+    assert "run_code" in tool_names
     assert "emit_system_time_messages" in tool_names
     assert "wait_for_thread" in tool_names
     assert "collect_background_messages" in tool_names
@@ -115,6 +116,7 @@ def test_default_tool_order_keeps_enabled_test_tool(
         "test_tool",
         "apply_patch",
         "python_exec",
+        "run_code",
         "emit_system_time_messages",
         "collect_background_messages",
         "exec_command",

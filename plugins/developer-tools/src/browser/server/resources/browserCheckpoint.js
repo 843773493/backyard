@@ -179,15 +179,19 @@ function sessionStorageInitScript(state) {
   };
 }
 
-export async function restoreBrowserCheckpoint(session, checkpoint, { replaceActivePage = false } = {}) {
-  if (checkpoint?.version !== CHECKPOINT_VERSION || checkpoint.browser_id !== session.id) {
+export function validateBrowserCheckpoint(browserId, checkpoint) {
+  if (checkpoint?.version !== CHECKPOINT_VERSION || checkpoint.browser_id !== browserId) {
     throw new Error(
-      `浏览器检查点不兼容: browser_id=${session.id}, version=${checkpoint?.version}, checkpoint_browser_id=${checkpoint?.browser_id}`,
+      `浏览器检查点不兼容: browser_id=${browserId}, version=${checkpoint?.version}, checkpoint_browser_id=${checkpoint?.browser_id}`,
     );
   }
   if (!Array.isArray(checkpoint.pages) || checkpoint.pages.length === 0) {
-    throw new Error(`浏览器检查点没有标签页: browser_id=${session.id}`);
+    throw new Error(`浏览器检查点没有标签页: browser_id=${browserId}`);
   }
+}
+
+export async function restoreBrowserCheckpoint(session, checkpoint, { replaceActivePage = false } = {}) {
+  validateBrowserCheckpoint(session.id, checkpoint);
   await session.acquireRuntime({
     viewport: session.record.viewport,
     deviceScaleFactor: 1,

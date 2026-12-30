@@ -1,10 +1,12 @@
 import { expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { beginWindowsSwitch, readWindowsInstallation, settleWindowsSwitch } from '../../packages/launcher/src/configuration/windows-installation.mjs';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync, existsSync, realpathSync, symlinkSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync, existsSync, realpathSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { launchInstalledDesktop, stopInstalledWindowsLauncher } from './windows-lifecycle.mjs';
+import { launchInstalledDesktop, stopInstalledWindowsLauncher, versionOccupants } from './windows-lifecycle.mjs';
 
 const output = path.resolve('out/tests/packaging/installers/windows-lifecycle');
 const runId = randomUUID();
@@ -41,7 +43,7 @@ test('安装器从中文路径只读取已提交代的摘要，拒绝复用旧�
   expect(command().status).toBe(1);
 });
 
-for (const scenario of ['idle', 'owned', 'busy', 'foreign', 'foreign-stale', 'corrupt', 'stop-failed']) {
+for (const scenario of ['idle', 'owned', 'busy', 'foreign', 'foreign-stale', 'corrupt', 'stop-failed', 'lost-receipt']) {
   test(`真实安装维护入口/${scenario}按原 Launcher 身份处理`, () => {
     const workspace = path.join(output, 'workspace', runId, scenario);
     const artifacts = path.join(output, 'artifacts', runId, scenario);
@@ -54,6 +56,7 @@ for (const scenario of ['idle', 'owned', 'busy', 'foreign', 'foreign-stale', 'co
     writeFileSync(path.join(root, 'launcher/src/stop.mjs'), `import { writeFileSync } from 'node:fs';
 export async function stopLauncher(input) {
   ${scenario === 'stop-failed' ? 'throw new Error("控制通道拒绝停止");' : `writeFileSync(${JSON.stringify(record)}, JSON.stringify(input));`}
+  if (${scenario === 'lost-receipt'}) return { status: 'not-running' };
   return { status: input.requireIdle ? 'blocked' : 'stopped' };
 }`);
     if (scenario !== 'idle') {
@@ -71,12 +74,12 @@ export async function stopLauncher(input) {
     writeFileSync(path.join(artifacts, 'result.json'), JSON.stringify({ command, status: result.status, signal: result.signal, error: result.error?.message }));
     expect(result.error).toBeUndefined();
     expect(result.signal).toBeNull();
-    const failures = { foreign: '属于其它安装', corrupt: '读取 Launcher 锁失败', 'stop-failed': '控制通道拒绝停止' };
+    const failures = { foreign: '属于其它安装', corrupt: '读取 Launcher 锁失败', 'stop-failed': '控制通道拒绝停止', 'lost-receipt': '未取得原 Launcher 正常停止回执' };
     if (failures[scenario]) {
       expect(result.status).not.toBe(0);
       expect(readFileSync(installLog, 'utf16le')).toContain(failures[scenario]);
     } else expect(result.status).toBe(scenario === 'busy' ? 25 : 0);
-    expect(existsSync(record)).toBe(scenario === 'owned' || scenario === 'busy');
+    expect(existsSync(record)).toBe(['owned', 'busy', 'lost-receipt'].includes(scenario));
     if (existsSync(record)) expect(JSON.parse(readFileSync(record, 'utf8'))).toEqual({ backyardHome: home,
       expectedToken: 'original-token', allowForce: false, ...(scenario === 'busy' && { requireIdle: true }) });
     expect(readFileSync(path.join(home, 'keep.txt'), 'utf8')).toBe('用户数据');
@@ -165,4 +168,74 @@ ${['not-delivered', 'vetoed', 'save-failed'].includes(scenario) ? 'setTimeout(()
     if (closingTrial) expect(readFileSync(active, 'utf8')).toBe(JSON.stringify(transaction));
     else expect(existsSync(active)).toBe(false);
   });
+}
+
+// 仅使用隔离安装选择、控制管道和真实进程。候选退出码由 supervisor 的双代用例单独核验。
+for (const scenario of ['normal', 'empty', 'candidate-failed', 'dropped']) {
+  test.skipIf(process.platform !== 'win32')(`Windows 切换只接受本次正常停止/${scenario}`, async () => {
+    const root = path.join(output, 'workspace', runId, scenario);
+    const home = path.join(root, 'home');
+    const current = { version: '1.0.0', manifest_sha256: 'a'.repeat(64) };
+    const target = { version: '1.0.1', manifest_sha256: 'b'.repeat(64) };
+    const old = path.join(root, 'versions', current.manifest_sha256);
+    const next = path.join(root, 'versions', target.manifest_sha256);
+    const state = { protocol: 2, edition: 'stable', home, current, previous: null, pending: null };
+    const src = path.join(old, 'launcher', 'src');
+    const endpoint = pathToFileURL(path.resolve('packages/launcher/src/gateway/control-channel.mjs')).href;
+    const stop = pathToFileURL(path.resolve('packages/launcher/src/stop.mjs')).href;
+    const manifest = path.join(old, 'runtime', 'runtime-manifest.json');
+    const credentials = path.join(home, 'state', 'gateway', 'credentials');
+    for (const dir of [src, next, credentials, path.dirname(manifest)]) mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(root, 'installation.json'), JSON.stringify(state));
+    writeFileSync(path.join(src, 'instance-lock.mjs'), `export * from ${JSON.stringify(lockOwner)};`);
+    writeFileSync(path.join(src, 'stop.mjs'), `export * from ${JSON.stringify(stop)};`);
+    writeFileSync(path.join(credentials, 'local-token'), 'fixture-token');
+    writeFileSync(manifest, '{}');
+    const pending = await beginWindowsSwitch(root, state, target);
+    let exited;
+    if (scenario !== 'empty') {
+      const exe = path.join(old, 'node.exe');
+      copyFileSync(Bun.which('node'), exe);
+      const child = spawn(exe, ['--input-type=module', '-e', `
+        import { createGatewaySupervisorControl, gatewaySupervisorControlAddress } from ${JSON.stringify(endpoint)};
+        const address = gatewaySupervisorControlAddress(${JSON.stringify(home)});
+        const control = createGatewaySupervisorControl({address, onHandoff() { throw new Error('未请求交接'); }, onStop(payload) {
+          if (payload.pid !== process.pid || payload.launcher_token !== "test-install" || payload.token !== "fixture-token") process.exit(2);
+          if (${scenario === 'dropped'}) process.exit(0);
+          setTimeout(() => process.exit(0), 100);
+          if (${scenario === 'candidate-failed'}) throw new Error('候选 Gateway 未正常退出: exit=9');
+          return {accepted:true, pid:process.pid};
+        }});
+        await control.listen();
+        setTimeout(() => process.exit(3), 20000);
+        console.log('ready');
+      `], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+      exited = once(child, 'exit');
+      await Promise.race([once(child.stdout, 'data'), exited.then(() => { throw new Error('控制服务未就绪即退出'); })]);
+      writeFileSync(path.join(home, 'state', 'launcher.lock'), JSON.stringify({ schema_version: 1, pid: child.pid,
+        token: 'test-install', manifest_path: manifest, distribution: 'standalone', version: current.version }));
+      expect(versionOccupants(old)).toContain(String(child.pid));
+    }
+    let failure;
+    try {
+      await stopInstalledWindowsLauncher({ installationRoot: root, backyardHome: home });
+    } catch (error) {
+      failure = error;
+    }
+    if (exited) expect((await exited)[0]).toBe(0);
+    expect(versionOccupants(old)).toBe('');
+    const frozen = await readWindowsInstallation(root);
+    if (scenario === 'normal' || scenario === 'empty') {
+      expect(failure).toBeUndefined();
+      const result = { id: pending.id, operation: pending.id, status: 'ready', installation: root, backyardHome: home,
+        current_version: target.version, ...target, pid: process.pid };
+      await settleWindowsSwitch(root, frozen, pending, result, { accepted: true });
+      expect((await readWindowsInstallation(root)).current).toEqual(target);
+    } else {
+      expect(failure.message).toMatch(scenario === 'candidate-failed' ? /exit=9/ : /控制连接|ECONNRESET|EPIPE/);
+      await settleWindowsSwitch(root, frozen, pending, null, { accepted: false, attempted: false, failure: failure.message });
+      expect(await readWindowsInstallation(root)).toMatchObject({ current, pending: null, failure: { error: failure.message } });
+      expect(existsSync(pending.receipt)).toBe(false);
+    }
+  }, 30_000);
 }

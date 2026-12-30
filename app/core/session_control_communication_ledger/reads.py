@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime, timedelta
 
@@ -110,18 +111,18 @@ def _ensure_reply_direction(
 class ReadsMixin:
     """通信 ledger 只读路径:取行 helper 与状态索引/单条读取方法族。"""
 
-    def local_result_operations_for_job(self, job_id: str) -> tuple[str, ...]:
-        """按目标 Job 的收件索引定位同 Session 的原结果发送操作。"""
+    def local_result_operations(self, admission_ids: tuple[str, ...]) -> tuple[str, ...]:
+        """收件采用不回写 Job。按本次队列提交的精确准入身份找回同会话显式回报。"""
         self._ensure_open()
         rows = self._connection.execute(
             "SELECT outgoing.send_operation_id FROM communication_inbox incoming "
             "JOIN communication_outbox outgoing USING (communication_id) "
-            "WHERE incoming.job_id=? AND incoming.kind='result' "
+            "WHERE incoming.admission_id IN (SELECT value FROM json_each(?)) AND incoming.kind='result' "
             "AND outgoing.session_id=outgoing.target_session_id "
             "AND outgoing.source_workspace_id=outgoing.target_workspace_id "
             "AND outgoing.source_gateway_id=outgoing.target_gateway_id "
             "ORDER BY incoming.acceptance_sequence",
-            (job_id,),
+            (json.dumps(admission_ids),),
         )
         return tuple(row[0] for row in rows)
 
@@ -135,24 +136,36 @@ class ReadsMixin:
         row = _fetch_outbox_row_by_communication(self._connection, communication_id)
         return None if row is None else _communication_outbox_from_row(row)
 
-    def list_pending_communication_outboxes(self) -> tuple[CommunicationOutboxRecord, ...]:
+    def list_pending_communication_outboxes(
+        self, *, source_thread_id: str | None = None, first_only: bool = False,
+    ) -> tuple[CommunicationOutboxRecord, ...]:
         self._ensure_open()
-        rows = self._connection.execute(f"SELECT {_COMMUNICATION_OUTBOX_COLUMNS} FROM communication_outbox WHERE state IN ('accepted','routing') ORDER BY created_at,send_operation_id").fetchall()
+        thread_clause = " AND source_thread_id=?" if source_thread_id is not None else ""
+        parameters = (source_thread_id,) if source_thread_id is not None else ()
+        rows = self._connection.execute(
+            f"SELECT {_COMMUNICATION_OUTBOX_COLUMNS} FROM communication_outbox "
+            f"WHERE state IN ('accepted','routing'){thread_clause} ORDER BY created_at,send_operation_id" + (" LIMIT 1" if first_only else ""),
+            parameters,
+        ).fetchall()
         return tuple(_communication_outbox_from_row(row) for row in rows)
 
     def list_target_accepted_communication_inboxes(
-        self,
+        self, *, target_thread_id: str | None = None, first_only: bool = False,
     ) -> tuple[CommunicationInboxRecord, ...]:
         """worker 恢复用状态索引：只查 target_accepted（不扫目录）。"""
         self._ensure_open()
+        thread_clause = " AND target_thread_id=?" if target_thread_id is not None else ""
+        parameters = (target_thread_id,) if target_thread_id is not None else ()
         rows = self._connection.execute(
             f"SELECT {_COMMUNICATION_INBOX_COLUMNS} "
             "FROM communication_inbox WHERE state = 'target_accepted' "
             "AND json_extract(collaboration_json, '$.mailbox') IS NOT 1 "
+            f"{thread_clause} "
             "AND NOT EXISTS (SELECT 1 FROM session_operation_leases AS lease "
             "WHERE lease.operation_identity='communication-target|' || communication_inbox.communication_id "
             "AND lease.state='completed') "
-            "ORDER BY created_at, communication_id"
+            "ORDER BY created_at, communication_id" + (" LIMIT 1" if first_only else ""),
+            parameters,
         ).fetchall()
         return tuple(_communication_inbox_from_row(row) for row in rows)
 

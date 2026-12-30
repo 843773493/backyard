@@ -181,11 +181,26 @@ async function verifyArtifactRecovery() {
   await checkContrast(page, 'dark');
 
   result.phase = 'artifact-recovery';
+  // 先让原任务真正完成，用共享状态流观察 ready，再送达旧 starting 回执。
+  const late = Promise.withResolvers();
+  let attempts = 0;
+  await page.route('**/api/gateway/service-plugins/restart', async route => {
+    attempts++;
+    const response = await route.fetch();
+    await late.promise;
+    await route.fulfill({ response });
+  });
   const recover = page.waitForResponse(response =>
     new URL(response.url()).pathname === '/api/gateway/service-plugins/restart');
   const started = performance.now();
   await teamAction(page, '重试启动');
+  try {
+    await expect(status(page)).toHaveText('已启用', { timeout: 25_000 });
+  } finally {
+    late.resolve();
+  }
   const response = await recover;
+  assert.equal(attempts, 1);
   const confirmationMs = performance.now() - started;
   const receipt = (await response.json()).data;
   assert.equal(response.status(), 200, JSON.stringify(receipt));

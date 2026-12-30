@@ -184,8 +184,15 @@ class RuntimeExecutionOwnerMixin:
             ),
         )
 
-    def composer_queue_receipt(self, session_id: str, thread_id: str, operation_id: str) -> ComposerQueueReceipt | None:
-        return self._storage.executions.composer_queue_receipt(session_id, thread_id, operation_id)
+    def composer_queue_receipt(
+        self, session_id: str, thread_id: str, operation_id: str, *, expected_message_id: str | None = None,
+    ) -> ComposerQueueReceipt | None:
+        return self._storage.executions.composer_queue_receipt(
+            session_id, thread_id, operation_id, expected_message_id=expected_message_id,
+        )
+
+    def thread_has_pending_execution_work(self, session_id: str, thread_id: str) -> bool:
+        return self._storage.executions.thread_has_pending_execution_work(session_id, thread_id)
 
     def task_execution_owner(self, session_id: str, thread_id: str, job_id: str) -> tuple[str, str, int] | None:
         """只从实际开轮的任务根读取独占用量归属，轮内输入不拥有整个执行。"""

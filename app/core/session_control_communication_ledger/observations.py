@@ -70,10 +70,33 @@ def _page(row: sqlite3.Row) -> RemoteObservationPage:
 
 
 class CommunicationObservationMixin:
-    def list_remote_observations(self) -> tuple[RemoteObservation, ...]:
+    def first_observation_expiry(self) -> datetime | None:
         self._ensure_open()
+        row = self._connection.execute(
+            "SELECT expires_at FROM remote_observations ORDER BY expires_at LIMIT 1",
+        ).fetchone()
+        return datetime.fromisoformat(row[0]) if row else None
+
+    def list_remote_observations(
+        self, *, side: str | None = None, thread_id: str | None = None, expired_by: datetime | None = None,
+    ) -> tuple[RemoteObservation, ...]:
+        self._ensure_open()
+        clauses: list[str] = []
+        parameters: list[str] = []
+        if expired_by is not None:
+            clauses.append("expires_at<=?")
+            parameters.append(expired_by.astimezone(UTC).isoformat())
+        if side is not None:
+            clauses.append("side=?")
+            parameters.append(side)
+        if thread_id is not None:
+            clauses.append("(side='source' AND json_extract(request_json, '$.envelope.source.thread_id')=?) OR "
+                           "(side='target' AND json_extract(request_json, '$.target.thread_id')=?)")
+            parameters.extend((thread_id, thread_id))
+        where = " WHERE " + " AND ".join(f"({clause})" for clause in clauses) if clauses else ""
         return tuple(_record(row) for row in self._connection.execute(
-            "SELECT * FROM remote_observations ORDER BY expires_at,observation_id,side"
+            "SELECT * FROM remote_observations" + where + " ORDER BY expires_at,observation_id,side",
+            parameters,
         ))
 
     def list_remote_pages(self, observation_id: str, *, side: str) -> tuple[RemoteObservationPage, ...]:

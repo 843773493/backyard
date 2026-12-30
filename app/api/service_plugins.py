@@ -30,7 +30,10 @@ from app.schemas.gateway.plugin_private_inputs import (
     PluginParameterDelivery,
     PluginParameterDeliveryRequest,
 )
-from app.schemas.gateway.service_plugin import RestartPluginRequest
+from app.schemas.gateway.service_plugin import (
+    RestartPluginRequest,
+    WorkspacePluginActivityRequest,
+)
 from app.schemas.gateway.service_plugin_workspace import (
     WorkspacePluginCreation,
     WorkspacePluginOwnerIdentity,
@@ -50,6 +53,10 @@ from app.services.infrastructure.config.source_document import (
     set_source_value,
 )
 from app.services.infrastructure.config.state import ConfigConflictError
+from app.services.infrastructure.config.workspace_plugins import (
+    resource_plugin_bindings,
+)
+from app.services.infrastructure.mcp.config import mcp_plugin_bindings
 from configs.plugin_parameters import plugin_parameters
 
 router = APIRouter(
@@ -133,6 +140,8 @@ async def workspace_plugin_bindings(
 ) -> APIResponse[WorkspacePluginSnapshot]:
     config_service = container.config_service
     with config_service.publication_lock:
+        if config_service.workspace_plugin_handoff_pending:
+            raise HTTPException(409, "插件配置候选正在准备，需在原配置结算后重新交接")
         active = config_service.get_snapshot()
         bindings, referenced_bindings = config_service.get_workspace_plugin_binding_snapshot()
         host_plugins = []
@@ -142,8 +151,15 @@ async def workspace_plugin_bindings(
             host_plugins.append(container.team_lifecycle.slot(
                 require_current_gateway_id("Workspace 插件状态"), active.revision, revision,
             ))
+        usage = container.workspace_residency.snapshot()
+        config = active.to_dict()
+        dependencies = mcp_plugin_bindings(config, workspace_root=container.workspace_root, bindings=bindings)
         snapshot = WorkspacePluginSnapshot(
-            parameters=plugin_parameters(active.to_dict()),
+            activity=WorkspacePluginActivityRequest(
+                activity_revision=usage.activity_revision, active=usage.gateway_active,
+            ),
+            retained_bindings=resource_plugin_bindings(bindings, usage.active_kinds, dependencies),
+            parameters=plugin_parameters(config),
             **identity.model_dump(),
             revision=active.revision,
             bindings=bindings,

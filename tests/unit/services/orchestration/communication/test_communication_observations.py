@@ -46,12 +46,14 @@ from app.services.infrastructure.resource_platform.virtual_resources.session_con
     session_resource_identity,
     session_resource_uri,
 )
+from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from app.services.orchestration.communication import (
     observation_cursor,
     observation_persistence,
     observation_service,
 )
 from app.services.orchestration.communication.service import SessionCommunicationService
+from app.services.orchestration.thread_recovery import ThreadRecovery
 from tests.support.communication.probe import (
     SOURCE_SESSION,
     SOURCE_THREAD,
@@ -249,6 +251,7 @@ class _Harness:
 
     def restore(self) -> None:
         self.service = SessionCommunicationService(
+            maintenance=self.service.observations._maintenance, thread_recovery=self.service._recovery,
             sessions=self.sessions,
             saver=self.saver,
             jobs=_RuntimeForbidden(),
@@ -317,7 +320,9 @@ def harness(tmp_path: Path) -> AsyncIterator[_Harness]:
             )
             store.initialize_fence("active", 1)
     saver, query, transport, clock = _Saver(), _Query(), _Transport(), _Clock()
+    state = WorkspaceStateStore(workspace_root=tmp_path)
     service = SessionCommunicationService(
+        maintenance=state.collaboration_maintenance, thread_recovery=ThreadRecovery(state),
         sessions=sessions,
         saver=saver,
         jobs=_RuntimeForbidden(),
@@ -331,6 +336,7 @@ def harness(tmp_path: Path) -> AsyncIterator[_Harness]:
     token = set_current_gateway_id(GATEWAY)
     yield _Harness(service, sessions, saver, query, transport, clock)
     reset_current_gateway_id(token)
+    state.close()
 
 
 @pytest.fixture
@@ -371,7 +377,7 @@ async def test_read_pages_restore_same_snapshot_without_runtime(
     )
     assert second.items[0].text == "第二页" and second.revision == first.revision
     assert harness.query.calls == harness.transport.resolves == 1
-    assert not harness.service._started and harness.saver.calls == 0
+    assert harness.service._loop is None and harness.saver.calls == 0
 
 
 async def test_replayed_page_rechecks_current_policy(
@@ -527,6 +533,51 @@ async def test_read_wait_result_never_promotes_a_read_or_an_expired_wait(harness
     harness.clock.now += timedelta(days=1)
     assert read(SOURCE_SESSION, SOURCE_THREAD, "cop_wait", args) is None
     assert len(harness.transport.requests) == 2
+
+
+async def test_target_receipt_survives_lost_response_and_same_wait_replays_once(harness: _Harness) -> None:
+    """目标已提交终态但传输丢失时，重试沿原观察身份读取权威结果。"""
+    harness.saver.rows = [_row(state="completed")]
+    attempts = 0
+
+    async def lose_first_response(_request: CommunicationObservationRequest) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("目标回执提交后连接断开")
+
+    harness.transport.after_reply = lose_first_response
+    with pytest.raises(OSError, match="目标回执提交后连接断开"):
+        await harness.wait(call_id="cop_lost_target_receipt", selector=WaitSelector("job", "job_original"))
+    first = harness.transport.requests[-1]
+    with closing(harness.store(TARGET_SESSION)) as store:
+        target = store.get_remote_observation(first.observation_id, side="target")
+        assert target is not None and target.result["observed"][0]["state"] == "completed"
+    target_reads = harness.saver.calls
+
+    harness.transport.after_reply = None
+    result = await harness.wait(call_id="cop_lost_target_receipt", selector=WaitSelector("job", "job_original"))
+    assert result["observed"][0]["state"] == "completed"
+    assert harness.saver.calls == target_reads
+    assert len(harness.transport.requests) == 2
+    assert harness.transport.requests[-1].observation_id == first.observation_id
+    assert harness.transport.requests[-1].page_identity == first.page_identity
+
+
+async def test_target_receipt_missing_fields_after_commit_fails_closed(harness: _Harness) -> None:
+    harness.saver.rows = [_row(state="completed")]
+    await harness.wait(call_id="cop_truncated_target_receipt", selector=WaitSelector("job", "job_original"))
+    request = harness.transport.requests[-1]
+    with closing(harness.store(TARGET_SESSION)) as store:
+        store.connection.execute(
+            "UPDATE remote_observation_pages SET result_json=json_remove(result_json, '$.observed') "
+            "WHERE observation_id=? AND side='target' AND page_identity=?",
+            (request.observation_id, request.page_identity),
+        )
+    with pytest.raises(RemoteObservationError, match="^read-snapshot-mismatch$"):
+        await harness.wait(call_id="cop_truncated_target_receipt", selector=WaitSelector("job", "job_original"))
+    assert len(harness.transport.requests) == 2
+    assert harness.transport.requests[-1].observation_id == request.observation_id
 
 
 async def test_idle_wait_does_not_subscribe_future_job(harness: _Harness) -> None:
@@ -829,7 +880,7 @@ async def test_expired_operations_remove_every_payload_page_and_terminal_lease(h
     for session_id in (SOURCE_SESSION, TARGET_SESSION):
         async with harness.sessions.session_write_admission(session_id):
             with closing(harness.store(session_id)) as store:
-                harness.service.observations._collect_observations(store)
+                harness.service.observations._collect_observations(store, harness.clock.now)
                 assert store.list_remote_observations() == ()
                 assert store.connection.execute("SELECT count(*) FROM remote_observation_pages").fetchone()[0] == 0
                 assert store.connection.execute("SELECT count(*) FROM session_operation_leases WHERE operation_kind='remote_observation'").fetchone()[0] == 0
@@ -852,10 +903,10 @@ async def test_live_wait_expiry_preserves_holder_until_original_result(harness: 
     harness.clock.now += timedelta(days=2)
     try:
         for session_id, side in ((SOURCE_SESSION, "source"), (TARGET_SESSION, "target")):
-            await owner._recover_observation(session_id, side, request.observation_id)
+            await owner.recover_observation(session_id, side, request.observation_id)
             async with harness.sessions.session_write_admission(session_id):
                 with closing(harness.store(session_id)) as store:
-                    assert owner._collect_observations(store) is None
+                    assert owner._collect_observations(store, harness.clock.now) == [(side, request.observation_id)]
                     assert store.list_non_terminal_leases() == before[session_id]
                     assert store.get_remote_observation(request.observation_id, side=side) is not None
         with pytest.raises(RemoteObservationError, match="^operation-retry-expired$"):
@@ -873,7 +924,7 @@ async def test_live_wait_expiry_preserves_holder_until_original_result(harness: 
                     assert root.fencing_token == before[session_id][0].fencing_token
                     if side == "target":
                         assert store.get_remote_observation(request.observation_id, side=side).result["status"] == "completed"
-                    owner._collect_observations(store)
+                    owner._collect_observations(store, harness.clock.now)
                     assert store.list_remote_observations() == ()
     finally:
         if not pending.done():
@@ -895,7 +946,7 @@ async def test_cold_expired_wait_resumes_original_deadline_and_cancels_stopped_s
     harness.clock.origin_id = "observation-cold-boot"
     harness.restore()
     owner = harness.service.observations
-    await owner._recover_observation(TARGET_SESSION, "target", request.observation_id)
+    await owner.recover_observation(TARGET_SESSION, "target", request.observation_id)
     with closing(harness.store(TARGET_SESSION)) as store:
         current = store.get_remote_observation(request.observation_id, side="target")
         assert current.snapshot == frozen
@@ -904,7 +955,7 @@ async def test_cold_expired_wait_resumes_original_deadline_and_cancels_stopped_s
         lease = store.find_lease_by_operation("target-observation|" + request.observation_id)
         assert lease.fencing_token == old.fencing_token + 1 and lease.state == "completed"
         assert not store.verify_lease_token(lease_id=old.lease_id, fencing_token=old.fencing_token)
-    await owner._recover_observation(SOURCE_SESSION, "source", request.observation_id)
+    await owner.recover_observation(SOURCE_SESSION, "source", request.observation_id)
     with closing(harness.store(SOURCE_SESSION)) as store:
         page = store.get_remote_page(request.observation_id, side="source", page_identity=request.page_identity)
         assert page.result["cancellation"]["reason"] == "holder-stopped"
@@ -913,7 +964,7 @@ async def test_cold_expired_wait_resumes_original_deadline_and_cancels_stopped_s
     for session_id in (SOURCE_SESSION, TARGET_SESSION):
         async with harness.sessions.session_write_admission(session_id):
             with closing(harness.store(session_id)) as store:
-                owner._collect_observations(store)
+                owner._collect_observations(store, harness.clock.now)
                 assert store.list_remote_observations() == ()
     with closing(harness.store(TARGET_SESSION)) as store:
         with pytest.raises(RemoteObservationError, match="^operation-retry-expired$"):
@@ -977,7 +1028,7 @@ async def test_cold_admitted_page_finishes_after_cursor_expiry(
     harness.clock.now += timedelta(days=2)
     harness.restore()
     owner = harness.service.observations
-    await owner._recover_observation(TARGET_SESSION, "target", request.observation_id)
+    await owner.recover_observation(TARGET_SESSION, "target", request.observation_id)
     with closing(harness.store(TARGET_SESSION)) as store:
         page = store.get_remote_page(request.observation_id, side="target", page_identity=request.page_identity)
         assert page.result["result"]["items"][0]["text"] == "第二页"
@@ -1008,13 +1059,13 @@ async def test_expired_cold_source_keeps_committed_result_before_settling(
     monkeypatch.setattr(observation_service, "_settle_observation_lease", original)
     harness.clock.now += timedelta(days=2)
     harness.restore()
-    await harness.service.observations._recover_observation(SOURCE_SESSION, "source", request.observation_id)
+    await harness.service.observations.recover_observation(SOURCE_SESSION, "source", request.observation_id)
     with closing(harness.store(SOURCE_SESSION)) as store:
         assert store.get_remote_page(request.observation_id, side="source", page_identity=request.page_identity) == before
         current = store.get_lease(old.lease_id)
         assert current.state == "completed" and current.fencing_token == old.fencing_token + 1
         assert store.list_non_terminal_leases() == ()
-        harness.service.observations._collect_observations(store)
+        harness.service.observations._collect_observations(store, harness.clock.now)
         with pytest.raises(RemoteObservationError, match="^operation-retry-expired$"):
             observation_persistence._require_current_observation_lease(store, old)
     assert len(harness.transport.requests) == 1

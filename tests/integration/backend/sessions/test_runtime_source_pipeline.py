@@ -152,6 +152,7 @@ from app.services.orchestration.initial_execution_binding_worker import (
 from app.services.orchestration.resource_activation import (
     ResourceActivationContribution,
 )
+from app.services.orchestration.thread_recovery import ThreadRecovery
 from app.testing.model_stream import (
     build_cassette,
     chat_completion_frames,
@@ -3860,6 +3861,185 @@ async def test_team_messages_use_exact_backend_inbox_for_both_directions(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+async def test_thread_recovery_single_slot_reconciles_reciprocal_communication_owners(
+    source_case: RuntimeSourceCase,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """单个恢复槽同时核对 A→B、B→A 的原通信身份，丢失回执后不重复提交。"""
+    case = source_case
+    parent, member, _intent = await _team_child(case)
+    session_id = parent["session_id"]
+    parent_thread = parent["thread_id"]
+    member_thread = member["thread_id"]
+    parent_call, = await case.plan(session_id, [{"content": "父 Thread 已接收成员回传。"}], thread_id=parent_thread)
+    member_call, = await case.plan(session_id, [{"content": "成员 Thread 已接收父回传。"}], thread_id=member_thread)
+    with case.container.thread_initial_execution_service._factory.for_owner_session(session_id, read_only=True) as owner:
+        (team_id, _), = owner.control_store.collaboration_boards()
+    parent_execution = case.container.checkpointer.execution_admission_for_job(
+        session_id, thread_id=parent_thread, job_id=parent["job_id"],
+    )
+    member_execution = case.container.checkpointer.execution_admission_for_job(
+        session_id, thread_id=member_thread, job_id=member["job_id"],
+    )
+    calls_before = {
+        parent_thread: case.call_count(session_id, parent_thread),
+        member_thread: case.call_count(session_id, member_thread),
+    }
+    communication = case.container.session_communication_service
+    original_recovery = communication._recovery
+    original_job_recovery = case.container.job_service._recovery
+    original_accept = communication._accept
+    original_schedule = communication._schedule
+    scope = LifetimeScope("reciprocal-communication-single-recovery-slot")
+    recovery = ThreadRecovery(case.container.workspace_activity_service.store)
+    recovery._DISCOVERY_CONCURRENCY = 1
+    communication._recovery = recovery
+    case.container.job_service._recovery = recovery
+    accepted: list[str] = []
+    both_accepted = asyncio.Event()
+
+    async def lose_receipt_after_acceptance(request, delivery):
+        await original_accept(request, delivery)
+        accepted.append(request.communication_id)
+        if len(accepted) == 2:
+            both_accepted.set()
+        await both_accepted.wait()
+        raise RuntimeError("注入目标已接受、来源尚未记录回执")
+
+    monkeypatch.setattr(communication, "_accept", lose_receipt_after_acceptance)
+
+    async def defer_inbox_admission(_session: str, _communication_id: str, _thread: str) -> None:
+        return None
+
+    monkeypatch.setattr(communication, "_schedule", defer_inbox_admission)
+    allow_recovery = False
+
+    async def no_prepare(_session: str, _thread: str) -> None:
+        return None
+
+    async def pending_work(_session: str, _thread: str) -> bool:
+        return communication.has_pending_work(_session, _thread)
+
+    def admission_open() -> bool:
+        return allow_recovery
+
+    try:
+        await recovery.start(
+            scope,
+            pending=pending_work,
+            prepare=no_prepare,
+            resume=communication.recover_thread,
+            page=lambda _after: [],
+            threads=lambda _session: (),
+            admission_open=admission_open,
+        )
+        await recovery.discovery
+        original_changed = recovery.changed
+        recovery.changed = lambda *_key: None
+        recovery.register_pending(session_id, parent_thread)
+        recovery.register_pending(session_id, member_thread)
+
+        async def send(source_thread: str, target_thread: str, execution, operation: str, content: str):
+            gateway_token = set_current_gateway_id(case.gateway_id)
+            request_token = set_current_request_id(str(uuid4()))
+            try:
+                return await communication.send(
+                    session_id=session_id,
+                    thread_id=source_thread,
+                    target_thread_id=target_thread,
+                    send_operation_id=operation,
+                    payload=CommunicationPayload(content, kind="result"),
+                    team_id=team_id,
+                    source_execution=execution,
+                )
+            finally:
+                reset_current_request_id(request_token)
+                reset_current_gateway_id(gateway_token)
+
+        sends = await asyncio.gather(
+            send(parent_thread, member_thread, parent_execution, "single-slot-parent-to-member", "父到成员的唯一回传"),
+            send(member_thread, parent_thread, member_execution, "single-slot-member-to-parent", "成员到父的唯一回传"),
+            return_exceptions=True,
+        )
+        assert all(isinstance(result, RuntimeError) for result in sends), sends
+        assert len(accepted) == 2 and len(set(accepted)) == 2
+        with case.container.thread_initial_execution_service._factory.for_owner_session(session_id, read_only=True) as owner:
+            parent_outbox = owner.control_store.get_communication_outbox("single-slot-parent-to-member")
+            member_outbox = owner.control_store.get_communication_outbox("single-slot-member-to-parent")
+            assert parent_outbox is not None and member_outbox is not None
+            assert parent_outbox.state == member_outbox.state == "routing"
+            assert (parent_outbox.source_thread_id, parent_outbox.target_thread_id) == (parent_thread, member_thread)
+            assert (member_outbox.source_thread_id, member_outbox.target_thread_id) == (member_thread, parent_thread)
+
+        monkeypatch.setattr(communication, "_accept", original_accept)
+        monkeypatch.setattr(communication, "_schedule", original_schedule)
+        recovery.changed = original_changed
+        allow_recovery = True
+        await asyncio.wait_for(recovery.resume_deferred(), timeout=20)
+
+        with case.container.thread_initial_execution_service._factory.for_owner_session(session_id, read_only=True) as owner:
+            control = owner.control_store
+            parent_outbox = control.get_communication_outbox("single-slot-parent-to-member")
+            member_outbox = control.get_communication_outbox("single-slot-member-to-parent")
+            assert parent_outbox is not None and member_outbox is not None
+            assert parent_outbox.state == member_outbox.state == "target_accepted"
+            assert parent_outbox.latest_receipt and member_outbox.latest_receipt
+            parent_inbox = control.get_communication_inbox(parent_outbox.communication_id)
+            member_inbox = control.get_communication_inbox(member_outbox.communication_id)
+            assert (parent_inbox.source_thread_id, parent_inbox.target_thread_id, parent_inbox.content) == (
+                parent_thread, member_thread, "父到成员的唯一回传",
+            )
+            assert (member_inbox.source_thread_id, member_inbox.target_thread_id, member_inbox.content) == (
+                member_thread, parent_thread, "成员到父的唯一回传",
+            )
+            assert parent_inbox.communication_id != member_inbox.communication_id
+        for inbox in (parent_inbox, member_inbox):
+            receipt = case.container.checkpointer.composer_queue_receipt(
+                session_id, inbox.target_thread_id, inbox.admission_id,
+            )
+            assert receipt is not None and receipt.disposition == "opened"
+            await _job(case, receipt.job_id)
+        assert "成员到父的唯一回传" in _wire_text(case.request(parent_call)["messages"])
+        assert "父到成员的唯一回传" in _wire_text(case.request(member_call)["messages"])
+        assert case.call_count(session_id, parent_thread) == calls_before[parent_thread] + 1
+        assert case.call_count(session_id, member_thread) == calls_before[member_thread] + 1
+        assert not case.container.workspace_activity_service.store.has_thread_recovery(session_id, parent_thread)
+        assert not case.container.workspace_activity_service.store.has_thread_recovery(session_id, member_thread)
+
+        gateway_token = set_current_gateway_id(case.gateway_id)
+        request_token = set_current_request_id(str(uuid4()))
+        try:
+            with pytest.raises(RuntimeError, match="preimage 冲突"):
+                await communication.send(
+                    session_id=session_id,
+                    thread_id=parent_thread,
+                    target_thread_id=member_thread,
+                    send_operation_id="single-slot-parent-to-member",
+                    payload=CommunicationPayload("同一发送身份不得改正文", kind="result"),
+                    team_id=team_id,
+                    source_execution=parent_execution,
+                )
+        finally:
+            reset_current_request_id(request_token)
+            reset_current_gateway_id(gateway_token)
+        case.write_actual("reciprocal-communication-single-recovery-slot", {
+            "accepted_communication_ids": accepted,
+            "parent_outbox": {"communication_id": parent_outbox.communication_id, "receipt": parent_outbox.latest_receipt},
+            "member_outbox": {"communication_id": member_outbox.communication_id, "receipt": member_outbox.latest_receipt},
+            "parent_call": parent_call,
+            "member_call": member_call,
+        })
+    finally:
+        communication._recovery = original_recovery
+        case.container.job_service._recovery = original_job_recovery
+        monkeypatch.setattr(communication, "_accept", original_accept)
+        monkeypatch.setattr(communication, "_schedule", original_schedule)
+        recovery.stop()
+        await scope.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
 async def test_team_resume_targets_the_observed_pause_of_the_assigned_turn(source_case: RuntimeSourceCase) -> None:
     case = source_case
     parent, member, intent = await _team_child(case)
@@ -4604,7 +4784,7 @@ async def test_runtime_wakeup_before_provider_preserves_started_job_and_frozen_a
         assert case.sql(session_id, thread_id, "SELECT COUNT(*) FROM context_assemblies") == [(0,)]
         trace_before = case.container.trace_event_store.read_events(session_id)
         with pytest.raises(RuntimeError, match="仍由另一个 runtime 持有"):
-            await case.container.runtime_service.reconcile_stale_executions()
+            await case.container.runtime_service.reconcile_stale_executions(session_id, thread_id)
         assert case.container.job_service._jobs[accepted.job_id] is job
         assert job.task is original_task and original_task is not None and not original_task.done()
         assert case.sql(session_id, thread_id,
@@ -6161,11 +6341,12 @@ async def completed_empty_seed_source(
             )
             worker.start()
             try:
-                attempts = worker.bind_pending_once()
+                intent = creation.control_store.get_initial_execution_intent("h5-completed-empty-creation")
+                attempts = (worker.bind_one(intent),)
             finally:
                 worker.stop()
         assert len(attempts) == 1 and attempts[0].outcome == "bound"
-        intent = creation.control_store.list_initial_execution_intents()[0]
+        intent = creation.control_store.get_initial_execution_intent("h5-completed-empty-creation")
         assert intent.state == "bound" and intent.thread_id == thread_id
         saver = case.container.checkpointer
         admission = saver._storage.executions.execution_admission(
@@ -6678,6 +6859,8 @@ async def test_initial_binding_durable_admission_crash_before_bound_recovers_sam
         json.loads(case.control.environment["BACKYARD_E2E_TEST_CONTROL"]),
         {"action": "release_match", "barrier_id": "initial-admission"},
     ))
+    # 共享 Backend 就绪先于候选恢复。以真实子模型请求为界，再读取原 Job。
+    await _wait_until(lambda: case.call_count(session_id, intent["thread_id"]) == 1)
     child_job = await _job(case, intent["job_id"])
     assert (child_job["job_id"], child_job["session_id"], child_job["thread_id"]) == (intent["job_id"], session_id, intent["thread_id"])
     after = case.snapshot(session_dir)
@@ -6759,6 +6942,7 @@ async def test_delegated_result_recovers_across_report_acceptance(
         if result_delivery == "queue":
             recovered = (await case.client.get(control_url, params=target)).raise_for_status().json()["data"]
             assert recovered["advancement_paused"] and recovered["execution_id"] is None
+            await _wait_until(lambda: bool(case.snapshot(session_node)["parent"]["background_results"]))
             pending_result, = case.snapshot(session_node)["parent"]["background_results"]
             assert pending_result[1] is None and pending_result[-2:] == (None, None)
             if original_result is not None:
@@ -6859,6 +7043,7 @@ async def test_h6_backend_hard_restart_keeps_child_and_runtime_report_identity(
         await case.restart(hard=hard, while_stopped=(
             lambda: case.control.release(report_call, "model.response_ready")
         ) if hard else None)
+        await _wait_until(lambda: case.snapshot(session_dir)["parent"]["executions"][-1][3] == "execution_lost")
         after = case.snapshot(session_dir)
         case.write_actual(f"h6-after-{'hard' if hard else 'second'}-restart", after)
         assert after["intent"] == before["intent"] and after["frozen_seed"] == before["frozen_seed"]

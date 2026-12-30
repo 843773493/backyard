@@ -2,6 +2,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -16,6 +17,7 @@ from app.gateway.runtime.managed_backend import (
 from app.gateway.runtime.process_lifecycle import (
     AdoptedManagedProcess,
     ManagedProcess,
+    ProcessCloseDeadline,
     _capture_windows_process_tree,
     wait_process_exit,
 )
@@ -154,25 +156,31 @@ def test_managed_process_kills_group_after_timeout(
     assert log_file.closed
 
 
+@pytest.mark.parametrize("shutdown_accepted", [False, True])
 def test_managed_process_windows_stops_complete_process_tree(
     monkeypatch: pytest.MonkeyPatch,
     managed_process_stub_factory,
     windows_process_tree_stub,
+    shutdown_accepted: bool,
 ) -> None:
     process = managed_process_stub_factory(timeout_once=False)
     log_file = _LogFile()
     monkeypatch.setattr(os, "name", "nt")
 
-    ManagedProcess(process=process, log_file=log_file).close()
+    ManagedProcess(process=process, log_file=log_file).close(
+        budget=ProcessCloseDeadline(time.monotonic() + 1, time.monotonic() + 2, shutdown_accepted))
 
-    assert process.terminate_calls == 1
+    assert process.terminate_calls == (0 if shutdown_accepted else 1)
+    assert process.wait_calls == 1
     assert log_file.closed is True
 
 
+@pytest.mark.parametrize("shutdown_accepted", [False, True])
 def test_managed_process_windows_force_kills_complete_process_tree_after_timeout(
     monkeypatch: pytest.MonkeyPatch,
     managed_process_stub_factory,
     windows_process_tree_stub,
+    shutdown_accepted: bool,
 ) -> None:
     process = managed_process_stub_factory(timeout_once=True)
     log_file = _LogFile()
@@ -180,9 +188,9 @@ def test_managed_process_windows_force_kills_complete_process_tree_after_timeout
 
     managed = ManagedProcess(process=process, log_file=log_file)
     with pytest.raises(TimeoutError, match="未完成优雅关闭") as raised:
-        managed.close(timeout_seconds=0.01)
+        managed.close(budget=ProcessCloseDeadline(time.monotonic() + 0.01, time.monotonic() + 1, shutdown_accepted))
 
-    assert process.terminate_calls == 1
+    assert process.terminate_calls == (0 if shutdown_accepted else 1)
     assert process.kill_calls == 1
     assert process.wait_calls == 2
     assert managed.close_failure is raised.value
@@ -597,4 +605,18 @@ def test_dead_service_releases_remaining_process_group(
     assert not handle.release_if_exited()
     handle.close()
     assert calls == (["http", "terminate"] if alive_before_request else ["terminate"])
+    assert handle.release_if_exited()
+
+
+
+@pytest.mark.parametrize("exit_notification_process", [17], indirect=True)
+def test_plugin_nonzero_exit_before_stop_is_not_success(exit_notification_process):
+    process = exit_notification_process
+    handle = ManagedProcess(process, _LogFile())
+    handle.confirm_service_identity(process.pid)
+    process.stdin.close()
+    assert process.wait(timeout=3) == 17
+    now = time.monotonic()
+    with pytest.raises(RuntimeError, match="插件 关闭失败: .*exit=17"):
+        handle.close(budget=ProcessCloseDeadline(now + 1, now + 2, False))
     assert handle.release_if_exited()

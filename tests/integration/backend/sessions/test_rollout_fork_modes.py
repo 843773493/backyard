@@ -7054,6 +7054,7 @@ async def test_production_lifespan_recovers_unpublished_fork(
     _isolate_non_navigation_services(restarted, monkeypatch)
     async with main.lifespan(main.app) as _main_lifespan_state:
         await _main_lifespan_state["after_http_startup"]()
+        await restarted.thread_recovery.ensure_ready(record.session_id, record.main_thread_id)
         durable = restarted.session_service.path_resolver.catalog_store.get_creation_record(
             record.session_creation_idempotency_key
         )
@@ -9783,6 +9784,7 @@ async def test_production_lifespan_recovers_detached_fork_after_source_deletion(
     _isolate_non_navigation_services(restarted, monkeypatch)
     async with main.lifespan(main.app) as _main_lifespan_state:
         await _main_lifespan_state["after_http_startup"]()
+        await restarted.thread_recovery.ensure_ready(record.session_id, record.main_thread_id)
         durable = restarted.session_service.path_resolver.catalog_store.get_creation_record(
             record.session_creation_idempotency_key
         )

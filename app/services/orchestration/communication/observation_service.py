@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sys
 import time
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Iterator
 from contextlib import aclosing, asynccontextmanager, closing, nullcontext
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -95,10 +96,14 @@ from app.services.orchestration.communication.observation_persistence import (
 
 if TYPE_CHECKING:
     from app.schemas.event import Event
+    from app.services.infrastructure.workspace_state_store.collaboration_maintenance import (
+        CollaborationMaintenance,
+    )
     from app.services.orchestration.communication.service import (
         SessionCommunicationService,
     )
 
+logger = logging.getLogger(__name__)
 RECOVERY_WINDOW = timedelta(days=1)
 _DELETED = (SessionDeletionPendingError, NotFoundError)
 
@@ -123,9 +128,10 @@ class SystemDeadlineTimer:
 
 
 class CommunicationObservationService:
-    def __init__(self, communication: SessionCommunicationService, query: SessionContextQueryService, *, clock: WaitClock | None = None, deadline_timer: DeadlineTimer | None = None) -> None:
+    def __init__(self, communication: SessionCommunicationService, query: SessionContextQueryService, *, maintenance: CollaborationMaintenance, clock: WaitClock | None = None, deadline_timer: DeadlineTimer | None = None) -> None:
         self._communication = communication
         self._query = query
+        self._maintenance = maintenance
         self._clock = clock if clock is not None else SystemWaitClock()
         self._deadline_timer = deadline_timer if deadline_timer is not None else SystemDeadlineTimer()
         self._changed = asyncio.Condition()
@@ -134,20 +140,18 @@ class CommunicationObservationService:
         sessions_root = communication._sessions.path_resolver.sessions_root
         self._source_locks = OperationHolderGate(sessions_root, namespace="observation_source")
         self._target_locks = OperationHolderGate(sessions_root, namespace="observation_target")
-        self._recoveries: dict[tuple[str, str, str], asyncio.Task[None]] = {}
 
     def _gate(self) -> SessionLifecycleGate:
         return SessionLifecycleGate(self._communication._sessions.path_resolver.sessions_root)
 
     @asynccontextmanager
-    async def _hold(self, side: str, observation_id: str) -> AsyncIterator[None]:
+    async def _hold(self, side: str, observation_id: str, session_id: str, thread_id: str) -> AsyncIterator[None]:
         locks = self._source_locks if side == "source" else self._target_locks
         try:
             async with locks.lock_for(observation_id):
                 yield
         finally:
-            # 真实 owner 完成或停止后唤醒 GC/恢复；不把过去期限当成零等待定时器。
-            self._gc_changed.set()
+            self._communication._recovery.changed(session_id, thread_id)
 
     def _replay_store(self, session_id: str) -> SessionControlStore:
         resolver = self._communication._sessions.path_resolver
@@ -295,7 +299,7 @@ class CommunicationObservationService:
                     store = self._replay_store(session_id)
                 with closing(store):
                     observation_id, target_cursor, ordinal = self._source_cursor(store, source, cast(str, cursor))
-        async with self._hold("source", observation_id):
+        async with self._hold("source", observation_id, session_id, thread_id):
             now = self._clock.utc_now()
             if source_call_created_at + RECOVERY_WINDOW <= self._clock.utc_now():
                 raise RemoteObservationError("operation-retry-expired")
@@ -356,10 +360,13 @@ class CommunicationObservationService:
                 try:
                     async with service._sessions.session_write_admission(session_id, new_operation=True):
                         with closing(service._store(session_id)) as store:
-                            store.admit_remote_observation(observation_id, side="source", request={"input": input_value, "envelope": envelope.model_dump(mode="json")}, expires_at=envelope.expires_at.isoformat())
-                            root_lease = _get_or_takeover_observation_lease(store, "source-observation|" + observation_id, input_value)
-                            previous = store.admit_remote_page(observation_id, side="source", page_identity=page_id, page_ordinal=ordinal, request=page_request)
-                            page_lease = _get_or_takeover_observation_lease(store, "source-page|" + page_id, page_request)
+                            with service._recovery.writing(session_id, thread_id):
+                                if existing is None:
+                                    self._maintenance.register_expiry(session_id, envelope.expires_at)
+                                store.admit_remote_observation(observation_id, side="source", request={"input": input_value, "envelope": envelope.model_dump(mode="json")}, expires_at=envelope.expires_at.isoformat())
+                                root_lease = _get_or_takeover_observation_lease(store, "source-observation|" + observation_id, input_value)
+                                previous = store.admit_remote_page(observation_id, side="source", page_identity=page_id, page_ordinal=ordinal, request=page_request)
+                                page_lease = _get_or_takeover_observation_lease(store, "source-page|" + page_id, page_request)
                 except _DELETED as error:
                     raise RemoteObservationError("target-deleted") from error
                 self._gc_changed.set()
@@ -445,6 +452,18 @@ class CommunicationObservationService:
             raise ValueError("通信 read 只接受单个 Session 资源")
         result = await self._source_call(session_id=session_id, thread_id=thread_id, source_call_id=source_call_id, source_call_created_at=source_call_created_at, operation="read", destination=resource, query=request.model_dump(mode="json"))
         return SessionContextReadResultDTO.model_validate(result)
+
+    @staticmethod
+    def pending(store: SessionControlStore, thread_id: str) -> Iterator[tuple[str, str]]:
+        for observation in store.list_remote_observations(thread_id=thread_id):
+            if not _all_observation_leases_terminal(store, _observation_lease_identities(store, observation)):
+                yield observation.side, observation.observation_id
+
+    def cover_expiry(self, session_id: str, store: SessionControlStore) -> None:
+        if (deadline := store.first_observation_expiry()) is not None:
+            self._maintenance.register_expiry(session_id, deadline)
+            if (loop := self._communication._loop) is not None:
+                loop.call_soon_threadsafe(self._gc_changed.set)
 
     async def wait(
         self, *, session_id: str, thread_id: str, source_call_id: str, source_call_created_at: datetime,
@@ -572,7 +591,7 @@ class CommunicationObservationService:
                 session_resource_uri(target.workspace_id, target.session_id), "workspace",
             ):
                 raise RemoteObservationError("read-snapshot-mismatch")
-        async with self._hold("target", request.observation_id):
+        async with self._hold("target", request.observation_id, target.session_id, target.thread_id):
             if request.expires_at <= self._clock.utc_now():
                 raise RemoteObservationError("operation-retry-expired")
             # 模式被本次 grant 覆盖，但原冻结业务 envelope 始终不变。
@@ -599,16 +618,21 @@ class CommunicationObservationService:
                     await service._sessions.resolve_thread(target.session_id, target.thread_id)
                 with closing(service._store(target.session_id)) as store:
                     prepared = None
+                    existing_observation = store.get_remote_observation(request.observation_id, side="target")
                     if not recovery and request.operation == "read" and read_query.cursor is not None:
-                        existing = store.get_remote_observation(request.observation_id, side="target")
-                        if existing is None or existing.snapshot is None:
+                        if existing_observation is None or existing_observation.snapshot is None:
                             raise RemoteObservationError("read-snapshot-expired")
                         # 认证先于页准入；坏 cursor 不得占据 ordinal 或留下新 lease。
-                        prepared = self._read_page(request, existing.snapshot, store)
-                    observation = store.admit_remote_observation(request.observation_id, side="target", request=root_request, expires_at=request.expires_at.isoformat())
-                    root_lease = _get_or_takeover_observation_lease(store, "target-observation|" + request.observation_id, root_request)
-                    previous = store.admit_remote_page(request.observation_id, side="target", page_identity=request.page_identity, page_ordinal=request.page_ordinal, request=request.model_dump(mode="json"))
-                    page_lease = _get_or_takeover_observation_lease(store, "target-page|" + request.page_identity, request.model_dump(mode="json"))
+                        prepared = self._read_page(request, existing_observation.snapshot, store)
+                    with (service._recovery.writing(target.session_id, target.thread_id)
+                          if not recovery
+                          else nullcontext()):
+                        if existing_observation is None:
+                            self._maintenance.register_expiry(target.session_id, request.expires_at)
+                        observation = store.admit_remote_observation(request.observation_id, side="target", request=root_request, expires_at=request.expires_at.isoformat())
+                        root_lease = _get_or_takeover_observation_lease(store, "target-observation|" + request.observation_id, root_request)
+                        previous = store.admit_remote_page(request.observation_id, side="target", page_identity=request.page_identity, page_ordinal=request.page_ordinal, request=request.model_dump(mode="json"))
+                        page_lease = _get_or_takeover_observation_lease(store, "target-page|" + request.page_identity, request.model_dump(mode="json"))
                     if recovery:
                         await service._sessions.resolve_thread(target.session_id, target.thread_id)
             await observe_phase(request.source_call_id, "observation.target.admitted", details={
@@ -827,19 +851,6 @@ class CommunicationObservationService:
             for identity in identities:
                 _cancel_observation_lease_if_present(store, identity)
 
-    def _collect_observations(self, store: SessionControlStore) -> datetime | None:
-        now = self._clock.utc_now()
-        next_expiry = None
-        for observation in store.list_remote_observations():
-            moment = datetime.fromisoformat(observation.expires_at)
-            if moment > now:
-                next_expiry = moment if next_expiry is None else min(next_expiry, moment)
-                continue
-            identities = _observation_lease_identities(store, observation)
-            if _all_observation_leases_terminal(store, identities):
-                store.delete_remote_observation(observation.observation_id, side=observation.side)
-        return next_expiry
-
     async def drain_session(self, session_id: str) -> None:
         """生产删除 callback 已持有 gate；只完成原记录，不再准入/重入 gate。"""
         with closing(self._communication._store(session_id)) as store:
@@ -852,53 +863,46 @@ class CommunicationObservationService:
         self._gc_changed.set()
         await self.notify()
 
+    @staticmethod
+    def _collect_observations(store: SessionControlStore, now: datetime) -> list[tuple[str, str]]:
+        pending: list[tuple[str, str]] = []
+        for observation in store.list_remote_observations(expired_by=now):
+            identities = _observation_lease_identities(store, observation)
+            if _all_observation_leases_terminal(store, identities):
+                store.delete_remote_observation(observation.observation_id, side=observation.side)
+            else:
+                pending.append((observation.side, observation.observation_id))
+        return pending
+
+    async def _collect_session(self, session_id: str, now: datetime) -> None:
+        # 持有者可以跨网络等待。释放 Session 门再核实，到期批次只覆盖本轮起点。
+        for retried in (False, True):
+            async with self._communication._sessions.session_write_admission(session_id):
+                with closing(self._communication._store(session_id)) as store:
+                    pending = self._collect_observations(store, now)
+                    if not pending:
+                        self._maintenance.finish_expiry(session_id, store.first_observation_expiry())
+                        return
+            if retried:
+                raise RuntimeError(f"已到期观察仍有未结操作: {pending}")
+            for side, observation_id in pending:
+                await self.recover_observation(session_id, side, observation_id, wait=True)
+
     async def collect_expired(self) -> datetime | None:
         resolver = self._communication._sessions.path_resolver
         now = self._clock.utc_now()
-        next_expiry = None
-        _revision, nodes = resolver.catalog_store.read_nodes_snapshot(kind="session")
-        for node in nodes:
-            if node.state != "active":
-                continue
+        for session_id in self._maintenance.due_observations(now):
             try:
-                async with self._communication._sessions.session_write_admission(node.node_id):
-                    with closing(self._communication._store(node.node_id)) as store:
-                        moment = self._collect_observations(store)
-                        if moment is not None:
-                            next_expiry = moment if next_expiry is None else min(next_expiry, moment)
+                await self._collect_session(session_id, now)
             except _DELETED:
-                continue
-        replay_expiry = await resolver.collect_expired_operation_replays(now=now)
-        if replay_expiry is not None:
-            next_expiry = replay_expiry if next_expiry is None else min(next_expiry, replay_expiry)
-        return next_expiry
+                self._maintenance.finish_expiry(session_id, None)
+            except Exception:
+                logger.exception("通信观察到期清理失败，稍后重试: session_id=%s", session_id)
+                self._maintenance.defer_expiry(session_id, now, now + timedelta(minutes=5))
+        deadlines = (self._maintenance.next_expiry(), await resolver.collect_expired_operation_replays(now=now))
+        return min((value for value in deadlines if value is not None), default=None)
 
-    async def _schedule_recovery(self) -> None:
-        service = self._communication
-        _revision, nodes = service._sessions.path_resolver.catalog_store.read_nodes_snapshot(kind="session")
-        for node in nodes:
-            if node.state != "active":
-                continue
-            try:
-                async with self._gate().shared(node.node_id):
-                    service._sessions.assert_session_active(node.node_id)
-                    with closing(service._store(node.node_id)) as store:
-                        pending = [item for item in store.list_remote_observations() if not _all_observation_leases_terminal(store, _observation_lease_identities(store, item))]
-            except _DELETED:
-                continue
-            for item in pending:
-                if item.side == "source" and datetime.fromisoformat(item.expires_at) > self._clock.utc_now():
-                    continue
-                key = (node.node_id, item.side, item.observation_id)
-                if key in self._recoveries:
-                    continue
-                task = asyncio.create_task(self._recover_observation(*key, wait=True), name="communication-observation-recovery")
-                self._recoveries[key] = task
-                service._tasks[task] = None
-                task.add_done_callback(service._finished)
-                task.add_done_callback(lambda _task, key=key: self._recoveries.pop(key))
-
-    async def _recover_observation(self, session_id: str, side: str, observation_id: str, *, wait: bool = False) -> None:
+    async def recover_observation(self, session_id: str, side: str, observation_id: str, *, wait: bool = False) -> None:
         locks = self._source_locks if side == "source" else self._target_locks
         async with locks.lock_for(observation_id, wait=wait) as guard:
             if not guard.acquired:
@@ -912,8 +916,6 @@ class CommunicationObservationService:
                         if observation is None:
                             return
                         if _all_observation_leases_terminal(store, _observation_lease_identities(store, observation)):
-                            # 其它进程的原 holder 刚完成；OS 释放也唤醒本进程 GC。
-                            self._gc_changed.set()
                             return
                         pages = store.list_remote_pages(observation_id, side=side)
                 if side == "target" and pages:
@@ -933,7 +935,8 @@ class CommunicationObservationService:
                 return
             finally:
                 if resumed:
-                    self._gc_changed.set()
+                    payload = observation.request["envelope"] if side == "source" else observation.request
+                    self._communication._recovery.changed(session_id, payload[side]["thread_id"])
 
     def _cancel_stopped_holder(self, store: SessionControlStore, observation: RemoteObservation) -> None:
         """OS 锁证明旧 holder 停止且无法重放；取消证据先提交，再终结原 lease。"""
@@ -963,7 +966,6 @@ class CommunicationObservationService:
         while True:
             self._communication._check_failure()
             self._gc_changed.clear()
-            await self._schedule_recovery()
             next_expiry = await self.collect_expired()
             timeout = None if next_expiry is None else max((next_expiry - self._clock.utc_now()).total_seconds(), 0)
             try:

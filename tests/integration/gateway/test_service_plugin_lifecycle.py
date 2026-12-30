@@ -201,6 +201,7 @@ def _wait_for_plugin(
     *,
     plugin_id: str = "probe",
     workspace_id: str | None = None,
+    state: str = "ready",
 ) -> dict[str, object]:
     response = _wait_for(
         client,
@@ -211,7 +212,7 @@ def _wait_for_plugin(
                 isinstance(item, dict)
                 and item.get("binding", {}).get("plugin_id") == plugin_id
                 and item.get("binding", {}).get("workspace_id") == workspace_id
-                and item.get("state") == "ready"
+                and item.get("state") == state
                 for item in value["data"].get("plugins", [])
             )
         ),
@@ -416,7 +417,8 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
             assert isinstance(workspace_saved_data, dict)
             assert workspace_saved_data["edit"]["state"] == "active"
             workspace_before = _wait_for_plugin(client, gateway_id, launcher,
-                plugin_id="workspace-probe", workspace_id=workspace_id)
+                plugin_id="workspace-probe", workspace_id=workspace_id, state="sleeping")
+            assert workspace_before["instance"] is None
 
             def call_plugin(item: dict) -> None:
                 binding, instance = item["binding"], item["instance"]
@@ -433,7 +435,6 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
                 assert value["request_id"] == response.headers["X-Request-ID"]
 
             call_plugin(before_handoff)
-            call_plugin(workspace_before)
             skills_path = f"/api/gateway/skill-sources/{gateway_id}/workspaces/{workspace_id}"
             original_skills = _json_request(client, "GET", skills_path)["data"]
             assert isinstance(original_skills, dict)
@@ -477,7 +478,7 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
                 {"gateway_id": gateway_id, "source_id": "proof", "query": "source"})["data"]
             assert isinstance(catalog, dict)
             acquisition = {"gateway_id": gateway_id, "source_id": "proof", "catalog_revision": catalog["catalog_revision"],
-                "artifact": catalog["items"][0]}
+                "artifact": catalog["items"][0], "source_base_url": plugin_source["base_url"], "source_query": "source"}
             operation = {"gateway_id": gateway_id, "operation_id": "launcher-inflight-install"}
             plugin_source["download_wait_seconds"] = 120
             accepted = _json_request(client, "POST", "/api/gateway/service-plugins/install", acquisition | operation)["data"]
@@ -548,9 +549,11 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
                 previous_binding = previous["binding"]
                 assert isinstance(previous_binding, dict)
                 actual = _wait_for_plugin(client, gateway_id, launcher,
-                    plugin_id=previous_binding["plugin_id"], workspace_id=previous_binding["workspace_id"])
+                    plugin_id=previous_binding["plugin_id"], workspace_id=previous_binding["workspace_id"],
+                    state=previous["state"])
                 assert actual["instance"] == previous["instance"]
-                call_plugin(actual)
+                if actual["instance"] is not None:
+                    call_plugin(actual)
             assert logging_state() == initial_logging
             assert _json_request(client, "GET", skills_path)["data"] == original_skills
             surviving_install = _json_request(client, "POST", "/api/gateway/service-plugins/install-operation", operation)["data"]
@@ -583,8 +586,11 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
             terminal = _wait_for(client, "/api/gateway/service-plugins/install-operation",
                 lambda value: isinstance(value.get("data"), dict) and value["data"]["status"] == "cancelled",
                 method="POST", payload=operation, process=launcher)["data"]
+            # 首次受理复核目录一次；安装操作查询和跨代重启不重读目录，制品只下载一次。
             assert plugin_source["calls"] == [
-                {"path": "/catalog", "query": {"query": ["source"]}}, {"path": "/plugin.zip", "query": {}},
+                {"path": "/catalog", "query": {"query": ["source"]}},
+                {"path": "/catalog", "query": {"query": ["source"]}},
+                {"path": "/plugin.zip", "query": {}},
             ], "查询／跨代取消不得再次请求来源"
             after_cancel = _json_request(client, "POST", "/api/gateway/service-plugins/inventory", {"gateway_id": gateway_id})["data"]
             assert isinstance(after_cancel, dict)
@@ -606,11 +612,13 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
             assert instance_after["process_id"] == plugin_pid_before
             assert instance_after["instance_id"] == instance_id_before
             workspace_after = _wait_for_plugin(client, gateway_id, launcher,
-                plugin_id="workspace-probe", workspace_id=workspace_id)
+                plugin_id="workspace-probe", workspace_id=workspace_id, state="sleeping")
             assert workspace_after["instance"] == workspace_before["instance"], "Gateway 接管不能替换工作区实例"
             call_plugin(plugin_after)
-            call_plugin(workspace_after)
-            assert _json_request(client, "GET", skills_path)["data"] == original_skills, "接管须恢复原代码与纯声明贡献，不能改变说明来源代际"
+            adopted_skills = _json_request(client, "GET", skills_path)["data"]
+            # 订阅游标随 Gateway 进程换代，来源内容和 revision 必须保持一致。
+            assert adopted_skills["user_binding_cursor"] != original_skills["user_binding_cursor"]
+            assert adopted_skills == {**original_skills, "user_binding_cursor": adopted_skills["user_binding_cursor"]}
             active_config = _json_request(client, "GET", source_path)["data"]
             assert isinstance(active_config, dict)
             adopted_logging = logging_state()
@@ -621,17 +629,13 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
             plugin_process = psutil.Process(plugin_pid)
             instance_id = instance_after["instance_id"]
             assert plugin_pid > 0 and instance_id
-            workspace_instance = workspace_after["instance"]
-            assert isinstance(workspace_instance, dict)
-            workspace_process = psutil.Process(workspace_instance["process_id"])
+            assert workspace_after["instance"] is None
 
             stopped = _stop_launcher(launcher, node=node, project_root=project_root,
                 environment=environment)
             assert stopped.returncode == 0, stopped.stderr
             plugin_process.wait(timeout=20)
             assert not process_is_alive(plugin_process)
-            workspace_process.wait(timeout=20)
-            assert not process_is_alive(workspace_process)
             unregister_test_process(launcher)
 
             # 完整停机后的恢复沿已保存配置，不复用旧进程或手工补建运行状态。
@@ -641,13 +645,20 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
             )
             register_test_process(launcher, launcher.terminate)
             cold_plugins = [_wait_for_plugin(client, gateway_id, launcher, plugin_id=plugin_id,
-                workspace_id=owner) for plugin_id, owner in (("probe", None), ("workspace-probe", workspace_id))]
+                workspace_id=owner, state=state) for plugin_id, owner, state in (
+                    ("probe", None, "ready"), ("workspace-probe", workspace_id, "sleeping"),
+                )]
             assert _json_request(client, "POST", "/api/gateway/service-plugins/install-operation", operation)["data"] == terminal
-            assert len(plugin_source["calls"]) == 2, "普通冷启动不得重放已取消下载"
+            assert sum(call["path"] == "/plugin.zip" for call in plugin_source["calls"]) == 1, \
+                "普通冷启动不得重放已取消下载"
             cold_processes = []
             for old, cold in zip((plugin_after, workspace_after), cold_plugins, strict=True):
                 cold_instance, old_instance = cold["instance"], old["instance"]
-                assert isinstance(cold_instance, dict) and isinstance(old_instance, dict)
+                assert (cold_instance is None) == (old_instance is None)
+                if cold_instance is None:
+                    assert cold["state"] == "sleeping" and old["state"] == "sleeping"
+                    continue
+                assert isinstance(old_instance, dict)
                 assert cold_instance["instance_id"] != old_instance["instance_id"]
                 assert cold["binding"] == old["binding"]
                 call_plugin(cold)

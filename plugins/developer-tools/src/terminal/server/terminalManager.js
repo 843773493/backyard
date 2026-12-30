@@ -123,6 +123,15 @@ export class TerminalManager {
     const pid = Number(record.os_pid);
     let stat = null;
     try {
+      // Windows 冷启动已经没有原 Job 句柄。根 PID 消失只证明终端已退出，
+      // 不证明后代回收或命令成功；保留 unknown、原输出和缺失的退出回执。
+      if (process.platform === "win32" && Number.isSafeInteger(record.os_pid) && pid > 0
+        && !processExists(pid)) {
+        return {
+          ...record, status: "exited", reconciliation_status: "unknown", updated_at: nowIso(),
+          last_command_status: record.last_command_status === "running" ? "exited" : record.last_command_status,
+        };
+      }
       stat = await readProcessStat(pid);
     } catch (error) {
       logger.error(
@@ -581,7 +590,7 @@ export class TerminalManager {
     return { deleted: true, terminal_id: id, terminal: session.snapshot() };
   }
 
-  async shutdown(reason = "terminal_manager_shutdown", { shutdownWaitTimeoutMs = 5000 } = {}) {
+  beginShutdown(reason) {
     this.closingRequested = true;
     if (!this.shutdownPromise) {
       // 原容量队尾持有所有已接纳创建；观察超时不取消它或另起一批关闭。
@@ -601,9 +610,14 @@ export class TerminalManager {
       // 观察者可能已到期；原执行失败仍由上面记录，不产生悬空rejection。
       void execution.catch(() => undefined);
     }
+    return this.shutdownPromise;
+  }
+
+  async shutdown(reason = "terminal_manager_shutdown", { shutdownWaitTimeoutMs = 5000 } = {}) {
+    const execution = this.beginShutdown(reason);
     let timer;
     try {
-      await Promise.race([this.shutdownPromise, new Promise((_, reject) => {
+      await Promise.race([execution, new Promise((_, reject) => {
         timer = setTimeout(() => {
           const pendingTerminalIds = this.shutdownStage === "creations"
             ? [...this.terminalsById.values()].filter((session) => session.status === "created").map((session) => session.id)

@@ -101,7 +101,7 @@ async def test_failed_recovery_keeps_original_receipt_and_rejects_new_request_fo
     request = RestartPluginRequest(
         gateway_id=gateway_id, package_id=first.binding.package_id, plugin_id=first.binding.plugin_id,
         package_version=first.binding.package_version, revision=revision,
-        workspace_config_revision=str(commit_revision), workspace_attempt_id=first.workspace_attempt_id,
+        workspace_config_revision=str(commit_revision), expected_attempt_id=first.workspace_attempt_id,
         operation_id="retry-first-attempt",
     )
     try:
@@ -116,7 +116,7 @@ async def test_failed_recovery_keeps_original_receipt_and_rejects_new_request_fo
         with pytest.raises(ConfigConflictError, match="失败尝试已变化"):
             owner.recover(stale, revision, commit_revision)
         assert owner.slot(gateway_id, revision, commit_revision) == second
-        current = stale.model_copy(update={"workspace_attempt_id": second.workspace_attempt_id})
+        current = stale.model_copy(update={"expected_attempt_id": second.workspace_attempt_id})
         next_attempt = owner.recover(current, revision, commit_revision)
         assert next_attempt.state == "starting" and next_attempt.workspace_attempt_id != second.workspace_attempt_id
     finally:

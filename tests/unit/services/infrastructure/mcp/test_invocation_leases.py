@@ -221,6 +221,105 @@ def test_committed_local_edit_or_rejection_does_not_release_sibling_call(lease_c
     assert ledger.get_lease(qualification.lease_id).status == "released"
 
 
+def test_programmatic_mcp_child_uses_parent_qualification_until_parent_result(lease_case, committed_result):
+    owner, ledger, _path = lease_case
+    binding = owner.binding_snapshot().resolve("mcp__mini__echo")
+    parent_call_id = "run-parent-call"
+    with owner.execution_handles.reserve_model_call(
+        owner.binding_snapshot(), session_id="programmatic-session", thread_id="programmatic-thread",
+        model_call_id="programmatic-model",
+    ) as retain:
+        retain([{"name": "run_code", "id": parent_call_id, "args": {"code": "return None"}}])
+
+    qualification, = [lease for lease in ledger.leases_for_resource(binding.connection_ref)
+                      if lease.holder_session_id == "programmatic-session"]
+    child_use = McpResourceUse(
+        holder_id="programmatic-child-holder",
+        operation_id=software_tool_operation_id(
+            "mcp_call", "programmatic-session", "programmatic-thread", "programmatic-model", "child-call",
+        ),
+        session_id="programmatic-session", thread_id="programmatic-thread", model_call_id="programmatic-model",
+        programmatic_parent_call_id=parent_call_id,
+    )
+    with pytest.raises(ExtensionTargetResolutionError, match="父资格"), owner.execution_handles.execution_target(
+        binding, replace(child_use, programmatic_parent_call_id="other-parent"),
+    ):
+        pytest.fail("未被 Provider run_code 输出授权的父调用不得派发 MCP 子调用")
+
+    with owner.execution_handles.execution_target(binding, child_use) as execution:
+        execution.started = execution.result_confirmed = True
+    assert ledger.get_lease(qualification.lease_id).status == "active"
+
+    owner.execution_handles.acknowledge_tool_results(
+        "programmatic-session", "programmatic-thread",
+        (committed_result(model_call_id="programmatic-model", call_id=parent_call_id),),
+    )
+    assert ledger.get_lease(qualification.lease_id).status == "released"
+
+
+def test_cancelled_programmatic_mcp_child_keeps_unknown_operation_after_parent_settlement(
+    lease_case, committed_result,
+):
+    owner, ledger, _path = lease_case
+    binding = owner.binding_snapshot().resolve("mcp__mini__echo")
+    parent_call_id = "cancelled-run-parent"
+    with owner.execution_handles.reserve_model_call(
+        owner.binding_snapshot(), session_id="cancelled-programmatic-session",
+        thread_id="cancelled-programmatic-thread", model_call_id="cancelled-programmatic-model",
+    ) as retain:
+        retain([{"name": "run_code", "id": parent_call_id, "args": {"code": "pass"}}])
+    qualification, = [lease for lease in ledger.leases_for_resource(binding.connection_ref)
+                      if lease.holder_session_id == "cancelled-programmatic-session"]
+    child_use = McpResourceUse(
+        holder_id="cancelled-programmatic-child",
+        operation_id=software_tool_operation_id(
+            "mcp_call", "cancelled-programmatic-session", "cancelled-programmatic-thread",
+            "cancelled-programmatic-model", "cancelled-child-call",
+        ),
+        session_id="cancelled-programmatic-session", thread_id="cancelled-programmatic-thread",
+        model_call_id="cancelled-programmatic-model", programmatic_parent_call_id=parent_call_id,
+    )
+    with pytest.raises(asyncio.CancelledError), owner.execution_handles.execution_target(binding, child_use) as execution:
+        execution.started = True
+        raise asyncio.CancelledError
+
+    operation = [lease for lease in ledger.leases_for_resource(binding.connection_ref)
+                 if lease.lease_id.startswith("mcp-invocation:")]
+    assert len(operation) == 1 and operation[0].status == "reconcile_required"
+    assert ledger.get_lease(qualification.lease_id).status == "active"
+    owner.execution_handles.acknowledge_tool_results(
+        "cancelled-programmatic-session", "cancelled-programmatic-thread",
+        (committed_result(model_call_id="cancelled-programmatic-model", call_id=parent_call_id),),
+    )
+    assert ledger.get_lease(qualification.lease_id).status == "released"
+    assert ledger.get_lease(operation[0].lease_id).status == "reconcile_required"
+
+
+def test_revoked_programmatic_mcp_parent_cannot_start_child(lease_case, monkeypatch):
+    owner, ledger, _path = lease_case
+    binding = owner.binding_snapshot().resolve("mcp__mini__echo")
+    parent_call_id = "revoked-run-parent"
+    with owner.execution_handles.reserve_model_call(
+        owner.binding_snapshot(), session_id="revoked-programmatic-session",
+        thread_id="revoked-programmatic-thread", model_call_id="revoked-programmatic-model",
+    ) as retain:
+        retain([{"name": "run_code", "id": parent_call_id, "args": {"code": "pass"}}])
+    child_use = McpResourceUse(
+        holder_id="revoked-programmatic-child",
+        operation_id=software_tool_operation_id(
+            "mcp_call", "revoked-programmatic-session", "revoked-programmatic-thread",
+            "revoked-programmatic-model", "revoked-child-call",
+        ),
+        session_id="revoked-programmatic-session", thread_id="revoked-programmatic-thread",
+        model_call_id="revoked-programmatic-model", programmatic_parent_call_id=parent_call_id,
+    )
+    monkeypatch.setattr(owner.execution_handles, "_retention_error", lambda _binding: "MCP 连接准入已撤销")
+    with pytest.raises(ExtensionTargetResolutionError, match="准入已撤销"), owner.execution_handles.execution_target(binding, child_use):
+        pytest.fail("原父调用资格不能绕过 MCP 连接撤权")
+    assert not [lease for lease in ledger.leases_for_resource(binding.connection_ref)
+                if lease.lease_id.startswith("mcp-invocation:")]
+
+
 def test_connection_registration_and_exact_cold_occupancy(lease_case, resource_use):
     owner, ledger, path = lease_case
     binding = owner.binding_snapshot().resolve("mcp__mini__echo")

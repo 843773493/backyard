@@ -141,7 +141,8 @@ def test_plugin_actual_diagnostics_partial_failure_and_restart_inheritance(
         statuses = exchange("POST", "/api/gateway/service-plugins/status", json={"gateway_id": gateway_id})
         for slot in statuses["plugins"]:
             exchange("POST", "/api/gateway/service-plugins/restart", json={"gateway_id": gateway_id,
-                **{key: value for key, value in slot["binding"].items() if key != "enabled"}, "revision": slot["revision"]})
+                **{key: value for key, value in slot["binding"].items() if key != "enabled"}, "revision": slot["revision"],
+                "expected_instance_id": slot["instance"]["instance_id"], "operation_id": f"observation-restart-{slot['binding']['plugin_id']}"})
         restarted = diagnostics()
         for name, item in restarted.items():
             assert item["instance"]["instance_id"] != initial[name]["instance"]["instance_id"]

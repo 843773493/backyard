@@ -18,7 +18,7 @@
 
 ### Modified Capabilities
 
-- `multi-target-extension-hosts` 支持由原生 Workspace 托管的随附插件，复用已安装包、工作区绑定和管理状态。
+- `multi-target-extension-hosts` 支持由原生 Workspace 托管的随附插件，复用已安装包、工作区绑定和管理状态。 衔接独立进程的工作区休眠、离线切版和原实例重启校验，避免将休眠当成显式停用。
 - `mcp-installation-management` 明确仅随应用发行的插件的管理动作、批量更新排除和制品保留规则。
 - `configuration-domains` 明确产品预置团队绑定、工作区显式开关和新建模板的作用范围。
 - `plugin-source-packaging` 定义随应用版本交付的 Workspace 插件包、执行入口和实际制品校验。

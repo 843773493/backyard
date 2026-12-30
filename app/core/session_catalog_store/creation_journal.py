@@ -418,6 +418,19 @@ class CreationJournalMixin:
             ).fetchall()
         return [session_creation_record_from_row(row) for row in rows]
 
+    def find_context_fork_creation(self, session_id: str, thread_id: str) -> SessionCreationRecord | None:
+        """按精确 Session main Thread 读取 context fork 创建事实。"""
+        self._validate_common_fields(session_id, "session")
+        with self.read_transaction() as connection:
+            row = connection.execute(
+                "SELECT c.* FROM session_creation_records c "
+                "LEFT JOIN nodes n ON n.node_id=c.session_id "
+                "WHERE c.session_id=? AND c.main_thread_id=? AND c.purpose='context_fork' "
+                "AND (c.state!='published' OR n.state='active')",
+                (session_id, thread_id),
+            ).fetchone()
+        return session_creation_record_from_row(row) if row is not None else None
+
     def publish_creation_record(
         self,
         idempotency_key: str,

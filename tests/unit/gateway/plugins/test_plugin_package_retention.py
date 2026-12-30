@@ -113,6 +113,57 @@ def _historical_root(store: PluginPackageStore) -> Path:
     return store.root / PACKAGE_ID / REMOVABLE
 
 
+@pytest.mark.anyio
+async def test_preflight_uninstall_reads_owner_references_without_removing_package(
+    tmp_path: Path,
+) -> None:
+    bundled_store = PluginPackageStore(tmp_path / "packages")
+    _install(bundled_store, tmp_path, REMOVABLE, scope="workspace")
+    dependencies = _RetentionDependencies(bundled_store)
+    stopped_workspace = (PACKAGE_ID, REMOVABLE)
+    dependencies.workspace_plugin_bindings.read_references = lambda versions: _workspace_reference(
+        stopped_workspace,
+    )
+    package = bundled_store.installed_metadata(*stopped_workspace)
+
+    with pytest.raises(RuntimeError, match="workspace-stopped"):
+        await dependencies.retention().preflight_uninstall(
+            *stopped_workspace, installation_id=package.installation_id,
+        )
+
+    assert package.root.exists()
+    assert dependencies.released == []
+
+    with pytest.raises(ValueError, match="安装记录已变化"):
+        await dependencies.retention().preflight_uninstall(
+            *stopped_workspace, installation_id="replaced-installation",
+        )
+
+
+@pytest.mark.anyio
+async def test_preflight_uninstall_includes_workspace_template_reference(
+    bundled_store: PluginPackageStore,
+) -> None:
+    target = (PACKAGE_ID, REMOVABLE)
+    dependencies = _RetentionDependencies(bundled_store)
+    dependencies.gateway_config_reload.config.payload = {"plugins": {"workspace_defaults": {
+        "entries": [{"package_id": PACKAGE_ID, "package_version": REMOVABLE,
+                     "plugin_id": "demo", "enabled": False}],
+    }}}
+    package = bundled_store.installed_metadata(*target)
+
+    with pytest.raises(RuntimeError, match="workspace-default:demo"):
+        await dependencies.retention().preflight_uninstall(
+            *target, installation_id=package.installation_id,
+        )
+
+    assert package.root.exists()
+
+
+async def _workspace_reference(key: tuple[str, str]) -> dict[tuple[str, str], list[str]]:
+    return {key: ["references-unavailable:workspace-stopped:idle-workspace"]}
+
+
 async def test_run_once_removes_unreferenced_historical_version(bundled_store: PluginPackageStore) -> None:
     state = _RetentionDependencies(bundled_store)
     retention = state.retention()

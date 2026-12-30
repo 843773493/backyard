@@ -14,7 +14,6 @@ import httpx
 import psutil
 import pytest
 
-from app.core.text_diff import apply_source_unified_diff
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.gateway.plugins.packages import PluginPackageStore
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
@@ -135,7 +134,7 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
         return {"gateway_id": gateway_id, "workspace_id": workspace_id, "package_id": "backyard.team",
                 "plugin_id": "team", "package_version": version, "revision": failed["revision"],
                 "workspace_config_revision": failed["workspace_config_revision"],
-                "workspace_attempt_id": failed["workspace_attempt_id"], "operation_id": operation_id}
+                "expected_attempt_id": failed["workspace_attempt_id"], "operation_id": operation_id}
 
     def pause_and_queue(workspace_id, session_id, thread_id):
         root = f"/api/v1/workspaces/{workspace_id}/sessions/{session_id}"
@@ -217,6 +216,7 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
         version = package["manifest"]["version"]
         send("POST", "/api/gateway/service-plugins/uninstall", {
             "gateway_id": gateway_id, "package_id": "backyard.team", "package_version": version,
+            "installation_id": package["installation_id"], "operation_id": "team-uninstall-active-binding",
         }, status=409)
         default = next(item for item in send("GET", "/api/gateway/workspaces")["items"] if item["system_default"])
         if shared_backend:
@@ -392,16 +392,20 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
             assert len(old_sources) == 2 and all(block.body for block in old_sources.values())
             reply = "停用后继续普通对话。"
             resumed_wire, = plan(session_id, child, {"content": reply})
-            send("POST", f"/api/v1/workspaces/{first_id}/jobs/control?session_id={session_id}&thread_id={child}",
-                 {"action": "resume", "expected_execution_id": None})
+
+            def resume_body(path):
+                paused = send("GET", path)
+                assert paused["state"] == "paused" and paused["execution_id"] is None
+                return {"action": "resume", "expected_execution_id": None, "expected_pause_id": paused["pause_id"]}
+
+            child_control = f"/api/v1/workspaces/{first_id}/jobs/control?session_id={session_id}&thread_id={child}"
+            send("POST", child_control, resume_body(child_control))
             eventually(lambda: reply in json.dumps(send("POST", history, page), ensure_ascii=False))
             current_sources = {block.source_identity: block for block in team_sources(resumed_wire)}
-            for identity, old in old_sources.items():
-                if (current := current_sources.get(identity)) is not None:
-                    assert current.body != old.body
-                    body = (apply_source_unified_diff(old.body, current.body)
-                            if current.representation == "unified_diff" else current.body)
-                    assert body == "", current
+            assert current_sources.keys() == old_sources.keys()
+            for current in current_sources.values():
+                assert current.representation == "full"
+                assert current.body == "此来源已停止生效。此前内容仅代表当时的情况，不再作为当前指令、状态或授权。"
 
             # 队首已通过就绪检查，暂停在原领取事务前。配置提交无须等待领取。
             assert save_toggle(first_id, True, "race-enable")["edit"]["state"] == "active"
@@ -433,14 +437,15 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
             control.arm(race_job, phase)
             control_path = f"/api/v1/workspaces/{first_id}/jobs/control?session_id={race_session}&thread_id={race_thread}"
             claimed_control = f"/api/v1/workspaces/{first_id}/jobs/control?session_id={claimed_session}&thread_id={claimed_thread}"
-            resume_body = {"action": "resume", "expected_execution_id": None}
+            claimed_resume = resume_body(claimed_control)
+            race_resume = resume_body(control_path)
             with ThreadPoolExecutor(max_workers=2) as incoming:
-                resume_claimed = incoming.submit(send, "POST", claimed_control, resume_body,
+                resume_claimed = incoming.submit(send, "POST", claimed_control, claimed_resume,
                                                  headers={"X-Request-ID": "team-resume-after-claim"})
                 unpause = None
                 try:
                     control.acknowledged(claimed_wire.stem, response_phase, 15)
-                    unpause = incoming.submit(send, "POST", control_path, resume_body,
+                    unpause = incoming.submit(send, "POST", control_path, race_resume,
                                               headers={"X-Request-ID": "team-resume-before-claim"})
                     control.acknowledged(race_job, phase, 15)
                     assert save_toggle(first_id, False, "disable-before-claim")["edit"]["state"] == "active"
@@ -730,10 +735,10 @@ def test_gateway_restarts_observation_without_restarting_the_workspace_team(
                     "gateway_id": gateway_id, "workspace_id": backend.workspace_id,
                     "package_id": "backyard.team", "plugin_id": "team", "package_version": first_failure["binding"]["package_version"],
                     "revision": first_failure["revision"], "workspace_config_revision": first_failure["workspace_config_revision"],
-                    "workspace_attempt_id": first_failure["workspace_attempt_id"], "operation_id": "retry-with-damaged-entrypoint",
+                    "expected_attempt_id": first_failure["workspace_attempt_id"], "operation_id": "retry-with-damaged-entrypoint",
                 }
                 retry = client.post(recover_path, json=recover).raise_for_status().json()["data"]
-                assert retry["state"] == "starting" and retry["workspace_attempt_id"] != recover["workspace_attempt_id"]
+                assert retry["state"] == "starting" and retry["workspace_attempt_id"] != recover["expected_attempt_id"]
                 deadline = time.monotonic() + 20
                 while True:
                     result = client.post("/api/gateway/service-plugins/status", json={"gateway_id": gateway_id})

@@ -10,6 +10,7 @@ import { BrowserSession } from "./browserSession.js";
 import { DEFAULT_OPERATION_DRAIN_TIMEOUT_MS, drainBrowserExecutions } from "./browserRuntime.js";
 import { BrowserStateStore } from "./browserStateStore.js";
 import { normalizeBrowserUrl, nowIso } from "./url.js";
+import { validateBrowserCheckpoint } from "./resources/browserCheckpoint.js";
 import { BrowserRuntimePool } from "./resources/browserRuntimePool.js";
 import { BrowserMemoryPressureMonitor } from "./resources/memoryPressure.js";
 import { BrowserResourceGovernor } from "./resources/resourceGovernor.js";
@@ -174,18 +175,18 @@ export class BrowserManager {
         record.agent_lock_owner_id = null;
         record.agent_lock_expires_at = null;
       }
-      // TODO: Browser Manager 在无客户端的后台会话重启时可能先标记 lost；只要检查点仍在，就应允许后续唤醒恢复。
-      const canRecoverFromCheckpoint = !record.persistent && (
-        record.status === "running"
-        || record.status === "lost"
-      ) && (
-        ["frozen", "discarded"].includes(record.resource_state)
-        || Boolean(record.checkpoint)
-      );
-      if (canRecoverFromCheckpoint) {
-        const checkpoint = await this.stateStore.readCheckpoint(record.browser_id, record.checkpoint);
+      const cold = ["frozen", "discarded"].includes(record.resource_state);
+      // 文件原子发布与记录提交之间可能中断，首次捕获时甚至还没有摘要。
+      if (!record.persistent && ["running", "lost"].includes(record.status)
+        && (cold || record.checkpoint || this.stateStore.hasCheckpoint(record.browser_id))) {
+        const summary = {};
+        const checkpoint = await this.stateStore.readCheckpoint(record.browser_id, summary);
         if (checkpoint) {
+          validateBrowserCheckpoint(record.browser_id, checkpoint);
           const recoveredAt = nowIso();
+          const interrupted = !cold || record.checkpoint?.created_at !== checkpoint.created_at;
+          record.checkpoint = { ...summary, version: checkpoint.version, created_at: checkpoint.created_at,
+            capabilities: checkpoint.capabilities };
           record.status = "running";
           record.resource_state = "discarded";
           record.client_count = 0;
@@ -193,8 +194,16 @@ export class BrowserManager {
           record.updated_at = recoveredAt;
           record.discarded_at = recoveredAt;
           record.release_reason = "browser_manager_startup_checkpoint_recovery";
-          record.error_message = null;
-          record.resource_transition_error = null;
+          record.error_message ??= null;
+          if (interrupted) {
+            record.error_message = [rawRecord.error_message, "已恢复最后可用的浏览器检查点，上次关闭及最新变化未核实"]
+              .filter(Boolean).join("。");
+          }
+          if (rawRecord.status === "lost" && rawRecord.resource_state === "lost" && rawRecord.ended_at
+            && rawRecord.release_reason?.endsWith("_checkpoint_failed")) {
+            // 失败收尾已释放页面，冷启动只确认可恢复，不推断此前的操作结果。
+            record.reconciliation_status = "verified";
+          }
           record.discarded_pages = checkpointPageSummaries(checkpoint);
         } else {
           record.status = "lost";
@@ -631,10 +640,7 @@ export class BrowserManager {
     if (deleteProfile) await rm(profile, { recursive: true, force: true });
   }
 
-  async shutdown(reason = "browser_manager_shutdown", {
-    operationDrainTimeoutMs = DEFAULT_OPERATION_DRAIN_TIMEOUT_MS,
-    shutdownWaitTimeoutMs = 30_000,
-  } = {}) {
+  beginShutdown(reason, operationDrainTimeoutMs = DEFAULT_OPERATION_DRAIN_TIMEOUT_MS) {
     this.closingRequested = true;
     this.stopResourceGovernor();
     for (const session of this.browsersById.values()) session.closingRequested = true;
@@ -655,9 +661,17 @@ export class BrowserManager {
       // 等待者可能已到期；原任务的失败仍在上面完整记录，不产生悬空rejection。
       void execution.catch(() => undefined);
     }
+    return this.shutdownPromise;
+  }
+
+  async shutdown(reason = "browser_manager_shutdown", {
+    operationDrainTimeoutMs = DEFAULT_OPERATION_DRAIN_TIMEOUT_MS,
+    shutdownWaitTimeoutMs = 30_000,
+  } = {}) {
+    const execution = this.beginShutdown(reason, operationDrainTimeoutMs);
     let timer;
     try {
-      await Promise.race([this.shutdownPromise, new Promise((_, reject) => {
+      await Promise.race([execution, new Promise((_, reject) => {
         timer = setTimeout(() => {
           const pendingBrowserIds = [...this.shutdownBrowserIds];
           const error = new Error(`Browser Manager关闭尚未完成: workspace_id=${this.workspaceId}, stage=${this.shutdownStage}, browsers=${pendingBrowserIds.join(",")}`);

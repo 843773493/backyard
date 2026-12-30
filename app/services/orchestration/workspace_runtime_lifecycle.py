@@ -35,6 +35,10 @@ from app.services.business.runtime_reminder import submit_runtime_reminder
 from app.services.infrastructure.message_stream_store import MessageStreamStore
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.orchestration.background_work.registry import BackgroundTaskRegistry
+from app.services.orchestration.thread_recovery import (
+    RecoveryOwnershipError,
+    ThreadRecovery,
+)
 
 
 class WorkspaceRuntimeLifecycleService:
@@ -51,6 +55,7 @@ class WorkspaceRuntimeLifecycleService:
         terminal_status_writer: TurnTerminalStatusWriter | None = None,
         pending_tool_checkpoint_id: Callable[[JobState], Awaitable[str | None]],
         execution_queue_service: ExecutionQueueProtocol,
+        thread_recovery: ThreadRecovery | None = None,
     ) -> None:
         self._workspace_id = validate_workspace_id(workspace_id)
         self._job_service = job_service
@@ -63,21 +68,28 @@ class WorkspaceRuntimeLifecycleService:
         self._lifecycle_state: RuntimeLifecycleState = "ready"
         self._start_time: float | None = None
         self._startup_reconciliation_errors: list[dict[str, str]] = []
-        self._start_execution_on_resume = False
+        self._recovery = thread_recovery
         self.on_admission_reopened: Callable[[], None] | None = None
 
     def hold_startup_execution(self) -> None:
         """允许挂载及读取验证，但保留启动恢复和原持久队列的调度门。"""
         self._job_service.close_admission()
         self._lifecycle_state = "draining"
-        self._start_execution_on_resume = True
 
     @property
     def startup_reconciliation_errors(self) -> list[dict[str, str]]:
         """返回启动恢复被拒的检查点信息，供健康检查暴露。"""
-        return list(self._startup_reconciliation_errors)
+        return self._startup_reconciliation_errors + (self._recovery.failures if self._recovery else [])
+
+    async def retry_thread_recovery(self, session_id: str, thread_id: str) -> bool:
+        if self._recovery is None or self._recovery.failure(session_id, thread_id) is None:
+            return False
+        await self._recovery.ensure_ready(session_id, thread_id)
+        return True
 
     async def status(self) -> RuntimeInfoDTO:
+        if self._recovery is not None:
+            self._recovery.assert_healthy()
         if self._start_time is None:
             self._start_time = time.time()
 
@@ -108,9 +120,8 @@ class WorkspaceRuntimeLifecycleService:
                 f"只有 draining 状态可以取消排空，当前状态: {self._lifecycle_state}"
             )
         self._job_service.open_admission()
-        if self._start_execution_on_resume:
-            await self._job_service.start_restored_executions()
-            self._start_execution_on_resume = False
+        if self._recovery is not None:
+            await self._recovery.resume_deferred()
         self._lifecycle_state = "ready"
         if self.on_admission_reopened is not None:
             self.on_admission_reopened()
@@ -131,13 +142,11 @@ class WorkspaceRuntimeLifecycleService:
         result.interrupted_resources = interrupted_jobs + interrupted_background
         return result
 
-    async def reconcile_stale_executions(self) -> int:
+    async def reconcile_stale_executions(self, session_id: str, thread_id: str) -> int:
         """保留首个 Provider 前的原 runtime 准入，恢复安全 checkpoint，其余执行标为丢失。"""
-        self._startup_reconciliation_errors = []
         reconciled = 0
         resumed_job_ids: set[str] = set()
-        stream_sessions = await self._message_stream_store.prepare_activity_indexes()
-        pauses, records = await self._execution_queue_service.startup_state()
+        pauses, records = await self._execution_queue_service.startup_state(session_id, thread_id)
         writer = self._terminal_status_writer
         pending = []
         active_job_ids: set[str] = set()
@@ -146,6 +155,9 @@ class WorkspaceRuntimeLifecycleService:
             if admission.job_id in active_job_ids:
                 raise RuntimeError(f"活跃执行队列中的 Job owner 冲突: job_id={admission.job_id}")
             active_job_ids.add(admission.job_id)
+            if self._job_service.owns_recovery_claim(record):
+                resumed_job_ids.add(admission.job_id)
+                continue
             if writer is None:
                 raise RuntimeError("启动恢复缺少 canonical terminal owner")
             committed = await run_sync_shielded(writer.execution_terminal_result, admission)
@@ -159,7 +171,7 @@ class WorkspaceRuntimeLifecycleService:
             claim = await self._execution_queue_service.claim(record)
             if claim is None:
                 # 本地工作区没有备用 runtime 接管协议；不能跳过队首后宣告启动成功。
-                raise RuntimeError(
+                raise RecoveryOwnershipError(
                     "工作区执行仍由另一个 runtime 持有，拒绝并存启动: "
                     f"session_id={admission.session_id}, thread_id={admission.thread_id}, "
                     f"job_id={admission.job_id}；请先停止原 runtime 后重试"
@@ -191,9 +203,6 @@ class WorkspaceRuntimeLifecycleService:
                         await self._message_stream_store.project_interrupt(
                             request_interrupt, started_at=claim.record.turn_started_at,
                         )
-                        # 首条流可能直到本次恢复才创建，仍需在同轮镜像失联终态。
-                        if admission.session_id not in stream_sessions:
-                            stream_sessions.append(admission.session_id)
                     # 旧版只留展示请求时，同样不能重放在途执行或声称已确认停止。
                     interrupted = request_interrupt is not None or await self._message_stream_store.has_unconfirmed_interrupt(admission)
                 if interrupted and paused:
@@ -245,9 +254,9 @@ class WorkspaceRuntimeLifecycleService:
             finally:
                 if not restored:
                     await claim.close()
-        reconciled += await self._message_stream_store.reconcile_unfinished_streams(
+        reconciled += await self._message_stream_store.reconcile_thread(
+            session_id, thread_id,
             resumed_job_ids=resumed_job_ids, terminal_status_writer=self._terminal_status_writer,
-            prepared_sessions=stream_sessions,
         )
         return reconciled
 

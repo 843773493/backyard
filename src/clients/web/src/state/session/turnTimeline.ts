@@ -52,6 +52,7 @@ export interface SessionTurnTimeline {
   invalidatedTurnIds: string[];
   mergedTurnIds: string[];
   error: string | null;
+  recoveryError: string | null;
 }
 
 const TURN_TIMELINE_CACHE_LIMIT = 64;
@@ -87,6 +88,7 @@ export function createSessionTurnTimeline(
     invalidatedTurnIds: [],
     mergedTurnIds: [],
     error: null,
+    recoveryError: null,
   };
 }
 
@@ -597,6 +599,7 @@ export function beginTurnBootstrap(
     loadingAfter: false,
     loadingDetailIds: [],
     error: null,
+    recoveryError: null,
   };
 }
 
@@ -643,6 +646,7 @@ export function applyTurnBootstrap(
     projectionEpoch: bootstrap.projection_epoch,
     projectionState,
     error: null,
+    recoveryError: null,
   };
   return bootstrap.latest_turn && !next.restoredFromCache && !keepReadingWindow
     ? upsertTurn(next, bootstrap.latest_turn) : next;

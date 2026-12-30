@@ -337,7 +337,7 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
             timestamp = _now()
             # 同一事务先写 Canonical Item，再封存与其关联的请求。
             # 队列引用的 assembly 外键在同一提交末尾检查。
-            self._context.executions.apply_boundary_inputs(
+            settled = self._context.executions.apply_boundary_inputs(
                 connection, snapshot, boundary_inputs, checkpoint_ns=checkpoint_ns, admission=background_admission,
                 collaboration_eligible=collaboration_eligible,
             )
@@ -462,6 +462,8 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                     ) if fully_indexed and frozen.layout else None
                 )
         # 根输入和引导可在同一事务采用。释放写锁后只唤醒一次原 Thread 观察者。
+        if settled and self._context.executions.on_collaboration_settled is not None:
+            self._context.executions.on_collaboration_settled(session_id, settled)
         notify = self._context.executions.on_composer_adopted
         if (root_adopted or boundary_inputs) and notify is not None:
             notify(session_id, thread_id)

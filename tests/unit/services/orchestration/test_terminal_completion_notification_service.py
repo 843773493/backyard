@@ -795,3 +795,34 @@ async def test_idle_monitor_waits_for_change_without_repeated_resource_queries(
         assert len(result_dispatcher.calls) == 1
     finally:
         await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_sleeping_monitor_starts_reconciliation_only_after_subscription(
+    terminal_client, terminal_completion_notification_service, monkeypatch,
+) -> None:
+    active, scanned = asyncio.Event(), asyncio.Event()
+    service = terminal_completion_notification_service
+    service._reconcile_interval_seconds = 0.01
+
+    async def changes():
+        await active.wait()
+        yield None
+        await asyncio.Event().wait()
+
+    async def scan(resource_ids=None):
+        assert resource_ids is None
+        scanned.set()
+
+    monkeypatch.setattr(terminal_client, "runtime_changes", changes)
+    monkeypatch.setattr(service, "scan_once", scan)
+    await service.start()
+    try:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(scanned.wait(), timeout=0.04)
+        active.set()
+        await asyncio.wait_for(scanned.wait(), timeout=1)
+        scanned.clear()
+        await asyncio.wait_for(scanned.wait(), timeout=1)
+    finally:
+        await service.shutdown()

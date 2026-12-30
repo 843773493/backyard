@@ -25,6 +25,7 @@ from tests.support.api_helpers import with_message_run_operation_id
 from tests.support.developer_tools import (
     enable_developer_tools_plugins,
     seed_developer_tools_package,
+    wait_for_developer_tools_plugins,
 )
 from tests.support.model_stream.config import ModelStreamReplay, model_stream_replay
 from tests.support.ports import integration_ports_for_file
@@ -177,12 +178,8 @@ async def test_non_preserve_gateway_shutdown_drains_resources_before_auxiliary_e
                 client, gateway_id=owner["gateway_id"], workspace_id=owner["workspace_id"],
                 package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"),
             )
-            terminal = plugins["terminal"]
-            browser = plugins["browser"]
-            pids["terminal"] = int(terminal["instance"]["process_id"])
-            pids["browser"] = int(browser["instance"]["process_id"])
-            for pid in pids.values():
-                pid_instances[pid] = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+            assert set(plugins) == {"terminal", "browser"}
+            assert all(plugin["state"] in {"sleeping", "ready"} for plugin in plugins.values())
             client.headers.update({
                 "X-Backyard-Target-Gateway-Id": owner["gateway_id"],
                 "X-Backyard-Workspace-Id": owner["workspace_id"],
@@ -241,6 +238,13 @@ async def test_non_preserve_gateway_shutdown_drains_resources_before_auxiliary_e
                     assert len(resource["thread_associations"]) == 1
                     assert resource["reconciliation_status"] == "verified"
                     before.append(resource)
+                ready = await wait_for_developer_tools_plugins(
+                    client, gateway_id=owner["gateway_id"], workspace_id=owner["workspace_id"],
+                    package_version=prepared_developer_tools_package.name, plugin_ids=(kind,),
+                )
+                pid = int(ready[kind]["instance"]["process_id"])
+                pids[kind] = pid
+                pid_instances[pid] = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
             group_members = _active_group_members(set(pids.values()))
             assert set(pids.values()) <= set(group_members)
             (output / "before-shutdown.json").write_text(json.dumps({

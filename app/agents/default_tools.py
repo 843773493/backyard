@@ -17,6 +17,7 @@ from app.agents.tools.background import (
 from app.agents.tools.collaboration import build_agent_collaboration_tools
 from app.agents.tools.file_transfers import create_workspace_file_transfer_tool
 from app.agents.tools.persistent_tasks import create_manage_task_tool
+from app.agents.tools.programmatic import create_run_code_tool
 from app.agents.tools.python_execution import create_python_execution_tool
 from app.agents.tools.terminal import (
     create_exec_command_tool,
@@ -69,6 +70,7 @@ def build_default_tools(
         create_python_execution_tool(
             session_id=session_id, agent_id=agent_id, invocation_context=invocation_context,
         ),
+        create_run_code_tool(invocation_context=invocation_context),
         create_system_time_emitter_tool(
             session_id=session_id,
             agent_id=agent_id,

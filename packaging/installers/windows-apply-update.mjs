@@ -211,7 +211,14 @@ async function switchVersion(context, idle, rollback = false) {
       console.error('Windows 安装事务结束后的版本清理失败', error);
     }
   }
-  if (closed) await launchInstalledDesktop(root, idle);
+  if (closed) {
+    try {
+      await launchInstalledDesktop(root, idle);
+    } catch (launchError) {
+      if (!failure) throw launchError;
+      throw new AggregateError([failure, launchError], `${failure.message}；恢复原桌面失败：${launchError.message}`, { cause: failure });
+    }
+  }
   if (failure) throw failure;
 }
 

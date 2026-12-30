@@ -47,6 +47,7 @@ import { ThreadSash } from './threadSash.js';
 import type { ShowFileTreeMenu } from '../../../web/src/components/workspace/fileTree/WorkspaceFileTreeContextMenu.js';
 import type { WorkspaceFileTreeReveal } from '../../../web/src/components/workspace/fileTree/WorkspaceFileTree.js';
 import { threadHistoryCache, type ThreadHistoryOwner } from '../../../web/src/state/threadHistoryCache.js';
+import { retryThreadRecovery } from '../../../web/src/api/session/sessionTurnHistory.js';
 import type { SessionTurnTimeline } from '../../../web/src/state/session/turnTimeline.js';
 import { HttpRequestError } from '../../../web/src/api/http.js';
 import { CachedThreadHistory } from './cachedThreadHistory.js';
@@ -203,9 +204,15 @@ function ThreadConversation({ input, onQuestionsRevealed, initialDisclosures, in
     setReplayFeedback(undefined);
   }, [accessDenied, clearSystemNotice]);
   const hasConfirmedHistory = timeline?.historyViewRevision != null && !timeline.restoredFromCache;
+  const retryRecovery = useCallback(() => {
+    void retryThreadRecovery(0, owner.sessionId, owner.threadId, requestKey)
+      .then(() => history.refreshTurnHistory())
+      .catch(onError);
+  }, [owner.sessionId, owner.threadId, requestKey, history.refreshTurnHistory, onError]);
   const historyAvailability = runtime.transcriptVisible ? threadHistoryAvailability({ cached: Boolean(timeline?.restoredFromCache),
     initializing: !hasConfirmedHistory && !history.windowReady,
-    error: timeline?.error, retry: history.refreshTurnHistory }) : undefined;
+    error: timeline?.recoveryError ?? timeline?.error,
+    retry: timeline?.recoveryError ? retryRecovery : history.refreshTurnHistory }) : undefined;
   const connection = availability.connection;
   const composerAvailability: ThreadStatusAvailability | undefined = archive ? {
     kind: 'archived',

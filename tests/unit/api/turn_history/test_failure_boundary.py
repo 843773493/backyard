@@ -14,16 +14,26 @@ from httpx import Response
 from pydantic import TypeAdapter, ValidationError
 
 from app.api import session_turns
-from app.api.deps import get_session_turn_history_service, verify_local_token
+from app.api.deps import (
+    get_runtime_service,
+    get_session_turn_history_service,
+    verify_local_token,
+)
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.trace_middleware import TraceMiddleware
 from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.hashing import canonical_json_bytes
-from app.services.business.session_turn_history import SessionTurnHistoryService
+from app.services.business.session_turn_history import (
+    SessionTurnHistoryService,
+    ThreadRecoveryFailed,
+)
 from app.services.infrastructure.rollout_history.errors import (
     InvalidTurnCursorError,
     StaleTurnCursorError,
     StaleTurnReferenceError,
+)
+from app.services.orchestration.workspace_runtime_lifecycle import (
+    WorkspaceRuntimeLifecycleService,
 )
 from tests.support.diagnostic_failures import DiagnosticFailure
 from tests.support.diagnostic_failures import (
@@ -43,6 +53,7 @@ BASE = f"/api/v1/sessions/{SESSION}"
 class HistoryCase:
     client: TestClient
     service: Mock
+    runtime: Mock
 
 
 @pytest.fixture
@@ -52,6 +63,8 @@ def history_case() -> Iterator[HistoryCase]:
     service = Mock(spec=SessionTurnHistoryService)
     service.bootstrap = AsyncMock()
     service.load_history = AsyncMock()
+    runtime = Mock(spec=WorkspaceRuntimeLifecycleService)
+    runtime.retry_thread_recovery = AsyncMock(return_value=True)
     application = FastAPI()
     application.add_middleware(TraceMiddleware)
     application.include_router(session_turns.router, prefix="/api/v1")
@@ -59,8 +72,30 @@ def history_case() -> Iterator[HistoryCase]:
         application.add_exception_handler(error_type, workspace_app.exception_handlers[error_type])
     application.dependency_overrides[verify_local_token] = lambda: "local"
     application.dependency_overrides[get_session_turn_history_service] = lambda: service
+    application.dependency_overrides[get_runtime_service] = lambda: runtime
     with TestClient(application, raise_server_exceptions=False, headers={"X-Request-ID": REQUEST_ID}) as client:
-        yield HistoryCase(client, service)
+        yield HistoryCase(client, service, runtime)
+
+
+def test_thread_recovery_retry_uses_exact_owner(history_case: HistoryCase) -> None:
+    response = history_case.client.post(BASE + f"/threads/{THREAD}/recovery/retry")
+
+    assert response.status_code == 200
+    assert response.json()["data"] == {"retried": True}
+    history_case.runtime.retry_thread_recovery.assert_awaited_once_with(SESSION, THREAD)
+
+
+def test_bootstrap_exposes_thread_recovery_failure_without_reading_history(history_case: HistoryCase) -> None:
+    history_case.service.bootstrap.side_effect = ThreadRecoveryFailed({"stage": "prepare", "message": "isolated recovery failure"})
+
+    response = history_case.client.get(BASE + f"/bootstrap?thread_id={THREAD}")
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == {
+        "owner": "thread_recovery", "code": "thread_recovery_failed",
+        "stage": "prepare", "message": "isolated recovery failure",
+    }
+    history_case.service.bootstrap.assert_awaited_once_with(SESSION, thread_id=THREAD)
 
 
 def _request(case: HistoryCase, route: str) -> Response:

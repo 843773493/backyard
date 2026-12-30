@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import sys
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from functools import partial
@@ -1039,6 +1040,8 @@ async def _lifespan_owned(
             async def before_http_shutdown() -> None:
                 nonlocal shutdown_requested
                 shutdown_requested = True
+                # Launcher 等待 Gateway 正常退出 150 秒，预留最后 5 秒给剩余资源和解释器。
+                service_plugins.begin_shutdown(time.monotonic() + 145)
                 startup_task = startup_callback_task
                 if (
                     startup_task is not None

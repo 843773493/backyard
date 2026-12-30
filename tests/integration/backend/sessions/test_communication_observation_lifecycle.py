@@ -7,7 +7,6 @@ import base64
 import hashlib
 import json
 import shutil
-import sqlite3
 import time
 from collections.abc import AsyncIterator
 from contextlib import closing
@@ -66,10 +65,12 @@ from app.services.infrastructure.resource_platform.virtual_resources.session_con
     session_resource_uri,
 )
 from app.services.infrastructure.session_trace.store import TraceEventStore
+from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from app.services.orchestration.communication.observation_persistence import (
     _observation_page_identity,
 )
 from app.services.orchestration.communication.service import SessionCommunicationService
+from app.services.orchestration.thread_recovery import ThreadRecovery
 from tests.harness.python.run_context import TestRunContext
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.communication.cases import (
@@ -225,6 +226,7 @@ class _Transport:
         self.acceptor: SessionCommunicationService | None = None
         self.requests: list[CommunicationObservationRequest] = []
         self.lose_next_response = False
+        self.truncate_next_send_receipt = False
         self.denied = False
 
     async def resolve_main(self, *, source: GlobalThreadAddress, gateway_id: str, session_id: str, workspace_id: str) -> ResolvedMainTargetBinding:
@@ -239,7 +241,11 @@ class _Transport:
         if operation in {"send", "reply"}:
             assert self.acceptor is not None
             accepted = await self.acceptor.accept(CommunicationAcceptanceRequest.model_validate(body))
-            return accepted.model_dump(mode="json")
+            result = accepted.model_dump(mode="json")
+            if self.truncate_next_send_receipt:
+                self.truncate_next_send_receipt = False
+                result.pop("payload_hash")
+            return result
         request = CommunicationObservationRequest.model_validate(body)
         self.requests.append(request)
         result = await self.owner.observe(request)
@@ -261,12 +267,13 @@ class _Case:
     source_thread: str
     target: str
     target_thread: str
+    state: WorkspaceStateStore
     tasks: list[asyncio.Task] = field(default_factory=list)
     call_times: dict[str, datetime] = field(default_factory=dict)
 
     def restore(self) -> None:
         query = SessionContextQueryService(message_source=self.projection, session_lookup=self.sessions, assembly_source=self.projection, workspace_id=self.workspace.workspace_id)
-        self.service = SessionCommunicationService(sessions=self.sessions, saver=self.projection, dispatcher=self.projection, transport=self.transport, query_service=query, persistent_tasks=query, jobs=query)
+        self.service = SessionCommunicationService(maintenance=self.state.collaboration_maintenance, thread_recovery=ThreadRecovery(self.state), sessions=self.sessions, saver=self.projection, dispatcher=self.projection, transport=self.transport, query_service=query, persistent_tasks=query, jobs=query)
         self.service.observations._clock = self.clock
         self.transport.owner = self.service.observations
         self.transport.acceptor = self.service
@@ -302,7 +309,7 @@ async def lifecycle_case(request: pytest.FixtureRequest) -> AsyncIterator[_Case]
     target = await workspace.create_session("观察目标")
     projection = _ColdProjection()
     transport = _Transport(sessions)
-    case = _Case(workspace, sessions, projection, transport, _Clock(datetime.now(UTC)), None, source, workspace.resolver.main_thread_id(source), target, workspace.resolver.main_thread_id(target))
+    case = _Case(workspace, sessions, projection, transport, _Clock(datetime.now(UTC)), None, source, workspace.resolver.main_thread_id(source), target, workspace.resolver.main_thread_id(target), WorkspaceStateStore(workspace_root=workspace.workspace_root))
     case.restore()
 
     async def drain(session_id: str) -> None:
@@ -318,6 +325,7 @@ async def lifecycle_case(request: pytest.FixtureRequest) -> AsyncIterator[_Case]
                 task.cancel()
         await asyncio.gather(*case.tasks, return_exceptions=True)
         reset_current_gateway_id(token)
+        case.state.close()
         workspace.close()
 
 
@@ -328,6 +336,7 @@ class _AdmissionProbe:
     sessions: SessionService
     barriers: dict[str, tuple[asyncio.Event, asyncio.Event]] = field(default_factory=dict)
     receipts: dict[str, ComposerQueueReceipt] = field(default_factory=dict)
+    attempts: list[str] = field(default_factory=list)
     fail_next: bool = False
 
     def arm(self, phase: str) -> tuple[asyncio.Event, asyncio.Event]:
@@ -342,6 +351,7 @@ class _AdmissionProbe:
             await release.wait()
 
     async def __call__(self, inbox: CommunicationInboxRecord) -> ComposerQueueReceipt:
+        self.attempts.append(inbox.communication_id)
         if self.fail_next:
             self.fail_next = False
             raise RuntimeError("原输入提交故障")
@@ -368,7 +378,7 @@ async def admission_case(
     try:
         yield case, probe
     finally:
-        if case.service._started:
+        if case.service._loop is not None:
             await case.service.stop()
         reset_current_request_id(request_token)
 
@@ -500,6 +510,9 @@ async def test_shutdown_preserves_claim_for_same_inbox_startup_recovery(
     recovered_probe = _AdmissionProbe(case.sessions)
     monkeypatch.setattr(case.service, "_submit_inbox", recovered_probe)
     await case.service.start()
+    assert (case.target, case.target_thread) in await case.service._recovery.pending_keys()
+    await case.service.recover_thread(case.target, case.target_thread)
+    assert not case.service.has_pending_work(case.target, case.target_thread)
     with closing(case.service._store(case.target)) as store:
         recovered = store.get_communication_inbox(receipt.communication_id)
         assert (recovered.admission_id, recovered.payload_hash, recovered.wakeup_key) == (
@@ -517,17 +530,30 @@ async def test_submission_failure_is_durable_and_restart_uses_original_admission
     probe.fail_next = True
     receipt = await case.send("cop_failed_recovery")
     async with asyncio.timeout(5):
-        while case.service._failure is None:
+        while not case.service._recovery.failure(case.target, case.target_thread):
             await asyncio.sleep(0)
     with closing(case.service._store(case.target)) as store:
         original = store.get_communication_inbox(receipt.communication_id)
         assert original.state == "target_accepted" and "stage=thread_input_admission, error_type=RuntimeError" in original.last_error
-    with pytest.raises(RuntimeError, match="stage=thread_input_admission, error_type=RuntimeError"):
-        await case.service.stop()
+    assert case.service._failure is None
+    assert case.service._recovery.failure(case.target, case.target_thread)["stage"] == "communication"
+    other = await case.send("cop_healthy_recovery")
+    async with asyncio.timeout(5):
+        while True:
+            with closing(case.service._store(case.target)) as store:
+                if store.find_lease_by_operation("communication-target|" + other.communication_id).state == "completed":
+                    break
+            await asyncio.sleep(0)
+    assert other.communication_id in probe.receipts
+    assert receipt.communication_id not in probe.receipts
+    await case.service.stop()
     case.restore()
     recovered_probe = _AdmissionProbe(case.sessions)
     monkeypatch.setattr(case.service, "_submit_inbox", recovered_probe)
     await case.service.start()
+    assert (case.target, case.target_thread) in await case.service._recovery.pending_keys()
+    await case.service.recover_thread(case.target, case.target_thread)
+    assert not case.service.has_pending_work(case.target, case.target_thread)
     with closing(case.service._store(case.target)) as store:
         recovered = store.get_communication_inbox(receipt.communication_id)
         assert (recovered.admission_id, recovered.payload_hash, recovered.wakeup_key) == (
@@ -947,9 +973,6 @@ async def test_real_gc_waits_for_live_expired_owner_without_busy_loop(
                 if not remaining:
                     break
                 await asyncio.sleep(0)
-        async with asyncio.timeout(3):
-            while owner._recoveries:
-                await asyncio.sleep(0)
         assert not case.service._failure
     finally:
         if not task.done():
@@ -1136,7 +1159,7 @@ async def test_real_source_delete_during_reply_closes_live_and_replayed_callback
 
 @pytest.mark.parametrize("stage", ["lease", "page"])
 async def test_real_gc_transaction_failure_keeps_original_payload_and_leases_after_reopen(
-    lifecycle_case: _Case, stage: str,
+    lifecycle_case: _Case, stage: str, caplog: pytest.LogCaptureFixture,
 ) -> None:
     case = lifecycle_case
     await case.read("atomic_gc")
@@ -1149,8 +1172,12 @@ async def test_real_gc_transaction_failure_keeps_original_payload_and_leases_aft
         when = "OLD.operation_identity LIKE 'source-page|%'" if stage == "lease" else "OLD.side='source'"
         store.connection.execute(f"CREATE TRIGGER fail_gc_delete BEFORE DELETE ON {table} WHEN {when} BEGIN SELECT RAISE(ABORT, 'injected-gc-delete'); END")
     case.clock.now += timedelta(days=2)
-    with pytest.raises(sqlite3.IntegrityError, match="injected-gc-delete"):
-        await case.service.observations.collect_expired()
+    retry = await case.service.observations.collect_expired()
+    assert retry == case.clock.now + timedelta(minutes=5)
+    assert "injected-gc-delete" in caplog.text
+    with closing(case.service._store(case.target)) as unaffected:
+        assert unaffected.list_remote_observations() == ()
+    case.clock.now = retry
     with closing(case.service._store(case.source)) as reopened:
         assert reopened.get_remote_observation(request.observation_id, side="source") == original
         assert reopened.list_remote_pages(request.observation_id, side="source") == pages
@@ -1165,3 +1192,30 @@ async def test_real_gc_transaction_failure_keeps_original_payload_and_leases_aft
             assert reopened.connection.execute("SELECT count(*) FROM session_operation_leases WHERE operation_kind='remote_observation'").fetchone()[0] == 0
     with pytest.raises(RemoteObservationError, match="^operation-retry-expired$"):
         await case.read("atomic_gc")
+
+
+async def test_observation_gc_reads_only_due_sessions(lifecycle_case: _Case, monkeypatch: pytest.MonkeyPatch) -> None:
+    case = lifecycle_case
+    await case.workspace.create_session("无关的历史")
+    await case.read("read_once")
+    case.restore()
+    opened = []
+    original = case.service._store
+
+    def observe(session_id, **kwargs):
+        opened.append(session_id)
+        return original(session_id, **kwargs)
+
+    def forbid_scan(**_kwargs):
+        pytest.fail("通信清理不应枚举所有会话")
+
+    monkeypatch.setattr(case.service, "_store", observe)
+    monkeypatch.setattr(case.workspace.store, "read_nodes_snapshot", forbid_scan)
+    assert await case.service.observations.collect_expired() == case.clock.now + timedelta(days=1)
+    assert not opened
+    case.clock.now += timedelta(days=2)
+    assert await case.service.observations.collect_expired() is None
+    assert sorted(opened) == sorted([case.source, case.target])
+    opened.clear()
+    assert await case.service.observations.collect_expired() is None
+    assert not opened

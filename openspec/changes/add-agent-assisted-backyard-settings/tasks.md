@@ -118,3 +118,26 @@
   - `run-1818787e5db2` 客户端动作及真实插件安装启用两项通过。只为安装、启用预留 15 秒机器回执，其余仍为 3 秒。工作台动作与权限复核见 `continuation-merge/artifacts/{wba10,perm10}.log`。
 - [x] 9.3 用实际工作台和模型回放验证无需点击即可继续，原手工入口仍可办理。检查发布审查示例、工具契约和功能验收，默认用例不靠自动点击或伪造批准过关。
   - `run-d81815619d2a` 已有方案和新 Provider 均通过，主回复与后台命名按真实准入来源取回放身份。显式审批在 SDK 文件改写期间因导入失败，修复后单独重跑 `run-98d48c813881` 拒绝、批准均通过。
+
+## 10. 插件管理并入设置工具
+
+- [x] 10.1 让四个设置工具按精确目标和范围发现库存、未绑定项、配置及实际运行状态。将可执行插件的启停、版本和允许修改的参数接入原配置预检和提交，覆盖 Gateway、目标工作区及新建模板。验收仅有单项权限、共享层扩散、草稿移除覆盖间接启用、数组替换、待生效冲突与损坏随附包停用。
+  - 模板编辑沿 Gateway 配置来源，工作区动作仅选定单一工作区来源。受保护的 `test_assisted_plugin_actions.py` 和 `test_config_service.py` 核对版本选择、参数授权、预览与提交、待生效冲突及读取范围。`settings-ops-receipt-2.log` 109 项通过，覆盖运行与配置分别拒绝、共享层间接启用、损坏团队包、只读来源查询及即时撤权。
+- [x] 10.2 接入原安装、卸载及实例重启／恢复操作，逐项核验权限、制品、原目标、修订、持有实例、提交结果和断连对账。验证只读预览无启动、配置零伪写、无重复副作用。注入同一预览并发提交、制品或实例替换、仅有 HTTP 成功但业务失败、回执缺失和远端非法来源。实际计数安装、卸载与重启次数。
+  - `relay-receipt-2.log` 中真实 Gateway 处理可执行 ZIP，安装、重启、卸载各执行一次，预览无写入。三次人为丢失成功响应后，安装和重启凭原 operation_id 查回结果。卸载缺少该操作的可归因回执，保持 unknown，另核实库存已移除且没有重发。原始计数见 `test_assisted_plugin_settings_relay/run-aa8003b27651` 的 `settings-tool-action-counts.json`。单测另覆盖同一预览竞争、制品和实例变化、成功 HTTP 内的失败与未知回执。
+  - 安装 owner 按原查询、游标、目录修订和制品复核新请求，目录变化时零下载。来源已停用或安装中断时，同一操作对账不再访问来源。见 `test_plugin_install_operations/run-faadd1db2193` 三项及 `install-request-final.log` 59 项。真实 Launcher 交接和双 Gateway 转发分别见 `test_service_plugin_lifecycle/run-49af2e77e272`、`test_service_plugin_management_relay/run-464237f0857a`。复核安装参数后，双 Gateway 设置工具两项重跑通过，安装、重启和卸载各一次 POST，见 `test_assisted_plugin_settings_relay/run-1676ecd07bb9`。
+- [x] 10.3 迁齐工具声明、默认策略、调用方、发行 Skill 与验收，删除旧客户端包管理动作及专用超时。保留原手动 UI。用双 Gateway、无窗口 Thread 和有窗口用户分别验证远端启停、休眠状态、越权拒绝、撤权与同名目标隔离。
+  - `plugin-management` 和 `backyard-settings` 使用同一套设置工具。旧客户端动作和专用超时已移除，手动入口保留。Workbench 转换测试 84 个断言及客户端所有权检查 41 项通过。双 Gateway 有窗口目标切换验收 `run-3bcd018413c3` 已通过，运行目录已轮转。共享验收原记录已轮转，复跑通过，见 `test_service_plugin_target_gateway_ui/runs/run-bebd40bc1d72/nodes/node-7fd7034631e9/artifacts/`。明暗主题各检查 7 项，零告警，另目检了脚本无法判定的标题。无窗口 Thread 使用真实双 Gateway，在同名同版本、相同工作区 UUID 下验证 B 的启停及休眠、A 状态不变、撤权零写。休眠工作区引用阻止卸载，预检返回 409 且零启动。另按冻结的连接、目标、配置来源和操作 ID 读取 B 的原回执，未增加写请求。见 `test_assisted_plugin_settings_relay/run-aa8003b27651` 的 `settings-tool-relay.json`。
+  - 扩展核查中，通用插件页面批量操作后切换范围的 `run-7e4eb4682ccf` 仍未通过。原操作已写入一次并查回结果，旧视图已释放，批量结果对话框未出现。本次不改通用插件页，该场景不计入设置工具验收。
+
+## 11. Thread 内存设置草稿
+
+- [x] 11.1 扩展原设置工具参数和发行 Skill。支持小改动直接预览、大改动按稳定字段分批暂存、覆盖、撤销、分页查看和丢弃。字段合并、replace 覆盖、分页、撤销、丢弃、旧修订拒绝，13 与 50 模型单批拒绝、独立动作拒绝均有回归；发行 Skill schema 与运行时一致，并有按需 run_code 动态传递 draft_id/revision 示例。完整 `test_config_service.py` 183 项通过（已有证据 `out/tests/temp/2026/12/29/settings_drafts/artifacts/config-service-full-verbose.log`），本次不重复慢跑。
+- [x] 11.2 绑定发起 Thread 运行时、Agent、目标、来源与基线。同一 Thread 跨 execution 延续并重新 finalize、Fork 与新 SettingsSession 无法读取旧草稿、草稿可丢弃，旧 preview 在撤权后拒绝提交均有回归。新增 `test_draft_lives_with_reused_thread_runtime_and_is_released_on_rebuild`，通过真实 `ThreadResidencyTracker.acquire` 核实相同 generation 的下一 execution 复用同一 SettingsSession，generation 更换先释放旧 runtime 并创建无草稿的新会话。证据：`out/tests/unit/agents/tools/test_settings_drafts/runs/run-db83063dd8ed/run.json`，6 passed。
+- [x] 11.3 接入完整候选预检和一次提交。五批新增 50 个模型、分页、完整候选预检后单次 apply、预检前配置源零写入、单批超限和超 32 KiB 结构化候选拒绝已有回归。新增 finalize 时来源基线已变化的拒绝回归：`tests/unit/agents/tools/test_settings_drafts.py::test_finalize_rejects_draft_when_source_baseline_changed`，确认保留原草稿且不创建 pending/finalized preview；该文件本次定向运行 8 passed。真实 Workbench 手工 SSE `run-75af4a81b5e8` 核对 source/effective before/after、目标、来源、生效条件及单次提交；faults 实测 stale revision、被替换预览、提交前来源冲突和撤权，restart 实测 before-commit 与 accepted 两个进程重启窗口，分别零写入与一次写入，并以同 operation receipt 对账。新增 owner 级回归 `test_assisted_settings_draft_returns_pending_restart_receipt`，完整草稿 finalize/apply 后收到 `pending_restart`、`saved` 和 `restart_required`，重放返回同一回执且只触发一次候选应用；SSE 读性能原始数据记录 21 个请求 ID、214064 字节响应、warm p50 71.9 ms、p95 163.7 ms、max 305 ms。
+- [x] 11.4 由原预检提供结构化目标、来源与有效差异、外发影响、生效条件及可判别的错误。真实 Workbench SSE `run-75af4a81b5e8` 核对目标／来源、source/effective 差异、外发影响、生效条件；faults SSE 核对基线冲突、权限撤销、旧 revision、失效预览和未知提交对账。草稿空值／缺失字段、系统提示摘要、脱敏参数错误、显式 null 与删除覆盖的区分已有单测。新增 `test_assisted_draft_preview_matches_source_page_preflight_candidate`，确认设置工具预检摘要与配置来源 owner 的完整预检使用同一 candidate digest 和变更路径；普通调用与编排经真实 Workbench 手工 SSE 联合验证，见 `run-761f7aef2511`。未另做通用设置页控件验收。
+- [x] 11.5 与 [PTC 第 3 组](../add-programmatic-tool-calling/tasks.md) 共用一次真实设置链路的手工 SSE 验收。确认不同子调用复用原执行的设置会话，动态引用正确传递，撤权、冲突和额外变更均零新增写入。
+  - 真实 Chromium 工作台、Gateway 和 Backend 的手写上游 SSE 见 `test_programmatic_settings_sse/run-0c174d8308c0` 和 `test_programmatic_settings_faults/run-5eea062e185c`。一次编排查询、两批暂存、按实际游标读两页、预检并用动态引用提交，来源修订增加一次。另验差异不符、修订过期、预览被替换、跨执行引用、并发保存和提交前撤权。后两项在原执行提交子调用前通过真实接口改动基线或撤权，核对模型收到的错误和来源零额外写入。
+  - `wb-receipt-final.log` 五项通过。原始证据在 `test_programmatic_settings_{sse,faults,restart}/runs/run-ee8ae04229dc`。普通与编排各只保存一次，提交前、已受理与父结果发布前强退后分别写入 0、1、1 次。双 Gateway 恢复及独立插件原操作核对见 10.2。
+  - 本地写入后注入连接中断，工具沿原操作返回真实回执，重复查询没有再次写入。真实 Workbench 冲突、撤权及断连单独复验见 `settings-fault-last.log` 和 `test_programmatic_settings_faults/run-3a9e9a012664`。
+  - 解释器调整后的 `run-642115831c5b` 五项手工 SSE 通过，动态预览、完整候选、写入次数和下一次模型请求均由真实业务入口核验。故障分支包含 8 个会话、19 次模型请求，三处强退后的实际写入次数依次为 0、1、1。详见[编排验收](../add-programmatic-tool-calling/tasks.md)。

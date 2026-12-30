@@ -660,6 +660,17 @@ class AgentMemoryStore:
             )
         return True
 
+    def local_history_recheck_pending(self, workspace_id: str, session_id: str, thread_id: str) -> bool:
+        self._require_workspace(workspace_id)
+        scope = (workspace_id, session_id, thread_id)
+        with self._database.borrow() as database:
+            return database.execute(
+                "SELECT 1 FROM extraction_results WHERE workspace_id=? AND session_id=? AND thread_id=? "
+                "AND history_recheck_pending=1 UNION ALL SELECT 1 FROM history_memory_sources "
+                "WHERE workspace_id=? AND session_id=? AND thread_id=? AND history_recheck_pending=1 "
+                "AND connection_id IS NULL LIMIT 1", (*scope, *scope),
+            ).fetchone() is not None
+
     def pending_local_history_rechecks(self, workspace_id: str, *, limit: int) -> tuple[tuple[str, str], ...]:
         self._require_workspace(workspace_id)
         with closing(self._database.connection()) as database:

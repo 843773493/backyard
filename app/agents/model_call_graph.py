@@ -268,13 +268,7 @@ async def run_derived_agent(
 
     try:
         admission = initial.admission
-        summaries = tuple(source for source in initial.plan.contributions
-                          if source.source_binding is not None and source.source_binding.summary_result_ref is not None)
-        # 摘要输出只作 backing；来源截止点仍取首次冻结的原文，不能指向任务指令或摘要输出。
-        summary_outputs = {(ref["session_id"], ref["thread_id"], ref["ref_id"])
-                           for source in summaries for ref in initial.request_only_content[source.contribution_id]["output_refs"]}
-        source_cutoff = next((ref for ref in reversed(initial.plan.refs) if ref.ref_type == "canonical_item"
-                              and (ref.session_id, ref.thread_id, ref.ref_id) not in summary_outputs), None)
+        source_cutoff = next((ref for ref in reversed(initial.plan.refs) if ref.ref_type == "canonical_item"), None)
         await publish(EventType.JOB_CREATED, {
             "session_id": admission.session_id, "thread_id": admission.thread_id,
             "message": "", "agent_id": "derived",
@@ -285,7 +279,8 @@ async def run_derived_agent(
                 "model": chat_wire_profile(initial.model).model,
                 "source_cutoff": None if source_cutoff is None else source_cutoff.to_dict(),
                 "summary_selection": "explicit_plan" if initial.model.invocation_purpose == "compaction" else
-                    "ready_replacement" if summaries else "no_applicable_ready",
+                    "ready_replacement" if any(source.source_binding and source.source_binding.summary_result_ref
+                                               for source in initial.plan.contributions) else "no_applicable_ready",
             },
         })
         await publish(EventType.AGENT_START, {"agent_id": "derived"})

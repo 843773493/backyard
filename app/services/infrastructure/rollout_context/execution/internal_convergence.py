@@ -33,6 +33,37 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
 class RolloutInternalConvergenceMixin:
     """Turn-less execution 与共享 ModelCall/assembly 的原子终态收敛。"""
 
+    def store_derived_outputs(
+        self, session_id: str, thread_id: str, *, checkpoint_ns: str, execution_id: str,
+        model_call_id: str, outputs: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        """只保存最终可交付文本。工具批次沿本次派生请求封存，不占用历史位置。"""
+        from app.domain.itemized.hashing import sha256_jcs
+
+        if not outputs:
+            raise ValueError("派生模型缺少最终文本")
+        ids = tuple(sha256_jcs([session_id, thread_id, execution_id, model_call_id, ordinal, text])
+                    for ordinal, text in enumerate(outputs, 1))
+        with self._storage.write_connection(session_id, thread_id, checkpoint_ns) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if connection.execute(
+                "SELECT 1 FROM model_calls call JOIN context_assemblies a USING(assembly_id) "
+                "JOIN storage_commits admission ON admission.subject_id=call.execution_id "
+                "WHERE call.execution_id=? AND call.model_call_id=? AND call.session_id=? AND call.thread_id=? "
+                "AND a.execution_id=call.execution_id AND a.turn_id IS NULL "
+                "AND admission.commit_kind='execution_admission' AND admission.status='committed' "
+                "AND json_extract(admission.metadata_json,'$.request_input.kind')='derived_reference'",
+                (execution_id, model_call_id, session_id, thread_id),
+            ).fetchone() is None:
+                raise ValueError("派生输出与原执行、派发不匹配")
+            connection.executemany(
+                "INSERT INTO derived_outputs VALUES(?,?,?,?,?)",
+                ((execution_id, model_call_id, ordinal, identity, text)
+                 for ordinal, (identity, text) in enumerate(zip(ids, outputs, strict=True), 1)),
+            )
+            self._storage._commit_connection(connection)
+        return ids
+
     def _terminal_model_call_id(
         self, connection, *, session_id: str, thread_id: str,
         execution_id: str, outcome: str,
@@ -214,7 +245,24 @@ class RolloutInternalConvergenceMixin:
                 f"execution_id={execution_id}, outcome={current_outcome}"
             )
 
-        if outcome == ControlOutcome.COMPLETED.value and not items:
+        derived = connection.execute(
+            "SELECT 1 FROM storage_commits WHERE subject_id=? AND commit_kind='execution_admission' "
+            "AND status='committed' AND json_extract(metadata_json,'$.request_input.kind')='derived_reference'",
+            (execution_id,),
+        ).fetchone()
+        if derived:
+            if items:
+                raise ValueError("独立派生不得提交主历史")
+            if outcome == ControlOutcome.COMPLETED.value:
+                if connection.execute(
+                    "SELECT 1 FROM derived_outputs WHERE execution_id=? AND model_call_id=("
+                    "SELECT model_call_id FROM model_calls WHERE execution_id=? AND outcome='completed' "
+                    "ORDER BY attempt DESC LIMIT 1) AND ordinal=1", (execution_id, execution_id),
+                ).fetchone() is None:
+                    raise ValueError("派生执行缺少最终模型结果")
+            else:
+                connection.execute("DELETE FROM derived_outputs WHERE execution_id=?", (execution_id,))
+        elif outcome == ControlOutcome.COMPLETED.value and not items:
             # 原输出已由 checkpoint/stream writer 提交，终态只核可见归属，不复制正文。
             output = connection.execute(
                 "SELECT 1 FROM item_catalog item "

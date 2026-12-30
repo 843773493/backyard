@@ -565,7 +565,6 @@ async def test_candidate_compaction_keeps_canonical_tool_range_identity(
         ).fetchall()
     assert tuple(row[0] for row in provenance) == (
         *frozen_ids,
-        *(ref.ref_id for ref in result.output_refs),
     )
     assert "结果" in saver._storage.compactions.read_history(SESSION_ID, thread_id)
 

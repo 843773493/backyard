@@ -42,6 +42,7 @@ migrations/
 ├── v87_sqlite_to_v88_sqlite.{py,sql}  切换 Item 目录和正文格式，更新冻结引用
 ├── v88_sqlite_to_v89_sqlite.{py,sql}  移除消息和工具展示的正文长度及摘要，普通请求登记采用身份，精确重放保留原摘要
 ├── v89_sqlite_to_v90_sqlite.{py,sql}  选集按冻结视图记录连续或等距的有序选段，正反查共用 context_assembly_range_members，实际接收结果不从旧回执推断
+├── v91_sqlite_to_v92_sqlite.{py,sql}  派生结果按执行和派发有序保存，不推进历史
 ├── v90_sqlite_to_v91_sqlite.{py,sql}  普通采用共享不可变选段，重放与反查使用冻结目录和私有尾段
 ├── v4_jsonl_to_v5_jsonl.{py,sql}  核对旧正文与摘要，重定位已提交范围
 ├── assembly/         请求引用、共享内容、计划与工具快照

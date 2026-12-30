@@ -229,9 +229,8 @@ async def test_compacted_prefix_keeps_effective_and_display_orders(
     assert outside_wire.count(unapplied_text) == outside_wire.count(late_text) == 1
     source_items = case.container.checkpointer._storage.storage.read_items(session, thread)
     summary, = (item for item in source_items if item.item_id == summary_id)
-    output_ids = {ref["ref_id"] for ref in summary.payload["summary"]["output_refs"]}
-    assert summary_text in summary.summary_text and output_ids
-    markers = {item.item_id: marker for item in source_items if item.item_id not in output_ids for marker in (
+    assert summary_text in summary.summary_text == summary.payload["summary"]
+    markers = {item.item_id: marker for item in source_items for marker in (
         *(f"compact-prefix-{kind}-{index}" for index in range(history_count) for kind in ("question", "answer")),
         "compact-prefix-current-question", "compact-prefix-final-answer",
     ) if marker in _wire_text(item.payload)}
@@ -292,11 +291,10 @@ async def test_compacted_prefix_keeps_effective_and_display_orders(
             await _job(case, sent["job_id"])
             wire = _wire_text(case.request(call)["messages"])
             selected_ids = {row[0] for row in selected}
-            assert output_ids.isdisjoint(selected_ids)
             assert wire.count(summary_text) == int(summary_id in selected_ids)
             if summary_id in selected_ids:
-                copied = saver.read_canonical_items(session, target, item_ids=[summary_id, *output_ids])
-                assert {item.item_id for item in copied} == {summary_id, *output_ids}
+                copied = saver.read_canonical_items(session, target, item_ids=[summary_id])
+                assert {item.item_id for item in copied} == {summary_id}
                 assert next(item for item in copied if item.item_id == summary_id).summary_text == summary.summary_text
             for marker in set(markers.values()):
                 included = any(item_id in selected_ids for item_id, value in markers.items() if value == marker)
@@ -451,10 +449,9 @@ async def test_compacted_prefix_keeps_effective_and_display_orders(
         assert nested["session"]["session_id"] not in {session, destination}
         for copy in (independent, nested):
             owner, target = copy["session"]["session_id"], copy["thread_id"]
-            items = storage.read_items(owner, target, item_ids=[summary_id, *output_ids])
-            assert len(items) == 1 + len(output_ids)
+            items = storage.read_items(owner, target, item_ids=[summary_id])
+            assert len(items) == 1
             assert next(item for item in items if item.item_id == summary_id).summary_text == summary.summary_text
-            assert output_ids.isdisjoint(row[0] for row in case.sql(owner, target, selected_query))
 
 
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)

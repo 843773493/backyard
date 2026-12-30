@@ -103,6 +103,13 @@ class LLMLoggingMiddleware(AgentMiddleware[StateT, Any, Any]):
             raise ValueError("派生任务缺少可核实的日志用途")
         records, size = self._logs.limits(purpose)
         logged_at = time.time_ns() // 1_000_000
+        if records == 0:
+            # 把同组旧记录的轮转交回原写入队列，不捕获本次正文。
+            self._logs.pending.submit(LogCandidate(
+                admission.session_id, admission.thread_id, purpose, admission.job_id, logged_at,
+                frozenset(), frozenset(), 512, None,
+            ), records)
+            return
         header = {
             "format_version": 1, "timestamp": logged_at,
             "session_id": admission.session_id, "job_id": admission.job_id,

@@ -122,6 +122,10 @@ class ContextBudget(BaseModel):
         return "continue"
 
 
+class CompactionSourceChanged(ValueError):
+    """候选冻结前，实际上下文已经切换到另一个视图。"""
+
+
 class ContextCapacityError(ValueError):
     """本地容量拒绝，不能归因于上游服务失败。"""
 

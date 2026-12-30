@@ -230,7 +230,7 @@ async def test_public_freeze_selects_ready_once_and_preserves_prefix_tail_and_co
     summary = None
     if summary_state in {"ready", "inapplicable"}:
         generated = await summary_runner(candidate=candidate, items=covered)
-        saver._storage.compactions.publish_result(candidate, output_refs=generated.output_refs, dispatch_ref=generated.dispatch_ref)
+        saver._storage.compactions.publish_result(candidate, output_ids=generated.output_ids, dispatch_ref=generated.dispatch_ref)
         summary = saver._storage.compactions.read_result(session, thread, candidate.candidate_id)
     case.append("closed-tail", "来源 seal 之后的完整尾部")
     source = None if summary_state != "inapplicable" else DerivedExecutionSourceDTO(
@@ -267,7 +267,7 @@ async def test_public_freeze_selects_ready_once_and_preserves_prefix_tail_and_co
         storage = saver._storage.storage
         with patch.object(storage, "open_read_snapshot", wraps=storage.open_read_snapshot) as opened:
             restored = saver.read_derived_summary(frozen)
-            assert restored.text == summary.text and restored.output_refs == summary.output_refs
+            assert restored.text == summary.text and restored.output_ids == summary.output_ids
             opened.assert_called_once_with(session, thread, frozen.checkpoint_ns)
         assert case.connection.execute("SELECT applied_view_id FROM context_compaction_candidates WHERE candidate_id=?",
             (candidate.candidate_id,)).fetchone() == (None,)
@@ -372,7 +372,8 @@ async def test_public_capacity_checks_first_and_tool_requests_without_compaction
             assert "input_estimate=" in events[-1].payload.error and "count_quality=" in events[-1].payload.error
             assert "not_recorded" not in events[-1].payload.error
         if capacity_case == "tool-overflow":
-            assert case.connection.execute("SELECT COUNT(*) FROM item_catalog WHERE semantic_kind='tool_result'").fetchone() == (1,)
+            assert case.connection.execute("SELECT COUNT(*) FROM item_catalog WHERE execution_id=?",
+                (case.handler.execution_id(frozen),)).fetchone() == (0,)
             assert case.connection.execute("SELECT COUNT(*) FROM model_calls WHERE execution_id=?",
                 (case.handler.execution_id(frozen),)).fetchone() == (1,)
     assert (case.handler.completed_result(frozen) is not None) == (capacity_case == "unknown")
@@ -410,7 +411,8 @@ async def test_public_default_empty_authorization_pairs_denial_without_loading_o
     assert tool["tool_call_id"] == "read-large" and "不在本次执行的授权范围" in str(tool["content"])
     assert second["messages"][-2]["tool_calls"][0]["id"] == tool["tool_call_id"]
     assert "完整派生答案" not in str(second)
-    assert case.connection.execute("SELECT COUNT(*) FROM item_catalog WHERE semantic_kind='tool_result'").fetchone() == (1,)
+    assert case.connection.execute("SELECT COUNT(*) FROM item_catalog WHERE execution_id=?",
+        (case.handler.execution_id(frozen),)).fetchone() == (0,)
     assert case.connection.execute("SELECT attempt FROM model_calls WHERE execution_id=? ORDER BY attempt",
         (case.handler.execution_id(frozen),)).fetchall() == [(1,), (2,)]
     assert case.connection.execute("SELECT COUNT(*) FROM context_compaction_candidates").fetchone() == (0,)

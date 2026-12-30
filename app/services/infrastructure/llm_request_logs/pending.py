@@ -28,7 +28,7 @@ class LogCandidate:
     model_call_ids: frozenset[str]
     message_ids: frozenset[str]
     retained_bytes: int
-    encode: Callable[[int], bytes | None]
+    encode: Callable[[int], bytes | None] | None
     request: Mapping[str, object] | None = None
 
     @property

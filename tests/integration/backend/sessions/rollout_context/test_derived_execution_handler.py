@@ -287,7 +287,7 @@ async def test_parameterized_handler_publishes_complete_result_and_reconcile_nev
         assert result["output_refs"]
         public_result = DerivedExecutionService._result_dto(result).model_dump(mode="json")
         reference = {"kind": "execution_output", "execution_id": public_result["execution_id"],
-            **public_result["output_refs"][0]}
+            **public_result["outputs"][0]}
         inspection = await derived_history.inspect_item(session, thread,
             ThreadItemInspectionRequest.model_validate_json(json.dumps({"operation": "content", "content_ref": reference})),
             request_logs=None)
@@ -296,10 +296,14 @@ async def test_parameterized_handler_publishes_complete_result_and_reconcile_nev
         assert [part["content"] for part in content["contents"]] == ["基础回放"]
         assert content["location"]["model_call_id"] == public_result["dispatch_ref"]["model_call_id"]
         assert "content_hash" not in content["location"]
-        assert reference["item_sequence"] == result["output_refs"][0]["item_sequence"]
+        assert reference["ordinal"] == 1 and "item_sequence" not in reference
         assert (content["location"]["item_id"], content["location"]["execution_id"]) == (
-            reference["item_id"], reference["execution_id"],
+            reference["output_id"], reference["execution_id"],
         )
+        with pytest.raises(ValueError, match="预算"):
+            saver.read_derived_text(session, thread, output_ids=(reference["output_id"],), max_bytes=1)
+        with pytest.raises(ValueError, match="身份或顺序"):
+            saver.read_derived_text(session, thread, output_ids=(reference["output_id"],) * 2, max_bytes=8192)
         history = RolloutHistoryReader(saver._context_reader)
         page = history.load(session, thread, TurnHistoryLoadRequest())
         assert result["execution_id"] not in {execution.execution_id for execution in page.internal_executions}
@@ -308,14 +312,10 @@ async def test_parameterized_handler_publishes_complete_result_and_reconcile_nev
         )).internal_executions == []
         with pytest.raises(HistoryItemUnavailableError):
             history.load(session, thread, TurnHistoryLoadRequest(
-                execution_id=result["execution_id"], item_ids=[result["output_refs"][0]["ref_id"]],
+                execution_id=result["execution_id"], item_ids=[result["output_refs"][0]["output_id"]],
                 source_view_id=page.source_view_id, source_view_revision=page.source_view_revision,
             ))
-        # 原件仍可沿独立结果引用读取，隐藏聊天展示不删除执行事实。
-        with saver._context_reader.open_snapshot(session, thread) as source:
-            assert {item.item_id for item in saver._context_reader.read_canonical_items(
-                source, item_ids=[ref["ref_id"] for ref in result["output_refs"]],
-            )} == {ref["ref_id"] for ref in result["output_refs"]}
+        assert connection.execute("SELECT 1 FROM item_catalog WHERE execution_id=?", (result["execution_id"],)).fetchone() is None
         if parent is not None:
             assert connection.execute("SELECT * FROM executions WHERE execution_id=?", (parent["execution_id"],)).fetchone() == original_parent
         snapshot = saver.get_context_assembly(session, thread, assembly_id=result["dispatch_ref"]["assembly_id"])
@@ -537,6 +537,7 @@ async def test_public_submission_runs_original_file_tools_and_preserves_source(
         result = handler.completed_result(frozen)
         snapshot = saver.get_context_assembly(session, thread, assembly_id=result["dispatch_ref"]["assembly_id"])
         assert snapshot.request_hash_preimage is None
+        assert not connection.execute("SELECT 1 FROM item_catalog WHERE execution_id=?", (result["execution_id"],)).fetchall()
         messages = dispatched_requests[-1]["messages"]
         assert [message["tool_call_id"] for message in messages if message["role"] == "tool"] == ["read-one", "read-two"]
         assert "第一份文件的实际内容" in str(messages) and "第二份文件的实际内容" in str(messages)

@@ -154,7 +154,7 @@ class DerivedExecutionHandler:
                 await self._adopt_title(
                     handle.session_id, handle.thread_id, handle.task_id,
                     NamingAdoption.model_validate(handle.descriptor.payload["naming_adoption"]),
-                    tuple(ref["ref_id"] for ref in cast(list[dict[str, str]], result["output_refs"])), under_admission,
+                    tuple(ref["output_id"] for ref in cast(list[dict[str, str]], result["output_refs"])), under_admission,
                 )
         return BackgroundTaskStep({}, completed=True, result=cast(dict[str, JsonValue], result))
 

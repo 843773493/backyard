@@ -76,7 +76,7 @@ def test_prepare_rejects_predecessor_manifest_damage_at_its_fresh_boundary(
     first = prepare("manifest-base", target_format=target_format)
     manager.observe("instruction:R01", "尚未确认的第二版", revision="instructions:2")
     pending = manager.prepare_pending()
-    original_register = saver.register_context_contributions
+    original_register = saver._storage.assemblies.register_context_contributions
     identities, reads, _selections, compositions = predecessor_reads
     for calls in predecessor_reads:
         calls.clear()
@@ -103,7 +103,7 @@ def test_prepare_rejects_predecessor_manifest_damage_at_its_fresh_boundary(
             damage()
         return result
 
-    monkeypatch.setattr(saver, "register_context_contributions", register)
+    monkeypatch.setattr(saver._storage.assemblies, "register_context_contributions", register)
     if damage_stage == "before-next-attempt":
         damage()
     with pytest.raises(RuntimeError, match="context assembly selection manifest"):
@@ -142,7 +142,7 @@ def test_prepare_follows_predecessor_advanced_during_contribution_registration(
 ):
     saver, _session, _thread, connection, manager, prepare = production_context
     first = prepare("advance-base", target_format=target_format)
-    original_register = saver.register_context_contributions
+    original_register = saver._storage.assemblies.register_context_contributions
     identities, reads, selections, compositions = predecessor_reads
     for calls in predecessor_reads:
         calls.clear()
@@ -162,7 +162,7 @@ def test_prepare_follows_predecessor_advanced_during_contribution_registration(
             competing.append(prepare("advance-winner", request_messages=messages, target_format=target_format))
         return result
 
-    monkeypatch.setattr(saver, "register_context_contributions", register_then_compete)
+    monkeypatch.setattr(saver._storage.assemblies, "register_context_contributions", register_then_compete)
     continued = prepare("advance-continued", target_format=target_format)
     assert len(competing) == 1
     winner = competing[0]

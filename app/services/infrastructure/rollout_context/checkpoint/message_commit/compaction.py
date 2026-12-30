@@ -10,7 +10,6 @@ from app.domain.itemized.compaction import (
     FrozenCompactionRange,
     FrozenSummaryResult,
     compaction_selection_ids,
-    render_summary,
 )
 from app.domain.itemized.enums import (
     CanonicalItemStatus,
@@ -93,7 +92,6 @@ def build_candidate_summary_item(
     checkpoint_id: str, execution_id: str, turn_id: str | None, timestamp: str,
 ) -> CanonicalItemRecord:
     """预算模拟与实际采用共用唯一纯摘要构造，不写存储或改变 selection。"""
-    marker = "__BACKYARD_SUMMARY_OUTPUT__"
     prepared = internal_message_factory.build(
         kind="compaction_summary",
         control=(
@@ -101,27 +99,17 @@ def build_candidate_summary_item(
             "Its status and plans reflect only the end of that range. Later retained messages may update "
             "or correct it; interpret them under their original roles and authority. "
             "Use read_compaction_history(line_offset=1, limit=200) to read the original historical material."
-        ), sections=(PromptSection("summary", marker),),
+        ), sections=(PromptSection("summary", result.text),),
     )
-    prefix, suffix = prepared.content.split(marker)
-    body = {
-        "codec": "concat_html_text_v1", "prefix": prefix, "suffix": suffix,
-        "execution_id": result.dispatch_ref.execution_id,
-        "model_call_id": result.dispatch_ref.sealed_model_call_id,
-        "output_refs": [ref.to_dict() for ref in result.output_refs],
-    }
-    owners = {ref.ref_id: (ref.session_id, ref.thread_id) for ref in (*frozen.refs, *result.output_refs)}
+    owners = {ref.ref_id: (ref.session_id, ref.thread_id) for ref in frozen.refs}
     if frozen.predecessor is not None:
         owners[frozen.predecessor.summary_item_id] = (frozen.session_id, frozen.thread_id)
-    output_ids = {ref.ref_id for ref in result.output_refs}
-    targets = (*covered_item_ids, *(ref.ref_id for ref in result.output_refs))
     relations = tuple(
         ItemProvenanceRelation(
             relation="derived_from", target_kind="canonical_item", target_id=item_id,
             target_session_id=owners[item_id][0], target_thread_id=owners[item_id][1],
-            target_model_call_id=body["model_call_id"] if item_id in output_ids else None,
         )
-        for item_id in targets
+        for item_id in covered_item_ids
     )
     summary_id = f"summary-{frozen.candidate_id}"
     return CanonicalItemRecord.create(
@@ -129,8 +117,8 @@ def build_candidate_summary_item(
         semantic_kind=SemanticKind.COMPACTION_SUMMARY, payload_kind=PayloadKind.SUMMARY,
         status=CanonicalItemStatus.COMPLETED,
         producer_ref={"producer_kind": "runtime", "producer_id": checkpoint_id, "invocation_id": execution_id},
-        payload={"summary_id": summary_id, "view_revision": checkpoint_id, "summary": body},
-        resolved_summary=render_summary(body, result.text),
+        payload={"summary_id": summary_id, "view_revision": checkpoint_id, "summary": prepared.content,
+                 "execution_id": result.dispatch_ref.execution_id, "model_call_id": result.dispatch_ref.sealed_model_call_id},
         created_at=timestamp, wire_role="user", extensions=message_annotations(prepared.metadata),
         projection_identity=ItemProjectionIdentity(projection_message_id=summary_id),
         provenance_relations=relations, turn_id=turn_id,

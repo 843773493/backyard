@@ -287,20 +287,20 @@ async def test_real_partial_head_and_tail_must_merge_before_candidate_can_be_rea
         request = generator._plan(candidate, execution, _Sources((item,), (ref,), text_range=part), stage="chunk", level=0, ordinal=ordinal, candidates=generator._candidates)
         result = await generator._invoke(candidate, execution, request, budget, False)
         assert result.coverage == (ref,) and result.text_ranges == (part,)
-        assert set(result.detail()) == {"output_refs", "dispatch_ref", "coverage"}
+        assert set(result.detail()) == {"dispatch_ref", "coverage"}
         with pytest.raises(ValueError, match="实际摘要输入未按顺序完整覆盖"):
-            owner.publish_result(candidate, output_refs=result.output_refs, dispatch_ref=result.dispatch_ref)
+            owner.publish_result(candidate, output_ids=result.output_ids, dispatch_ref=result.dispatch_ref)
         assert owner.read_result(session, thread, candidate.candidate_id) is None
         results.append(result)
     request = generator._plan(candidate, execution, _Sources(summaries=tuple(results[:2])), stage="merge", level=1, ordinal=0, candidates=generator._candidates)
     partial = await generator._invoke(candidate, execution, request, budget, False)
     assert partial.coverage == (ref,) and partial.text_ranges == (CanonicalTextRange(ref, 0, 2 * length // 3, length),)
     with pytest.raises(ValueError, match="实际摘要输入未按顺序完整覆盖"):
-        owner.publish_result(candidate, output_refs=partial.output_refs, dispatch_ref=partial.dispatch_ref)
+        owner.publish_result(candidate, output_ids=partial.output_ids, dispatch_ref=partial.dispatch_ref)
     request = generator._plan(candidate, execution, _Sources(summaries=(partial, results[2])), stage="merge", level=2, ordinal=0, candidates=generator._candidates)
     merged = await generator._invoke(candidate, execution, request, budget, False)
     assert merged.coverage == (ref,) and merged.text_ranges == ()
-    assert owner.publish_result(candidate, output_refs=merged.output_refs, dispatch_ref=merged.dispatch_ref) == merged.result_ref
+    assert owner.publish_result(candidate, output_ids=merged.output_ids, dispatch_ref=merged.dispatch_ref) == merged.result_ref
     assert owner.read_result(session, thread, candidate.candidate_id) == merged
     assert budget.calls_used == 5
 

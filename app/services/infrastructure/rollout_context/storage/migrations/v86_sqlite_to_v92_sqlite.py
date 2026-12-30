@@ -18,6 +18,9 @@ from app.services.infrastructure.rollout_context.storage.migrations.v89_sqlite_t
 from app.services.infrastructure.rollout_context.storage.migrations.v90_sqlite_to_v91_sqlite import (
     upgrade_rollout_v90,
 )
+from app.services.infrastructure.rollout_context.storage.migrations.v91_sqlite_to_v92_sqlite import (
+    upgrade_rollout_v91,
+)
 
 
 def finish_rollout_upgrade(connection: sqlite3.Connection, *, jsonl: Path, destination: Path) -> None:
@@ -26,3 +29,4 @@ def finish_rollout_upgrade(connection: sqlite3.Connection, *, jsonl: Path, desti
     upgrade_rollout_v88(connection, jsonl=destination)
     upgrade_rollout_v89(connection, jsonl=destination)
     upgrade_rollout_v90(connection, jsonl=destination)
+    upgrade_rollout_v91(connection, jsonl=destination)

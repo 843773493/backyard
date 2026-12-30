@@ -54,6 +54,7 @@ from app.schemas.internal_v2.derived_execution import (
     DerivedExecutionResultDTO,
     DerivedExecutionSubmitRequest,
     DerivedItemReferenceDTO,
+    DerivedOutputReferenceDTO,
 )
 from app.services.business.agent_tool_settings.service import AgentToolSettingsService
 from app.services.business.session_service import SessionService
@@ -551,18 +552,13 @@ class DerivedExecutionService:
 
         def read() -> str:
             frozen = self._handler.read_input(handle)
-            ids = tuple(ref.item_id for ref in result.output_refs)
-            rows = self._saver._storage.storage.read_item_projections(
-                handle.session_id, handle.thread_id, checkpoint_ns=frozen.checkpoint_ns, item_ids=ids,
-            )
-            if tuple((row["item_id"], row["item_sequence"]) for row in rows) != tuple(
-                (ref.item_id, ref.item_sequence) for ref in result.output_refs
-            ):
+            actual = self._handler.completed_result(frozen)
+            if actual is None or self._result_dto(actual) != result:
                 raise RuntimeError("派生结果与原完成回执不一致")
-            text = "".join(str(row["content"]) for row in rows)
-            if any(row["content_truncated"] for row in rows) or len(text.encode()) > max_bytes:
-                raise ValueError("派生文本超出结果预算")
-            return text
+            return self._saver.read_derived_text(
+                handle.session_id, handle.thread_id, checkpoint_ns=frozen.checkpoint_ns,
+                output_ids=tuple(ref.output_id for ref in result.outputs), max_bytes=max_bytes,
+            )
 
         return await run_sync_shielded(read)
 
@@ -579,7 +575,7 @@ class DerivedExecutionService:
         frozen = await run_sync_shielded(self._handler.read_input, handle)
         result = await run_sync_shielded(self._handler.completed_result, frozen) if handle.status == "completed" else None
         if handle.status == "completed" and result is None:
-            raise RuntimeError("已完成派生任务缺少 canonical 完整结果")
+            raise RuntimeError("已完成派生任务缺少完整结果")
         source = frozen.refs[-1] if frozen.refs else None
         note = handle.metadata.get("status_note")
         return DerivedExecutionDTO(task_id=handle.task_id, session_id=handle.session_id, thread_id=handle.thread_id,
@@ -598,8 +594,5 @@ class DerivedExecutionService:
                 "assembly_id": dispatch["assembly_id"], "model_call_id": dispatch["sealed_model_call_id"],
                 "request_hash": dispatch["request_hash"], "reference_hash": dispatch["reference_hash"],
             }),
-            output_refs=[DerivedItemReferenceDTO.model_validate({
-                "session_id": ref["session_id"], "thread_id": ref["thread_id"],
-                "item_id": ref["ref_id"], "item_sequence": ref["item_sequence"],
-            }) for ref in outputs[:128]],
+            outputs=[DerivedOutputReferenceDTO.model_validate(ref) for ref in outputs[:128]],
             output_ref_count=len(outputs), output_refs_truncated=len(outputs) > 128)

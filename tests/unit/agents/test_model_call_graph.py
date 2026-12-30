@@ -214,12 +214,12 @@ async def test_derived_graph_isolates_execution_and_enforces_tool_policy_through
                     refs = ()
                 else:
                     response = ModelResponse(result=[AIMessage(content="完整回答")])
-                    refs = (SimpleNamespace(ref_id="derived-final-item"),)
+                    refs = ("derived-final-output",)
                 accept_response(response.result[0])
                 return DerivedModelResult(
                     response=response,
                     dispatch_ref=SimpleNamespace(assembly_id=f"assembly-{call_number}"),
-                    output_refs=refs,
+                    output_ids=refs,
                 )
 
         try:

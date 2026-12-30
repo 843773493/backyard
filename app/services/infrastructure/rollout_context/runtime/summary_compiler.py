@@ -97,7 +97,7 @@ def compile_summary_request(
     for result in derived_summaries:
         if (result.result_ref.session_id, result.result_ref.thread_id) != (session_id, thread_id):
             raise ValueError("summary-source-mismatch: 合并结果不属于本 Thread")
-        for ref in (*result.coverage, *result.output_refs):
+        for ref in result.coverage:
             identity = selection_ref_identity(ref)
             if identity in coverage and coverage[identity] != ref:
                 raise ValueError("summary-source-mismatch: 合并来源版本冲突")

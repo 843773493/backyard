@@ -20,7 +20,6 @@ from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.serde.assembly import parse_context_selection_entry
 from app.domain.itemized.serde.registry import (
     parse_contribution,
-    parse_frozen_context_ref,
 )
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     pack_retired_manifest,
@@ -545,8 +544,6 @@ def select_view_prefix(
                     if not isinstance(manifest, dict):
                         raise ValueError("source-mismatch: compaction result 必须携带冻结正文")
                     dispatch = SealedContextDispatchRef.from_dict(manifest["dispatch_ref"])
-                    for output in manifest["output_refs"]:
-                        _include_context_ref(connection, parse_frozen_context_ref(output), read_inherited_items)
                     connection.execute(
                         "INSERT INTO fork_selected_assemblies(assembly_id,expand_body) VALUES (?,0) "
                         "ON CONFLICT(assembly_id) DO UPDATE SET expand_body=MAX(expand_body,0),"

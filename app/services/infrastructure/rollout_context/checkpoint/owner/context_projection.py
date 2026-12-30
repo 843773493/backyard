@@ -520,7 +520,7 @@ class ContextProjectionOwnerMixin:
                 actual_token = body_hash
                 if body_length != ref.content_length or actual_token != expected_token:
                     raise ValueError(f"source-mismatch: request-only ref: {ref_id}")
-                if contribution is not None and contribution.contribution_kind == "model_message":
+                if contribution is not None and contribution.contribution_kind == "model_message" and "result_ref" in body:
                     if contribution.source_binding is None or contribution.source_binding.summary_result_ref != DetailRef.from_dict(body["result_ref"]):
                         raise ValueError("summary-source-mismatch: 合并结果与 typed source binding 不一致")
                     if snapshot is None:

@@ -904,7 +904,13 @@ async def test_active_observation_waits_only_for_its_seal_and_releases_window(
 
     monkeypatch.setattr(compactor, "request", request)
     saver = ExecutionWriteMixin()
-    saver._storage = SimpleNamespace(storage=SimpleNamespace(execution_connections=lambda *_: nullcontext()))
+    from app.services.infrastructure.rollout_context.storage.primitives import (
+        ExecutionConnections,
+    )
+
+    saver._storage = SimpleNamespace(storage=SimpleNamespace(execution_connections=lambda *ids: nullcontext(ExecutionConnections(*ids))))
+    saver._prefix_lock = nullcontext()
+    saver._committed_prefixes = {}
     lifetime = LifetimeScope("active-observation")
     compactor.bind_observation(owner, lifetime)
     compactor.effective_policy(owner, "generation", policy)

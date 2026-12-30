@@ -32,6 +32,7 @@ from langchain_core.messages import (
     HumanMessage,
     ToolCall,
     ToolMessage,
+    message_to_dict,
 )
 from langchain_core.prompt_values import ChatPromptValue
 from langchain_core.runnables import Runnable, RunnableBinding
@@ -103,7 +104,7 @@ from app.domain.itemized.execution_admission import (
     DerivedExecutionReference,
     ExecutionAdmission,
 )
-from app.domain.itemized.hashing import sha256_jcs
+from app.domain.itemized.hashing import contribution_content_hash, sha256_jcs
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.domain.itemized.identity.refs import (
     ContextRef,
@@ -112,7 +113,7 @@ from app.domain.itemized.identity.refs import (
 )
 from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
-from app.domain.itemized.plans.contributions import ContextContribution
+from app.domain.itemized.plans.contributions import ContextContribution, SourceBinding
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
@@ -368,7 +369,7 @@ class DerivedModelResult:
 
     response: ModelResponse[Any]
     dispatch_ref: SealedContextDispatchRef
-    output_refs: tuple[ContextRef, ...]
+    output_ids: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -681,8 +682,6 @@ class ModelCallExecution:
         summary: FrozenSummaryResult | None = None,
         bounded_text: BoundedDerivedText | None = None,
     ) -> tuple[ContextRequestPlan, ContextSealPreparation, dict[str, object]]:
-        from app.domain.itemized.hashing import contribution_content_hash
-        from app.domain.itemized.plans.contributions import SourceBinding
         from app.prompting import (
             PromptSection,
             internal_message_factory,
@@ -755,7 +754,6 @@ class ModelCallExecution:
             source_positions=source_positions,
             input_messages=input_messages,
             replacement_message=replacement,
-            backing_refs=() if summary is None else summary.output_refs,
             tool_set=tool_set if tool_set is not None else ToolSetSnapshot(selection_revision=sha256_jcs({"tools": []}), tools=()),
         )
 
@@ -799,13 +797,14 @@ class ModelCallExecution:
     def continue_derived_request(
         self, previous: DerivedModelRequest, result: DerivedModelResult, request: ModelRequest,
     ) -> DerivedModelRequest:
-        """工具批次沿原 canonical owner 落盘，再追加到本 execution 已冻结的前缀。"""
-        from app.domain.itemized.epoch.prefix_epoch import append_items
+        """完整配对后将消息封入派生请求，主历史与视图均不参与。"""
+        from app.domain.itemized.epoch.prefix_epoch import (
+            AppendedItemRef,
+            ProviderProfileItemFrame,
+            append_items,
+        )
         from app.services.infrastructure.rollout_context.runtime.derived_compiler import (
             request_ref,
-        )
-        from app.services.mapping.itemized.prefix_frames import (
-            project_canonical_prefix_frames,
         )
 
         output = result.response.result[-1]
@@ -828,42 +827,42 @@ class ModelCallExecution:
         declared = [call["id"] for call in output.tool_calls]
         if [message.tool_call_id for message in trailing] != declared:
             raise ValueError("source-mismatch: 派生工具结果必须按原声明完整配对")
-        timestamp = datetime.now(UTC).isoformat()
-        assistant_items = codec.items_for_message(
-            output, item_sequence=1, message_id=output.id or f"derived:{model_call_id}",
-            turn_id=None, execution_id=previous.admission.execution_id, timestamp=timestamp,
-            model_call_id=model_call_id,
-        )
-        tool_items = tuple(item for message in trailing for item in codec.items_for_message(
-            message, item_sequence=1, message_id=f"derived-tool:{model_call_id}:{message.tool_call_id}",
-            turn_id=None, execution_id=previous.admission.execution_id, timestamp=timestamp,
-            model_call_id=model_call_id,
-        ))
-        self._checkpointer._storage.executions.append_items(
-            self._session_id, self._thread_id, tool_items,
-            execution_id=previous.admission.execution_id, checkpoint_ns=previous.checkpoint_ns,
-        )
-        stored = self._checkpointer.read_canonical_items(
-            self._session_id, self._thread_id, checkpoint_ns=previous.checkpoint_ns,
-            item_ids=tuple(item.item_id for item in (*assistant_items, *tool_items)),
-        )
         state = previous.preparation.prefix_state
-        frames, _selected = project_canonical_prefix_frames(
-            stored, provider_profile=state.provider_profile, start_ordinal=len(state.frames),
-        )
+        frames = []
+        sources = []
+        bodies = dict(previous.request_only_content)
+        for index, message in enumerate((output, *trailing)):
+            body = {"message": message_to_dict(message), "model_call_id": model_call_id}
+            identity = f"derived-step:{model_call_id}:{index}"
+            source = ContextContribution(
+                contribution_id=identity, source_kind="derived_request", source_revision=sha256_jcs(body),
+                contribution_kind="model_message", body=body, content_hash=contribution_content_hash("model_message", body),
+                source_binding=SourceBinding(source_ref=identity), root_placement="tail_only",
+            )
+            ordinal = self._checkpointer._storage.assemblies.register_context_contribution(
+                self._session_id, self._thread_id, source, checkpoint_ns=previous.checkpoint_ns,
+            )
+            sources.append(replace(source, source_ordinal=ordinal))
+            frames.append(ProviderProfileItemFrame(
+                len(state.frames) + index + 1, state.provider_profile, "assistant" if not index else "tool",
+                "structured_content", body,
+                (AppendedItemRef("source_item", identity, identity, source.source_revision, "untracked"),),
+            ))
+            bodies[identity] = body
         state = append_items(state, frames, desired_provider_profile=state.provider_profile,
                              desired_tool_compatibility_key=state.tool_compatibility_key)
-        plan = previous.plan.with_same_tool_snapshot(plan_id=f"{previous.reference.plan_id}:after:{model_call_id}", refs=(), tool_set_refs=())
+        plan = previous.plan.with_same_tool_snapshot(plan_id=f"{previous.reference.plan_id}:after:{model_call_id}",
+            contributions=(*previous.plan.contributions, *sources), refs=(), tool_set_refs=())
         contributions = {source.contribution_id: source for source in plan.contributions}
         refs = tuple(request_ref(plan, contributions[ref.ref_id]) if ref.ref_type == "request_only" else ref
                      for ref in previous.plan.refs)
         plan = plan.with_same_tool_snapshot(refs=(
             *refs,
-            *(ContextRef.canonical_item(item, session_id=self._session_id, thread_id=self._thread_id) for item in stored),
+            *(request_ref(plan, source) for source in sources),
         ), tool_set_refs=(previous.preparation.tool_set.bind(
             session_id=self._session_id, thread_id=self._thread_id, plan_id=plan.plan_id,
         ),))
-        return replace(previous, plan=plan, preparation=replace(previous.preparation, prefix_state=state),
+        return replace(previous, plan=plan, request_only_content=bodies, preparation=replace(previous.preparation, prefix_state=state),
                        model_call_id=str(UUID(hex=create_uuid_hex(namespace=f"model_call/{self._session_id}/{self._thread_id}"))),
                        model_call_attempt=previous.model_call_attempt + 1)
 
@@ -879,7 +878,7 @@ class ModelCallExecution:
         profile = responses_wire_profile(model) if target == "responses" else chat_wire_profile(model)
         params = responses_wire_params(model, kwargs={}) if target == "responses" else chat_wire_params(model, kwargs={}, stream=profile.streaming)
         assembly_id = f"preview:{plan.plan_id}"
-        backing = tuple(ref for result in derived_summaries for ref in (*result.coverage, *result.output_refs))
+        backing = tuple(ref for result in derived_summaries for ref in result.coverage)
         omitted = tuple(selection_ref_identity(ref) for ref in backing)
         materialized = {ref_identity(ref): item for ref, item in zip(source_refs, items, strict=True)}
         if backing:
@@ -1604,7 +1603,7 @@ class ModelCallExecution:
             try:
                 self._compaction_runtime.seed_observation(
                     MutationIntentOwner(session_id, thread_id), budget, prepared_context.item_sequence, generation,
-                    agent_id=self._agent_id, model_plan=model_plan,
+                    agent_id=self._agent_id, model_plan=model_plan, view_id=prepared_context.plan.active_view_id,
                     wire_profile=context.wire_profile,
                     reassess_sources=partial(prepared_context.reassess_sources, snapshot) if prepared_context.reassess_sources is not None else None,
                 )
@@ -1827,27 +1826,26 @@ class ModelCallExecution:
                 timestamp=datetime.now(UTC).isoformat(), model_call_id=call_id,
             )
 
+            from app.domain.itemized.compaction import summary_output_text
+
+            output_ids = ()
+
             async def commit() -> None:
-                nonlocal completed
-                await run_sync_shielded(
-                    self._checkpointer._storage.executions.append_items,
-                    self._session_id, self._thread_id, items,
-                    execution_id=request.admission.execution_id, checkpoint_ns=request.checkpoint_ns,
-                )
+                nonlocal completed, output_ids
+                if not output.tool_calls:
+                    output_ids = await run_sync_shielded(
+                        self._checkpointer._storage.executions.store_derived_outputs,
+                        self._session_id, self._thread_id, execution_id=request.admission.execution_id,
+                        model_call_id=call_id, checkpoint_ns=request.checkpoint_ns,
+                        outputs=tuple(summary_output_text(item) for item in items if item.semantic_kind == "assistant_output"),
+                    )
                 await adapter.update_outcome(call_id, "completed")
                 completed = True
 
             await run_cleanup_shielded(commit)
             if (task := asyncio.current_task()) is not None and task.cancelling():
                 raise asyncio.CancelledError()
-            stored = await run_sync_shielded(
-                self._checkpointer.read_canonical_items, self._session_id, self._thread_id,
-                checkpoint_ns=request.checkpoint_ns, item_ids=tuple(item.item_id for item in items),
-            )
-            return DerivedModelResult(response, prepared["dispatch_ref"], tuple(
-                ContextRef.canonical_item(item, session_id=self._session_id, thread_id=self._thread_id)
-                for item in stored if item.semantic_kind == "assistant_output"
-            ))
+            return DerivedModelResult(response, prepared["dispatch_ref"], output_ids)
         except BaseException as error:
             if not completed:
                 outcome = "cancelled" if isinstance(error, asyncio.CancelledError) else "failed"

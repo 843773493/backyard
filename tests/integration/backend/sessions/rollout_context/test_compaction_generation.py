@@ -582,7 +582,8 @@ async def test_failed_summary_cleanup_after_input_gc_preserves_retry_and_deletio
             await handler.abandon(replace(failed, task_id=failed.task_id + "-other"), outcome="cancelled")
     await registry.stop()
     cold = BackgroundTaskRegistry(store=registry._store, residency_tracker=ThreadResidencyTracker(), handlers=(handler,))
-    await cold.start()
+    await cold.recover_thread(session, thread)
+    await cold.recover_derived_thread(session, thread)
     resolver = get_session_path_resolver(registry._store.sessions_dir)
     source = resolver.resolve_session_node(session)
     sessions = SessionService(config_service=SessionServiceConfigStub(), trace_event_store=handler._trace_sink,
@@ -1155,31 +1156,14 @@ async def test_candidate_application_atomically_binds_checkpoint_and_does_not_re
         envelope = json.loads(stream.read(length))
     assert envelope == adopted.to_dict()
     body = envelope["payload"]["summary"]
-    assert body["output_refs"] == [ref.to_dict() for ref in result.output_refs]
-    assert body["model_call_id"] == result.dispatch_ref.sealed_model_call_id
-    assert result.text not in body["prefix"] + body["suffix"]
-    assert adopted.summary_text == summary.content
-    with pytest.raises(ValueError, match="派生输出超过内容读取上限"):
-        storage.read_items(session, thread, item_ids=[summary_id], max_item_bytes=length)
-    # 已采用摘要独立于临时候选，损坏其输出时精确读拒绝，普通读仅隔离摘要。
+    assert body == adopted.summary_text == summary.content
+    assert adopted.payload["model_call_id"] == result.dispatch_ref.sealed_model_call_id
+    assert not connection.execute("SELECT 1 FROM derived_outputs WHERE execution_id=?", (result.dispatch_ref.execution_id,)).fetchall()
     connection.execute("SAVEPOINT after_adoption")
     try:
         connection.execute("DELETE FROM context_compaction_candidates WHERE candidate_id=?", (candidate.candidate_id,))
         assert storage.read_items(session, thread, item_ids=[summary_id], connection=connection)[0].summary_text == summary.content
-        connection.execute("SAVEPOINT wrong_call")
-        connection.execute("UPDATE executions SET last_model_call_id=NULL WHERE execution_id=?", (body["execution_id"],))
-        with pytest.raises(ValueError, match="派生输出不完整"):
-            storage.read_items(session, thread, item_ids=[summary_id], connection=connection)
-        connection.execute("ROLLBACK TO wrong_call")
-        connection.execute("RELEASE wrong_call")
-        connection.execute("SAVEPOINT wrong_adopter")
-        connection.execute("UPDATE item_catalog SET execution_id=? WHERE item_id=?", (body["execution_id"], summary_id))
-        with pytest.raises(ValueError, match="派生输出不完整"):
-            storage.read_items(session, thread, item_ids=[summary_id], connection=connection)
-        connection.execute("ROLLBACK TO wrong_adopter")
-        connection.execute("RELEASE wrong_adopter")
-        connection.execute("UPDATE item_catalog SET payload_length=payload_length+1 WHERE item_id=?",
-                           (result.output_refs[0].ref_id,))
+        connection.execute("UPDATE item_catalog SET payload_length=payload_length+1 WHERE item_id=?", (summary_id,))
         with pytest.raises((ValueError, RuntimeError), match="payload_length|长度"):
             storage.read_items(session, thread, item_ids=[summary_id], connection=connection)
         available = storage.read_available_items(session, thread, item_ids=[summary_id, tail.item_id], connection=connection)
@@ -1268,7 +1252,7 @@ async def test_successor_uses_frozen_summary_and_atomically_replaces_either_real
         replaced = tuple(ref.ref_id for ref in refs) if predecessor_application == "never" else (
             f"item-summary-{first.candidate_id}", refs[-1].ref_id,
         )
-        assert direct_sources == (*replaced, *(ref.ref_id for ref in second_result.output_refs))
+        assert direct_sources == tuple(replaced)
         context_state = await MessageService(main_thread_resolver=lambda _session: thread, checkpointer=saver).get_agent_context_state(session, thread)
         assert context_state["raw_message_count"] == len(original_items)
         assert len(context_state["records"]) == 1
@@ -1393,3 +1377,72 @@ async def test_rewind_before_publication_rejects_late_summary(generation_case):
         (frozen.candidate_id,),
     ).fetchone() == (None, None)
     assert saver._storage.compactions.latest_ready(session, thread) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["20KiB", "merge", "waiting"])
+async def test_compaction_storage_phases(generation_case, monkeypatch, scenario):
+    """固定输入和受控响应，采集实际 SDK、提交、冷读及采用的原始样本。"""
+    from app.testing.model_stream import chat_completion_frames
+    from app.testing.model_stream.protocols import OpenAIChatCompletionsCodec
+
+    saver, session, thread, connection, model, controller, activation, freeze = generation_case
+    model.profile = {**(model.profile or {}), "max_input_tokens": 1050 if scenario == "merge" else 65536}
+    candidate = freeze() if scenario == "merge" else freeze(count=1, payload_size=81920)
+    controller.ensure_installed()
+    received = []
+    codec = OpenAIChatCompletionsCodec()
+
+    async def capture(request, **_kwargs):
+        received.append(len(request.content))
+        content = "summary " * 2560 if scenario == "20KiB" else "保留源事实"
+        frames = chat_completion_frames(
+            response_id=f"summary-{len(received)}", model=model.model_name,
+            deltas=({"role": "assistant", "content": content},), finish_reason="stop",
+        )
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              content=b"".join(codec.encode(frame) for frame in frames))
+
+    monkeypatch.setattr(controller.transport, "handle_async_request", capture)
+    directory = saver._storage.storage.sessions_dir
+
+    def usage():
+        return sum(p.stat().st_size for p in directory.rglob("*") if p.is_file())
+
+    def written():
+        return int(Path("/proc/self/io").read_text().split("\nwchar: ")[1].splitlines()[0]) if Path("/proc/self/io").exists() else 0
+
+    samples = {"scenario": scenario, "before": usage(), "start_writes": written()}
+    start = time.perf_counter()
+    result = await CompactionGenerator(
+        saver=saver, candidates=(ProviderModelCandidate("summary", "summary", model, frozenset({"text_input"})),),
+        activation=activation,
+    ).generate(candidate, budget=SummaryCallBudget(time.time() + 60))
+    samples.update(generate_ms=1000 * (time.perf_counter() - start), ready=usage(), requests=received)
+    assert len(received) == (4 if scenario == "merge" else 1)
+    assert len(result.text.encode()) >= 20479 if scenario == "20KiB" else result.text == "保留源事实"
+    start = time.perf_counter()
+    with RolloutCheckpointSaver(directory) as cold:
+        assert cold._storage.compactions.read_result(session, thread, candidate.candidate_id) == result
+    samples.update(cold_ms=1000 * (time.perf_counter() - start), reopened=usage())
+    if scenario != "waiting":
+        admission = saver.execution_admission(session, thread_id=thread, execution_id=connection.execute(
+            "SELECT execution_id FROM executions WHERE job_id='registry-job'",
+        ).fetchone()[0])
+        items = saver.read_canonical_items(session, thread, item_ids=[ref.ref_id for ref in candidate.refs])
+        checkpoint = empty_checkpoint()
+        checkpoint["channel_values"] = {"messages": messages_from_dict(
+            [saver._storage.storage._codec().project_message((item,)) for item in items])}
+        checkpoint["channel_versions"] = {"messages": "1"}
+        with (
+            session_thread_owner_scope(MutationIntentOwner(session, thread), langgraph_thread_id=thread),
+            execution_admission_scope(admission, langgraph_thread_id=thread),
+        ):
+            config = saver.put(build_checkpoint_config(thread), checkpoint, {"source": "loop", "step": 0}, {"messages": "1"})
+            view_id = connection.execute("SELECT head_view_id FROM branches WHERE status='active'").fetchone()[0]
+            start = time.perf_counter()
+            adopted = saver.adopt_candidate(config, ApplyCompactionCandidateIntent(candidate, view_id))
+            samples.update(adopt_ms=1000 * (time.perf_counter() - start), adopted=usage())
+            assert result.text in checkpoint_messages(saver, adopted)[0].content
+    samples.update(end_writes=written(), final=usage())
+    print("summary-storage", json.dumps(samples))

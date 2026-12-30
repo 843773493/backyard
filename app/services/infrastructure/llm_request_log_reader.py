@@ -155,7 +155,11 @@ class LLMRequestLogReader:
         return self._limits(purpose)
 
     def _publish(self, item: LogCandidate) -> None:
-        _, size = self.limits(item.purpose)
+        records, size = self.limits(item.purpose)
+        if not records or item.encode is None:
+            if not records:
+                self._settle_disabled(*item.group)
+            return
         body = item.encode(min(size, MAX_LOG_RECORD_BYTES))
         self.append(*item.group, item.job_id, body, logged_at=item.logged_at,
                     model_call_ids=item.model_call_ids, message_ids=item.message_ids)
@@ -264,6 +268,20 @@ class LLMRequestLogReader:
             self._metadata(connection)
             yield connection
 
+    def _settle_disabled(self, session_id: str, thread_id: str, purpose: str) -> None:
+        directory = self._directory(session_id)
+        with _LOCKS[hash(directory) % len(_LOCKS)], self._write_index(directory, session_id, create=False) as db:
+            if db is not None and (limits := self.limits(purpose))[0] == 0:
+                self._rotate(db, directory, (thread_id, purpose), limits)
+
+    def _rotate(self, db: sqlite3.Connection, directory: Path, key: tuple[str, str], maximum: tuple[int, int]) -> bool:
+        with db:
+            existing = db.execute(
+                "UPDATE log_groups SET pending_records=?, pending_bytes=? WHERE thread_id=? AND purpose=?",
+                (*maximum, *key),
+            ).rowcount
+        return existing > 0 and self._settle_group(db, directory, key, maximum)
+
     def append(
         self,
         session_id: str,
@@ -282,17 +300,14 @@ class LLMRequestLogReader:
         with _LOCKS[hash(directory) % len(_LOCKS)], self._write_index(directory, session_id, create=True) as db:
             assert db is not None
             maximum = self.limits(purpose)
+            if maximum[0] == 0:
+                return self._rotate(db, directory, key, maximum)
             pending_stage = db.execute(
                 "SELECT 1 FROM records WHERE thread_id=? AND purpose=? AND state='staging'", key,
             ).fetchone()
             oversized = body is None or len(body) > min(maximum[1], MAX_LOG_RECORD_BYTES)
             if pending_stage is not None or oversized:
-                with db:
-                    existing = db.execute(
-                        "UPDATE log_groups SET pending_records=?, pending_bytes=? WHERE thread_id=? AND purpose=?",
-                        (*maximum, *key),
-                    ).rowcount
-                pending = existing > 0 and self._settle_group(db, directory, key, maximum)
+                pending = self._rotate(db, directory, key, maximum)
                 if oversized:
                     raise LLMRequestLogUnavailable("请求日志超过该用途的字节额度或单条读取上限，已跳过")
                 if pending:
@@ -414,7 +429,7 @@ class LLMRequestLogReader:
                WHERE thread_id=? AND purpose=? AND state='staging'""", key,
         ).fetchone()
         if stage is not None:
-            valid = stage["size_bytes"] <= min(maximum[1], MAX_LOG_RECORD_BYTES)
+            valid = maximum[0] > 0 and stage["size_bytes"] <= min(maximum[1], MAX_LOG_RECORD_BYTES)
             if valid and stage["sequence"] != written_sequence:
                 try:
                     raw = self._read_bytes(directory / stage["file_name"], MAX_LOG_RECORD_BYTES)

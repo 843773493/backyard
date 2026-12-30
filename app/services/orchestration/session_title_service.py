@@ -257,7 +257,7 @@ class SessionTitleService:
             receipt = await self._derived.get(session_id, thread_id, receipt.task_id, wait_seconds=NAMING_TIMEOUT_SECONDS)
         if receipt.result is None:
             raise ClientStateConflictError(receipt.error or "命名未在本次等待期限内完成")
-        ids = tuple(ref.item_id for ref in receipt.result.output_refs)
+        ids = tuple(ref.output_id for ref in receipt.result.outputs)
         try:
             title = await run_sync_shielded(self._read_title, session_id, thread_id, ids)
         except SessionTitleWidthError as error:
@@ -281,8 +281,8 @@ class SessionTitleService:
     def _read_title(self, session_id: str, thread_id: str, ids: tuple[str, ...]) -> str | None:
         if not ids or len(ids) > TITLE_MAX_CHARS:
             return None
-        projections = self._history.read_item_projections(session_id, thread_id, item_ids=ids)
-        return validate_model_title("".join(str(row["content"]) for row in projections))
+        text = self._history.read_derived_text(session_id, thread_id, output_ids=ids, max_bytes=8192)
+        return validate_model_title(text)
 
     async def adopt_result(self, session_id: str, thread_id: str, task_id: str, adoption: NamingAdoption,
                            ids: tuple[str, ...], under_admission: bool) -> None:

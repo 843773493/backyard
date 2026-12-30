@@ -457,7 +457,7 @@ def prepare_context_or_reuse_seal(
                 covered = {
                     selection_ref_identity(ref)
                     for body in bodies.values() if isinstance(body, Mapping) and "result_ref" in body
-                    for ref in (parse_frozen_context_ref(value) for value in (*body["coverage"], *body["output_refs"]))
+                    for ref in (parse_frozen_context_ref(value) for value in body["coverage"])
                 }
                 omitted = tuple(covered)
             else:
@@ -1097,6 +1097,7 @@ def prepare_context_or_reuse_seal(
                     if ref_identity(ref) not in covered:
                         replaced.append(ref)
                 candidate_batch, content = batch, bodies
+                contributions = compile_plan.contributions
                 if previous is not None and any(
                     source.descriptor.source_id == WORKSPACE_AGENTS_SOURCE_ID and source.tracked for source in batch.sources
                 ):
@@ -1105,11 +1106,19 @@ def prepare_context_or_reuse_seal(
                         history = owner._storage.compactions.retained_agents_history(
                             connection, (session_id, thread_id), checkpoint_ns, previous.assembly_id, tail,
                         )
-                    if history:
-                        candidate_batch = reconcile_agents_cut(batch, history, f"preview-compaction:{identity}")
-                        content = {**bodies, **{frame.contribution.contribution_id: frame.contribution.body for frame in history}}
+                        if history:
+                            candidate_batch = reconcile_agents_cut(batch, history, f"preview-compaction:{identity}")
+                            # 切点提升的基准与原尾部增量都属于试算选集，不能只替换正文。
+                            known = {source.contribution_id for source in contributions}
+                            extra = tuple(source for source in source_contributions(candidate_batch)
+                                          if source.contribution_id not in known)
+                            ordinals = assemblies.preview_source_ordinals(connection, tuple(s.contribution_id for s in extra))
+                            contributions = (*contributions, *(replace(s, source_ordinal=ordinals[s.contribution_id]) for s in extra))
+                            replaced.extend(request_ref(compile_plan, source) for source in extra)
+                            content = {**bodies, **{source.contribution_id: source.body for source in extra}}
                 candidate_plan, candidate_preparation = compile_prefix_context(
-                    compile_plan.with_same_tool_snapshot(refs=tuple(replaced)), candidate_items, candidate_batch, tool_set,
+                    compile_plan.with_same_tool_snapshot(refs=tuple(replaced), contributions=contributions),
+                    candidate_items, candidate_batch, tool_set,
                     overlay_bodies=overlay_bodies, source_message_grouping=source_message_grouping,
                     previous=previous, initial_assembly=initial_assembly,
                     transition=PendingPrefixEpochTransition(
@@ -1135,8 +1144,7 @@ def prepare_context_or_reuse_seal(
                 coverage = tuple(ref for ref in canonical if ref.ref_id in replacing_ids)
                 summary = build_candidate_summary_item(
                     frozen, result, covered_item_ids=replacing,
-                    item_sequence=max(result.output_refs[-1].item_sequence,
-                                      max((item.item_sequence for item in items), default=0)) + 1,
+                    item_sequence=max((item.item_sequence for item in items), default=0) + 1,
                     checkpoint_id=f"preview:{frozen.candidate_id}", execution_id=execution_id,
                     turn_id=turn_id, timestamp="1970-01-01T00:00:00Z",
                 )

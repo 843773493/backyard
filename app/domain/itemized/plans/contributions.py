@@ -237,15 +237,19 @@ class ContextContribution:
         if self.body is not None:
             if self.is_tool_receipt:
                 self.tool_receipt_call_id(self.body)
-            if self.contribution_kind == "model_message":
+            if self.contribution_kind == "model_message" and self.source_binding and self.source_binding.summary_result_ref is None:
+                if (self.source_kind != "derived_request" or not isinstance(self.body, Mapping)
+                        or set(self.body) != {"message", "model_call_id"} or not self.body["model_call_id"]
+                        or not isinstance(self.body["message"], Mapping) or self.body["message"].get("type") not in {"ai", "tool"}):
+                    raise ItemSchemaError("派生工具消息必须绑定原模型调用")
+            elif self.contribution_kind == "model_message":
                 if not isinstance(self.body, Mapping) or set(self.body) != {
-                    "message", "result_ref", "output_refs", "dispatch_ref", "coverage",
+                    "message", "result_ref", "dispatch_ref", "coverage",
                 }:
                     raise ItemSchemaError("model_message 必须绑定精确摘要结果与 canonical coverage")
                 message = self.body["message"]
                 if (not isinstance(message, Mapping) or set(message) != {"type", "data"}
                     or message["type"] != "human" or not isinstance(message["data"], Mapping)
-                    or not isinstance(self.body["output_refs"], list) or not self.body["output_refs"]
                     or not isinstance(self.body["coverage"], list) or not self.body["coverage"]):
                     raise ItemSchemaError("model_message 的角色、消息数据或 canonical coverage 非法")
                 result_ref = DetailRef.from_dict(self.body["result_ref"])

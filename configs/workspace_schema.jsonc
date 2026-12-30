@@ -2149,10 +2149,10 @@
         "max_records": {
           "x-aliases": ["日志条数", "请求日志保留条数", "log retention count"],
           "type": "integer",
-          "minimum": 1,
+          "minimum": 0,
           "maximum": 9007199254740991,
           "title": "保留记录数",
-          "description": "每个 Thread 内单种用途保留的模型调用记录数。降低额度后由该组的下一次日志写入触发清理。"
+          "description": "每个 Thread 内单种用途保留的模型调用记录数。设为 0 关闭本用途的正文日志。降低额度后由该组的下一次日志写入触发清理。"
         },
         "max_bytes": {
           "type": "integer",
@@ -2186,7 +2186,11 @@
                   "description": "每个 Thread 按用途独立留存。降低额度后，由该组的下一次日志写入触发清理。",
                   "additionalProperties": false,
                   "properties": {
-                    "max_records": { "$ref": "#/$defs/llmRequestLogLimits/properties/max_records" },
+                    "max_records": {
+                      "type": "integer", "minimum": 1, "maximum": 9007199254740991,
+                      "title": "保留记录数", "description": "每个 Thread 内单种用途保留的模型调用记录数。",
+                      "x-aliases": ["日志条数", "请求日志保留条数", "log retention count"]
+                    },
                     "max_bytes": { "$ref": "#/$defs/llmRequestLogLimits/properties/max_bytes" },
                     "by_task_type": {
                       "type": "object",
@@ -2197,6 +2201,7 @@
                         "persistent_task_check": { "$ref": "#/$defs/llmRequestLogLimits", "title": "持久任务检查" },
                         "persistent_task_history_batch": { "$ref": "#/$defs/llmRequestLogLimits", "title": "持久任务历史批处理" },
                         "memory_extraction": { "$ref": "#/$defs/llmRequestLogLimits", "title": "记忆提取" },
+                        "compaction": { "$ref": "#/$defs/llmRequestLogLimits", "title": "摘要压缩" },
                         "generic_derived": { "$ref": "#/$defs/llmRequestLogLimits", "title": "通用派生" }
                       }
                     }

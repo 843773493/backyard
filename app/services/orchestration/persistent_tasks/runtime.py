@@ -1159,12 +1159,7 @@ class PersistentTaskRuntime:
                 raise TaskCheckError(f"模型判断执行未成功: {receipt.error or receipt.status}")
             if receipt.result is None:
                 raise RuntimeError("成功派生判断没有最终模型调用回执")
-            if batch_key is not None:
-                return await self._derived.read_completed_text(receipt, max_bytes=32 * 1024)
-            async with self._sessions.session_read_admission(session_id):
-                content, _ = await run_sync_shielded(
-                    self._saver.execution_output, session_id, thread_id, receipt.result.execution_id, final_only=True,
-                )
+            content = await self._derived.read_completed_text(receipt, max_bytes=32 * 1024 if batch_key is not None else 8 * 1024**2)
         except (NotFoundError, LookupError, ValueError, DerivedExecutionBusyError, SessionDeletionPendingError) as error:
             raise TaskCheckError(failure_detail(error, stage=stage,
                 label=f"模型判断失败: task_id={run.task_id}, run_id={run.run_id}, target={model.thread_uri}")) from error

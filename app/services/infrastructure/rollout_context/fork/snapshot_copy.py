@@ -52,7 +52,7 @@ from app.services.infrastructure.rollout_context.storage.checkpoint_state_values
 from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v86_sqlite import (
     ROLLOUT_STORAGE_UPGRADES,
 )
-from app.services.infrastructure.rollout_context.storage.migrations.v86_sqlite_to_v91_sqlite import (
+from app.services.infrastructure.rollout_context.storage.migrations.v86_sqlite_to_v92_sqlite import (
     finish_rollout_upgrade,
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (

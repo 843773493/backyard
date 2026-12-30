@@ -219,6 +219,7 @@ class ModelReplayCase:
         first_attempt_failure: int | None = None,
         provider_ids: tuple[str, ...] | None = None,
         response_statuses: tuple[int, ...] | None = None,
+        origins: list[str] | None = None,
     ) -> list[str]:
         if thread_id is None:
             main_thread = await self.client.get(f"/api/v1/sessions/{session_id}/main-thread")
@@ -271,7 +272,7 @@ class ModelReplayCase:
             cassette = build_cassette(asset_id="runtime-source-restart", model=model,
                                       url=options["endpoint"] + suffix, status=attempt_status, protocol=protocol, frames=frames)
             interactions.append({**cassette.raw["interactions"][0], "protocol": protocol})
-        calls = self.control.plan_model_calls(session_id, thread_id, interactions)
+        calls = self.control.plan_model_calls(session_id, thread_id, interactions, origins=origins)
         self.planned_calls.update({call: {"session_id": session_id, "thread_id": thread_id, "model_call_id": call} for call in calls})
         return calls
 
@@ -410,12 +411,13 @@ async def _managed_gateway_skill_source(
             await owner.close()
 
 
-def _enable_idle_compaction(workspace: Path, trigger: str, *, known_capacity: bool = True) -> None:
+def _enable_idle_compaction(workspace: Path, trigger: str, *, known_capacity: bool = True, inherit: bool = False) -> None:
     config_path = workspace / ".bkyd/workspace.jsonc"
     config = commentjson.loads(config_path.read_text(encoding="utf-8"))
     settings = config["settings"]["workspace"]
     settings["agents"]["default"].setdefault("derived_tasks", {})["context_compaction"] = {"idle": {
-        "enabled": True, "model_plan_id": "idle-summary", "quiet_after": "00:00:01", "trigger": trigger,
+        "enabled": True, "quiet_after": "00:00:01", "trigger": trigger,
+        **({} if inherit else {"model_plan_id": "idle-summary"}),
     }}
     llm = settings["llm"]
     llm["model_plans"]["idle-summary"] = {
@@ -510,7 +512,8 @@ async def source_case(
         _enable_composer_predictions(workspace, agent_default=options["composer_predictions"] == "agent-default",
                                      capacity=options.get("prediction_capacity"))
     if idle_trigger := options.get("idle_compaction"):
-        _enable_idle_compaction(workspace, idle_trigger, known_capacity=not options.get("unknown_capacity"))
+        _enable_idle_compaction(workspace, idle_trigger, known_capacity=not options.get("unknown_capacity"),
+                                inherit=bool(options.get("inherit_idle")))
     if "capacity_summary" in options:
         config_path = workspace / ".bkyd/workspace.jsonc"
         config = commentjson.loads(config_path.read_text(encoding="utf-8"))
@@ -1385,7 +1388,9 @@ async def test_naming_switches_and_concurrent_rename_use_the_exact_target(source
     candidates = ([{"content": title}, {"content": "已留存。"}] if purpose == "automatic"
                   else [{"content": "已留存。"}])
     providers = ("backup_1", "primary") if purpose == "automatic" else ("primary",)
-    first_call, *_ = await case.plan(session, candidates, provider_ids=providers)
+    first_call, *_ = await case.plan(
+        session, candidates, provider_ids=providers, origins=["internal", "turn"] if purpose == "automatic" else None,
+    )
     await _composer_job(case, await _send(case, session, text))
     await _wait_until(lambda: case.container.session_catalog_service.operations.node_revision(session) > 1)
     policy = (await case.client.get(title_path)).raise_for_status().json()["data"]
@@ -1640,7 +1645,7 @@ async def test_composer_prediction_source_uses_latest_turn_and_authoritative_fin
       "fallback_protocol": protocol if status != 200 else None, "prediction_capacity": capacity},
      protocol, status, capacity)
     for protocol, status, capacity in (("chat_completions", 200, None), ("responses", 200, None),
-                                       ("chat_completions", 400, None), ("responses", 200, 20_000))
+                                       ("chat_completions", 400, None), ("responses", 200, 24_000))
 ], indirect=["source_case"])
 async def test_composer_prediction_dispatch_shares_a_bounded_wire_request(
     source_case: RuntimeSourceCase, prediction_protocol: str, prediction_status: int,
@@ -1659,7 +1664,7 @@ async def test_composer_prediction_dispatch_shares_a_bounded_wire_request(
         session_id=session, thread_id=thread, turn_stream_id=None, after_seq=0, read_history_version=history_position,
     )) as records:
         await anext(records)
-        final = "资料核对已经完成，可以继续修订。" + ("答" * 21_000 if capacity else "")
+        final = "资料核对已经完成，可以继续修订。" + ("答" * (capacity + 1000) if capacity else "")
         await case.plan(session, [{"content": final}], thread_id=thread)
         await _composer_job(case, await _send(case, session, "请检查备份。"))
         async for record in records:
@@ -2079,9 +2084,10 @@ async def test_manual_summary_preempts_in_flight_idle_generation(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_case,trigger,outcome", [
-    ({"managed_gateway": True, "idle_compaction": trigger, "fallback_protocol": "responses" if outcome == "fallback" else None},
+    ({"managed_gateway": True, "idle_compaction": trigger, "inherit_idle": outcome == "inherited",
+      "fallback_protocol": "responses" if outcome == "fallback" else None},
      trigger, outcome)
-    for trigger, outcome in (("next_activity", "ready"), ("at_deadline", "ready"),
+    for trigger, outcome in (("next_activity", "ready"), ("at_deadline", "ready"), ("next_activity", "inherited"),
                              ("next_activity", "failed"), ("next_activity", "timeout"), ("next_activity", "fallback"),
                              ("next_activity", "revoked-before-adoption"),
                              ("next_activity", "re-enabled-before-adoption"),
@@ -2101,6 +2107,10 @@ async def test_idle_summary_applies_before_first_new_provider_call(
     monkeypatch.setattr(runtime, "_monotonic", lambda: tick + advance)
     opened = (await case.client.post("/api/v1/sessions", json={"title": "静默摘要"})).raise_for_status().json()["data"]
     session, thread = opened["session_id"], opened["thread_id"]
+    if outcome == "inherited":
+        # 在 Thread 创建后改工作区默认，静默请求应跟随新默认，主请求仍使用 Thread 原方案。
+        (await case.client.put("/api/v1/agents/default/workspace-default-model-plan",
+                               json={"model_plan_id": "idle-summary"})).raise_for_status()
     historical = "fixture-history-constraint " * 3500
     agents = case.workspace / "AGENTS.md"
     first_responses = [{"content": "已完成历史中的核对。"}]
@@ -6730,6 +6740,8 @@ async def test_idle_adoption_survives_backend_crash_before_first_seal(restart_so
     assert recovered_pid != original_pid
     assert read(database, adoption_sql) == [candidate]
     assert read(database, seal_sql, (source_call,)) == old_seal
+    # 服务就绪后各 Thread 独立恢复，原 Job 可能还没重新挂载。以原派发真正到达为屏障。
+    await _wait_until(lambda: (case.model.artifacts / (resumed_call + ".json")).exists())
     resumed_job = await _composer_job(case, accepted)
     wire = _wire_text(case.request(resumed_call)["messages"])
     assert summary_text in wire and new_input in wire and "crash-fixture-history-constraint" not in wire

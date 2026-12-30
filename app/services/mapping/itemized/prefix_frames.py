@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from itertools import groupby, pairwise
+from itertools import groupby
 
 from langchain_core.messages import (
     BaseMessage,
@@ -16,8 +16,7 @@ from langchain_core.messages import (
 )
 
 from app.abstractions.turn_terminal_status import failure_result
-from app.domain.itemized.compaction import CanonicalTextRange, summary_output_text
-from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
+from app.domain.itemized.compaction import CanonicalTextRange
 from app.domain.itemized.epoch.prefix_epoch import (
     AppendedItemRef,
     ProviderProfileItemFrame,
@@ -39,7 +38,6 @@ from app.prompting import internal_message_factory
 from app.prompting.validation import validate_internal_message
 from app.services.mapping.itemized.canonical_langchain import (
     project_canonical_items,
-    project_derived_summary_message,
 )
 from app.services.mapping.itemized.carrier_dedup import (
     normalized_tool_call_ids,
@@ -286,30 +284,15 @@ def project_sealed_prefix(
                 projected = messages_from_dict([body["message"]])[0]
                 if {"human": "user", "ai": "assistant", "tool": "tool"}.get(projected.type) != frame.role:
                     raise ValueError("source-mismatch: 摘要候选消息角色不一致")
-                if set(body) != {"message", "result_ref", "output_refs", "dispatch_ref", "coverage"}:
+                if set(body) == {"message", "model_call_id"}:
+                    if frame.role not in {"assistant", "tool"}:
+                        raise ValueError("source-mismatch: 派生步骤消息角色不一致")
+                    messages.append(projected)
+                    continue
+                if set(body) != {"message", "result_ref", "dispatch_ref", "coverage"}:
                     raise ValueError("source-mismatch: 合并摘要缺少精确结果 provenance")
                 result_ref = DetailRef.from_dict(body["result_ref"])
-                dispatch_ref = SealedContextDispatchRef.from_dict(body["dispatch_ref"])
                 result_ref.require_owner(plan.session_id, plan.thread_id)
-                output_refs = tuple(parse_frozen_context_ref(value) for value in body["output_refs"])
-                if not output_refs:
-                    raise ValueError("source-mismatch: 合并摘要缺少原 canonical outputs")
-                outputs = []
-                for output_ref in output_refs:
-                    output_entry = canonical_entries.get(selection_ref_identity(output_ref))
-                    if output_entry is None or output_entry.ref != output_ref:
-                        raise ValueError("source-mismatch: 合并摘要没有封存原 canonical output")
-                    output = resolve_selected_item(output_entry, items)
-                    identity = output.projection_identity
-                    if identity is None or identity.model_call_id != dispatch_ref.callback_model_call_id:
-                        raise ValueError("source-mismatch: 合并摘要原 output/model-call 不一致")
-                    outputs.append(output)
-                if (any(left.item_sequence >= right.item_sequence for left, right in pairwise(outputs))
-                    or not isinstance(projected, HumanMessage)
-                    or message_to_dict(projected) != message_to_dict(project_derived_summary_message(
-                        "".join(summary_output_text(output) for output in outputs), message_id=ref.ref_id,
-                    ))):
-                    raise ValueError("source-mismatch: 合并摘要正文与 canonical output 不一致")
                 for value in body["coverage"]:
                     covered = parse_frozen_context_ref(value)
                     selected = canonical_entries.get(selection_ref_identity(covered))

@@ -495,6 +495,10 @@ class RolloutSchemaIntrospectionMixin:
             "WHERE name IN ('argument_hash','argument_length','result_hash','result_length'))",
         ).fetchone() is None:
             raise RuntimeError("schema-incompatible: rollout 普通请求采用或消息投影结构不匹配")
+        if schema_version >= 92 and connection.execute(
+            "SELECT 1 FROM pragma_table_info('derived_outputs') WHERE name='ordinal'",
+        ).fetchone() is None:
+            raise RuntimeError("schema-incompatible: rollout 缺少派生执行结果")
         if schema_version >= 91 and connection.execute(
             "SELECT 1 FROM pragma_table_info('context_range_roots') WHERE name='max_span' "
             "AND EXISTS (SELECT 1 FROM pragma_table_info('context_range_segments') WHERE name='directory') "

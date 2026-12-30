@@ -172,12 +172,10 @@ async def test_compaction_and_derived_scope_through_real_workbench(
             frozen = saver.read_derived_input(session, owner_thread, detail_ref_from_key(retained[0]))
             assert frozen.task_id == receipt["task_id"]
             retained_inputs[owner_thread] = detail_ref_from_key(retained[0])
-            output_refs = receipt["result"]["output_refs"]
-            outputs = saver.read_canonical_items(session, owner_thread, item_ids=[ref["item_id"] for ref in output_refs])
-            assert {(item.item_id, item.item_sequence) for item in outputs} == {
-                (ref["item_id"], ref["item_sequence"]) for ref in output_refs
-            }
-            assert [item.payload for item in outputs] == [[{"type": "text", "text": expected_text}]]
+            outputs = receipt["result"]["outputs"]
+            assert saver._storage.storage.read_derived_text(
+                session, owner_thread, output_ids=tuple(ref["output_id"] for ref in outputs), max_bytes=8192,
+            ) == expected_text
             matching_logs = [log for log in logs if log["request"]["execution_id"] == receipt["result"]["execution_id"]]
             assert len(matching_logs) == 1
             logged = matching_logs[0]["request"]
@@ -193,12 +191,12 @@ async def test_compaction_and_derived_scope_through_real_workbench(
             if owner_thread == child_thread:
                 assert {(ref.session_id, ref.thread_id) for ref in frozen.refs} == {(session, thread)}
                 assert all((ref["session_id"], ref["thread_id"]) == (session, child_thread)
-                           for ref in receipt["result"]["output_refs"])
+                           for ref in receipt["result"]["outputs"])
             with saver._context_reader.open_snapshot(session, owner_thread) as snapshot:
                 active = saver._storage.checkpoints.committed_context_items(
                     snapshot, predecessor=None, include_pending_notices=False,
                 )
-                assert not {ref["item_id"] for ref in receipt["result"]["output_refs"]}.intersection(
+                assert not {ref["output_id"] for ref in receipt["result"]["outputs"]}.intersection(
                     item.item_id for item in active)
                 assert not any("DERIVED_PRIVATE_RESULT" in str(item.payload) for item in active)
         with session_thread_owner_scope(MutationIntentOwner(session, thread), langgraph_thread_id=thread):
@@ -208,10 +206,10 @@ async def test_compaction_and_derived_scope_through_real_workbench(
         # 现行 pruning 只标记未引用 checkpoint，不物理清除仍可寻址的结果和冻结输入。
         for owner_thread, receipt in ((thread, facts["derived"]["completed"][0]),
                                       (child_thread, facts["derived"]["child"])):
-            refs = receipt["result"]["output_refs"]
-            assert {item.item_id for item in saver.read_canonical_items(
-                session, owner_thread, item_ids=[ref["item_id"] for ref in refs],
-            )} == {ref["item_id"] for ref in refs}
+            refs = receipt["result"]["outputs"]
+            assert saver._storage.storage.read_derived_text(
+                session, owner_thread, output_ids=tuple(ref["output_id"] for ref in refs), max_bytes=8192,
+            )
             assert saver.read_derived_input(session, owner_thread, retained_inputs[owner_thread]).task_id == receipt["task_id"]
         assert node.is_dir() and child_node.is_dir()
         deleted_session = facts["derived"]["deleted"]["session_id"]

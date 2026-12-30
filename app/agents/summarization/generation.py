@@ -305,7 +305,7 @@ class CompactionGenerator:
             budget.require_calls(0)
             if self._authorize_idle is not None:
                 self._authorize_idle()
-            await run_sync_shielded(candidates.publish_result, frozen, output_refs=result.output_refs,
+            await run_sync_shielded(candidates.publish_result, frozen, output_ids=result.output_ids,
                                     dispatch_ref=result.dispatch_ref, completion_deadline=datetime.fromtimestamp(budget.deadline, UTC))
         return result
 
@@ -501,7 +501,7 @@ class CompactionGenerator:
                     continue
             return await run_sync_shielded(
                 self._saver._storage.compactions.save_summary_result, frozen,
-                output_refs=response.output_refs, dispatch_ref=response.dispatch_ref,
+                output_ids=response.output_ids, dispatch_ref=response.dispatch_ref,
             )
 
     def _retry_request(self, owner: ModelCallExecution, request: _PlannedSummary) -> _PlannedSummary:

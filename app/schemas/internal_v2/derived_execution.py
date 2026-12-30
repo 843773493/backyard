@@ -61,6 +61,16 @@ class DerivedItemReferenceDTO(BaseModel):
     item_sequence: int = Field(ge=1)
 
 
+class DerivedOutputReferenceDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    session_id: CanonicalSessionId
+    thread_id: CanonicalThreadId
+    model_call_id: str = Field(min_length=1, max_length=256)
+    output_id: str = Field(min_length=1, max_length=256)
+    ordinal: int = Field(ge=1, strict=True)
+
+
 class DerivedDispatchReferenceDTO(BaseModel):
     assembly_id: str
     model_call_id: str
@@ -71,7 +81,7 @@ class DerivedDispatchReferenceDTO(BaseModel):
 class DerivedExecutionResultDTO(BaseModel):
     execution_id: str
     dispatch_ref: DerivedDispatchReferenceDTO
-    output_refs: list[DerivedItemReferenceDTO] = Field(max_length=128)
+    outputs: list[DerivedOutputReferenceDTO] = Field(max_length=128)
     output_ref_count: int = Field(ge=1)
     output_refs_truncated: bool
 

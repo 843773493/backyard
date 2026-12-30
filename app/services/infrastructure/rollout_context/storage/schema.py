@@ -27,7 +27,7 @@ ROLLOUT_SCHEMA_VERSION: Annotated[
     "backyard.version:rollout.schema",
     "backyard.contract-files:schema_*.py",
     "backyard.contract-files:migrations/*.sql",
-] = 91
+] = 92
 # 现有维护入口支持的独立 Thread 来源，启动阶段只结算已冻结的迁移。
 DEFERRED_ROLLOUT_SCHEMA_VERSIONS = frozenset({40, 41, 42, 43, 82, 84, 85, 86})
 RETIRED_CHECKPOINT_ENVELOPE_FIELDS = load_sql(__package__, "migrations/checkpoint/retired_checkpoint_envelope_fields.sql")
@@ -207,6 +207,7 @@ def initialize_rollout_schema(
         + load_sql(__package__, "migrations/v88_sqlite_to_v89_sqlite.sql")
         + load_sql(__package__, "migrations/v89_sqlite_to_v90_sqlite.sql")
         + load_sql(__package__, "migrations/v90_sqlite_to_v91_sqlite.sql")
+        + load_sql(__package__, "migrations/v91_sqlite_to_v92_sqlite.sql")
     )
 
     ensure_query_indexes(connection)

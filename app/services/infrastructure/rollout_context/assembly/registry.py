@@ -132,6 +132,27 @@ class AssemblyRegistryMixin(DetailRegistryMixin):
             _json(contribution.binding_manifest()),
         )
 
+    @staticmethod
+    def _next_source_ordinal(connection: sqlite3.Connection) -> int:
+        # 显式匹配现有部分索引，取末尾序号不扫描全部来源。
+        row = connection.execute(
+            "SELECT COALESCE(MAX(source_ordinal), -1) + 1 FROM context_contributions WHERE source_ordinal IS NOT NULL"
+        ).fetchone()
+        return strict_non_negative_int(row[0], field="context_contributions.source_ordinal")
+
+    def preview_source_ordinals(self, connection: sqlite3.Connection, ids: tuple[str, ...]) -> dict[str, int]:
+        """只读试算沿用登记顺序，不为未采用的摘要建立持久来源。"""
+        ordinals = dict(connection.execute(
+            "SELECT contribution_id,source_ordinal FROM context_contributions "
+            "WHERE contribution_id IN (SELECT value FROM json_each(?))", (_json(ids),),
+        ))
+        next_ordinal = self._next_source_ordinal(connection)
+        for identity in ids:
+            if identity not in ordinals:
+                ordinals[identity] = next_ordinal
+                next_ordinal += 1
+        return ordinals
+
     def _write_context_contribution(
         self, connection: sqlite3.Connection, contribution_id: str, expected: tuple[object, ...],
         *, expected_source_revision: str | None,
@@ -214,16 +235,7 @@ class AssemblyRegistryMixin(DetailRegistryMixin):
             return source_ordinal
         if expected_source_revision is not None:
             raise ValueError("context contribution revision CAS 冲突：slot 不存在")
-        # 显式匹配现有部分索引的条件，让取末尾序号使用索引，避免每次登记扫描全部来源。
-        source_ordinal_row = connection.execute(
-            "SELECT COALESCE(MAX(source_ordinal), -1) + 1 FROM context_contributions WHERE source_ordinal IS NOT NULL"
-        ).fetchone()
-        if source_ordinal_row is None:
-            raise RuntimeError("context contribution source_ordinal 查询失败")
-        source_ordinal = strict_non_negative_int(
-            source_ordinal_row[0],
-            field="context_contributions.source_ordinal",
-        )
+        source_ordinal = self._next_source_ordinal(connection)
         cursor = connection.execute(
             'INSERT INTO context_contributions(contribution_id, source_kind, source_revision, content_hash, content_length, request_only, contribution_kind, visibility, protection, selection_role, replacement_policy, assembly_id, contribution_ordinal, source_ordinal, binding_manifest_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)',
             (

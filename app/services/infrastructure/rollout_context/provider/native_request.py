@@ -50,7 +50,7 @@ def _summary_message_inputs(
     omitted_required: set[ProviderCapability] | None,
 ) -> tuple[list[dict[str, object]], list[str]]:
     """候选正文来自同一封存 frame；直接按其声明角色编码 Responses。"""
-    if not isinstance(body, Mapping) or set(body) != {"message", "result_ref", "output_refs", "dispatch_ref", "coverage"}:
+    if not isinstance(body, Mapping) or set(body) not in ({"message", "result_ref", "dispatch_ref", "coverage"}, {"message", "model_call_id"}):
         raise ValueError("source-mismatch: 摘要候选缺少精确 message manifest")
     message = body["message"]
     return project_message_inputs(

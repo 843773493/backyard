@@ -8,6 +8,7 @@ branch、fork 和 projection 状态都保存在同一份 SQLite 中。
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 import stat
 import threading
@@ -19,6 +20,7 @@ from contextlib import (
     nullcontext,
 )
 from contextvars import ContextVar
+from itertools import pairwise
 from pathlib import Path
 from typing import Protocol
 from weakref import WeakValueDictionary
@@ -236,6 +238,32 @@ class RolloutStorage(
     ) -> Path:
         return self.root(session_id, checkpoint_ns, thread_id=thread_id) / "rollout.jsonl"
 
+    def read_derived_text(self, session_id: str, thread_id: str, *, output_ids: tuple[str, ...],
+                          max_bytes: int, checkpoint_ns: str = "") -> str:
+        """按最终输出身份有界读取，拒绝跨执行拼接、乱序和未结算调用。"""
+        from app.domain.itemized.hashing import sha256_jcs
+
+        with self.read_connection(session_id, thread_id, checkpoint_ns) as connection:
+            rows = connection.execute(
+                "SELECT d.execution_id,d.ordinal,length(CAST(d.content AS BLOB)),d.model_call_id FROM json_each(?) ids "
+                "JOIN derived_outputs d ON d.output_id=ids.value JOIN executions e ON e.execution_id=d.execution_id "
+                "AND e.last_model_call_id=d.model_call_id WHERE e.session_id=? AND e.thread_id=? "
+                "AND e.outcome='completed' ORDER BY ids.key",
+                (json.dumps(output_ids), session_id, thread_id),
+            ).fetchall()
+            if (not rows or len(rows) != len(output_ids) or len({row[0] for row in rows}) != 1
+                    or any(b[1] != a[1]+1 for a, b in pairwise(rows))):
+                raise ValueError("派生结果身份或顺序不匹配")
+            if sum(row[2] for row in rows) > max_bytes:
+                raise ValueError("派生文本超出结果预算")
+            texts = [row[0] for row in connection.execute(
+                "SELECT content FROM json_each(?) ids JOIN derived_outputs d ON d.output_id=ids.value ORDER BY ids.key",
+                (json.dumps(output_ids),),
+            )]
+            for identity, (execution, ordinal, _, model), text in zip(output_ids, rows, texts, strict=True):
+                if sha256_jcs([session_id, thread_id, execution, model, ordinal, text]) != identity:
+                    raise ValueError("派生输出内容与原身份不一致")
+            return "".join(texts)
 
     def observe_jsonl_prefix(self, session_id: str, thread_id: str) -> JsonlPrefix:
         """在采用事务的 Thread 锁内登记，最后一份选集释放后停止观察。"""

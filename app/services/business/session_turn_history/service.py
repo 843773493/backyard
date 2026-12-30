@@ -9,7 +9,6 @@ from app.core.exceptions import NotFoundError
 from app.core.history_loading import HistoryLoadingConfig
 from app.core.phase_observer import observe_phase
 from app.core.shielded_cleanup import run_sync_shielded
-from app.domain.itemized.hashing import canonical_json_bytes
 from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.history_evidence import (
     HistoryEvidencePage,
@@ -27,6 +26,7 @@ from app.schemas.internal_v2.turn_search import (
     CanonicalContextContentReference,
     ExecutionOutputContentReference,
     SealedContextContentReference,
+    ThreadItemContentDTO,
     ThreadItemInspectionDTO,
     ThreadItemInspectionRequest,
     ThreadItemLocationDTO,
@@ -45,7 +45,6 @@ from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.infrastructure.session_trace.trace_cursor import bind_trace_cursor
 from app.services.mapping.itemized.history_turns.item_content import (
     context_source_contents,
-    item_contents,
 )
 
 _BOOTSTRAP_ACTIVE_JOB_LIMIT = 8
@@ -244,28 +243,21 @@ class SessionTurnHistoryService:
         result = self._checkpointer.completed_derived_result(
             reference.session_id, reference.thread_id, reference.execution_id,
         )
-        if result is None or not any(
-            (ref["session_id"], ref["thread_id"], ref["ref_id"], ref["item_sequence"]) ==
-            (reference.session_id, reference.thread_id, reference.item_id, reference.item_sequence)
-            for ref in result["output_refs"]
-        ):
+        if (result is None or reference.ordinal > len(result["output_refs"])
+                or result["output_refs"][reference.ordinal - 1] != reference.model_dump(exclude={"kind", "execution_id"})):
             raise NotFoundError("引用不属于该完整执行的最终结果")
-        item = self._checkpointer.get_canonical_item(
-            reference.session_id, thread_id=reference.thread_id, item_id=reference.item_id,
+        text = self._checkpointer.read_derived_text(
+            reference.session_id, reference.thread_id, output_ids=(reference.output_id,), max_bytes=8 * 1024 * 1024,
         )
-        if item is None or item.item_sequence != reference.item_sequence:
-            raise RuntimeError("已发布执行输出的 canonical 正文缺失或序号不一致")
-        byte_length = len(canonical_json_bytes(item.to_dict()))
-        if byte_length > 8 * 1024 * 1024:
-            raise ValueError("单个 Item 超过 8 MiB 内容读取上限，请打开其原始资源")
-        contents = item_contents(item)
-        if operation == "content_metadata":
-            contents = [content.model_copy(update={"content": None}) for content in contents]
-        return ThreadItemInspectionDTO(content_ref=reference, contents=contents, location=ThreadItemLocationDTO(
-            item_id=item.item_id, execution_id=reference.execution_id, semantic_kind=item.semantic_kind,
-            byte_length=byte_length,
-            model_call_id=result["dispatch_ref"]["sealed_model_call_id"],
-        ))
+        return ThreadItemInspectionDTO(
+            content_ref=reference,
+            contents=[ThreadItemContentDTO(name="output", language="markdown",
+                                           content=None if operation == "content_metadata" else text)],
+            location=ThreadItemLocationDTO(
+                item_id=reference.output_id, execution_id=reference.execution_id, semantic_kind="assistant_output",
+                byte_length=len(text.encode()), model_call_id=reference.model_call_id,
+            ),
+        )
 
     async def list_tool_results(self, session_id: str, thread_id: str, *, after: int = 0,
                                 limit: int = 100, view_id: str | None = None,

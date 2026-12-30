@@ -25,7 +25,7 @@ class ConfigRuntimeAccessorsMixin:
         limits = retention.get("by_task_type", {}).get(task_type, {}) if task_type else {}
         records = limits.get("max_records", retention.get("max_records"))
         size = limits.get("max_bytes", retention.get("max_bytes"))
-        if type(records) is not int or type(size) is not int or records < 1 or size < 1:
+        if type(records) is not int or type(size) is not int or records < (0 if "max_records" in limits else 1) or size < 1:
             raise ValueError(
                 "Workspace 活动配置缺少有效的 logging.llm_requests.retention；"
                 "请在「日志与遥测 → 产品日志与保留」保存条数和字节上限"

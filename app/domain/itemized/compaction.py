@@ -226,12 +226,12 @@ def compaction_selection_ids(frozen: FrozenCompactionRange, selected_ids: Sequen
 
 @dataclass(frozen=True, slots=True)
 class FrozenSummaryResult:
-    """已保存结果的短期读取值；正文权威仍是 output_refs 指向的有序 canonical Item。"""
+    """候选详情中的正文及其有序输出身份。"""
 
     text: str
     dispatch_ref: SealedContextDispatchRef
     result_ref: DetailRef
-    output_refs: tuple[ContextRef, ...]
+    output_ids: tuple[str, ...]
     coverage: tuple[ContextRef, ...]
     source_versions: tuple[tuple[str, str], ...] = ()
     text_ranges: tuple[CanonicalTextRange, ...] = ()
@@ -242,12 +242,9 @@ class FrozenSummaryResult:
         if not isinstance(self.dispatch_ref, SealedContextDispatchRef) or not isinstance(self.result_ref, DetailRef):
             raise TypeError("summary-source-mismatch: 摘要结果缺少 typed dispatch/detail ref")
         self.result_ref.require_owner(self.dispatch_ref.session_id, self.dispatch_ref.thread_id)
-        if not isinstance(self.output_refs, tuple) or not self.output_refs or any(
-            not isinstance(ref, ContextRef) or ref.ref_type != "canonical_item"
-            or (ref.session_id, ref.thread_id) != (self.result_ref.session_id, self.result_ref.thread_id)
-            for ref in self.output_refs
-        ) or len({ref.ref_id for ref in self.output_refs}) != len(self.output_refs):
-            raise ValueError("summary-source-mismatch: 摘要结果缺少真实 canonical output ref")
+        if (not self.output_ids or any(not isinstance(value, str) or not value for value in self.output_ids)
+                or len(set(self.output_ids)) != len(self.output_ids)):
+            raise ValueError("summary-source-mismatch: 摘要结果缺少有序输出身份")
         if self.dispatch_ref.turn_id is not None:
             raise ValueError("summary-source-mismatch: 摘要结果不能来自普通 Turn")
         if not isinstance(self.coverage, tuple) or not self.coverage or any(
@@ -267,7 +264,7 @@ class FrozenSummaryResult:
             raise ValueError("summary-source-mismatch: 摘要文本范围必须唯一且属于真实 coverage")
 
     def detail(self) -> dict[str, object]:
-        return {"output_refs": [ref.to_dict() for ref in self.output_refs], "dispatch_ref": self.dispatch_ref.to_dict(),
+        return {"dispatch_ref": self.dispatch_ref.to_dict(),
                 "coverage": [ref.to_dict() for ref in self.coverage]}
 
 

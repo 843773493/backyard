@@ -219,8 +219,8 @@ from app.services.infrastructure.rollout_context.storage.migrations.v84_sqlite_t
 from app.services.infrastructure.rollout_context.storage.migrations.v86_sqlite_to_v87_sqlite import (
     validate_rollout_v86,
 )
-from app.services.infrastructure.rollout_context.storage.migrations.v86_sqlite_to_v91_sqlite import (
-    # backyard.migrations:rollout.schema:86:91
+from app.services.infrastructure.rollout_context.storage.migrations.v86_sqlite_to_v92_sqlite import (
+    # backyard.migrations:rollout.schema:86:92
     # backyard.plan:rollout-storage
     # backyard.source:_INSIDERS_123_CONTROL_SOURCE
     finish_rollout_upgrade,

@@ -541,3 +541,16 @@ def test_two_workspaces_share_capacity_without_serializing_writes(store, tmp_pat
     row, = summary(first).items
     assert first.read_session_log(SESSION, row.file_name).job_id == "A"
     assert pending.PendingLogs._records == pending.PendingLogs._bytes == 0
+
+
+def test_zero_limit_skips_body_and_retires_only_this_purpose(store):
+    owner, directory, policy = store
+    put(owner, "保留", purpose="compaction")
+    put(owner, "旧命名", purpose="session_naming")
+    policy.limits = (0, 1024**2)
+    assert not put(owner, "关闭期间", purpose="session_naming")
+    assert len(summary(owner).items) == 1
+    assert len(list(directory.glob("*.json"))) == 1
+    policy.limits = (1, 1024**2)
+    put(owner, "恢复", purpose="session_naming")
+    assert len(summary(owner).items) == 2

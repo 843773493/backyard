@@ -73,11 +73,13 @@ try {
   await expect(page.locator(`button[data-session-id="${session.session_id}"]`)).toBeVisible({ timeout: 30000 });
   await page.locator(`button[data-session-id="${session.session_id}"]`).click();
   await expect(surface()).toBeVisible({ timeout: 30000 });
+  result.sends = [];
   const send = async (text, target = session) => {
     const targetPath = `/api/v1/sessions/${target.session_id}/threads/${target.thread_id}/messages`;
     const composer = surface(target).locator('[data-testid="composer-input"]');
     await expect(composer).toBeEnabled({ timeout: 30000 });
     await composer.fill(text);
+    const started = performance.now();
     const [response] = await Promise.all([
       page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === targetPath),
       surface(target).locator('[data-testid="composer-send"]').click(),
@@ -87,6 +89,8 @@ try {
     assert.equal(response.headers()['x-request-id'], envelope.request_id);
     assert.equal(response.request().headers()['x-backyard-workspace-id'], owner.workspace_id);
     assert.equal(response.request().headers()['x-backyard-target-gateway-id'], owner.gateway_id);
+    result.sends.push({phase: result.phase, jobId: envelope.data.job_id, requestId: envelope.request_id,
+      started, responseMs: performance.now() - started, transportMs: response.request().timing().responseEnd});
     return envelope.data;
   };
   const done = async (accepted, text, target = session) => {
@@ -96,6 +100,9 @@ try {
       return job.status;
     }, { timeout: 30000 }).toBe('completed');
     await expect(surface(target).getByText(text, { exact: true })).toBeVisible({ timeout: 30000 });
+    await expect(surface(target).getByTestId('composer-input')).toBeEditable();
+    const sample = result.sends.find(item => item.jobId === accepted.job_id);
+    sample.usableMs = performance.now() - sample.started;
   };
   const history = () => api(`${threadBase}/history`, { method: 'POST', headers, body: JSON.stringify({ direction: 'tail' }) });
   const information = async (target = session) => {
@@ -157,15 +164,18 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
   assert.equal(preparing.candidate.task_status, 'running');
   await expect(compactionStatus(session)).toHaveCount(0);
   await page.screenshot({ path: join(artifacts, '01-background-conversation.png') });
+  const releaseStarted = performance.now();
   await testControl({ action: 'release', operation_id: planned[2], phase: 'model.response_ready' }); gates.delete(planned[2]);
   await expect.poll(async () => {
     const status = await information();
     assert(!['failed', 'cancelled', 'reconcile_required'].includes(status.candidate?.task_status), JSON.stringify(status));
     return status.candidate?.status;
   }, { timeout: 30000 }).toBe('ready');
+  result.compaction.readyMs = performance.now() - releaseStarted;
   const ready = await information();
   assert.equal(ready.thread_id, session.thread_id);
   // 保持原视图低于最晚位置：区分 ready 后首个安全采用与旧按阈值采用。
+  result.phase = 'apply-and-send';
   const applied = await send('最终输入保留：摘要就绪后继续一个很小的任务。');
   await done(applied, '已使用完整历史摘要继续。');
   const state = await information();
@@ -202,26 +212,26 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
     assert(!['failed', 'cancelled', 'reconcile_required'].includes(completed.status), JSON.stringify(completed));
     return completed.status;
   }, { timeout: 30000 }).toBe('completed');
-  assert(completed.result.output_refs.length > 0 && completed.result.output_ref_count > 0);
-  assert(completed.result.output_refs.every(ref => ref.session_id === session.session_id && ref.thread_id === session.thread_id));
+  assert(completed.result.outputs.length > 0 && completed.result.output_ref_count > 0);
+  assert(completed.result.outputs.every(ref => ref.session_id === session.session_id && ref.thread_id === session.thread_id));
   assert(!JSON.stringify(completed).includes('DERIVED_PRIVATE_RESULT'));
   const inspectOutput = async (receipt, text) => {
-    const reference = { kind: 'execution_output', execution_id: receipt.result.execution_id, ...receipt.result.output_refs[0] };
+    const reference = { kind: 'execution_output', execution_id: receipt.result.execution_id, ...receipt.result.outputs[0] };
     const path = `${base}/threads/${receipt.thread_id}/items/inspect`;
     const content = await api(path, { method: 'POST', headers, body: JSON.stringify({ operation: 'content', content_ref: reference }) });
     assert.deepEqual(content.content_ref, reference);
     assert(!('content_hash' in content.location));
-    assert(Number.isSafeInteger(reference.item_sequence) && reference.item_sequence > 0);
+    assert(Number.isSafeInteger(reference.ordinal) && reference.ordinal > 0);
     assert.equal(content.location.model_call_id, receipt.result.dispatch_ref.model_call_id);
     assert.equal(content.location.execution_id, receipt.result.execution_id);
     assert.equal(content.contents.map(value => value.content ?? '').join(''), text);
     const metadata = await api(path, { method: 'POST', headers, body: JSON.stringify({ operation: 'content_metadata', content_ref: reference }) });
     assert(metadata.contents.every(value => value.content == null));
-    await api(path, { method: 'POST', headers, body: JSON.stringify({ operation: 'content', item_id: reference.item_id }) }, 404);
-    await api(path, { method: 'POST', headers, body: JSON.stringify({ operation: 'content', content_ref: { kind: 'item', item_id: reference.item_id } }) }, 404);
-    await api(path, { method: 'POST', headers, body: JSON.stringify({ operation: 'content', content_ref: { ...reference, item_sequence: reference.item_sequence + 1 } }) }, 404);
+    await api(path, { method: 'POST', headers, body: JSON.stringify({ operation: 'content', item_id: reference.output_id }) }, 404);
+    await api(path, { method: 'POST', headers, body: JSON.stringify({ operation: 'content', content_ref: { kind: 'item', item_id: reference.output_id } }) }, 404);
+    await api(path, { method: 'POST', headers, body: JSON.stringify({ operation: 'content', content_ref: { ...reference, ordinal: reference.ordinal + 1 } }) }, 404);
     await api(path, { method: 'POST', headers, body: JSON.stringify({ operation: 'content', content_ref: {
-      ...reference, item_id: receipt.source_last_ref.item_id, item_sequence: receipt.source_last_ref.item_sequence,
+      ...reference, output_id: receipt.source_last_ref.item_id,
     } }) }, 404);
     await api(path, { method: 'POST', headers: { ...headers, 'X-Backyard-Workspace-Id': crypto.randomUUID() },
       body: JSON.stringify({ operation: 'content', content_ref: reference }) }, 404);
@@ -256,10 +266,10 @@ print(json.dumps({"text": wire["messages"][-1]["content"], "tokens": estimate_wi
     return childDone.status;
   }, { timeout: 30000 }).toBe('completed');
   assert.equal(childDone.thread_id, fork.thread_id);
-  assert(childDone.result.output_refs.every(ref => ref.session_id === session.session_id && ref.thread_id === fork.thread_id));
+  assert(childDone.result.outputs.every(ref => ref.session_id === session.session_id && ref.thread_id === fork.thread_id));
   result.derived.child = childDone;
   result.derived.childContent = await inspectOutput(childDone, 'DERIVED_PRIVATE_RESULT_CHILD');
-  const mainReference = { kind: 'execution_output', execution_id: completed.result.execution_id, ...completed.result.output_refs[0] };
+  const mainReference = { kind: 'execution_output', execution_id: completed.result.execution_id, ...completed.result.outputs[0] };
   await api(`${base}/threads/${fork.thread_id}/items/inspect`, { method: 'POST', headers,
     body: JSON.stringify({ operation: 'content', content_ref: mainReference }) }, 400);
   await api(`${base}/threads/${fork.thread_id}/items/inspect`, { method: 'POST', headers,

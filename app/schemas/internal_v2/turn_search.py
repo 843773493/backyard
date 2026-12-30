@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.schemas.internal_v2.derived_execution import DerivedItemReferenceDTO
+from app.schemas.internal_v2.derived_execution import DerivedOutputReferenceDTO
 from app.schemas.internal_v2.llm_request_log import LLMRequestLogMatchDTO
 from app.schemas.internal_v2.session_navigation.thread_search import (
     SessionThreadSearchResultDTO,
@@ -168,14 +168,13 @@ class SealedContextContentReference(BaseModel):
     contribution_id: str = Field(min_length=1, max_length=256)
 
 
-class ExecutionOutputContentReference(DerivedItemReferenceDTO):
+class ExecutionOutputContentReference(DerivedOutputReferenceDTO):
     """完整派生结果的精确引用，不改变普通历史的可见选择。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     kind: Literal["execution_output"] = "execution_output"
     execution_id: str = Field(min_length=1, max_length=256)
-    item_id: str = Field(min_length=1, max_length=256)
 
 
 ContextContentReference = Annotated[

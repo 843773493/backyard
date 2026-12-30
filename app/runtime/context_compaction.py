@@ -26,6 +26,7 @@ from app.domain.background_work import (
     BackgroundTaskDescriptor,
     BackgroundTaskHandle,
 )
+from app.domain.context_compaction import CompactionSourceChanged
 from app.domain.itemized.compaction import (
     IDLE_COMPACTION_CANDIDATE_PREFIX,
     FrozenCompactionRange,
@@ -189,6 +190,7 @@ class _StableObservationState:
     dirty: bool = False
     budget: ContextBudget | None = None
     observed_sequence: int = 0
+    view_id: str | None = None
     active: _ActiveObservation | None = None
     agent_id: str | None = None
     model_plan: Mapping[str, object] | None = None
@@ -410,7 +412,7 @@ class AgentSummarizationCompactor:
 
     def seed_observation(
         self, owner: MutationIntentOwner, budget: ContextBudget, item_sequence: int, generation: str,
-        *, agent_id: str, model_plan: Mapping[str, object],
+        *, agent_id: str, model_plan: Mapping[str, object], view_id: str | None = None,
         wire_profile: ChatWireProfile | ResponsesWireProfile,
         reassess_sources: Callable[[Sequence[CanonicalItemRecord]], tuple[ProviderContextRequest, tuple[ContextContribution, ...], ToolSetSnapshot]] | None = None,
     ) -> None:
@@ -422,6 +424,7 @@ class AgentSummarizationCompactor:
                 return
             stable = scope.stable
             stable.budget, stable.observed_sequence = budget, item_sequence
+            stable.view_id = view_id
             stable.agent_id, stable.model_plan = agent_id, model_plan
             stable.wire_profile = wire_profile
             stable.items, stable.source_dirty = (), False
@@ -590,10 +593,10 @@ class AgentSummarizationCompactor:
                     return
                 if scope.stable.budget is not budget or stable.source_dirty:
                     continue
-                agent_id, recipe = scope.stable.agent_id, scope.stable.model_plan
+                agent_id, recipe, view_id = stable.agent_id, stable.model_plan, stable.view_id
             if agent_id is None or recipe is None:
                 raise RuntimeError("稳定上下文观察缺少实际请求冻结的 Agent／模型引用")
-            handle = await self.request(owner, agent_id=agent_id, model_plan=recipe,
+            handle = await self.request(owner, agent_id=agent_id, model_plan=recipe, expected_view_id=view_id,
                 initial_sources=initial_sources, initial_tool_set=initial_tool_set,
                 target_constraint={"capacity": budget.capacity.model_dump(mode="json"),
                     "policy": policy.model_dump(mode="json", exclude={"prepare_fraction"})})
@@ -1411,6 +1414,11 @@ class AgentSummarizationCompactor:
             try:
                 handle = await self._registry.spawn_derived(session_id=owner.session_id, thread_id=owner.thread_id,
                     agent_id=agent_id, task_id=task_id, descriptor=freeze, foreground=foreground)
+            except CompactionSourceChanged:
+                if idle_task_id is not None or foreground or manual:
+                    raise
+                # 观察旧选集时已有候选被采用，下一次真实封存会接管新视图的预算。
+                return None
             except _CompactionInFlight as merged:
                 active = merged.handle
             else:

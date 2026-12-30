@@ -52,7 +52,7 @@ async def test_new_browser_defaults_do_not_hold_back_a_saved_provider(
             workspace_settings = payload["settings"].setdefault("workspace", {})
             assert container.config_service.get_llm_request_log_limits("session_naming") == (1, 1024**2)
             workspace_settings["logging"] = {"llm_requests": {"retention": {
-                "max_records": 16, "by_task_type": {"session_naming": {"max_bytes": 65536}},
+                "max_records": 16, "by_task_type": {"session_naming": {"max_bytes": 65536}, "compaction": {"max_records": 0}},
             }}}
             workspace_settings.setdefault("llm", {}).setdefault("providers", {})["hot-provider"] = {
                 "config_ref": "#/profiles/hot-provider",
@@ -83,6 +83,7 @@ async def test_new_browser_defaults_do_not_hold_back_a_saved_provider(
             assert container.config_service.get_browser_recording_max_bytes() == 1_000_000_000
             assert container.config_service.get_llm_request_log_limits("agent") == (16, 1024**2)
             assert container.config_service.get_llm_request_log_limits("session_naming") == (16, 65536)
+            assert container.config_service.get_llm_request_log_limits("compaction") == (0, 1024**2)
             second = mounted_case.containers[1]
             assert second.config_service.get_llm_request_log_limits("session_naming") == (1, 1024**2)
             inspected = await client.get(base + "/llm/inspection", params={"provider_id": "hot-provider", "model_id": "main"})
@@ -107,16 +108,14 @@ async def test_new_browser_defaults_do_not_hold_back_a_saved_provider(
             assert container.config_service.get_llm_request_log_limits("agent") == (16, 1024**2)
 
             retention["max_records"] = 2
-            team, = data["effective"]["plugins"]["runtime"]["entries"]
-            workspace_settings["plugins"] = {"runtime": {"entries": [{
-                **team, "package_version": "@bundled", "enabled": not team["enabled"],
-            }]}}
+            workspace_settings["mcp"] = {"supervision": {"sealed_call_timeout_seconds": 1799}}
             mixed = await client.put(source, json={
-                **request, "jsonc": json.dumps(payload), "idempotency_key": "pending-team-and-log-limit",
+                **request, "jsonc": json.dumps(payload), "idempotency_key": "pending-mcp-and-log-limit",
             })
             assert mixed.status_code == 200, mixed.text
             candidate = mixed.json()["data"]
             assert candidate["edit"]["state"] == "pending_restart"
             assert candidate["source_effective"]["logging"]["llm_requests"]["retention"]["max_records"] == 2
             assert container.config_service.get_llm_request_log_limits("session_naming") == (16, 65536)
+            assert container.config_service.get_llm_request_log_limits("compaction") == (0, 1024**2)
             assert second.config_service.get_llm_request_log_limits("session_naming") == (1, 1024**2)

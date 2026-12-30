@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from app.core.sqlite_state import utc_now_text
+from app.domain.context_compaction import CompactionSourceChanged
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.compaction import (
     IDLE_COMPACTION_CANDIDATE_PREFIX,
@@ -22,10 +23,8 @@ from app.domain.itemized.compaction import (
     ReadyCompactionCandidate,
     compaction_selection_ids,
     idle_compaction_candidate_id,
-    summary_output_text,
 )
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
-from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.serde.registry import parse_frozen_context_ref
@@ -366,7 +365,7 @@ class RolloutCompactionCandidates:
             if branch is None or branch[1] is None:
                 raise ValueError("compaction-source-unavailable: 没有活动 view")
             if expected_view_id is not None and branch[1] != expected_view_id:
-                raise ValueError("compaction-source-changed: 静默摘要范围已发生变化")
+                raise CompactionSourceChanged("compaction-source-changed: 摘要范围已发生变化")
             items = self._source_items(connection, session_id, thread_id, checkpoint_ns, ids)
             refs = [ContextRef.canonical_item(items[item_id][0], session_id=items[item_id][1][0],
                                              thread_id=items[item_id][1][1]) for item_id in ids]
@@ -623,7 +622,7 @@ class RolloutCompactionCandidates:
                 if error is None and body is not None:
                     ref = detail_ref_from_key(result)
                     return ReadyCompactionCandidate(
-                        frozen, self._read_summary_result(connection, frozen, ref, body), bool(requested),
+                        frozen, self.decode_summary_result(ref, body), bool(requested),
                     )
         return None
 
@@ -642,7 +641,7 @@ class RolloutCompactionCandidates:
             body = self._read_result_manifest(connection, previous, dependency.result_ref)
             if _source_version_error(connection, frozen, tuple(tuple(pair) for pair in body["source_versions"])) is not None:
                 raise ValueError("source-version-changed: 前序摘要实际读取的来源已改变")
-            return self._read_summary_result(connection, previous, dependency.result_ref, body)
+            return self.decode_summary_result(dependency.result_ref, body)
 
     def call_usage(self, frozen: FrozenCompactionRange) -> tuple[int, int, bool]:
         """累计预算只读原 admission、ModelCall 与 terminal failure，不另存进度。"""
@@ -690,15 +689,32 @@ class RolloutCompactionCandidates:
             )
             dispatch = SealedContextDispatchRef.from_snapshot(snapshot, checkpoint_ns=frozen.checkpoint_ns,
                                                              attempt_key=snapshot.plan_id, callback_model_call_id=model_call)
+            saved = self._saved_dispatch(connection, frozen, dispatch)
+            if saved is not None:
+                return outcome, self.decode_summary_result(*saved)
             ids = tuple(value[0] for value in connection.execute(
-                "SELECT item_id FROM item_catalog WHERE execution_id=? AND semantic_kind='assistant_output' AND status='completed' "
-                "AND json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=? "
-                "ORDER BY item_sequence", (execution, model_call),
+                "SELECT output_id FROM derived_outputs WHERE execution_id=? AND model_call_id=? ORDER BY ordinal",
+                (execution, model_call),
             ))
-            items = self._storage.read_items(frozen.session_id, frozen.thread_id, item_ids=ids,
-                                             checkpoint_ns=frozen.checkpoint_ns, connection=connection)
-            refs = tuple(ContextRef.canonical_item(item, session_id=frozen.session_id, thread_id=frozen.thread_id) for item in items)
-        return outcome, self.save_summary_result(frozen, output_refs=refs, dispatch_ref=dispatch)
+        return outcome, self.save_summary_result(frozen, output_ids=ids, dispatch_ref=dispatch)
+
+    def _saved_dispatch(self, connection, frozen, dispatch):
+        saved = connection.execute(
+            "SELECT detail_ref FROM context_plan_details WHERE assembly_id=? AND source_revision=? "
+            "AND detail_kind='compaction_result' AND status='available'",
+            (f"compaction-{frozen.candidate_id}", dispatch.reference_hash),
+        ).fetchone()
+        if not saved:
+            return None
+        ref = detail_ref_from_key(saved[0])
+        record = self._context.assemblies.get_context_plan_detail(
+            frozen.session_id, frozen.thread_id, detail_ref=ref, checkpoint_ns=frozen.checkpoint_ns, connection=connection,
+        )
+        body = self._details.read(session_id=frozen.session_id, thread_id=frozen.thread_id,
+                                  record=record, include_sensitive=True, connection=connection)["detail"]
+        if body["dispatch_ref"] != dispatch.to_dict():
+            raise ValueError("source-mismatch: 结果派发不一致")
+        return ref, body
 
     def remaining_calls(self, frozen: FrozenCompactionRange, plan_ids: Sequence[str]) -> int:
         """已完成块不占本轮剩余次数；未知、失败和新请求都须预留一次调用。"""
@@ -811,7 +827,7 @@ class RolloutCompactionCandidates:
         if body is None:
             raise ValueError("compaction-result-unavailable: 候选尚无完整 ready 结果")
         ref = detail_ref_from_key(result)
-        return self._read_summary_result(connection, frozen, ref, body)
+        return self.decode_summary_result(ref, body)
 
     def retained_agents_history(
         self, connection: sqlite3.Connection, scope: tuple[str, str], checkpoint_ns: str,
@@ -1022,25 +1038,25 @@ class RolloutCompactionCandidates:
             self._storage._commit_connection(connection)
 
     def publish_result(
-        self, frozen: FrozenCompactionRange, *, output_refs: tuple[ContextRef, ...], dispatch_ref: SealedContextDispatchRef,
+        self, frozen: FrozenCompactionRange, *, output_ids: tuple[str, ...], dispatch_ref: SealedContextDispatchRef,
         completion_deadline: datetime | None = None,
     ) -> DetailRef:
         """原任务发布 gate 内调用：提交完整 ready，再由调用方确认原 task。"""
-        return self._save_result(frozen, output_refs=output_refs, dispatch_ref=dispatch_ref,
+        return self._save_result(frozen, output_ids=output_ids, dispatch_ref=dispatch_ref,
                                  ready=True, completion_deadline=completion_deadline).result_ref
 
     def save_summary_result(
-        self, frozen: FrozenCompactionRange, *, output_refs: tuple[ContextRef, ...], dispatch_ref: SealedContextDispatchRef,
+        self, frozen: FrozenCompactionRange, *, output_ids: tuple[str, ...], dispatch_ref: SealedContextDispatchRef,
     ) -> FrozenSummaryResult:
         """保存真实块／合并结果，不把局部覆盖标记为 ready，也不占用候选名额。"""
-        return self._save_result(frozen, output_refs=output_refs, dispatch_ref=dispatch_ref, ready=False)
+        return self._save_result(frozen, output_ids=output_ids, dispatch_ref=dispatch_ref, ready=False)
 
     def _save_result(
-        self, frozen: FrozenCompactionRange, *, output_refs: tuple[ContextRef, ...], dispatch_ref: SealedContextDispatchRef,
+        self, frozen: FrozenCompactionRange, *, output_ids: tuple[str, ...], dispatch_ref: SealedContextDispatchRef,
         ready: bool,
         completion_deadline: datetime | None = None,
     ) -> FrozenSummaryResult:
-        if not output_refs or any(not isinstance(ref, ContextRef) for ref in output_refs):
+        if not output_ids or any(not isinstance(ref, str) for ref in output_ids):
             raise ValueError("compaction-result-unconfirmed: 必须引用完整有序的 canonical 摘要输出")
         if (dispatch_ref.session_id, dispatch_ref.thread_id, dispatch_ref.checkpoint_ns, dispatch_ref.turn_id) != (
             frozen.session_id, frozen.thread_id, frozen.checkpoint_ns, None,
@@ -1071,7 +1087,7 @@ class RolloutCompactionCandidates:
             if (frozen.refs[offset:offset + len(coverage)] != coverage
                     or ready and (coverage != frozen.refs or text_ranges)):
                 raise ValueError("compaction-coverage-mismatch: 实际摘要输入未按顺序完整覆盖冻结范围")
-            body = {"output_refs": [ref.to_dict() for ref in output_refs], "dispatch_ref": dispatch_ref.to_dict(),
+            body = {"output_ids": list(output_ids), "dispatch_ref": dispatch_ref.to_dict(),
                     "coverage": [ref.to_dict() for ref in coverage],
                     "text_ranges": [part.to_dict() for part in text_ranges],
                     "source_versions": [list(pair) for pair in source_versions]}
@@ -1080,10 +1096,10 @@ class RolloutCompactionCandidates:
             if ready and existing is not None:
                 ref = detail_ref_from_key(existing)
                 saved = self._read_result_manifest(connection, frozen, ref)
-                if (tuple(parse_frozen_context_ref(value) for value in saved["output_refs"]) != output_refs
+                if (tuple(saved["output_ids"]) != output_ids
                         or saved["dispatch_ref"] != body["dispatch_ref"] or saved["source_versions"] != body["source_versions"]):
                     raise ValueError("compaction-candidate-conflict: 同一候选已有不同结果")
-                return self._read_summary_result(connection, frozen, ref, body)
+                return self.decode_summary_result(ref, saved)
             completed = connection.execute(
                 "SELECT execution.execution_origin,execution.turn_id,execution.outcome,call.outcome "
                 "FROM executions execution JOIN model_calls call USING(execution_id) "
@@ -1101,14 +1117,23 @@ class RolloutCompactionCandidates:
             ).fetchone()
             if admission != (frozen.task_id,):
                 raise ValueError("source-mismatch: 派生请求不属于当前候选和任务")
-            outputs = connection.execute(
-                "SELECT item_id FROM item_catalog WHERE execution_id=? AND semantic_kind='assistant_output' "
-                "AND status='completed' AND json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=? "
-                "ORDER BY item_sequence", (dispatch_ref.execution_id, dispatch_ref.sealed_model_call_id),
-            ).fetchall()
-            if tuple(row[0] for row in outputs) != tuple(ref.ref_id for ref in output_refs):
-                raise ValueError("source-mismatch: 摘要必须引用该派生请求的完整有序输出")
-            text = self._summary_text(connection, frozen, output_refs)
+            saved = self._saved_dispatch(connection, frozen, dispatch_ref)
+            if saved is None:
+                outputs = connection.execute(
+                    "SELECT output_id,content FROM derived_outputs WHERE execution_id=? AND model_call_id=? ORDER BY ordinal",
+                    (dispatch_ref.execution_id, dispatch_ref.sealed_model_call_id),
+                ).fetchall()
+                if tuple(row[0] for row in outputs) != output_ids:
+                    raise ValueError("source-mismatch: 摘要必须引用该派生请求的完整有序输出")
+                text = "".join(row[1] for row in outputs)
+                if not text.strip():
+                    raise ValueError("compaction-result-empty: 摘要正文必须是非空文本")
+                body["text"] = text
+            else:
+                result_ref, previous = saved
+                text = previous["text"]
+                if previous != {**body, "text": text}:
+                    raise ValueError("source-mismatch: 摘要必须引用该派生请求的完整有序输出")
             if ready:
                 if frozen.predecessor is not None:
                     # 发布时才交接尚未消费的手动意图，覆盖继任生成期间对前序的手动请求。
@@ -1143,32 +1168,28 @@ class RolloutCompactionCandidates:
                     connection.execute("UPDATE context_compaction_candidates SET discarded_reason='superseded-by-successor' WHERE candidate_id=?", obsolete)
                     connection.execute("UPDATE retention_refs SET status='released' WHERE retention_id=?", (f"compaction:{obsolete[0]}",))
             result_scope = f"compaction-{frozen.candidate_id}"
-            revision = sha256_jcs(body)
-            saved = connection.execute(
-                "SELECT detail_ref FROM context_plan_details WHERE assembly_id=? AND source_revision=? "
-                "AND detail_kind='compaction_result' AND status='available'", (result_scope, revision),
-            ).fetchone()
             if saved is not None:
-                result_ref = detail_ref_from_key(saved[0])
                 if ready:
                     connection.execute(
                         "UPDATE context_compaction_candidates SET result_detail_ref=? WHERE candidate_id=?",
-                        (saved[0], frozen.candidate_id),
+                        (detail_ref_key(result_ref), frozen.candidate_id),
                     )
                     if completion_deadline is not None and datetime.now(UTC) >= completion_deadline:
                         raise TimeoutError("compaction-deadline-exceeded: 结果提交已超过绝对期限")
                     self._storage._commit_connection(connection)
-                return FrozenSummaryResult(text, dispatch_ref, result_ref, output_refs, coverage, source_versions, text_ranges)
+                return FrozenSummaryResult(text, dispatch_ref, result_ref, output_ids, coverage, source_versions, text_ranges)
             prepared = self._details.prepare(
                 session_id=frozen.session_id, thread_id=frozen.thread_id, assembly_id=result_scope,
                 detail_kind="compaction_result", retention_class="compaction_candidate", visibility="internal",
-                detail=body, required=True, checkpoint_ns=frozen.checkpoint_ns, source_revision=revision,
+                detail=body, required=True, checkpoint_ns=frozen.checkpoint_ns, source_revision=dispatch_ref.reference_hash,
                 sensitive=any(ref.protection != "public" for ref in coverage),
             )
             self._context.assemblies._register_context_plan_detail(
                 connection, prepared, session_id=frozen.session_id,
                 thread_id=frozen.thread_id, checkpoint_ns=frozen.checkpoint_ns,
             )
+            # 交接和删除暂存输出共用事务。中断后总有一处可按原派发复读。
+            connection.execute("DELETE FROM derived_outputs WHERE execution_id=?", (dispatch_ref.execution_id,))
             if ready:
                 connection.execute(
                     "UPDATE context_compaction_candidates SET result_detail_ref=? WHERE candidate_id=?",
@@ -1177,7 +1198,7 @@ class RolloutCompactionCandidates:
             if completion_deadline is not None and datetime.now(UTC) >= completion_deadline:
                 raise TimeoutError("compaction-deadline-exceeded: 结果提交已超过绝对期限")
             self._storage._commit_connection(connection)
-            return FrozenSummaryResult(text, dispatch_ref, prepared.record.detail_ref, output_refs, coverage, source_versions, text_ranges)
+            return FrozenSummaryResult(text, dispatch_ref, prepared.record.detail_ref, output_ids, coverage, source_versions, text_ranges)
 
     def _request_inputs(
         self, connection: sqlite3.Connection, frozen: FrozenCompactionRange, snapshot: ContextAssemblySnapshot,
@@ -1218,7 +1239,7 @@ class RolloutCompactionCandidates:
                 session_id=frozen.session_id, thread_id=frozen.thread_id,
                 record=record, include_sensitive=True, connection=connection,
             )["detail"]
-            if not isinstance(manifest, dict) or set(manifest) != {"output_refs", "dispatch_ref", "coverage", "source_versions", "text_ranges"}:
+            if not isinstance(manifest, dict) or set(manifest) != {"output_ids", "text", "dispatch_ref", "coverage", "source_versions", "text_ranges"}:
                 raise ValueError("compaction-coverage-mismatch: 摘要来源 manifest 字段非法")
             inherited = tuple(parse_frozen_context_ref(value) for value in manifest["coverage"])
             inherited_versions[entry.contribution_id] = tuple(tuple(pair) for pair in manifest["source_versions"])
@@ -1280,7 +1301,7 @@ class RolloutCompactionCandidates:
             raise ValueError("source-mismatch: 候选结果 detail 用途错误")
         body = self._details.read(session_id=frozen.session_id, thread_id=frozen.thread_id,
                                   record=record, include_sensitive=True, connection=connection)["detail"]
-        if not isinstance(body, dict) or set(body) != {"output_refs", "dispatch_ref", "coverage", "source_versions", "text_ranges"} or (
+        if not isinstance(body, dict) or set(body) != {"output_ids", "text", "dispatch_ref", "coverage", "source_versions", "text_ranges"} or (
             tuple(parse_frozen_context_ref(value) for value in body["coverage"]) != frozen.refs or body["text_ranges"] != []
         ):
             raise ValueError("source-mismatch: 候选结果与冻结来源不一致")
@@ -1300,7 +1321,7 @@ class RolloutCompactionCandidates:
                 if result is None:
                     return None
                 body = self._read_result_manifest(connection, frozen, detail_ref_from_key(result))
-            return self._read_summary_result(connection, frozen, detail_ref_from_key(result), body)
+            return self.decode_summary_result(detail_ref_from_key(result), body)
 
     def select_ready_for_refs(
         self, connection: sqlite3.Connection, session_id: str, thread_id: str,
@@ -1325,36 +1346,21 @@ class RolloutCompactionCandidates:
             if any(actual_refs.get(ref.ref_id) != ref for ref in frozen.refs if ref.ref_id in actual):
                 continue
             ref = detail_ref_from_key(result)
-            return self._read_summary_result(connection, frozen, ref, body)
+            return self.decode_summary_result(ref, body)
         return None
 
-    def _read_summary_result(
-        self, connection: sqlite3.Connection, frozen: FrozenCompactionRange,
+    @staticmethod
+    def decode_summary_result(
         result_ref: DetailRef, body: dict[str, object],
     ) -> FrozenSummaryResult:
-        output_refs = tuple(parse_frozen_context_ref(value) for value in body["output_refs"])
+        output_ids = tuple(body["output_ids"])
         return FrozenSummaryResult(
-            text=self._summary_text(connection, frozen, output_refs),
+            text=body["text"],
             dispatch_ref=SealedContextDispatchRef.from_dict(body["dispatch_ref"]),
-            coverage=tuple(parse_frozen_context_ref(ref) for ref in body["coverage"]), result_ref=result_ref, output_refs=output_refs,
+            coverage=tuple(parse_frozen_context_ref(ref) for ref in body["coverage"]), result_ref=result_ref, output_ids=output_ids,
             source_versions=tuple(tuple(pair) for pair in body["source_versions"]),
             text_ranges=tuple(CanonicalTextRange.from_dict(value) for value in body["text_ranges"]),
         )
-
-    def _summary_text(
-        self, connection: sqlite3.Connection, frozen: FrozenCompactionRange, output_refs: tuple[ContextRef, ...],
-    ) -> str:
-        items = self._storage.read_items(
-            frozen.session_id, frozen.thread_id, checkpoint_ns=frozen.checkpoint_ns,
-            item_ids=tuple(ref.ref_id for ref in output_refs), connection=connection,
-        )
-        if tuple(ContextRef.canonical_item(item, session_id=frozen.session_id, thread_id=frozen.thread_id)
-                 for item in items) != output_refs:
-            raise ValueError("source-mismatch: 摘要输出引用与真实 canonical Item 不一致")
-        text = "".join(summary_output_text(item) for item in items)
-        if not text.strip():
-            raise ValueError("compaction-result-empty: 摘要正文必须是非空文本")
-        return text
 
     def observation_increment(
         self, session_id: str, thread_id: str, *, after_sequence: int, limit: int = 200,

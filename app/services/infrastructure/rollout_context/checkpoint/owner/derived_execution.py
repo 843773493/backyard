@@ -9,7 +9,7 @@ from datetime import datetime
 
 from app.core.sqlite_state import utc_now_text
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
-from app.domain.itemized.compaction import FrozenSummaryResult, summary_output_text
+from app.domain.itemized.compaction import FrozenSummaryResult
 from app.domain.itemized.derived_execution import (
     DEFAULT_COMPOSER_PREDICTION_HISTORY,
     BoundedDerivedText,
@@ -22,9 +22,8 @@ from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.execution_admission import DerivedExecutionReference
 from app.domain.itemized.identity.detail_ref import DetailRef
-from app.domain.itemized.identity.refs import ContextRef, ref_identity
+from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.plans.contributions import ContextContribution
-from app.domain.itemized.serde.registry import parse_frozen_context_ref
 from app.services.infrastructure.rollout_context.assembly.detail_identity import (
     detail_ref_from_key,
     detail_ref_key,
@@ -290,17 +289,7 @@ class DerivedExecutionOwnerMixin:
             body = self._detail_store.read(
                 session_id=session, thread_id=thread, record=record, include_sensitive=True, snapshot=snapshot,
             )["detail"]
-            outputs = tuple(parse_frozen_context_ref(value) for value in body["output_refs"])
-            items = self._storage.storage.read_ref_items(
-                session, thread, refs=outputs, checkpoint_ns=namespace, snapshot=snapshot,
-            )
-        if any(ContextRef.canonical_item(items[ref_identity(ref)], session_id=ref.session_id, thread_id=ref.thread_id) != ref
-               for ref in outputs):
-            raise ValueError("source-mismatch: 派生冻结摘要的输出内容已改变")
-        text = "".join(summary_output_text(items[ref_identity(ref)]) for ref in outputs)
-        return FrozenSummaryResult(text=text, dispatch_ref=SealedContextDispatchRef.from_dict(body["dispatch_ref"]),
-                                   result_ref=ref, output_refs=outputs,
-                                   coverage=tuple(parse_frozen_context_ref(value) for value in body["coverage"]))
+        return self._storage.compactions.decode_summary_result(ref, body)
 
     def derived_usage(self, frozen: FrozenDerivedInput, execution_id: str) -> DerivedUsage | None:
         with self._storage.storage.read_connection(frozen.session_id, frozen.thread_id, frozen.checkpoint_ns) as connection:
@@ -344,6 +333,13 @@ class DerivedExecutionOwnerMixin:
             snapshot, attempt_key=snapshot.plan_id, callback_model_call_id=model_call_id, checkpoint_ns=checkpoint_ns,
         )
 
+    def read_derived_text(
+        self, session_id: str, thread_id: str, *, output_ids: tuple[str, ...], max_bytes: int, checkpoint_ns: str = "",
+    ) -> str:
+        return self._storage.storage.read_derived_text(
+            session_id, thread_id, output_ids=output_ids, max_bytes=max_bytes, checkpoint_ns=checkpoint_ns,
+        )
+
     def completed_derived_result(
         self, session_id: str, thread_id: str, execution_id: str, *, checkpoint_ns: str = "",
     ) -> dict[str, object] | None:
@@ -385,15 +381,13 @@ class DerivedExecutionOwnerMixin:
                     manifest["plan_id"], manifest["plan_hash"], manifest["request_hash"],
                 ):
                     raise ValueError("source-mismatch: 退役派生结果的派发引用与原封存不一致")
-            ids = tuple(row[0] for row in connection.execute(
-                "SELECT item_id FROM item_catalog WHERE execution_id=? AND semantic_kind='assistant_output' "
-                "AND status='completed' AND json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=? "
-                "ORDER BY item_sequence", (execution_id, model_call_id),
-            ))
-            outputs = self._storage.storage.read_items(session_id, thread_id, item_ids=ids,
-                                                       checkpoint_ns=checkpoint_ns, connection=connection)
-            if not outputs:
-                raise RuntimeError("已完成派生 execution 缺少最终 canonical 文本结果")
+            outputs = connection.execute(
+                "SELECT output_id,ordinal FROM derived_outputs WHERE execution_id=? AND model_call_id=? ORDER BY ordinal",
+                (execution_id, model_call_id),
+            ).fetchall()
+            if not outputs or any(ordinal != index for index, (_, ordinal) in enumerate(outputs, 1)):
+                raise RuntimeError("已完成派生执行缺少完整有序结果")
         self.derived_execution_reference(session_id, thread_id=thread_id, execution_id=execution_id)
         return {"execution_id": execution_id, "dispatch_ref": dispatch.to_dict(),
-                "output_refs": [ContextRef.canonical_item(output, session_id=session_id, thread_id=thread_id).to_dict() for output in outputs]}
+                "output_refs": [{"session_id": session_id, "thread_id": thread_id, "model_call_id": model_call_id,
+                                 "output_id": identity, "ordinal": ordinal} for identity, ordinal in outputs]}

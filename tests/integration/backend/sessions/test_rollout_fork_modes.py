@@ -4498,7 +4498,7 @@ async def test_compaction_fork_keeps_only_required_body_backing(
             relation.target_id for relation in target_summary.provenance_relations
             if relation.relation == "derived_from" and relation.target_kind == "canonical_item"
         }
-        assert targets == {ref.ref_id for ref in (*frozen.refs, *target_result.output_refs)}
+        assert targets == {ref.ref_id for ref in frozen.refs}
         assert targets & {source_summary.item_id, *local_summary_ids} == {preceding_summary_id}
         with cold._storage.storage.read_connection(target.session_id, target_thread) as connection:
             ranges = connection.execute(

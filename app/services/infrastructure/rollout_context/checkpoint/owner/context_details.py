@@ -106,7 +106,7 @@ class ContextDetailOwnerMixin:
         self, snapshot: RolloutReadSnapshot, body: object,
     ) -> None:
         """复用发布时已核对派发和覆盖范围的结果；正文随后与 canonical output 联校。"""
-        if not isinstance(body, Mapping) or set(body) != {"message", "result_ref", "output_refs", "dispatch_ref", "coverage"}:
+        if not isinstance(body, Mapping) or set(body) != {"message", "result_ref", "dispatch_ref", "coverage"}:
             raise ValueError("summary-source-mismatch: 合并结果 manifest 非法")
         reference = DetailRef.from_dict(body["result_ref"])
         session_id, thread_id, checkpoint_ns = snapshot.session_id, snapshot.thread_id, snapshot.checkpoint_ns
@@ -120,16 +120,24 @@ class ContextDetailOwnerMixin:
             session_id=session_id, thread_id=thread_id, record=record, include_sensitive=True, snapshot=snapshot,
         )["detail"]
         if (not isinstance(manifest, Mapping)
-                or set(manifest) != {"output_refs", "dispatch_ref", "coverage", "source_versions", "text_ranges"}
+                or set(manifest) != {"text", "output_ids", "dispatch_ref", "coverage", "source_versions", "text_ranges"}
                 or canonical_json_bytes(manifest["dispatch_ref"]) != canonical_json_bytes(body["dispatch_ref"])):
             raise ValueError("summary-source-mismatch: 合并结果与原发布 manifest 不一致")
-        # 旧封存仍按原字节核验；新请求复用同一摘要时只接受从已验证的原件提取的当前引用。
-        for key in ("output_refs", "coverage"):
-            supplied = canonical_json_bytes(body[key])
-            if supplied != canonical_json_bytes(manifest[key]) and supplied != canonical_json_bytes([
-                parse_frozen_context_ref(value).to_dict() for value in manifest[key]
-            ]):
-                raise ValueError("summary-source-mismatch: 合并结果与原发布 manifest 不一致")
+        from langchain_core.messages import message_to_dict
+
+        from app.domain.itemized.hashing import sha256_jcs
+        from app.services.mapping.itemized.canonical_langchain import (
+            project_derived_summary_message,
+        )
+
+        expected = project_derived_summary_message(
+            manifest["text"], message_id=f"summary-result:{sha256_jcs(reference.to_dict())}",
+        )
+        if (canonical_json_bytes(body["message"]) != canonical_json_bytes(message_to_dict(expected))
+                or canonical_json_bytes(body["coverage"]) != canonical_json_bytes([
+                    parse_frozen_context_ref(value).to_dict() for value in manifest["coverage"]
+                ])):
+            raise ValueError("summary-source-mismatch: 合并摘要正文或范围与原发布结果不一致")
         parts = tuple(CanonicalTextRange.from_dict(value) for value in manifest["text_ranges"])
         refs = {part.ref for part in parts}
         if len(refs) != len(parts) or (refs and not refs.issubset(parse_frozen_context_ref(ref) for ref in manifest["coverage"])):

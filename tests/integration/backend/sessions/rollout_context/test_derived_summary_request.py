@@ -262,11 +262,10 @@ async def test_chunk_has_its_own_execution_and_keeps_parent_sources_and_open_too
     assert activation.execution_id == snapshot.execution_id
     assert connection.execute("SELECT outcome FROM executions WHERE execution_id=?", (snapshot.execution_id,)).fetchone() == ("completed",)
     assert connection.execute("SELECT outcome,dispatch_state FROM model_calls WHERE execution_id=?", (snapshot.execution_id,)).fetchone() == ("completed", "completed")
-    assert result.output_refs
-    output, = saver.read_canonical_items(session, thread, item_ids=[result.output_refs[0].ref_id])
-    assert output.turn_id is None
-    assert connection.execute("SELECT execution_id FROM item_catalog WHERE item_id=?", (output.item_id,)).fetchone() == (snapshot.execution_id,)
-    assert output.projection_identity.model_call_id == result.dispatch_ref.callback_model_call_id
+    assert result.output_ids
+    assert connection.execute("SELECT output_id FROM derived_outputs WHERE execution_id=? ORDER BY ordinal",
+                              (snapshot.execution_id,)).fetchall() == [(identity,) for identity in result.output_ids]
+    assert not connection.execute("SELECT 1 FROM item_catalog WHERE execution_id=?", (snapshot.execution_id,)).fetchall()
     assert manager.prepare_pending() == pending
     assert connection.execute("SELECT * FROM executions WHERE execution_id=?", (parent["execution_id"],)).fetchone() == parent_execution
     assert connection.execute("SELECT head_view_id,head_checkpoint_id FROM branches WHERE status='active'").fetchall() == parent_state
@@ -284,7 +283,7 @@ async def test_chunk_has_its_own_execution_and_keeps_parent_sources_and_open_too
     assert "request" not in attempt
     assert attempt["model_call_id"] == result.dispatch_ref.callback_model_call_id
     assert attempt["sealed_dispatch"] == result.dispatch_ref.binding_identity()
-    detail_ref = saver._storage.compactions.publish_result(candidate, output_refs=result.output_refs, dispatch_ref=result.dispatch_ref)
+    detail_ref = saver._storage.compactions.publish_result(candidate, output_ids=result.output_ids, dispatch_ref=result.dispatch_ref)
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         ready = cold._storage.compactions.read_result(session, thread, candidate.candidate_id)
         assert ready.result_ref == detail_ref
@@ -312,23 +311,23 @@ async def test_merge_uses_real_result_and_rejects_forged_text_after_cold_read(pr
     candidate = owner.freeze(session, thread, candidate_id="first", task_id="task-first",
                              item_ids=[item.item_id for item in items], model_config_hash=sha256_jcs({}))
     first = await summary_runner(candidate=candidate, items=items)
-    assert len(first.output_refs) == 2
+    assert len(first.output_ids) == 2
     with pytest.raises(ValueError, match="完整有序输出"):
-        owner.publish_result(candidate, output_refs=first.output_refs[:1], dispatch_ref=first.dispatch_ref)
-    owner.publish_result(candidate, output_refs=first.output_refs, dispatch_ref=first.dispatch_ref)
+        owner.publish_result(candidate, output_ids=first.output_ids[:1], dispatch_ref=first.dispatch_ref)
+    owner.publish_result(candidate, output_ids=first.output_ids, dispatch_ref=first.dispatch_ref)
     ready = owner.read_result(session, thread, candidate.candidate_id)
     assert ready.text == "前段关键约束。后段保留结论。"
     merge_candidate = owner.freeze(session, thread, candidate_id="merge", task_id="task-merge",
                                    item_ids=[item.item_id for item in items], model_config_hash=sha256_jcs({}))
     merged = await summary_runner(candidate=merge_candidate, items=(), derived_summaries=(ready,), stage="merge")
-    owner.publish_result(merge_candidate, output_refs=merged.output_refs, dispatch_ref=merged.dispatch_ref)
+    owner.publish_result(merge_candidate, output_ids=merged.output_ids, dispatch_ref=merged.dispatch_ref)
     owner.discard(session, thread, candidate.candidate_id, reason="merged")
     saver.gc_context_plan_details(session, thread, expired_before=datetime.max.replace(tzinfo=UTC))
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         snapshot = cold.get_context_assembly(session, thread, assembly_id=merged.dispatch_ref.assembly_id)
         messages = cold.project_context_plan_to_messages(session, thread, snapshot.as_sealed_plan(), include_summaries=True)
         final = cold._storage.compactions.read_result(session, thread, merge_candidate.candidate_id)
-        assert len(final.output_refs) == 2 and final.text == '前段 <保留> & 后段 "结论"。' + "&" * 4096
+        assert len(final.output_ids) == 2 and final.text == '前段 <保留> & 后段 "结论"。' + "&" * 4096
         assert any(ready.text in message.content and message.response_metadata.get("compaction_summary")
                    for message in messages)
         canonical = [entry for entry in snapshot.selection if entry.ref.ref_type == "canonical_item"]
@@ -353,11 +352,11 @@ async def test_merge_uses_real_result_and_rejects_forged_text_after_cold_read(pr
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         item, = [item for item in cold.read_canonical_items(session, thread) if item.semantic_kind == "compaction_summary"]
         assert item.summary_text == summary.content
-        assert item.payload["summary"]["output_refs"] == [ref.to_dict() for ref in final.output_refs]
-        # 原始输出和引用均能读入，包装后仍需按实际 UTF-8 长度限流。
-        size = len(summary.content.encode("utf-8"))
-        with pytest.raises(ValueError, match="摘要展开正文超过内容读取上限"):
-            cold._storage.storage.read_items(session, thread, item_ids=[item.item_id], max_item_bytes=size - 1)
+        assert item.payload["summary"] == summary.content
+        assert item.payload["model_call_id"] == final.dispatch_ref.sealed_model_call_id
+        size = len(json.dumps(item.to_dict(), ensure_ascii=False).encode())
+        with pytest.raises(RuntimeError, match="超过投影读取上限"):
+            cold._storage.storage.read_items(session, thread, item_ids=[item.item_id], max_item_bytes=100)
         exact, = cold._storage.storage.read_items(session, thread, item_ids=[item.item_id], max_item_bytes=size)
         assert exact.summary_text == summary.content
 
@@ -382,9 +381,9 @@ async def test_partial_chunks_cannot_publish_whole_range_before_full_merge(produ
         chunk = await summary_runner(candidate=frozen, items=items[index:index + 1],
                                      source_refs=frozen.refs[index:index + 1], suffix=f":{index}")
         with pytest.raises(ValueError, match="完整覆盖冻结范围"):
-            owner.publish_result(frozen, output_refs=chunk.output_refs, dispatch_ref=chunk.dispatch_ref)
+            owner.publish_result(frozen, output_ids=chunk.output_ids, dispatch_ref=chunk.dispatch_ref)
         with patch.object(maintenance, "open_read_snapshot", wraps=maintenance.open_read_snapshot) as opened:
-            saved = owner.save_summary_result(frozen, output_refs=chunk.output_refs, dispatch_ref=chunk.dispatch_ref)
+            saved = owner.save_summary_result(frozen, output_ids=chunk.output_ids, dispatch_ref=chunk.dispatch_ref)
             opened.assert_not_called()
             assert owner.prior_request(frozen, f"summary-plan:chunks:{index}") == ("completed", saved)
             assert opened.call_count == 1
@@ -396,7 +395,7 @@ async def test_partial_chunks_cannot_publish_whole_range_before_full_merge(produ
         patch.object(maintenance, "open_read_snapshot", wraps=maintenance.open_read_snapshot) as opened,
         patch.object(owner._details, "read", wraps=owner._details.read) as read,
     ):
-        owner.publish_result(frozen, output_refs=merged.output_refs, dispatch_ref=merged.dispatch_ref)
+        owner.publish_result(frozen, output_ids=merged.output_ids, dispatch_ref=merged.dispatch_ref)
         opened.assert_not_called()
         assert [call.kwargs["record"].detail_ref for call in read.call_args_list] == [part.result_ref for part in results]
     assert owner.read_result(session, thread, frozen.candidate_id).coverage == frozen.refs
@@ -450,9 +449,8 @@ async def test_invalid_summary_output_fails_its_own_execution_without_publishing
     items = connection.execute(
         "SELECT semantic_kind,status FROM item_catalog WHERE execution_id='summary-execution:invalid' ORDER BY item_sequence"
     ).fetchall()
-    expected_kinds = () if empty_output else ("tool_call", "tool_result")
-    assert tuple(row[0] for row in items) == expected_kinds
-    assert all(row[1] == "completed" for row in items)
+    assert items == []
+    assert connection.execute("SELECT COUNT(*) FROM derived_outputs WHERE execution_id='summary-execution:invalid'").fetchone() == (0,)
     assert connection.execute("SELECT * FROM executions WHERE execution_id=?", (parent["execution_id"],)).fetchone() == before
     assert saver._storage.compactions.read_result(session, thread, frozen.candidate_id) is None
 

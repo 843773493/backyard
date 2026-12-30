@@ -1,4 +1,5 @@
 import { afterEach, expect, test, jest } from 'bun:test';
+import type { GatewayManagementDirectoryDTO } from '@backyard/protocol/json/gateway/v2/public';
 import { RealtimeTestSocket, useRealtimeSocket } from '../../../../../../tests/harness/js/realtime-socket';
 import { consumeRealtimeSubscription, RealtimeConnectionExhaustedError, sharedRealtimeSnapshot } from './realtime';
 import { HttpRequestError, installWorkspaceStartupWait, invalidateGatewayToken, workspaceHeader } from '../http';
@@ -1002,6 +1003,35 @@ test('入口重启后同一本机的只读观察继续，原操作与更换本�
     expect(invalidated).toEqual(['write', 'read']);
   } finally {
     lifetime.abort();
+  }
+});
+
+test('管理目录结束只保留已确认的本机只读订阅，显式撤权仍立即终止', () => {
+  const port = 49416, first = new AbortController(), second = new AbortController();
+  const snapshot: GatewayManagementDirectoryDTO = {
+    instance_id: 'entry', sequence: 1, revision: 1, local_gateway_id: 'local',
+    items: [{ gateway_id: 'local', name: '本地', connection_kind: 'local', status: 'connected',
+      generation: 0, attempt: 0, actions: [] },
+    { gateway_id: 'remote', name: '远端', connection_kind: 'remote_gateway', gateway_connection_id: 'route',
+      generation: 1, status: 'connected', attempt: 0, actions: [] }],
+  };
+  observeConnectionDirectory(port, () => {}, first.signal).publish(snapshot);
+  const invalidated: string[] = [];
+  const local = { gateway_id: 'local' };
+  onConnectionInvalidated(port, local, () => invalidated.push('read'), { read: true });
+  onConnectionInvalidated(port, local, () => invalidated.push('write'));
+  onConnectionInvalidated(port, { gateway_id: 'remote', gateway_connection_id: 'route' },
+    () => invalidated.push('remote'), { read: true });
+  try {
+    first.abort();
+    expect(invalidated).toEqual(['write', 'remote']);
+    const reopened = observeConnectionDirectory(port, () => {}, second.signal);
+    reopened.publish(snapshot);
+    expect(invalidated).toEqual(['write', 'remote']);
+    reopened.invalidate();
+    expect(invalidated).toEqual(['write', 'remote', 'read']);
+  } finally {
+    second.abort();
   }
 });
 

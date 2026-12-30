@@ -318,6 +318,33 @@ def _require_workspace_startup_settled(registry: GatewayWorkspaceRegistry, targe
         raise HTTPException(503, detail=target.connection_error)
 
 
+async def _wait_for_federated_read(
+    request: Request, registry: GatewayWorkspaceRegistry, target: WorkspaceTarget, auth: GatewayAuthContext,
+) -> WorkspaceTarget:
+    # 入口目录没有目标 Gateway 的启动游标。只在原生端等目录通知，不持有路由，也不重放请求。
+    changed = asyncio.Event()
+    registry.add_directory_observer(changed.set)
+    try:
+        async with asyncio.timeout(UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS), cancel_on_client_disconnect(request):
+            while registry.workspace_is_starting(target):
+                changed.clear()
+                await changed.wait()
+                if not registry.has_target(target.key):
+                    raise HTTPException(404, "原工作区已移除")
+        target = registry.resolve(target.key)
+        if target.connection_kind != "local":
+            raise HTTPException(404, "原工作区路由已退役")
+    except LookupError as error:
+        raise HTTPException(404, "原工作区已移除") from error
+    except TimeoutError as error:
+        raise HTTPException(504, "等待目标工作区启动超时") from error
+    finally:
+        registry.remove_directory_observer(changed.set)
+    if verify_gateway_access(None, request.headers.get("X-Backyard-Federation-Token")) != auth:
+        raise HTTPException(403, "等待期间联邦身份已变化")
+    return target
+
+
 async def _proxy_workspace_request(
     path: str,
     request: Request,
@@ -413,17 +440,21 @@ async def _proxy_workspace_request(
     memory_request = segments[:1] == ["agent-memory"]
     if memory_request and (auth is None or requested_gateway_id is None or requested_workspace_id is None):
         raise HTTPException(400, "记忆代理需要明确的 Gateway 和工作区")
-    if (auth is not None and auth.kind == "local" and target.connection_kind == "remote_gateway"
-            and (history_evidence or memory_request and (request.method == "GET" or segments == ["agent-memory", "read"]))):
+    read_deadline = None
+    read_only = request.method in {"GET", "HEAD"} or history_evidence or (
+        request.method == "POST" and segments == ["agent-memory", "read"]
+    )
+    if (read_only and navigation_route is None and auth is not None and auth.kind == "local"
+            and target.connection_kind == "remote_gateway"):
         try:
-            await wait_for_remote_read(
+            read_deadline = await wait_for_remote_read(
                 request, gateway_id=target.gateway_id, workspace_id=target.workspace_id, connection_id=connection_id,
             )
             target = registry.resolve(target.key)
         except RemoteGatewayUnavailable as error:
-            raise HTTPException(503, "远端 Gateway 连接不可用") from error
+            raise HTTPException(503, detail=f"工作区连接不可用: workspace_id={target.workspace_id}, {error}") from error
         except LookupError as error:
-            raise HTTPException(404, "原工作区连接已失效") from error
+            raise HTTPException(404, detail=str(error)) from error
     private_input_request = request.method == "POST" and segments == ["mcp", "private-headers"]
     configuration_request = (bool(segments) and segments[0] == "config") or private_input_request
     file_download = segments in (["workspace", "files", "download"], ["resources", "browser-captures", "download"]) or (
@@ -460,6 +491,9 @@ async def _proxy_workspace_request(
             and (segments[4], request.method) in {("archival", "PUT"), ("deletion", "PUT"), ("deletion", "GET")})
         else None
     )
+    if (auth is not None and auth.kind == "federation" and request.method in {"GET", "HEAD"}
+            and registry.workspace_is_starting(target)):
+        target = await _wait_for_federated_read(request, registry, target, auth)
     _require_workspace_startup_settled(registry, target)
     if read_projection is not None and connection_id is None:
         lease = acquire_route_reference()
@@ -576,6 +610,10 @@ async def _proxy_workspace_request(
         )
         if navigation_route is not None:
             navigation_route.require_active()
+        if read_deadline is not None:
+            upstream_timeout = read_deadline - asyncio.get_running_loop().time()
+            if upstream_timeout <= 0:
+                raise HTTPException(504, "等待原 Gateway 连接超时")
         try:
             request.state.proxy_request = True
             response = await send_upstream_request(client, forwarded, response_headers_timeout_seconds=upstream_timeout)

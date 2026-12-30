@@ -7,7 +7,7 @@ import re
 import signal
 import sqlite3
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing
 from dataclasses import replace
 from typing import cast
@@ -424,8 +424,9 @@ def test_real_gateways_recover_original_owner_after_connection_update_and_offlin
     def exchange(
         client: httpx.Client, method: str, path: str, request_id: str, *,
         headers: dict[str, str] | None = None, body: dict[str, object] | None = None,
+        timeout: float | None = None,
     ) -> httpx.Response:
-        response = client.request(method, path, json=body, headers={
+        response = client.request(method, path, json=body, timeout=timeout or client.timeout, headers={
             **(headers or {}), "X-Request-ID": request_id,
         })
         assert response.headers["X-Request-ID"] == response.json()["request_id"] == request_id
@@ -631,7 +632,8 @@ def test_real_gateways_recover_original_owner_after_connection_update_and_offlin
                 break
             assert time.monotonic() < deadline, connection
             time.sleep(0.25)
-        unavailable = exchange(local, "GET", canonical, "recovery-offline-request", headers=target_headers)
+        # 普通读取等原连接确认离线（40 秒），不能把第一次重连失败当成最终结果。
+        unavailable = exchange(local, "GET", canonical, "recovery-offline-request", headers=target_headers, timeout=55)
         assert unavailable.status_code == 503, unavailable.text
         assert network.workspace_id in unavailable.json()["detail"]
         for role in ("gateway-b", "backend-a", "backend-b"):
@@ -653,8 +655,26 @@ def test_real_gateways_recover_original_owner_after_connection_update_and_offlin
             assert cold_target[field] == online_target[field]
         assert cold_connection["remote_config_event_cursor"] == online_connection["remote_config_event_cursor"]
 
-        native = network.restart_gateway(1, updated_port, {})
-        resumed = exchange(local, "POST", f"/api/gateway/remote-gateways/{connection_id}/reconnect", "recovery-final-reconnect")
+        # 模拟更新后工作台恢复标签与目录。B 仍未启动，此时 A 不应返回临时 503。
+        workspace_headers = {**target_headers, "X-Backyard-Workspace-Id": network.workspace_id}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            session = pool.submit(exchange, local, "GET", f"/api/v1/sessions/{remote_session_id}", "restore-tab",
+                                  headers=workspace_headers)
+            children = pool.submit(exchange, local, "GET", "/api/v1/session-catalog/children?minimum_catalog_revision=0&limit=100",
+                                   "restore-catalog", headers={**workspace_headers, "X-Backyard-Gateway-Connection-Id": connection_id})
+            assert not wait([session, children], timeout=0.25).done
+            native = network.restart_gateway(1, updated_port, {})
+            resumed = exchange(local, "POST", f"/api/gateway/remote-gateways/{connection_id}/reconnect", "recovery-final-reconnect")
+            assert session.result().raise_for_status().json()["data"]["session_id"] == remote_session_id
+            assert remote_session_id in children.result().raise_for_status().text
+        for request_id, endpoint in (("restore-tab", f"/api/v1/sessions/{remote_session_id}"),
+                                     ("restore-catalog", "/api/v1/session-catalog/children")):
+            for role in ("gateway-a", "gateway-b", "backend-b"):
+                # 目录镜像校验与同步也沿用原请求 ID，按实际业务路径区分转发和内部读取。
+                observed = read_http_observations(network.observation_paths[role], request_id)
+                observation, = [item for item in observed if item["path"] == endpoint]
+                assert observation["status"] == 200 and observation["response_request_id"] == request_id
+            assert read_http_observations(network.observation_paths["backend-a"], request_id) == []
         assert resumed.status_code == 200, resumed.text
         assert resumed.json()["data"]["active_workspace"] == owner
         ready, = [item for item in resumed.json()["data"]["items"] if item["gateway_id"] == gateway_b]

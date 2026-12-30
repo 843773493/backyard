@@ -14,6 +14,7 @@ from starlette.responses import StreamingResponse
 
 from app.core.trace_middleware import TraceMiddleware
 from app.gateway.auth import GatewayAuthContext, verify_gateway_access
+from app.gateway.credentials import FederationCredentialStore
 from app.gateway.proxy_upstream import ProxyStreamingResponse, UpstreamResponseBody
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.runtime.workspace import WorkspaceRuntime
@@ -500,6 +501,66 @@ async def test_message_stream_preserves_missing_response_without_proxy_retry(
     assert calls == [
         "http://127.0.0.1:41001/api/v1/sessions/ses_1/turns/job_1/message-stream?after_seq=0",
     ]
+
+
+@pytest.mark.parametrize("outcome", ["ready", "revoked", "cancelled", "removed", "timeout"])
+async def test_federated_workspace_startup_reads(
+    registry: GatewayWorkspaceRegistry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str,
+) -> None:
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(tmp_path))
+    store = FederationCredentialStore(storage_path=tmp_path / "credentials/federation.json")
+    peer = store.issue(connection_id="peer", peer_gateway_id="gateway_" + "b" * 32, issued_via_ssh_pairing=True)
+    app = FastAPI()
+    app.add_middleware(TraceMiddleware)
+    app.include_router(workspace_proxy_module.router)
+    app.state.registry = registry
+    calls: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"ok": True})
+
+    paths = ["/api/v1/sessions", "/api/v1/session-catalog/snapshot/events", "/api/v1/config/events/stream"]
+    headers = {"X-Backyard-Federation-Token": peer.token, "X-Backyard-Workspace-Id": WORKSPACE_ID}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as backend, httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://target.test", headers=headers,
+    ) as client:
+        app.state.http_client = app.state.streaming_http_client = backend
+        registry.begin_workspace_startup((WORKSPACE_ID,))
+        baseline = len(registry._directory_observers)
+        if outcome == "timeout":
+            monkeypatch.setattr(workspace_proxy_module, "UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS", 0.1)
+        reads = [asyncio.create_task(client.get(path)) for path in paths]
+        try:
+            async with asyncio.timeout(3):
+                while len(registry._directory_observers) < baseline + len(paths):
+                    if any(task.done() for task in reads):
+                        pytest.fail(str([task.result() for task in reads if task.done()]))
+                    await asyncio.sleep(0)
+            assert not calls and registry.route_reference_counts(WORKSPACE_ID) == (0, 0)
+            write = await client.post("/api/v1/sessions", json={})
+            assert write.status_code == 503 and write.json()["detail"]["code"] == "workspace_starting"
+            if outcome == "revoked":
+                store.remove("peer")
+            if outcome == "removed":
+                registry.remove(WORKSPACE_ID)
+            if outcome == "cancelled":
+                for task in reads:
+                    task.cancel()
+            if outcome in ("ready", "revoked"):
+                registry.finish_workspace_startup((WORKSPACE_ID,))
+            results = await asyncio.wait_for(asyncio.gather(*reads, return_exceptions=True), 3)
+            if outcome == "cancelled":
+                assert all(isinstance(result, asyncio.CancelledError) for result in results)
+            else:
+                expected = {"ready": 200, "revoked": 401, "removed": 404, "timeout": 504}[outcome]
+                assert all(isinstance(result, httpx.Response) and result.status_code == expected for result in results), results
+            assert sorted(calls) == (sorted(paths) if outcome == "ready" else [])
+            assert len(registry._directory_observers) == baseline
+        finally:
+            for task in reads:
+                task.cancel()
+            await asyncio.gather(*reads, return_exceptions=True)
 
 
 @pytest.mark.asyncio

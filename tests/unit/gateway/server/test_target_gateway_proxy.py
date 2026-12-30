@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -32,11 +33,15 @@ from app.gateway.server.resource_navigation import router as navigation_router
 from app.gateway.server.session_catalog import router as catalog_router
 from app.gateway.server.text_mutation import router as text_mutation_router
 from app.gateway.server.workspace_proxy import router
-from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
+from app.protocol.gateway_http import (
+    GATEWAY_READ_DEADLINE_HEADER,
+    TARGET_GATEWAY_ID_HEADER,
+)
 from app.schemas.gateway.federation_targets import (
     ContextGrantTarget,
     ResourceNavigationGrantTarget,
 )
+from app.schemas.gateway.management_targets import GatewayConnectionStateDTO
 from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
 from app.schemas.internal_v2.session_navigation import SessionCatalogNodeDTO
 from app.services.business.session_navigation.catalog_query import (
@@ -149,6 +154,83 @@ async def target_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Async
                     task.cancel()
                 await asyncio.gather(*catalog._in_flight.values(), return_exceptions=True)
                 registry.close()
+
+
+@pytest.fixture
+def recovering_proxy(target_proxy: Proxy, monkeypatch: pytest.MonkeyPatch):
+    registry = target_proxy.registry
+    owner = Mock()
+    monkeypatch.setattr(registry, "connection_owner", owner)
+    observers = set(registry._directory_observers)
+
+    def publish(status):
+        registry.publish_connection_state("rgw_0", GatewayConnectionStateDTO(
+            generation=registry.connection_generation("rgw_0"), attempt=1, status=status,
+            failure_scope=None if status == "connected" else "gateway", actions=["reconnect"],
+            connection_error="远端不可达" if status == "offline" else None,
+        ))
+
+    publish("connecting")
+    yield publish
+    owner.reconnect.assert_not_called()
+    assert registry._directory_observers == observers
+    registry.assert_connection_requests_drained("rgw_0")
+
+
+async def test_restore_workspace_reads_wait_before_routing_without_blocking_other_targets(
+    target_proxy: Proxy, recovering_proxy,
+) -> None:
+    client, registry = target_proxy.client, target_proxy.registry
+    headers = {TARGET_GATEWAY_ID_HEADER: REMOTE_GATEWAY_IDS[0], "X-Backyard-Workspace-Id": WORKSPACE_ID}
+    explicit = {**headers, "X-Backyard-Gateway-Connection-Id": "rgw_0"}
+    # 恢复标签时只有稳定归属。目录可携带显式选路，两者都没有后端专用的读取期限头。
+    reads = [
+        asyncio.create_task(client.get("/api/v1/sessions/ses_restore", headers={**headers, "X-Request-ID": "restore_session"})),
+        asyncio.create_task(client.get("/api/v1/session-catalog/children", headers={**explicit, "X-Request-ID": "restore_tree"})),
+    ]
+    try:
+        async with asyncio.timeout(2):
+            while len(registry._directory_observers) < 2 and not any(task.done() for task in reads):
+                await asyncio.sleep(0)
+            assert not any(task.done() for task in reads)
+            assert registry.route_reference_counts((REMOTE_GATEWAY_IDS[0], WORKSPACE_ID)) == (0, 0)
+            registry.assert_connection_requests_drained("rgw_0")
+            write = await client.post("/api/v1/sessions", headers=explicit, json={})
+            assert write.status_code == 503
+            other = await client.get("/api/v1/workspace", headers={**headers, TARGET_GATEWAY_ID_HEADER: REMOTE_GATEWAY_IDS[1]})
+            assert other.status_code == 200
+            assert [req.url.host for req in target_proxy.requests] == ["remote-1.test"]
+            recovering_proxy("connected")
+            responses = await asyncio.gather(*reads)
+    finally:
+        for task in reads:
+            task.cancel()
+        await asyncio.gather(*reads, return_exceptions=True)
+    assert [r.status_code for r in responses] == [200, 200]
+    assert sorted((req.headers["X-Request-ID"], req.url.host) for req in target_proxy.requests[1:]) == [
+        ("restore_session", "remote-0.test"), ("restore_tree", "remote-0.test"),
+    ]
+
+
+async def test_recovering_workspace_read_obeys_deadline_cancel_and_offline(
+    target_proxy: Proxy, recovering_proxy,
+) -> None:
+    client = target_proxy.client
+    headers = {TARGET_GATEWAY_ID_HEADER: REMOTE_GATEWAY_IDS[0], "X-Backyard-Workspace-Id": WORKSPACE_ID}
+    path = "/api/v1/workspace"
+    expired = await client.get(path, headers={**headers, GATEWAY_READ_DEADLINE_HEADER: "1"})
+    assert expired.status_code == 504
+    pending = asyncio.create_task(client.head(path, headers=headers))
+    async with asyncio.timeout(2):
+        while not target_proxy.registry._directory_observers and not pending.done():
+            await asyncio.sleep(0)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        recovering_proxy("offline")
+        failed = await client.get(path, headers=headers)
+    assert failed.status_code == 503 and "远端不可达" in failed.text
+    assert target_proxy.requests == []
 
 
 @pytest.mark.parametrize("index", [None, 0, 1])

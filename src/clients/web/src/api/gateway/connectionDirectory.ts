@@ -18,16 +18,17 @@ const mirrors = new Map<number, Mirror>();
 export function observeConnectionDirectory(port: number, notify: Mirror["notify"], signal: AbortSignal) {
   const mirror: Mirror = { port, notify, waiting: new Set() };
   mirrors.set(port, mirror);
-  const invalidate = () => {
+  const invalidate = (detachedLocalGatewayId?: string) => {
     mirror.snapshot = undefined;
-    for (const check of [...(routeObservers.get(port) ?? [])]) check(undefined);
+    for (const check of [...(routeObservers.get(port) ?? [])]) check(undefined, detachedLocalGatewayId);
     for (const wake of [...mirror.waiting]) wake();
   };
   signal.addEventListener("abort", () => {
     if (mirrors.get(port) === mirror) mirrors.delete(port);
-    invalidate();
+    // 管理目录观察结束不代表同一入口的本机只读订阅失去授权。
+    invalidate(mirror.snapshot?.local_gateway_id);
   }, { once: true });
-  return { invalidate, refresh: () => { mirror.refreshing = true; }, interrupt: () => { mirror.interrupted = true; }, publish: (next: Directory) => {
+  return { invalidate: () => invalidate(), refresh: () => { mirror.refreshing = true; }, interrupt: () => { mirror.interrupted = true; }, publish: (next: Directory) => {
     if (signal.aborted) return;
     const resumed = mirror.interrupted;
     const refreshing = mirror.refreshing;
@@ -63,12 +64,13 @@ export async function readConnectionDirectory(port: number, load: () => Promise<
   return publishDirectory(mirror, result);
 }
 
-const routeObservers = new Map<number, Set<(next?: Directory) => void>>();
+type RouteObserver = (next?: Directory, detachedLocalGatewayId?: string) => void;
+const routeObservers = new Map<number, Set<RouteObserver>>();
 
 /** 正常刷新凭据与短暂断线不撤销已有内容。只在确切目标退役、撤权或换代时结束观察。 */
 export function onConnectionInvalidated(port: number, target: ConnectionTarget, invalidate: () => void,
   options?: { read: true; onRecovering?: () => void }): () => void {
-  const observers = routeObservers.get(port) ?? new Set<(next?: Directory) => void>();
+  const observers = routeObservers.get(port) ?? new Set<RouteObserver>();
   routeObservers.set(port, observers);
   let generation: number | undefined;
   let registration: string | undefined;
@@ -77,8 +79,9 @@ export function onConnectionInvalidated(port: number, target: ConnectionTarget, 
     observers.delete(check);
     if (!observers.size && routeObservers.get(port) === observers) routeObservers.delete(port);
   };
-  const check = (next?: Directory) => {
+  const check: RouteObserver = (next, detachedLocalGatewayId) => {
     if (!observers.has(check)) return;
+    if (detachedLocalGatewayId && options?.read && !target.gateway_connection_id && detachedLocalGatewayId === target.gateway_id) return;
     const matches = next?.items.filter(item => item.gateway_id === target.gateway_id &&
       (!target.gateway_connection_id || item.gateway_connection_id === target.gateway_connection_id));
     const item = matches?.length === 1 ? matches[0] : undefined;

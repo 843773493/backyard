@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from urllib.parse import urlencode
 
@@ -35,6 +35,7 @@ from app.protocol.gateway_http import (
     GATEWAY_READ_DEADLINE_HEADER,
     GATEWAY_REGISTRATION_ID_HEADER,
 )
+from app.protocol.request_lifetime import cancel_on_client_disconnect
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,36 +56,44 @@ class GatewayManagementRoute:
 
 async def wait_for_remote_read(
     request: Request, *, gateway_id: str, connection_id: str | None, workspace_id: str | None = None,
-) -> None:
-    """仅限本跳已核验的读取。等待后仍由原路由入口重新取得租约和凭据。"""
+) -> float:
+    """等待已核验的读取，返回本跳响应头截止时间。租约和凭据仍在等待后取得。"""
     raw = request.headers.get(GATEWAY_READ_DEADLINE_HEADER)
-    if raw is None:
-        return
     registry: GatewayWorkspaceRegistry = request.app.state.registry
     if request.headers.get(ENTRY_GATEWAY_ID_HEADER, registry.gateway_id) != registry.gateway_id:
         raise LookupError("原入口 Gateway 已更换")
-    connection = (registry.connection_for_gateway(gateway_id, connection_id=connection_id)
-                  if workspace_id is None else registry.remote_connection_for_target(
-                      registry.resolve((gateway_id, workspace_id)), connection_id=connection_id,
-                  ))
+
+    def selected_connection():
+        if workspace_id is None:
+            return registry.connection_for_gateway(gateway_id, connection_id=connection_id)
+        return registry.remote_connection_for_target(registry.resolve((gateway_id, workspace_id)), connection_id=connection_id)
+
+    connection = selected_connection()
     registration = request.headers.get(GATEWAY_REGISTRATION_ID_HEADER, connection.registration_id)
     try:
-        remaining = bounded_seconds(UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS, float(raw), utc_now=time.time())
+        remaining = bounded_seconds(UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
+                                    float(raw) if raw is not None else None, utc_now=time.time())
     except ValueError as error:
         raise HTTPException(400, "Gateway 读取期限无效") from error
+    deadline = asyncio.get_running_loop().time() + remaining
+    if remaining <= 0:
+        raise HTTPException(504, "等待原 Gateway 连接超时")
+    if registry.connection_state(connection.connection_id).status == "connected":
+        registry.require_connection_access(connection.connection_id, expected_registration_id=registration)
+        return deadline
+    # 浏览器普通读取没有后端专用期限头，断开时只撤销本次等待。POST 的请求体仍要交给上游。
+    disconnect = cancel_on_client_disconnect(request) if request.method in {"GET", "HEAD"} else nullcontext()
     try:
-        await registry.wait_for_connection_read(
-            connection.connection_id, registration_id=registration,
-            deadline=asyncio.get_running_loop().time() + remaining,
-        )
+        async with disconnect:
+            await registry.wait_for_connection_read(
+                connection.connection_id, registration_id=registration, deadline=deadline,
+            )
     except TimeoutError as error:
         raise HTTPException(504, "等待原 Gateway 连接超时") from error
-    if connection_id is None:
-        # 等待期间另一条连接可能使隐式选择产生歧义，不能改投新登记。
-        current = (registry.connection_for_gateway(gateway_id) if workspace_id is None else
-                   registry.remote_connection_for_target(registry.resolve((gateway_id, workspace_id))))
-        if current.registration_id != registration:
-            raise LookupError("等待期间原 Gateway 连接已变化")
+    # 既要防止同名登记被替换，也要重新检查隐式选路是否仍然唯一。
+    if selected_connection().registration_id != registration:
+        raise LookupError("等待期间原 Gateway 连接已变化")
+    return deadline
 
 
 def check_management_route(request: HTTPConnection, route: GatewayManagementRoute) -> None:

@@ -122,7 +122,7 @@ async def test_default_model_selection(
         ))
         assert model["api_key"] == "synthetic-key"
         assert model["model"] == "deepseek-flash"
-        assert model["endpoint"] == "https://newapi.hyf2333.top/v1"
+        assert model["endpoint"] == "https://tenxunyun2.hyf2333.top/v1"
         assert model["api_mode"]["protocol"] == "chat_completions"
         async with aclosing(agent_fixtures.live_newapi_config.__wrapped__(request, selection)) as configs:
             resolve = await anext(configs)

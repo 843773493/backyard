@@ -164,7 +164,7 @@ async def _run_configuration_live_proxy(request: pytest.FixtureRequest, prepared
             await wait_for_workspace_ready(client, owner["workspace_id"])
         fixture = {"baseUrl": base_url, "gatewayId": owner["gateway_id"], "workspaceId": owner["workspace_id"],
             "scenario": scenario, "environmentDigest": environment_digest,
-            "endpoint": os.getenv("BACKYARD_CONFIGURATION_LIVE_ENDPOINT", "https://newapi.hyf2333.top/v1"),
+            "endpoint": os.getenv("BACKYARD_CONFIGURATION_LIVE_ENDPOINT", "https://tenxunyun2.hyf2333.top/v1"),
             "model": os.getenv("BACKYARD_CONFIGURATION_LIVE_MODEL", "deepseek-flash"), "secretName": secret_name,
             "failureProxy": f"http://127.0.0.1:{failure_port}"}
         command = ["timeout", "480s", "bash", "-c", 'ulimit -d 4194304; exec "$@"', "bash",

@@ -74,7 +74,7 @@
       "extends": "context:workspace",
       "settings": {
         "model_options": {
-          "endpoint": "https://newapi.hyf2333.top/v1",
+          "endpoint": "https://tenxunyun2.hyf2333.top/v1",
           "api_key": "${HYF_API_KEY}",
           "custom_llm_provider": "openai"
         }

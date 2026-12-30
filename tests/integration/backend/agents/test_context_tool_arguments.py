@@ -67,26 +67,28 @@ async def test_context_tools_publish_closed_schema_and_pair_argument_errors(
     assert [(message["name"], message["tool_call_id"]) for message in results] == [
         (operation[0], call_id) for operation, call_id in zip(operations, raw_ids, strict=True)
     ]
-    definitions = json.loads(results[0]["content"])["results"]
+    definitions = json.loads(results[0]["content"])["result"]["results"]
     assert len(definitions) == 2
     for definition in definitions:
         assert definition["schema_state"] == "inline_complete"
         assert definition["input_schema"]["additionalProperties"] is False
         assert not {"scope", "resource_identity"} & definition["input_schema"]["properties"].keys()
     for index in (1, 3):
-        error = results[index]["content"]
+        envelope = json.loads(results[index]["content"])
+        assert envelope["error"]["code"] == "invalid_arguments"
+        error = envelope["result"]
         assert "参数校验失败" in error and "stage=extension-tool-arguments" in error
         assert json.loads(error.split("issues=", 1)[1]) == [
             {"parameter": None, "depth": 1, "rule": "extra_forbidden"},
         ]
         assert "private" not in error and "argument.json" not in error
-    read_result = json.loads(results[2]["content"])
+    read_result = json.loads(results[2]["content"])["result"]
     inventory = workspace_session_inventory_uri(workspace_id, gateway_authority=case.gateway_id)
     target_uri = session_resource_uri(workspace_id, target_session, gateway_authority=case.gateway_id)
     assert read_result["uri"] == inventory and read_result["view"] == "inventory"
     item, = [item for item in read_result["items"] if item["uri"] == target_uri]
     assert not {"session_id", "workspace_id"} & item["data"].keys()
-    search_result = json.loads(results[4]["content"])
+    search_result = json.loads(results[4]["content"])["result"]
     assert search_result["uri"] == inventory and search_result["query"] == marker
     match, = [match for match in search_result["matches"] if marker in match["preview"]]
     assert match["uri"] == item["uri"]

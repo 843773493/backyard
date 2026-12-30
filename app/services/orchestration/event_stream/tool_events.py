@@ -11,7 +11,6 @@ from langchain_core.messages import ToolMessage
 from langgraph.types import Command
 
 from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
-from app.agents.tool_result_text import declared_tool_payload_status
 from app.services.orchestration.event_stream.contracts import ToolEventDisplayContext
 
 FILE_EDIT_TOOL_NAMES = {"write_file", "edit_file", "apply_patch"}
@@ -123,10 +122,11 @@ def activity_result_detail(
     *,
     tool_name: str,
     agent_id: str,
+    failed: bool = False,
 ) -> dict[str, object]:
     """从工具结果提取已允许进入 Activity detail 的最小事实。"""
     detail: dict[str, object] = {
-        "phase": "completed",
+        "phase": "failed" if failed else "completed",
         "agent_id": agent_id,
     }
     try:
@@ -134,8 +134,6 @@ def activity_result_detail(
     except json.JSONDecodeError:
         parsed = None
     if isinstance(parsed, Mapping):
-        if declared_tool_payload_status(parsed) == "error":
-            detail["phase"] = "failed"
         code = parsed.get("code")
         if isinstance(code, str) and code:
             detail["code"] = code

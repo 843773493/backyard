@@ -153,13 +153,13 @@ class ContextContribution:
         """草稿和精确冷读按同一证据类型验证工具回执。"""
         required = {"call_item_id"}
         if self.contribution_kind == "history_tool_receipt":
-            interrupted = isinstance(body, Mapping) and body.get("outcome") in {"interrupted", "not_executed"}
+            interrupted = isinstance(body, Mapping) and body.get("outcome") in {"interrupted", "not_executed", "not_started"}
             required.update(("terminal_commit_id" if interrupted else "result_item_id", "outcome"))
             if isinstance(body, Mapping) and "wait_result" in body and body.get("outcome") in {"interrupted", "success"}:
                 required.update(("operation_id", "wait_result"))
         if (not self.is_tool_receipt or not isinstance(body, Mapping) or set(body) != required
                 or any(not isinstance(value, str) or not value for value in body.values())
-                or body.get("outcome") not in {None, "success", "failure", "cancelled", "unknown", "interrupted", "not_executed"}):
+                or body.get("outcome") not in {None, "success", "failure", "cancelled", "unknown", "interrupted", "not_executed", "not_started"}):
             raise ItemSchemaError("工具回执必须引用冻结的工具声明与对应结果证据")
         return body["call_item_id"]
 

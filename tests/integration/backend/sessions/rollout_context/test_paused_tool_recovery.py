@@ -470,7 +470,7 @@ async def test_pause_hard_restart_preserves_inputs_and_results(communication_cas
             wait, = [item for item in case.request(call)["messages"]
                      if item["role"] == "tool" and item["tool_call_id"] == "wait"]
             assert wait["content"].startswith("{"), (call, wait)
-            assert json.loads(wait["content"]) == observation
+            assert json.loads(wait["content"])["result"] == observation
     if window == "inflight":
         # 发送操作可能有副作用，重启仅凭缺失的结果不能判定为已中止。
         assert "结果未知，可能已执行" in tools[1]["content"]

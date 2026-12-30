@@ -21,6 +21,7 @@ from contextlib import AbstractAsyncContextManager
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.agents.tool_result_text import ToolFailure
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
     ContextSourceTrackingStateConflict,
@@ -44,6 +45,8 @@ class SkillLoadInput(BaseModel):
 
 SKILL_LOAD_TOOL = StructuredTool(
     name="skill_load", args_schema=SkillLoadInput,
+    # 由 control_admission 按来源控制变更，独立名称不必等待兄弟结果发布。
+    metadata={"backyard_independent_operation": True},
     description="按名称激活尚未在当前上下文生效的 Skill，或显式刷新、切换追踪。正文已生效时直接复用，不因新轮次重复调用。",
 )
 
@@ -105,7 +108,12 @@ def create_skill_load_tool(
             separators=(",", ":"),
         )
 
-    return SKILL_LOAD_TOOL.model_copy(update={"coroutine": skill_load})
+    async def execute(name: str, mode: SkillLoadMode = "snapshot"):
+        result = await skill_load(name, mode)
+        error = json.loads(result)["error"]
+        return result, ToolFailure(error["code"], error["message"]) if error else None
+
+    return SKILL_LOAD_TOOL.model_copy(update={"coroutine": execute, "response_format": "content_and_artifact"})
 
 
 __all__ = ["SkillLoadInput", "create_skill_load_tool"]

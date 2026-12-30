@@ -70,7 +70,8 @@ async def test_mcp_cancel_commits_same_unknown_receipt_before_timeout_or_interru
             assert isinstance(result, ToolMessage)
             assert result.status == "error" and result.tool_call_id == "mcp-call"
             assert result.name == "test_tool"
-            assert result.content == receipt.model_dump_json() and result.artifact == receipt.as_artifact()
+            assert json.loads(result.content)["result"] == receipt.model_dump() and result.artifact == receipt.as_artifact()
+            assert json.loads(result.content)["error"]["code"] == "tool_outcome_unknown"
         else:
             with pytest.raises(asyncio.CancelledError):
                 await task
@@ -114,7 +115,7 @@ async def test_channel_interruption_commits_unknown_without_retry_or_message_bod
         if local_timeout:
             result = await task
             assert result.status == "error"
-            assert json.loads(result.content)["status"] == "unknown"
+            assert json.loads(result.content)["error"]["code"] == "tool_outcome_unknown"
         else:
             with pytest.raises(asyncio.CancelledError):
                 await task
@@ -281,7 +282,7 @@ async def test_file_cancellation_commits_unknown_result_before_scheduler_continu
             result = await task
             assert isinstance(result, ToolMessage) and result.status == "error"
             assert result.name == "test_tool"
-            assert json.loads(result.content) == TextMutationReceiptDTO.model_validate(
+            assert json.loads(result.content)["result"] == TextMutationReceiptDTO.model_validate(
                 receipt
             ).model_dump(mode="json", exclude_none=True)
         else:
@@ -293,7 +294,7 @@ async def test_file_cancellation_commits_unknown_result_before_scheduler_continu
         )
         assert failure_result_call.args == ("file-model", "file-call")
         if local_timeout:
-            assert result.content == failure_result_call.kwargs["error"]
+            assert json.loads(result.content)["result"] == json.loads(failure_result_call.kwargs["error"])
         assert json.loads(
             failure_result_call.kwargs["error"]
         ) == TextMutationReceiptDTO.model_validate(receipt).model_dump(
@@ -458,6 +459,23 @@ async def test_parallel_tool_waiting_for_preparation_is_stopped_before_sibling_d
 
 
 @pytest.mark.asyncio
+async def test_timeout_before_dispatch_closes_original_call_without_starting_target():
+    context = ToolInvocationContext(tool_timeout_seconds=0.05)
+    middleware = ToolInvocationContextMiddleware(context)
+    sink = AsyncMock()
+    handler = AsyncMock()
+    token = set_current_model_delta_sink(sink)
+    try:
+        async with context.dispatch_boundary(None):
+            result = await middleware.awrap_tool_call(_request("queued", model_call_id="model-queued"), handler)
+    finally:
+        reset_current_model_delta_sink(token)
+    handler.assert_not_awaited()
+    assert json.loads(result.content)["error"]["code"] == "tool_timeout"
+    sink.complete_tool_without_execution.assert_awaited_once_with(result, model_call_id="model-queued", reason="tool_timeout")
+
+
+@pytest.mark.asyncio
 async def test_tool_local_timeout_returns_error_without_cancelling_turn():
     context = ToolInvocationContext(tool_timeout_seconds=0.01)
     middleware = ToolInvocationContextMiddleware(context)
@@ -509,16 +527,18 @@ async def test_transport_timeout_returns_recoverable_tool_result_without_abortin
     assert result.name == "test_tool"
     assert result.tool_call_id == "call_transport_timeout"
     payload = json.loads(result.content)
-    assert payload == {
+    assert payload["error"]["code"] == "tool_outcome_unknown"
+    assert payload["result"] == {
         "status": "error",
-        "code": "tool_execution_timeout",
+        "reason": "tool_execution_timeout",
+        "code": "tool_outcome_unknown",
         "error": (
             "工具执行超时: tool=test_tool, call_id=call_transport_timeout；"
             "下游操作结果未确认。先查询实际状态。仅在确认原操作未生效或重试不会重复产生副作用时重试；"
             "无法确认且重复调用可能产生副作用时，报告结果未知并停止重试。"
             ": stage=tool-timeout, error=TimeoutError, errno=None, reason=timed out"
         ),
-        "retryable": True,
+        "retryable": False,
         "recovery": "check_tool_state_before_retry",
     }
     assert scope.cancellation_signal.is_cancelled is False
@@ -550,7 +570,7 @@ async def test_parallel_transport_timeouts_still_emit_one_result_per_tool_call(
     ]
     assert all(result.status == "error" for result in results)
     assert all(
-        json.loads(result.content)["code"] == "tool_execution_timeout"
+        json.loads(result.content)["error"]["code"] == "tool_outcome_unknown"
         for result in results
     )
 

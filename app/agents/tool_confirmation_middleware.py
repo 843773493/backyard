@@ -18,6 +18,7 @@ from langgraph.types import interrupt
 
 from app.abstractions.internal_message import PreparedInternalMessage
 from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
+from app.agents.tool_result_text import model_tool_message
 from app.core.execution_admission_context import current_execution_admission
 from app.core.model_delta_context import (
     ToolNonExecutionReason,
@@ -153,7 +154,7 @@ class ToolConfirmationMiddleware(HumanInTheLoopMiddleware):
         for call, target, config in selected:
             description = descriptions.get(call["id"] or "")
             if isinstance(description, ToolMessage):
-                messages.append(description)
+                messages.append(model_tool_message(description.model_copy(update={"response_metadata": {"error_code": "permission_denied"}})))
                 continue
             if description is None and self._target(call)["name"] in self._descriptions:
                 raise RuntimeError("工具审批需要异步核对实际操作目标")
@@ -195,7 +196,8 @@ class ToolConfirmationMiddleware(HumanInTheLoopMiddleware):
                 )
                 decisions[call_id] = {"decision": "edit", "tool_name": self._target(edits[call_id])["name"]}
             if message is not None:
-                messages.append(message.model_copy(update={"name": original["name"]}))
+                messages.append(model_tool_message(message.model_copy(update={"name": original["name"],
+                    "response_metadata": {"error_code": "permission_denied"}})))
                 decisions[call_id] = {"decision": decision["type"]}
         result["tool_approval_edits"] = edits
         if decisions and (admission := current_execution_admission()) is not None:

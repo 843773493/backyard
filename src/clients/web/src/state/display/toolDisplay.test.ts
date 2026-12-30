@@ -51,6 +51,16 @@ function newProtocolToolItem(
   };
 }
 
+test("统一结果保留终端命令输出与资源身份，不嵌套解包业务字段", () => {
+  const item = newProtocolToolItem("exec_command", { cmd: "pwd" }, {
+    status: "success", result: { terminal_id: "term_wire", exit_code: 0, output: "/workspace", status: "success", result: "data" },
+  });
+  const display = deriveToolRowDisplay(item, true);
+  expect(display.previewText).toBe("命令已结束");
+  expect(display.detailsContent?.result).toContain("term_wire");
+  expect(display.detailsContent?.result).toContain("/workspace");
+});
+
 test("单次命令结束后区分终端 ID 与输出块 ID，不承诺可以重开终端", () => {
   const item = toolItem("exec_command");
   const display = deriveToolRowDisplay(item, true);

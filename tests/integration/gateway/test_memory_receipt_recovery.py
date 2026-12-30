@@ -41,7 +41,7 @@ async def test_truncated_write_and_failed_verification_never_replay(
         }))
         job = sent.raise_for_status().json()["data"]["job_id"]
         await _completed(source.client, job)
-        return json.loads(case.tool_result(session, f"{call}:tool-call:{key}")["content"])
+        return json.loads(case.tool_result(session, f"{call}:tool-call:{key}")["content"])["result"]
 
     lost = await invoke("manage_memory", body, "original-write")
     assert lost["status"] == "unknown" and lost["reason"] == "invalid_receipt", lost

@@ -645,7 +645,7 @@ async def test_restart_restores_original_child_before_provider_dispatch(
 
 @pytest.fixture
 async def started_tool_attempt(
-    runner_case: RunnerCase, frozen_provider_activation, frozen_provider_wire,
+    request: pytest.FixtureRequest, runner_case: RunnerCase, frozen_provider_activation, frozen_provider_wire,
     registered_tool_set_producer_factory,
 ):
     """真实准入、prepare、双 carrier checkpoint 与持久 tool.started。"""
@@ -734,10 +734,11 @@ async def started_tool_attempt(
         call_id = stream.claim_tool_call_id(snapshot.model_call_id, provider_id)
         assert call_id == f"{snapshot.model_call_id}:tool-call:{provider_id}"
         attempt_id = str(uuid4())
-        await stream.start_tool(
-            tool_execution_id=attempt_id, tool_call_id=call_id, tool_name="task",
-            started_at=datetime.now(UTC).isoformat(),
-        )
+        if getattr(getattr(request.node, "callspec", None), "params", {}).get("committed_outcome") != "not_started":
+            await stream.start_tool(
+                tool_execution_id=attempt_id, tool_call_id=call_id, tool_name="task",
+                started_at=datetime.now(UTC).isoformat(),
+            )
     await runner_case.container.trace_event_store.append(session_id, JobStartedEvent(
         event_id=create_prefixed_id("evt"), job_id=admission.job_id, timestamp=datetime.now(UTC),
         payload=JobStartedPayload(
@@ -760,7 +761,7 @@ async def started_tool_attempt(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("committed_outcome", [
-    None, "success", "failure", "cancelled", "unknown",
+    "not_started", None, "success", "failure", "cancelled", "unknown",
     "request_success", "request_failure", "request_cancelled", "request_unknown", "request_structured",
 ])
 async def test_restart_closes_original_tool_attempt_before_internal_prepare(
@@ -774,8 +775,13 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
     started_events = await runner_case.container.message_stream_store.list_events(
         session_id=session_id, turn_stream_id=stream_id,
     )
-    started_event, = [event for event in started_events if event["type"] == "tool.started"]
-    assert started_event["tool_attempt_id"] == completion.tool_attempt_id
+    not_started = committed_outcome == "not_started"
+    starts = [event for event in started_events if event["type"] == "tool.started"]
+    if not_started:
+        assert not starts
+    else:
+        started_event, = starts
+        assert started_event["tool_attempt_id"] == completion.tool_attempt_id
     sessions_root = runner_case.workspace / ".bkyd" / "sessions"
     request_first = committed_outcome is not None and committed_outcome.startswith("request_")
     outcome = committed_outcome.removeprefix("request_") if request_first else committed_outcome or "unknown"
@@ -816,7 +822,7 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
         assert [event["tool_attempt_id"] for event in original_events if event["type"] == "tool.started"] == [completion.tool_attempt_id]
         assert not [event for event in original_events if event["type"] == "tool.completed"]
         committed = None
-    elif committed_outcome is not None:
+    elif committed_outcome is not None and not not_started:
         # 模拟 canonical 已提交、tool.completed 镜像尚未写入时崩溃。
         committed = runner_case.saver.commit_tool_result(
             session_id=session_id, thread_id=thread_id, job_id=admission.job_id,
@@ -845,7 +851,7 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
     assert await runtime.reconcile_stale_executions(session_id, thread_id) == 2
     terminals = [item for item in restarted._storage.storage.read_items(session_id, thread_id)
                  if item.semantic_kind == "tool_result"]
-    if committed_outcome is None:
+    if not_started:
         assert terminals == []
         assert jsonl_path.read_bytes() == original_bytes
         with restarted._storage.storage.read_connection(session_id, thread_id) as connection:
@@ -879,7 +885,7 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
                 "tool_invocation_id": completion.tool_invocation_id,
                 "tool_attempt_id": completion.tool_attempt_id, "tool_execution_id": completion.tool_attempt_id,
                 "started_seq": started_event["event_seq"], "started_at": started_event["payload"]["started_at"],
-                "execution_completed_at": None, "status": "failed", "outcome": "outcome_unknown",
+                "execution_completed_at": None, "status": "completed", "outcome": "outcome_unknown",
             }
         assert terminal.payload == expected_payload
         if committed is not None:
@@ -897,7 +903,7 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
     assert _facts(runner_case, session_id, thread_id)[0][0][3] == "execution_lost"
     events = await cold_streams.list_events(session_id=session_id, turn_stream_id=stream_id)
     completed = [event for event in events if event["type"] == "tool.completed"]
-    if committed_outcome is None:
+    if not_started:
         assert completed == []
     else:
         assert len(completed) == 1
@@ -937,7 +943,7 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
         assert restored is not None
         restored_messages = restored.checkpoint["channel_values"]["messages"]
         results = [message for message in restored_messages if isinstance(message, ToolMessage)]
-        if committed_outcome is None:
+        if not_started:
             assert results == []
             assert not [message for message in restored_messages if isinstance(message, AIMessage) and message.tool_calls]
         else:
@@ -965,7 +971,7 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
         # 与 graph 的消息 reducer 一致：先恢复 checkpoint，再合入本次已接受输入。
         request_messages = tuple(add_messages(restored_messages, [internal_input]))
         frozen_request_messages = [message.model_dump(mode="json") for message in request_messages]
-        expected = ["human", "human"] if committed_outcome is None else ["human", "ai", "tool", "human"]
+        expected = ["human", "human"] if not_started else ["human", "ai", "tool", "human"]
         assert [message.type for message in request_messages] == expected
         assert request_messages[-1].id == message_id
         manager = ContextSourceManager(
@@ -991,9 +997,9 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
             assert prepared["tools"] == list(selected.tools)
             prepared_results = [message for message in prepared["messages"] if isinstance(message, ToolMessage)]
             assert len(prepared_results) == 1
-            if committed_outcome is None:
+            if not_started:
                 assert prepared_results[0].tool_call_id == "recovery-original-call"
-                assert "结果未知，可能已执行，先核实" in prepared_results[0].content
+                assert json.loads(prepared_results[0].content)["error"]["code"] == "tool_not_started"
                 assert prepared_results[0].status == "error"
             else:
                 assert prepared_results[0].content == projected_content

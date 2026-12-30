@@ -70,7 +70,7 @@ async def test_tool_error_closes_activity_without_fabricating_a_result(
     summary = activities[-1][1]["summary"]
     assert "PermissionError" in summary and "errno=13" in summary
     assert "stage=tool_callback" in summary
-    assert "reason=" + str(error) in summary
+    assert "private-activity" not in summary
     if sink_fails:
         assert "diagnostic_sink_error=NotADirectoryError" in summary
         assert len(diagnostic_sink.errors) == 1

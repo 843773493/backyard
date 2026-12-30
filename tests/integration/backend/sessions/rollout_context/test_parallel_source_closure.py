@@ -335,7 +335,7 @@ async def test_parallel_skill_and_team_sources_wait_for_all_paired_results(
     tool_results = messages[call_index + 1:call_index + 3]
     assert [message.get("role") for message in tool_results] == ["tool", "tool"]
     assert [message["tool_call_id"] for message in tool_results] == list(provider_ids)
-    assert all(json.loads(message["content"])["status"] == "loaded" for message in tool_results)
+    assert all(json.loads(message["content"])["result"]["status"] == "loaded" for message in tool_results)
     for marker in (*bodies, task.task.task_id):
         occurrences = [index for index, message in enumerate(messages)
                        if marker in json.dumps(message, ensure_ascii=False)]

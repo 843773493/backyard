@@ -106,7 +106,10 @@ class McpConnectionWaitHandler:
                     content = body.get("content")
                     if not isinstance(content, str):
                         return False
-                    receipt = json.loads(content)
+                    envelope = json.loads(content)
+                    if not isinstance(envelope, dict) or envelope.get("status") != "success":
+                        return False
+                    receipt = envelope["result"]
                     return isinstance(receipt, dict) and isinstance(receipt.get("wait"), dict) and receipt["wait"].get("task_id") == handle.task_id
                 outcome = self._saver.runtime_execution_outcome(
                     handle.session_id, handle.thread_id, payload.origin_execution_id,

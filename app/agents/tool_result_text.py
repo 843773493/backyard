@@ -1,8 +1,32 @@
+"""执行结论来自工具框架或 owner 的回执。业务正文只作为数据交付。"""
+
 from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from typing import Literal
+
+from langchain_core.messages import ToolMessage
+from langgraph.types import Command
+
+from app.abstractions.turn_terminal_status import failure_result, program_result
+from app.schemas.internal_v2.mcp import McpInvocationReceipt
+
+
+@dataclass(frozen=True, slots=True)
+class ToolFailure:
+    """业务工具通过 content_and_artifact 提供的执行证据，不从成功正文推测。"""
+
+    code: str
+    message: str
+    partial: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ProgramReport:
+    calls: list[dict]
+    error: str | None = None
 
 
 def serialize_tool_value(value: object) -> str:
@@ -14,45 +38,95 @@ def serialize_tool_value(value: object) -> str:
 
 
 def extract_tool_result_text(output: object) -> str:
-    """提取 ToolMessage 正文；原始工具值沿同一序列化规则转为文本。"""
-    content = getattr(output, "content", None)
-    if content is not None:
-        return serialize_tool_value(content)
-    return serialize_tool_value(output)
-
-
-def declared_tool_payload_status(parsed: Mapping[str, object]) -> Literal["success", "error"] | None:
-    """解析工具返回体中显式声明的执行状态，未声明时返回 None。
-
-    工作区工具结果用两种显式声明表达同一事实：`status` 取 error/success，
-    `ok` 取布尔值。二者都是可信的执行结论，缺一不可；只认其中一种会把
-    另一种显式失败静默当成成功。
-    """
-    result_status = parsed.get("status")
-    if result_status == "error":
-        return "error"
-    if result_status == "success":
-        return "success"
-    result_ok = parsed.get("ok")
-    if isinstance(result_ok, bool):
-        return "success" if result_ok else "error"
-    return None
+    return serialize_tool_value(getattr(output, "content", output))
 
 
 def tool_output_status(output: object) -> Literal["success", "error"]:
-    """合并 ToolMessage 状态与工具返回体中的状态。"""
-    status = getattr(output, "status", None)
-    if status == "error":
+    if isinstance(getattr(output, "artifact", None), ToolFailure):
         return "error"
-    text = extract_tool_result_text(output).strip()
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
-        parsed = None
-    if isinstance(parsed, Mapping):
-        payload_status = declared_tool_payload_status(parsed)
-        if payload_status is not None:
-            return payload_status
-    if status == "success":
-        return "success"
-    return "success" if text and not text.startswith("Error:") else "error"
+    return "error" if getattr(output, "status", None) == "error" else "success"
+
+
+def _public_value(content: object) -> object:
+    if isinstance(content, list):
+        return [
+            {"type": block.get("type"), "omitted": True}
+            if isinstance(block, Mapping) and block.get("type") not in {"text", "output_text"}
+            else block for block in content
+        ]
+    if isinstance(content, str) and (content.startswith(("{", "[")) or content == "null"):
+        try:
+            return json.loads(content)
+        except json.JSONDecodeError:
+            pass
+    return content
+
+
+def tool_result(message: ToolMessage) -> dict:
+    artifact = message.artifact
+    if isinstance(artifact, ProgramReport):
+        return program_result(artifact.calls, json.loads(message.content), artifact.error)
+    value = _public_value(message.content)
+    if isinstance(artifact, ToolFailure):
+        return failure_result(artifact.code, artifact.message, value, partial=artifact.partial)
+    if isinstance(artifact, Mapping) and isinstance(report := artifact.get("original_tool_artifact"), ProgramReport):
+        # 编排只裁剪选取的正文，执行结论和子调用摘要不能被裁剪替换。
+        return program_result(report.calls, value, report.error)
+    if message.status != "error":
+        return {"status": "success", "result": value}
+    if McpInvocationReceipt.from_artifact(artifact) is not None:
+        return failure_result("tool_outcome_unknown", "MCP 回执缺失，请核查原连接和操作，不要重发。", value)
+    if isinstance(artifact, Mapping) and artifact.get("non_execution_reason"):
+        return failure_result("permission_denied", str(value)[:512], value)
+    # 只有框架已判失败时才提取错误详情。成功查询的同名字段不参与判定。
+    data = value if isinstance(value, Mapping) else {}
+    detail = data.get("error")
+    details = detail if isinstance(detail, Mapping) else data
+    code = details.get("code") or message.response_metadata.get("error_code") or "tool_error"
+    reason = details.get("message") or detail or data.get("explanation") or str(value)[:512] or "工具执行失败，请检查参数和原操作。"
+    partial = False
+    if message.name in {"write_file", "edit_file", "apply_patch"} or message.response_metadata.get("file_receipt"):
+        partial = data.get("effect") == "partial" or any(file["state"] == "published" for file in data.get("files", ()))
+        if data.get("effect") == "unknown" or any(file["state"] == "unknown" for file in data.get("files", ())):
+            code = "tool_outcome_unknown"
+    if data.get("outcome") == "unknown" or data.get("submission") == "unknown" or message.response_metadata.get("error_code") == "tool_outcome_unknown":
+        code = "tool_outcome_unknown"
+    if code == "tool_outcome_unknown":
+        reason = f"{reason} 请核查原操作，不要重发。"
+    return failure_result(str(code), str(reason), value, partial=partial)
+
+
+def model_tool_message(message: ToolMessage) -> ToolMessage:
+    result = tool_result(message)
+    content = message.content
+    if isinstance(content, list) and content:
+        # 保留多模态原块，JSON 不携带第二份媒体。
+        text = serialize_tool_value({**result, "result": None})
+        text = [{"type": "text", "text": text}, *content]
+    else:
+        text = serialize_tool_value(result)
+    artifact = message.artifact
+    if isinstance(artifact, (ToolFailure, ProgramReport)):
+        artifact = None
+    elif isinstance(artifact, dict) and isinstance(artifact.get("original_tool_artifact"), ProgramReport):
+        artifact = {key: value for key, value in artifact.items() if key != "original_tool_artifact"}
+    code = result.get("error", {}).get("code")
+    return message.model_copy(update={
+        "content": text, "status": "success" if result["status"] == "success" else "error",
+        "artifact": artifact,
+        "response_metadata": {**message.response_metadata, "error_code": code,
+                              **({"tool_outcome": "unknown", "execution_confirmed": False}
+                                 if code == "tool_outcome_unknown" else {})},
+    })
+
+
+def model_tool_output(output: ToolMessage | Command | list) -> ToolMessage | Command | list:
+    if isinstance(output, list):
+        return [model_tool_output(item) for item in output]
+    if isinstance(output, ToolMessage):
+        return model_tool_message(output)
+    if isinstance(output, Command) and isinstance(output.update, dict) and "messages" in output.update:
+        return replace(output, update={**output.update, "messages": [
+            model_tool_message(item) if isinstance(item, ToolMessage) else item for item in output.update["messages"]
+        ]})
+    return output

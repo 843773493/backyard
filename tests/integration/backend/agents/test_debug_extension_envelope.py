@@ -144,7 +144,7 @@ async def test_fixed_extension_envelope_seals_binding_and_preserves_toolset_pref
         message for message in requests[2]["messages"]
         if message.get("role") == "tool" and message.get("tool_call_id") == "debug-e2e-call-1"
     )
-    discovered = json.loads(discovered_message["content"])
+    discovered = json.loads(discovered_message["content"])["result"]
     assert discovered["results"] and discovered["next_cursor"] is None
     assert all(entry["status"] == "available" and entry["input_schema"]
                and entry["effective_policy"]["execution_enabled"]

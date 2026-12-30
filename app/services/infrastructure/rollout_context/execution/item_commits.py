@@ -254,9 +254,6 @@ class CanonicalItemCommitMixin:
                     raise ItemSchemaError("同一 tool_call_id 的 tool_result 正文发生变化")
                 # canonical 已提交而消息流未镜像时，保留真实四态，不改写成未知。
                 return existing
-            # 重启只核对原 attempt 或已提交的请求载体。单有开始事件不能证明已有结果。
-            if recovery == "restart" and carrier is None:
-                return None
             if recovery and carrier is not None:
                 payload = carrier.payload
                 outcome = payload.get("tool_outcome")

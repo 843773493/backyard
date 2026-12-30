@@ -9,94 +9,69 @@ from unittest.mock import AsyncMock
 import pytest
 from langchain_core.messages import AIMessageChunk, ToolMessage
 
-from app.agents.tool_result_text import tool_output_status
+from app.agents.tool_result_text import (
+    ProgramReport,
+    ToolFailure,
+    model_tool_message,
+    tool_output_status,
+    tool_result,
+)
 from app.services.orchestration.event_stream.tool_events import (
     activity_result_detail,
 )
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 
 
-# 调试扩展工具（app/agents/tools/debugging/payloads.py 的 _failure/_success）的固定结果形状：
-# 以 ok 布尔值声明执行结论，不携带 status 字段。这里直接按该形状构造，避免
-# 测试经由扩展工具装配链（ToolInvocationContext/MCP catalog）造成无关耦合。
-def _debug_failure_json(code: str, message: str) -> str:
-    return json.dumps(
-        {"ok": False, "error": {"code": code, "message": message}, "state": None},
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
+@pytest.mark.parametrize("value", [{"status": "failed"}, {"status": "error", "ok": False},
+                                   {"state": "unknown"}, [], None, {}, "Error: 文件原文"])
+def test_success_is_independent_of_business_fields(value):
+    message = ToolMessage(content=value if isinstance(value, str) else json.dumps(value), name="lookup", tool_call_id="id")
+    assert tool_output_status(message) == "success"
+    assert json.loads(model_tool_message(message).content) == {"status": "success", "result": value}
 
 
-def _tool_message(result_text: str, *, name: str = "start_debugging") -> ToolMessage:
-    return ToolMessage(content=result_text, name=name, tool_call_id="call_1")
-
-
-def test_declared_failure_via_ok_false_is_not_success() -> None:
-    """调试扩展工具用 ok=false 声明失败；不能因缺少 status 字段被判成功。"""
-    result_text = _debug_failure_json(
-        "INVALID_DEBUG_ARGUMENT",
-        "fileFullPath 不是有效的工作区相对路径",
-    )
-    assert json.loads(result_text)["ok"] is False
-
-    message = _tool_message(result_text)
+def test_owner_failure_and_activity_share_conclusion():
+    message = ToolMessage(content='{"ok": false}', artifact=ToolFailure("DEBUG_TOOL_FAILED", "适配器已退出"),
+                          name="invoke_extension_tool", tool_call_id="id")
     assert tool_output_status(message) == "error"
-
-
-def test_declared_success_via_ok_true_is_success() -> None:
-    result_text = json.dumps(
-        {"ok": True, "message": "done", "state": None},
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
-    assert tool_output_status(_tool_message(result_text)) == "success"
-
-
-@pytest.mark.parametrize("declared", ["error", "success"])
-@pytest.mark.parametrize("ok", [False, True])
-def test_declared_status_field_still_authoritative(declared: str, ok: bool) -> None:
-    """status 字段声明的结果不得被 ok 字段覆盖。"""
-    payload = {"status": declared, "ok": ok}
-    result_text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    assert tool_output_status(_tool_message(result_text)) == declared
-
-
-def test_ok_false_marks_activity_phase_failed() -> None:
-    """ok=false 的失败事实必须体现在 Activity detail 的 phase。"""
-    result_text = _debug_failure_json("DEBUG_TOOL_FAILED", "adapter 崩溃")
-    detail = activity_result_detail(
-        result_text,
-        tool_name="start_debugging",
-        agent_id="default",
-    )
+    result = tool_result(message)
+    assert result["result"] == {"ok": False}
+    assert result["error"]["code"] == "DEBUG_TOOL_FAILED"
+    detail = activity_result_detail(message.content, tool_name="start_debugging", agent_id="default", failed=True)
     assert detail["phase"] == "failed"
 
 
-def test_declared_status_error_marks_activity_phase_failed() -> None:
-    """status=error 的既有声明仍必须标记 phase=failed。"""
-    result_text = json.dumps(
-        {"status": "error", "code": "tool_execution_timeout", "retryable": True},
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
-    detail = activity_result_detail(
-        result_text,
-        tool_name="exec_command",
-        agent_id="default",
-    )
-    assert detail["phase"] == "failed"
-    assert detail["code"] == "tool_execution_timeout"
-    assert detail["retryable"] is True
+@pytest.mark.parametrize(("effect", "state", "status", "code"), [
+    ("partial", "published", "partial", "write_failed"),
+    ("unknown", "published", "partial", "tool_outcome_unknown"),
+    ("unknown", "unknown", "error", "tool_outcome_unknown"),
+    ("not_executed", "not_attempted", "error", "write_failed"),
+])
+def test_file_owner_evidence(effect, state, status, code):
+    receipt = {"effect": effect, "code": "write_failed", "files": [{"state": state, "path": "target"}]}
+    result = tool_result(ToolMessage(content=json.dumps(receipt), tool_call_id="id", name="apply_patch", status="error"))
+    assert result["status"] == status and result["error"]["code"] == code
+    assert result["result"] == receipt
 
 
-def test_plain_text_success_without_declaration_keeps_text_heuristic() -> None:
-    """未声明状态时，保留原有文本启发式判定。"""
-    class _StatuslessOutput:
-        def __init__(self, content: str) -> None:
-            self.content = content
-
-    assert tool_output_status(_StatuslessOutput("命令输出正常")) == "success"
-    assert tool_output_status(_StatuslessOutput("Error: 未找到文件")) == "error"
+@pytest.mark.parametrize(("statuses", "raised", "expected"), [
+    ([], False, "success"), ([], True, "error"), (["error"], False, "error"),
+    (["success"], True, "partial"), (["partial"], False, "partial"),
+    (["error", "success"], False, "partial"), (["success", "success"], False, "success"),
+])
+def test_program_result_uses_ordered_evidence_even_when_clipped(statuses, raised, expected):
+    calls = [{"sequence": i, "operation_id": f"op-{i}", "status": status,
+              **({"error": {"code": "tool_outcome_unknown", "message": "未核实"}} if status == "error" else {})}
+             for i, status in enumerate(statuses)]
+    message = ToolMessage(content="正文已裁剪", tool_call_id="parent", name="run_code", artifact={
+        "tool_output": {"read_path": "source"}, "original_tool_artifact": ProgramReport(calls[::-1], "脚本中断" if raised else None),
+    })
+    projected = model_tool_message(message)
+    value = json.loads(projected.content)
+    assert value["status"] == expected and value["calls"] == calls
+    assert value["result"] == "正文已裁剪" and projected.artifact == {"tool_output": {"read_path": "source"}}
+    if "error" in statuses:
+        assert value["error"]["code"] == "tool_outcome_unknown" and "op-0" in value["error"]["message"]
 
 
 @pytest.fixture
@@ -118,7 +93,7 @@ async def tool_status_runtime():
 async def test_request_first_completion_preserves_declared_failure(tool_status_runtime, content):
     runtime, sink = tool_status_runtime
     await runtime.complete_tool_from_message(
-        ToolMessage(content=content, tool_call_id="call_failure", name="apply_patch"),
+        ToolMessage(content=content, tool_call_id="call_failure", name="apply_patch", status="error"),
         model_call_id="model_declared_failure",
     )
     completion, = sink.await_args.args

@@ -2,7 +2,7 @@ import { access, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
-import { planChatCalls } from '../../../support/e2e_control/browser_client.mjs';
+import { planChatCalls, testControl } from '../../../support/e2e_control/browser_client.mjs';
 
 const artifact = name => join(process.env.BACKYARD_BROWSER_ARTIFACT_ROOT, name);
 const exists = async path => access(path).then(() => true, () => false);
@@ -92,7 +92,17 @@ committed = await call("invoke_extension_tool", {"tool_name": "apply_settings", 
 `;
   const parentArguments = JSON.stringify({ code: program });
   const workerLoss = process.env.BACKYARD_PTC_VICTIM === 'worker';
-  const planned = await planChatCalls(sessionId, threadId, [
+  const direct = process.env.BACKYARD_PTC_VICTIM === 'direct';
+  const planned = await planChatCalls(sessionId, threadId, direct ? [
+    { label: 'direct-preview', calls: [{ id: 'direct-preview-call', name: 'invoke_extension_tool',
+      arguments: { tool_name: 'preview_settings', arguments: { model_plans: {
+        default: { name: finalName }, naming: { name: secondName },
+      } } } }] },
+    { label: 'direct-apply', calls: [{ id: 'crash-parent-call', name: 'invoke_extension_tool',
+      arguments: { tool_name: 'apply_settings', arguments: {
+        preview_id: await testControl({ action: 'next_uuid', namespace: 'settings_preview' }),
+      } } }] },
+  ] : [
     { label: 'crash-parent', calls: [{ id: 'crash-parent-call', name: 'run_code',
       argumentChunks: [parentArguments.slice(0, Math.ceil(parentArguments.length / 2)),
         parentArguments.slice(Math.ceil(parentArguments.length / 2))] }] },

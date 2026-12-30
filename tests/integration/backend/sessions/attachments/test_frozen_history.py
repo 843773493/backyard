@@ -289,7 +289,7 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
         # 固定回放的最终答复不能证明删除已执行，先核对工具交付给后继请求的发布事实。
         result, = [message for message in continued["request"]["messages"]
                    if message.get("role") == "tool" and message["tool_call_id"] == "remove-derived"]
-        receipt = json.loads(result["content"])
+        receipt = json.loads(result["content"])["result"]
         assert (receipt["status"], receipt["effect"]) == ("success", "completed"), receipt.get("code")
         publication, = receipt["files"]
         assert (publication["operation"], publication["state"], publication["exists"]) == ("delete", "published", False)

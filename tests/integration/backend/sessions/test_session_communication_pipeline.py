@@ -493,7 +493,7 @@ async def test_real_gateway_steer_withdrawal_before_and_after_sealing(communicat
         }))
         await _completed(case.client, response.raise_for_status().json()["data"]["job_id"])
         tool_result = case.tool_result(source_session, source_call + ":tool-call:default-steer")
-        retained_acceptance = json.loads(tool_result["content"])
+        retained_acceptance = json.loads(tool_result["content"])["result"]
         retained = retained_acceptance["communication_id"]
         assert dropped_receipt["delivery"] == "start_or_steer_turn"
         assert retained_acceptance["delivery"] == "queue"
@@ -570,7 +570,7 @@ async def test_real_gateway_steer_withdrawal_before_and_after_sealing(communicat
         "message": {"content": "目标已经空闲，再发送一次"}, "run": {"agent_id": "default"},
     }))
     await _completed(case.client, response.raise_for_status().json()["data"]["job_id"])
-    queued = json.loads(case.tool_result(source_session, idle_call + ":tool-call:default-idle")["content"])
+    queued = json.loads(case.tool_result(source_session, idle_call + ":tool-call:default-idle")["content"])["result"]
     assert queued["delivery"] == "start_or_steer_turn"
     async with asyncio.timeout(15):
         while not (bound := await relay("thread_activity", communication_id=queued["communication_id"]))["job_id"]:
@@ -736,7 +736,7 @@ async def test_withdraw_before_inbox_settlement_keeps_original_wait_and_restart(
             result = await relay("thread_withdraw")
             assert result["outcome"] == "withdrawn", result
         await _completed(case.client, waiting)
-        wait, = [json.loads(message["content"]) for message in case.request(done_call)["messages"] if message["role"] == "tool"]
+        wait, = [json.loads(message["content"])["result"] for message in case.request(done_call)["messages"] if message["role"] == "tool"]
         assert wait["status"] == "cancelled" and wait["observed"][0]["state"] == "cancelled", wait
         control.release(running, phase)
         if active is not None:
@@ -863,7 +863,7 @@ async def test_c1_real_send_worker_wait_read(communication_case: CommunicationCa
     try:
         await asyncio.to_thread(case.replay.control.acknowledged, send_call, "test.tool_result.accepted", 30)
         sent = case.tool_result(source_session, send_call)
-        receipt = json.loads(sent["content"])
+        receipt = json.loads(sent["content"])["result"]
         following = await case.plan(source_session, [
             _tool("wait_for_thread", {"target_thread_uri": thread_resource_uri(case.backend.workspace_id, target_session, target_main),
                   "communication_id": receipt["communication_id"], "timeout_seconds": 30}, "call_c1_wait"),
@@ -874,7 +874,7 @@ async def test_c1_real_send_worker_wait_read(communication_case: CommunicationCa
     finally:
         case.replay.control.release(send_call, "test.tool_result.accepted")
     source_job = await _completed(case.client, response.json()["data"]["job_id"])
-    tools = {message["name"]: json.loads(message["content"]) for message in case.request(following[-1])["messages"] if message["role"] == "tool"}
+    tools = {message["name"]: json.loads(message["content"])["result"] for message in case.request(following[-1])["messages"] if message["role"] == "tool"}
     results = {"receipt": tools["send_message_to_thread"], "wait": tools["wait_for_thread"], "read": tools["invoke_extension_tool"]}
     assert results["receipt"] == receipt
     case.record("c1-tool-results", results)
@@ -1063,7 +1063,7 @@ async def test_real_child_execution_sends_and_waits_with_durable_source_owner(
                 break
             await asyncio.sleep(0.05)
     assert child != source_main
-    report_receipt = json.loads(case.tool_result(source, report_call + ":tool-call:child-initial-report")["content"])
+    report_receipt = json.loads(case.tool_result(source, report_call + ":tool-call:child-initial-report")["content"])["result"]
     source_node = await case.session_node(source)
     with closing(SessionControlStore(source_node / CONTROL_DATABASE_NAME)) as store:
         report_outbox = store.find_communication_outbox_by_id(report_receipt["communication_id"])
@@ -1097,7 +1097,7 @@ async def test_real_child_execution_sends_and_waits_with_durable_source_owner(
     try:
         await asyncio.to_thread(case.replay.control.acknowledged, send_call, "test.tool_result.accepted", 30)
         sent = case.tool_result(source, send_call)
-        receipt = json.loads(sent["content"])
+        receipt = json.loads(sent["content"])["result"]
         following = await case.plan(source, [
             _tool("wait_for_thread", {"communication_id": receipt["communication_id"],
                   "timeout_seconds": 60}, "child-source-wait"),
@@ -1110,7 +1110,7 @@ async def test_real_child_execution_sends_and_waits_with_durable_source_owner(
     source_job = await _completed(case.client, opened["job_id"])
     assert (source_job["session_id"], source_job["thread_id"]) == (source, child)
     final_request = case.request(following[-1])
-    tools = {row["name"]: json.loads(row["content"]) for row in final_request["messages"] if row["role"] == "tool"}
+    tools = {row["name"]: json.loads(row["content"])["result"] for row in final_request["messages"] if row["role"] == "tool"}
     assert tools["send_message_to_thread"] == receipt
     assert tools["wait_for_thread"]["status"] == "completed"
     assert tools["inspect_thread_activity"]["communication_id"] == receipt["communication_id"]
@@ -1199,7 +1199,7 @@ async def test_real_child_execution_sends_and_waits_with_durable_source_owner(
     }))
     reverse_accepted = reverse.raise_for_status().json()["data"]
     await _completed(case.client, (await wait_for_opened_message(case.client, reverse_accepted))["job_id"])
-    reverse_receipt = json.loads(case.tool_result(target, reply_call + ":tool-call:reply-to-source-child")["content"])
+    reverse_receipt = json.loads(case.tool_result(target, reply_call + ":tool-call:reply-to-source-child")["content"])["result"]
     async with asyncio.timeout(30):
         while True:
             with closing(SessionControlStore(source_node / CONTROL_DATABASE_NAME, read_only=True)) as store:
@@ -1303,7 +1303,7 @@ async def test_mailbox_replays_receipt_and_waits_for_canonical_consumption(
     await _completed(case.client, await submit(source_session, "发送两条信箱消息"))
     rejected = case.tool_result(source_session, rejected_model_call + ":tool-call:self-steer")
     assert "引导须发往另一个 Thread" in rejected["content"]
-    first_receipt = json.loads(case.tool_result(source_session, sent_model_call + ":tool-call:mailbox-send")["content"])
+    first_receipt = json.loads(case.tool_result(source_session, sent_model_call + ":tool-call:mailbox-send")["content"])["result"]
     source_node = await case.session_node(source_session)
     target_node = await case.session_node(target_session)
     with closing(SessionControlStore(source_node / CONTROL_DATABASE_NAME, read_only=True)) as store:
@@ -1358,11 +1358,11 @@ async def test_mailbox_replays_receipt_and_waits_for_canonical_consumption(
     await _completed(case.client, await submit(target_session, "通过信箱读取消息"))
     await _completed(case.client, sender_job)
     model_messages = case.request(done)["messages"]
-    tool_outputs = [json.loads(row["content"]) for row in model_messages if row["role"] == "tool"]
+    tool_outputs = [json.loads(row["content"])["result"] for row in model_messages if row["role"] == "tool"]
     assert [batch["messages"] for batch in tool_outputs] == [[inbox[0].model_dump(mode="json")], []]
     assert "mailbox-original-content" not in json.dumps(case.request(collector), ensure_ascii=False)
     assert "mailbox-withdrawn-content" not in json.dumps(model_messages, ensure_ascii=False)
-    wait, = [json.loads(row["content"]) for row in case.request(source_done)["messages"]
+    wait, = [json.loads(row["content"])["result"] for row in case.request(source_done)["messages"]
              if row.get("name") == "wait_for_thread"]
     assert wait["status"] == "completed"
     settled = await relay("thread_activity", keep)
@@ -1410,7 +1410,7 @@ async def test_c2_hard_restart_resubmits_accepted_inbox_once(communication_case:
     }))
     assert response.status_code == 200, response.text
     await _completed(case.client, response.json()["data"]["job_id"])
-    receipt, = [json.loads(message["content"]) for message in case.request(source_calls[-1])["messages"] if message["role"] == "tool" and message["name"] == "send_message_to_thread"]
+    receipt, = [json.loads(message["content"])["result"] for message in case.request(source_calls[-1])["messages"] if message["role"] == "tool" and message["name"] == "send_message_to_thread"]
     results = {"receipt": receipt}
     async with asyncio.timeout(20):
         while not (case.artifacts / "before-source.json").exists():
@@ -1448,7 +1448,7 @@ async def test_c2_hard_restart_resubmits_accepted_inbox_once(communication_case:
     }))
     assert resumed.status_code == 200, resumed.text
     await _completed(case.client, resumed.json()["data"]["job_id"])
-    results["wait"], = [json.loads(message["content"]) for message in case.request(resumed_calls[-1])["messages"] if message["role"] == "tool" and message["name"] == "wait_for_thread"]
+    results["wait"], = [json.loads(message["content"])["result"] for message in case.request(resumed_calls[-1])["messages"] if message["role"] == "tool" and message["name"] == "wait_for_thread"]
     assert results["wait"]["status"] == "completed", results
     with closing(sqlite3.connect(before.as_uri() + "?mode=ro", uri=True)) as connection:
         assert connection.execute("SELECT execution_id,execution_origin,turn_id FROM executions").fetchall() == [(observed["execution_id"], "turn", observed["turn_id"])]
@@ -1622,7 +1622,7 @@ async def test_c3_real_reverse_channel_question_and_reply(communication_triad) -
     assert accepted.status_code == 200, accepted.text
     try:
         await asyncio.to_thread(control.acknowledged, question_call, "test.tool_result.accepted", 30)
-        question_receipt = json.loads(case.tool_result(source_session, question_call)["content"])
+        question_receipt = json.loads(case.tool_result(source_session, question_call)["content"])["result"]
         reply_target_uri = thread_resource_uri(source.workspace_id, source_session, source_main, gateway_authority=source.gateway_id)
         target_calls = await case.plan(target, target_session, [
             {"content": "这条普通正文不会投递给提问方"},
@@ -1643,8 +1643,8 @@ async def test_c3_real_reverse_channel_question_and_reply(communication_triad) -
     source_job = await _completed(source.client, accepted.json()["data"]["job_id"])
     results = {
         "question": question_receipt,
-        "reply": json.loads(case.tool_result(target_session, target_calls[1] + ":tool-call:call_c3_reply")["content"]),
-        "wait": json.loads(case.tool_result(source_session, source_calls[0] + ":tool-call:call_c3_wait")["content"]),
+        "reply": json.loads(case.tool_result(target_session, target_calls[1] + ":tool-call:call_c3_reply")["content"])["result"],
+        "wait": json.loads(case.tool_result(source_session, source_calls[0] + ":tool-call:call_c3_wait")["content"])["result"],
     }
     target_wire, retry_wire = (
         json.dumps(case.request(call)["messages"], ensure_ascii=False) for call in target_calls[:2]

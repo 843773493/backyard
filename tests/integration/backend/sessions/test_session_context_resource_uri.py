@@ -177,7 +177,7 @@ async def test_a04_remote_session_inventory_search_and_durable_read(communicatio
     opened = await wait_for_opened_message(source.client, response.json()["data"])
     await _completed(source.client, opened["job_id"])
     tool_message, = [message for message in case.request(calls[-1])["messages"] if message["role"] == "tool"]
-    tool_result = json.loads(tool_message["content"])
+    tool_result = json.loads(tool_message["content"])["result"]
     assert tool_result["uri"] == session_uri and tool_result["items"]
     source_node = await source.session_node(source_session)
     with closing(SessionControlStore(source_node / CONTROL_DATABASE_NAME)) as store:
@@ -360,7 +360,7 @@ async def test_a06_uri_send_wait_read_share_frozen_target_across_activation_reco
                            and event["phase"] == "test.tool_result.accepted"]
         # 与原模型屏障一致：durable accepted后只允许45秒完成activate/reconnect并释放。
         async with asyncio.timeout_at(accepted_event["at"] + 45):
-            receipt = json.loads(case.tool_result(source_session, send_call)["content"])
+            receipt = json.loads(case.tool_result(source_session, send_call)["content"])["result"]
             remote_b, = (item for item in inventories["a"]["items"]
                          if (item["gateway_id"], item["workspace_id"]) == (source.gateway_id, source.workspace_id))
             remote_c, = (item for item in inventories["a"]["items"]
@@ -394,7 +394,7 @@ async def test_a06_uri_send_wait_read_share_frozen_target_across_activation_reco
     async with asyncio.timeout(60):
         try:
             await asyncio.to_thread(control.acknowledged, second_send, "test.tool_result.accepted", 30)
-            second_receipt = json.loads(case.tool_result(source_session, second_send)["content"])
+            second_receipt = json.loads(case.tool_result(source_session, second_send)["content"])["result"]
             following = await case.plan(source, source_session, [
                 _tool("wait_for_thread", {"target_thread_uri": thread_uri,
                       "communication_id": second_receipt["communication_id"], "timeout_seconds": 30}, "call_a06_wait_1"),
@@ -413,8 +413,8 @@ async def test_a06_uri_send_wait_read_share_frozen_target_across_activation_reco
     assert [message["tool_call_id"] for message in tools] == list(keys)
     for call, key, message in zip(result_calls, keys, tools, strict=True):
         accepted_result = case.tool_result(source_session, call + ":tool-call:" + key)
-        assert json.loads(accepted_result["content"]) == json.loads(message["content"])
-    results = {key: json.loads(message["content"]) for key, message in zip(keys, tools, strict=True)}
+        assert json.loads(accepted_result["content"])["result"] == json.loads(message["content"])["result"]
+    results = {key: json.loads(message["content"])["result"] for key, message in zip(keys, tools, strict=True)}
     for index in range(2):
         assert results[f"call_a06_send_{index}"]["target"] == address
         assert results[f"call_a06_wait_{index}"]["target"] == address

@@ -878,8 +878,11 @@ def prepare_context_or_reuse_seal(
                                 if result is not None:
                                     body = {**body, "operation_id": operation, "wait_result": result}
                                     identity += ":" + operation
+                        revision = "2" if kind == "history_tool_receipt" else "1"
+                        if revision == "2":
+                            identity += ":v2"
                         sources.append(ContextContribution(
-                            contribution_id=identity, source_kind=kind, source_revision="1",
+                            contribution_id=identity, source_kind=kind, source_revision=revision,
                             contribution_kind=kind, body=body,
                             content_hash=contribution_content_hash(kind, body),
                         ))

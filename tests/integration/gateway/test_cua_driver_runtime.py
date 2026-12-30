@@ -357,7 +357,7 @@ async def _exercise(case, target_window, mcp_plugin_vision, paired=None, *, loss
     if revoke:
         observation, = [m for m in messages if m.get("tool_call_id") == "protected"]
         command, = [m for m in messages if m.get("tool_call_id") == "submit"]
-        assert json.loads(observation["content"])["code"] == "mcp_outcome_unknown"
+        assert json.loads(observation["content"])["result"]["code"] == "mcp_outcome_unknown"
         assert not receipts.exists() and "Clicked" not in str(command)
         return {"session": session, "thread": thread, "observation": observation, "command": command}
     submitted, = receipts.read_text().splitlines()
@@ -365,7 +365,7 @@ async def _exercise(case, target_window, mcp_plugin_vision, paired=None, *, loss
     assert value == text
     if loss:
         submitted_tool, = [m for m in messages if m.get("tool_call_id") == "submit"]
-        failure = json.loads(submitted_tool["content"])
+        failure = json.loads(submitted_tool["content"])["result"]
         assert failure["code"] == "mcp_outcome_unknown" and failure["effect"] == "unknown"
         assert failure["retryable"] is False and failure["tool_name"] == "mcp__desktop__click"
         assert failure["recovery"] == "verify_remote_state_before_new_action"

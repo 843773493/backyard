@@ -116,7 +116,7 @@ async def test_product_skill_modes_restore_the_selected_checkpoint(
         result, = [message for message in messages if message.get("role") == "tool"
                    and message.get("tool_call_id") == "mode-" + phase]
         assert isinstance(result["content"], str)
-        receipt = json.loads(result["content"])
+        receipt = json.loads(result["content"])["result"]
         assert receipt["error"] is None and receipt["mode"] == mode
         assert receipt["tracked"] is (mode == "tracked")
         state = control()
@@ -223,7 +223,7 @@ async def test_product_untrack_rejects_bad_response_and_retains_committed_histor
         if message.get("role") == "tool" and message.get("tool_call_id") == "load-before-untrack":
             content = message["content"]
             assert isinstance(content, str)
-            receipts.append(json.loads(content))
+            receipts.append(json.loads(content)["result"])
     assert len(receipts) == 1 and receipts[0]["tracked"] is True and receipts[0]["error"] is None
     saver = case.runner.saver
     before, = [state for state in saver.load_context_source_control_states(owner) if state.source_kind == "skill" and state.name == name]

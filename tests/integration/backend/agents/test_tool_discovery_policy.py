@@ -77,7 +77,7 @@ async def test_large_definition_is_read_through_file_tool_before_real_invocation
             found_message, = [message for message in search_request["messages"] if message["role"] == "tool"]
             assert found_message["tool_call_id"] == "debug-e2e-call-0"
             assert len(found_message["content"].encode()) <= 4096
-            definition, = json.loads(found_message["content"])["results"]
+            definition, = json.loads(found_message["content"])["result"]["results"]
             assert definition["schema_state"] == "needs_read" and "input_schema" not in definition
             assert definition["byte_count"] > 4096 and definition["schema_pointer"] == "/input_schema"
             assert definition["schema_ref"] == definition["read_path"]
@@ -102,7 +102,7 @@ async def test_large_definition_is_read_through_file_tool_before_real_invocation
                 ("invoke_extension_tool", "debug-e2e-call-1"),
             ]
             # 普通文件文本带行号，长行可分段；拼回实际模型所见正文核对完整字节身份。
-            read_content = results[1]["content"]
+            read_content = json.loads(results[1]["content"])["result"]
             assert "内容已截断" not in read_content
             document = "".join(line.split("\t", 1)[1] for line in read_content.splitlines() if "\t" in line)
             assert len(document.encode()) == definition["byte_count"]
@@ -112,7 +112,7 @@ async def test_large_definition_is_read_through_file_tool_before_real_invocation
             assert restored["input_schema"] == {**schema, "description": "完整输入契约"}
             assert restored["provenance"] == definition["provenance"]
             assert restored["schema_hash"] == definition["schema_hash"]
-            assert json.loads(results[-1]["content"][0]["text"]) == {"name": "probe", "arguments": {"proof": "artifact-verified"}}
+            assert json.loads(results[-1]["content"][1]["text"]) == {"name": "probe", "arguments": {"proof": "artifact-verified"}}
             assert [json.loads(line) for line in endpoint.receipts.read_text().splitlines()] == [
                 {"name": "probe", "arguments": {"proof": "artifact-verified"}},
             ]
@@ -158,7 +158,7 @@ async def test_initially_disabled_tool_is_known_but_never_reaches_server(
         records = [json.loads((replay.artifacts / f"{identity}.json").read_text())["request"] for identity in calls]
         results = [message for message in records[-1]["messages"] if message["role"] == "tool"]
         assert [message["tool_call_id"] for message in results] == ["debug-e2e-call-0", "debug-e2e-call-1"]
-        found = json.loads(results[0]["content"])["results"]
+        found = json.loads(results[0]["content"])["result"]["results"]
         assert [item["error"]["code"] for item in found] == ["tool-disabled", "tool-model-hidden", "tool-not-found"]
         assert all("input_schema" not in item and "description" not in item for item in found)
         assert "策略禁用" in results[1]["content"]
@@ -216,7 +216,7 @@ async def test_previously_verified_oauth_catalog_remains_discoverable_without_ex
         records = [json.loads((replay.artifacts / f"{identity}.json").read_text())["request"] for identity in calls]
         results = [message for message in records[-1]["messages"] if message["role"] == "tool"]
         assert [message["tool_call_id"] for message in results] == [f"debug-e2e-call-{index}" for index in range(3)]
-        known, unknown, ready = json.loads(results[0]["content"])["results"]
+        known, unknown, ready = json.loads(results[0]["content"])["result"]["results"]
         assert known["schema_state"] == "inline_complete" and known["input_schema"]["required"] == ["proof"]
         assert known["readiness"] == "authorization_required" and known["execution_ready"] is False
         assert known["missing_connections"] == ["secure"]
@@ -273,17 +273,18 @@ async def test_upstream_authorization_uses_published_remote_manager_without_reco
             records = [json.loads((replay.artifacts / f"{identity}.json").read_text())["request"] for identity in calls]
             results = [message for message in records[-1]["messages"] if message["role"] == "tool"]
             assert [message["tool_call_id"] for message in results] == [f"debug-e2e-call-{index}" for index in range(5)]
-            found = json.loads(results[0]["content"])["results"]
+            found = json.loads(results[0]["content"])["result"]["results"]
             assert "重连不代表上游应用授权" in found[0]["description"]
             assert [item["tool_id"] for item in found[1:3]] == ["mcp__schema__upstream_query", "mcp__schema__upstream_manage"]
             assert found[3]["error"]["code"] == "tool-not-found" and "input_schema" not in found[3]
             for index, expected in ((1, "authorization_required"), (3, "waiting_user")):
-                content, = results[index]["content"]
+                envelope, content = results[index]["content"]
+                assert json.loads(envelope["text"])["status"] == "success"
                 state = json.loads(content["text"])
                 assert state["authorization_layer"] == "upstream_app" and state["status"] == expected
                 assert state["application"] == "code_host"
             assert "参数校验失败" in results[2]["content"]
-            local = json.loads(results[4]["content"])
+            local = json.loads(results[4]["content"])["result"]
             assert local["authorization_layer"] == "server"
             connection, = local["connections"]
             assert connection["status"] == "ready"
@@ -307,7 +308,7 @@ async def test_upstream_authorization_uses_published_remote_manager_without_reco
                 for payload, index in zip((payloads[1], payloads[3]), (1, 3), strict=True):
                     artifact = payload["artifact"]
                     assert isinstance(artifact, dict)
-                    assert artifact["structured_content"] == json.loads(results[index]["content"][0]["text"])
+                    assert artifact["structured_content"] == json.loads(results[index]["content"][1]["text"])
                 assemblies = read_retained_request_snapshots(saver._storage, session, thread)
                 assert len(assemblies) == len(records) == 6
                 for assembly, record in zip(assemblies, records, strict=True):
@@ -352,7 +353,7 @@ async def test_invalid_extension_arguments_keep_diagnostics_out_of_canonical_res
                     "mcp__schema__probe", "参数校验失败", "stage=extension-tool-arguments", '"count"', '"type"',
                 ))
                 assert "private" not in message["content"] and "input.json" not in message["content"]
-            assert json.loads(results[-1]["content"][0]["text"]) == {"name": "probe", "arguments": {"count": 2}}
+            assert json.loads(results[-1]["content"][1]["text"]) == {"name": "probe", "arguments": {"count": 2}}
             assert [json.loads(line) for line in endpoint.receipts.read_text().splitlines()] == [
                 {"name": "probe", "arguments": {"count": 2}},
             ]

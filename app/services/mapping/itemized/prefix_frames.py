@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from itertools import groupby, pairwise
 
@@ -14,6 +15,7 @@ from langchain_core.messages import (
     messages_from_dict,
 )
 
+from app.abstractions.turn_terminal_status import failure_result
 from app.domain.itemized.compaction import CanonicalTextRange, summary_output_text
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.epoch.prefix_epoch import (
@@ -215,6 +217,8 @@ def project_sealed_prefix(
                 ):
                     raise ValueError("source-mismatch: 等待回执不属于原调用")
                 content = body["wait_result"]
+                if source.source_revision == "2":
+                    content = json.dumps({"status": "success", "result": json.loads(content)}, ensure_ascii=False)
             elif ref.ref_type == "history_tool_receipt":
                 # 只认可宿主保留的纯读取入口。动态扩展和不能证明只读的操作保留未知结局。
                 payload = call.payload
@@ -224,13 +228,25 @@ def project_sealed_prefix(
                     "success": "工具已成功执行，但历史结果正文缺失。",
                     "failure": "工具执行失败，历史结果正文缺失。",
                     "cancelled": "工具执行已取消，历史结果正文缺失。",
+                    "not_started": "工作区重启前工具未开始。",
                     "not_executed": "重启前仍在等待审批，工具未执行。旧决定已失效，禁止自动重试。",
                     "interrupted": "aborted：只读工具调用已中断，结果不可用。" if read_only else "结果未知，可能已执行，先核实，禁止自动重试。",
                     "unknown": "历史只读工具结果不可用。" if read_only else "历史工具结果不可用，结果未知，可能已执行，先核实。",
                 }[body["outcome"]]
+                # v1 已封存请求仍按原文复核。新回执区分原执行事实和本次缺失的结果正文。
+                if source.source_revision == "2":
+                    code = {
+                        "success": "result_unavailable", "failure": "tool_error", "cancelled": "aborted",
+                        "not_started": "tool_not_started", "not_executed": "aborted_before_dispatch",
+                        "interrupted": "aborted" if read_only else "tool_outcome_unknown",
+                        "unknown": "result_unavailable" if read_only else "tool_outcome_unknown",
+                    }[body["outcome"]]
+                    content = json.dumps(failure_result(code, content, partial=body["outcome"] == "success"), ensure_ascii=False)
             messages.append(ToolMessage(
                 content=content, tool_call_id=call_id, id=ref.ref_id,
-                status="error" if "wait_result" not in body and body.get("outcome", "success") != "success" else "success",
+                status="error" if "wait_result" not in body and (
+                    source.source_revision == "2" or body.get("outcome", "success") != "success"
+                ) else "success",
             ))
             tool_replies.add(call_id)
             used.add(selection_ref_identity(entry.ref))

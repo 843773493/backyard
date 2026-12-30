@@ -12,6 +12,7 @@ from langgraph.runtime import Runtime
 
 from app.abstractions.internal_message import PreparedInternalMessage
 from app.agents.tool_confirmation_middleware import complete_unexecuted_tool
+from app.agents.tool_result_text import model_tool_message
 from app.core.model_delta_context import get_current_model_delta_sink
 from app.prompting import PromptSection, internal_message_factory
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
@@ -179,7 +180,8 @@ class SourceOwnedTodoListMiddleware(TodoListMiddleware):
                 settled.add(message.tool_call_id)
         # 上游只写调用 ID。图消息与原调用的未执行结果必须带同一工具名。
         pending = [
-            error.model_copy(update={"name": "write_todos"})
+            model_tool_message(error.model_copy(update={"name": "write_todos", "status": "error",
+                                                       "response_metadata": {"error_code": "invalid_arguments"}}))
             for error in errors["messages"] if error.tool_call_id not in settled
         ]
         if pending:
@@ -261,7 +263,8 @@ class StructuredToolCallMiddleware(AgentMiddleware):
         # LangChain 可将截断的 JSON 修复成可执行声明。只有这种声明才允许配对工具回执。
         # 完全无法解析的片段保留在原消息上，纠错提示随下一次请求的执行来源交付。
         error_messages = [
-            ToolMessage(
+            model_tool_message(ToolMessage(
+                response_metadata={"error_code": "invalid_arguments"},
                 content=(
                     f'ERROR: Your input to the tool "{call.name}" was invalid '
                     f"({call.error}).\nPlease check your input and try again."
@@ -269,7 +272,7 @@ class StructuredToolCallMiddleware(AgentMiddleware):
                 name=call.name,
                 tool_call_id=call.call_id,
                 status="error",
-            )
+            ))
             for call in invalid_calls if call.call_id in declared
         ]
         feedback = {

@@ -19,14 +19,21 @@ from langchain_core.tools import BaseTool
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
 
+from app.abstractions.turn_terminal_status import failure_result
 from app.agents.builtin_tool_registry import builtin_tool_ids
 from app.agents.file_read_ahead import FileReadAhead
 from app.agents.tool_output_middleware import executed_tool_identity
-from app.agents.tool_result_text import tool_output_status
+from app.agents.tool_result_text import (
+    model_tool_message,
+    model_tool_output,
+    tool_output_status,
+    tool_result,
+)
 from app.core.execution_pause import current_execution_pause, execution_pause_boundary
-from app.core.failures import failure_detail
+from app.core.failures import tool_failure_detail
 from app.core.identifier import uuid7_datetime_from_hex, validate_thread_id
 from app.core.model_delta_context import (
+    current_model_tool_invocation,
     get_current_model_delta_sink,
     model_tool_invocation_scope,
 )
@@ -100,8 +107,15 @@ def programmatic_parent_call_id() -> str | None:
 
 
 async def bind_settings_operation(operation: SettingsOperation) -> None:
+    if not (sink := get_current_model_delta_sink()):
+        return
+    key = operation.model_dump_json(exclude_none=True)
     if child := _SUBCALL.get():
-        await child.record("submitting", settings_key=operation.model_dump_json(exclude_none=True))
+        await child.record("submitting", settings_key=key)
+    elif invocation := current_model_tool_invocation():
+        # 普通设置调用只登记原回执定位，和编排一样随真实 attempt 结清。
+        await sink.record_tool_subcall(invocation.model_call_id, invocation.tool_call_id, 0,
+                                       operation.operation_id, "apply_settings", None, "submitting", key)
 
 
 def tool_requires_commit(tool: BaseTool | None) -> bool:
@@ -333,7 +347,7 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
             raise RuntimeError("工作区插件工具检查需要异步执行")
         token = self._bind(request)
         try:
-            return handler(request)
+            return model_tool_output(handler(request))
         finally:
             self._context.reset_tool_call_id(token)
 
@@ -364,6 +378,7 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
         next_programmatic_sequence = 0
         first_flush: asyncio.Task[None] | None = None
         program_closed = False
+        dispatched = False
 
         async def invoke_tool() -> ToolMessage | Command[object]:
             if parent_scope is not None:
@@ -381,10 +396,11 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
                 denial = await self._hooks.check_tool(thread.session_id, thread.thread_id, operation, name)
                 if denial is not None:
                     status = "denied"
-                    message = ToolMessage(content=denial, name=request.tool_call["name"], tool_call_id=call_id, status="error")
+                    message = ToolMessage(content=denial, name=request.tool_call["name"], tool_call_id=call_id, status="error",
+                                          artifact={"non_execution_reason": "plugin_denied"})
                     if sink is not None and not child:
                         await sink.complete_tool_without_execution(
-                            message, model_call_id=self._context.require_model_call_id(), reason="plugin_denied",
+                            model_tool_message(message), model_call_id=self._context.require_model_call_id(), reason="plugin_denied",
                         )
                     return message
                 result = await execute()
@@ -402,6 +418,8 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
             # 准备和审批的收尾可屏蔽任务取消。局部超时仍由本工具处理。
             if parent_scope is not None:
                 parent_scope.cancellation_signal.raise_if_cancelled()
+            nonlocal dispatched
+            dispatched = True
             if self._read_ahead is not None and self._read_ahead.pending:
                 async with self._read_ahead.invocation(request, self._context.require_model_call_id()):
                     return await handler(request)
@@ -446,7 +464,10 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
             target = requested.strip() if isinstance(requested, str) else None
             target_name = target or name
 
+            started = False
+
             async def invoke_one() -> dict[str, object]:
+                nonlocal started
                 recursive = name == "run_code" or target_name == "run_code" or (
                     name == "invoke_extension_tool" and target_name == name
                 )
@@ -456,22 +477,11 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
                         if recursive
                         else "该子调用需要显式人工确认；当前编排无法安全暂停并续接程序，未执行"
                     )
-                    return {
-                        "operation_id": operation_id,
-                        "sequence": sequence,
-                        "tool_name": name,
-                        "status": "not_started",
-                        "error": reason,
-                    }
+                    return failure_result("invalid_arguments" if recursive else "permission_denied", reason)
                 if tool is None:
-                    known_builtin = name in builtin_tool_ids()
-                    return {
-                        "operation_id": operation_id,
-                        "sequence": sequence,
-                        "tool_name": name,
-                        "status": "not_started" if known_builtin else "unknown",
-                        "error": "工具当前不可用（可能已禁用）" if known_builtin else "未知工具，未执行",
-                    }
+                    if name in builtin_tool_ids():
+                        return failure_result("permission_denied", "工具当前不可用，请核查权限")
+                    return failure_result("tool_not_found", "未知工具，未执行。扩展请经 invoke_extension_tool 调用。")
                 child_call = {"name": name, "args": arguments, "id": child_id, "type": "tool_call"}
                 child_request = replace(
                     request,
@@ -479,45 +489,12 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
                     tool=tool,
                     runtime=replace(request.runtime, tool_call_id=child_id),
                 )
+                started = True
                 result = await self.awrap_tool_call(child_request, handler)
                 if not isinstance(result, ToolMessage):
                     raise TypeError("程序化子调用不得直接修改 Graph 状态")
-                if isinstance(result.artifact, Mapping) and result.artifact.get("non_execution_reason"):
-                    return {
-                        "operation_id": operation_id,
-                        "sequence": sequence,
-                        "tool_name": name,
-                        "status": "not_started",
-                        "error": str(result.content)[:512],
-                    }
-                content: object = result.content
-                if isinstance(content, list):
-                    # 媒体仅按引用或类型传给程序，避免将原始字节回灌脚本或错误摘要。
-                    content = [
-                        {"type": block.get("type"), "omitted": True}
-                        if isinstance(block, Mapping) and block.get("type") not in {"text", "output_text"}
-                        else block for block in content
-                    ]
-                if isinstance(content, str):
-                    try:
-                        content = json.loads(content)
-                    except json.JSONDecodeError:
-                        pass
-                failed = tool_output_status(result) == "error" or (
-                    isinstance(content, Mapping) and content.get("state") in ("failed", "rejected", "denied", "conflict")
-                )
-                unknown = isinstance(content, Mapping) and (
-                    content.get("state") == "unknown" or content.get("code") == "tool_execution_timeout"
-                )
-                entry: dict[str, object] = {
-                    "operation_id": operation_id,
-                    "sequence": sequence,
-                    "tool_name": name,
-                    "status": "unknown" if unknown else "error" if failed else "succeeded",
-                    "result": content,
-                }
-                if failed:
-                    entry["error"] = str(content)[:512]
+                entry = tool_result(result)
+                content = entry["result"]
                 if target_name == "apply_settings" and isinstance(content, Mapping):
                     entry["receipt"] = {key: content[key] for key in (
                         "operation_id", "state", "saved", "restart_required",
@@ -547,19 +524,26 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
                                  "sequence": sequence, "tool_name": name, "target": target},
                     )
                     entry = await invoke_one()
-                except asyncio.CancelledError:
-                    if asyncio.current_task().cancelling() or (tool_scope and tool_scope.cancellation_signal.is_cancelled):
-                        await run_cleanup_shielded(lambda: child.record("cancelled"))
+                except (asyncio.CancelledError, ScopeCancelledError) as error:
+                    unknown = started and tool_requires_commit(tool)
+                    if (isinstance(error, ScopeCancelledError) or asyncio.current_task().cancelling()
+                            or (tool_scope and tool_scope.cancellation_signal.is_cancelled)):
+                        status = "unknown" if unknown else "cancelled" if started else "not_started"
+                        await run_cleanup_shielded(lambda: child.record(status))
                         raise
-                    entry = {"operation_id": operation_id, "sequence": sequence, "tool_name": name, "status": "cancelled"}
-                except ScopeCancelledError:
-                    await run_cleanup_shielded(lambda: child.record("cancelled"))
-                    raise
+                    if unknown:
+                        entry = failure_result("tool_outcome_unknown", "等待已取消，请核查原操作，不要重发。")
+                    else:
+                        entry = failure_result("aborted" if started else "aborted_before_dispatch", "工具已取消")
                 finally:
                     _SUBCALL.reset(token)
+                entry = {"operation_id": operation_id, "sequence": sequence, "tool_name": name, **entry}
                 receipt = entry.get("receipt")
                 ack = json.dumps(receipt, ensure_ascii=False) if isinstance(receipt, dict) and receipt.get("operation_id") else None
-                await child.record(str(entry["status"]), settings_ack=ack)
+                code = entry.get("error", {}).get("code")
+                status = {"tool_outcome_unknown": "unknown", "aborted": "cancelled", "aborted_before_dispatch": "not_started", "tool_not_found": "not_started",
+                          "permission_denied": "not_started", "invalid_arguments": "not_started"}.get(code)
+                await child.record(status or ("succeeded" if entry["status"] == "success" else entry["status"]), settings_ack=ack)
                 if target:
                     entry["target"] = target
                 return entry
@@ -620,7 +604,7 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
                     await delta_sink.fail_tool_invocation(
                         self._context.require_model_call_id(),
                         self._context.require_tool_call_id(),
-                        error=failure_detail(
+                        error=tool_failure_detail(
                             error, stage="tool-execution",
                             label=f"工具执行失败: tool={request.tool_call['name']}, call_id={self._context.require_tool_call_id()}",
                         ),
@@ -641,39 +625,54 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
                     first_flush.cancel()
                     await asyncio.gather(first_flush, return_exceptions=True)
 
-        task = asyncio.create_task(invoke_tool())
-        abort_hook_id = (
-            tool_scope.register_abort(lambda _reason: _cancel_task(task))
-            if tool_scope is not None
-            else None
-        )
-        try:
-            if self._context.tool_timeout_seconds is None:
-                return await task
+        async def invoke_with_timeout() -> ToolMessage | Command[object]:
+            task = asyncio.create_task(invoke_tool())
+            abort_hook_id = (
+                tool_scope.register_abort(lambda _reason: _cancel_task(task))
+                if tool_scope is not None
+                else None
+            )
             try:
-                with self._context.observe_wait(self._context.tool_timeout_seconds):
-                    return await asyncio.wait_for(task, self._context.tool_timeout_seconds)
+                if self._context.tool_timeout_seconds is None:
+                    return await task
+                try:
+                    with self._context.observe_wait(self._context.tool_timeout_seconds):
+                        return await asyncio.wait_for(task, self._context.tool_timeout_seconds)
+                except TimeoutError as error:
+                    if tool_scope is not None:
+                        await tool_scope.cancel("scope_deadline_exceeded")
+                    return _timeout_tool_message(
+                        request,
+                        error,
+                        dispatched=dispatched, timeout_ms=int(self._context.tool_timeout_seconds * 1000),
+                    )
             except TimeoutError as error:
+                # 终端/浏览器客户端的传输超时可能发生在工具自己的局部等待之外。
+                # 这类异常没有对应的 on_tool_end 时，LangGraph 会直接结束 AgentLoop，
+                # 前端只能看到笼统的 execution_error。转换成带 tool_call_id 的失败
+                # ToolMessage，模型可以先核实下游状态，且不会把整轮误报为用户中断。
+                return _timeout_tool_message(request, error, dispatched=dispatched)
+            except asyncio.CancelledError:
                 if tool_scope is not None:
-                    await tool_scope.cancel("scope_deadline_exceeded")
-                return _timeout_tool_message(
-                    request,
-                    error,
-                    timeout_ms=int(self._context.tool_timeout_seconds * 1000),
+                    tool_scope.raise_if_cancelled()
+                raise
+            finally:
+                if tool_scope is not None and abort_hook_id is not None:
+                    tool_scope.remove_abort(abort_hook_id)
+        try:
+            output = await invoke_with_timeout()
+            if child:
+                return output
+            projected = model_tool_output(output)
+            if (not dispatched and isinstance(projected, ToolMessage)
+                    and projected.response_metadata.get("error_code") == "tool_timeout"
+                    and (sink := get_current_model_delta_sink())):
+                # 等待准入超时不会收到 on_tool_start，必须沿未执行入口闭合原声明。
+                await sink.complete_tool_without_execution(
+                    projected, model_call_id=self._context.require_model_call_id(), reason="tool_timeout",
                 )
-        except TimeoutError as error:
-            # 终端/浏览器客户端的传输超时可能发生在工具自己的局部等待之外。
-            # 这类异常没有对应的 on_tool_end 时，LangGraph 会直接结束 AgentLoop，
-            # 前端只能看到笼统的 execution_error。转换成带 tool_call_id 的失败
-            # ToolMessage，模型可以先核实下游状态，且不会把整轮误报为用户中断。
-            return _timeout_tool_message(request, error)
-        except asyncio.CancelledError:
-            if tool_scope is not None:
-                tool_scope.raise_if_cancelled()
-            raise
+            return projected
         finally:
-            if tool_scope is not None and abort_hook_id is not None:
-                tool_scope.remove_abort(abort_hook_id)
             if scope_token is not None:
                 reset_current_turn_execution_scope(scope_token)
             if tool_scope is not None:
@@ -756,7 +755,7 @@ def _timeout_tool_message(
     request: ToolCallRequest,
     error: TimeoutError,
     *,
-    timeout_ms: int | None = None,
+    dispatched: bool, timeout_ms: int | None = None,
 ) -> ToolMessage:
     """把工具下游超时投影成可配对、可恢复的工具结果。"""
     tool_call_id = request.tool_call.get("id")
@@ -777,19 +776,26 @@ def _timeout_tool_message(
     ):
         # 复用取消时已提交的原回执，不能把未知写入投影成可重试的通用超时。
         return ToolMessage(
-            content=cause.args[0].model_dump_json(exclude_none=True),
+            content=cause.args[0].model_dump_json(exclude_none=True), response_metadata={"file_receipt": True},
             name=tool_name,
             tool_call_id=tool_call_id,
             status="error",
         )
     channel_receipt = _channel_cancelled_result(cause)
     if channel_receipt is not None:
-        return ToolMessage(content=channel_receipt, name=tool_name, tool_call_id=tool_call_id, status="error")
+        return ToolMessage(content=channel_receipt, name=tool_name, tool_call_id=tool_call_id, status="error",
+                           response_metadata={"error_code": "tool_outcome_unknown"})
     timeout_label = "工具执行超过局部超时" if timeout_ms is not None else "工具执行超时"
+    unknown = dispatched and tool_requires_commit(request.tool)
+    if not dispatched:
+        return ToolMessage(content=f"{timeout_label}，目标尚未派发，请检查准入等待。",
+                           name=tool_name, tool_call_id=tool_call_id, status="error",
+                           response_metadata={"error_code": "tool_timeout"})
     payload: dict[str, object] = {
         "status": "error",
-        "code": "tool_execution_timeout",
-        "error": failure_detail(
+        "code": "tool_outcome_unknown" if unknown else "tool_timeout",
+        "reason": "tool_execution_timeout",
+        "error": tool_failure_detail(
             error, stage="tool-timeout",
             label=(
                 f"{timeout_label}: tool={tool_name}, call_id={tool_call_id}；下游操作结果未确认。"
@@ -797,7 +803,7 @@ def _timeout_tool_message(
                 "无法确认且重复调用可能产生副作用时，报告结果未知并停止重试。"
             ),
         ),
-        "retryable": True,
+        "retryable": not unknown,
         "recovery": "check_tool_state_before_retry",
     }
     if timeout_ms is not None and timeout_ms > 0:

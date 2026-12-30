@@ -87,8 +87,8 @@ async def test_tool_timeout_keeps_native_diagnostics_out_of_canonical_and_next_r
     assert isinstance(messages, list)
     result, = [message for message in messages if message["role"] == "tool"]
     assert result["tool_call_id"] == "timeout-read"
-    payload = json.loads(result["content"])
-    assert payload["status"] == "error" and payload["code"] == "tool_execution_timeout"
+    payload = json.loads(result["content"])["result"]
+    assert payload["status"] == "error" and payload["code"] == "tool_timeout"
     assert payload["retryable"] is True and payload["recovery"] == "check_tool_state_before_retry"
     assert "先查询实际状态" in payload["error"] and "报告结果未知并停止重试" in payload["error"]
     assert "stage=tool-timeout" in payload["error"] and "error=TimeoutError" in payload["error"]
@@ -109,8 +109,8 @@ async def test_tool_timeout_keeps_native_diagnostics_out_of_canonical_and_next_r
     for checkpoint in checkpoints:
         config = checkpoint.config.get("configurable")
         assert config is not None and config["thread_id"] == thread_id
-    assert any(record.name == "app.core.failures" and record.exc_info is not None
-               and record.exc_info[1] is raw_error for record in caplog.records)
+    assert any(record.name == "app.core.failures" and record.exc_info is None
+               and str(raw_error) in record.getMessage() for record in caplog.records)
     assert str(raw_error) in caplog.text
     case.write_actual("tool-timeout", {"result": payload, "canonical": results[0], "calls": calls})
 
@@ -146,8 +146,8 @@ async def test_unhandled_tool_failure_keeps_native_diagnostics_out_of_durable_er
     assert errors and all(isinstance(value, str) and "stage=checkpoint-task" in value and "error=OSError" in value and "errno=5" in value for value in errors)
     assert "tool-execution.sqlite" not in json.dumps([job, case.requests(), result.payload], ensure_ascii=False)
     assert "tool-execution.sqlite" not in repr(checkpoints)
-    assert any(record.name == "app.core.failures" and record.exc_info is not None
-               and record.exc_info[1] is raw_error for record in caplog.records)
+    assert any(record.name == "app.core.failures" and record.exc_info is None
+               and str(raw_error) in record.getMessage() for record in caplog.records)
     assert str(raw_error) in caplog.text
     case.write_actual("tool-execution", {"job": job, "canonical": result.payload, "checkpoint_errors": errors, "calls": calls})
 
@@ -194,7 +194,7 @@ async def test_canonical_rejection_keeps_dynamic_fields_out_of_public_execution_
     storage = case.container.checkpointer._storage.storage
     with storage._connect(thread_id, session_id=session_id, read_only=True) as connection:
         assert "private-canonical-field.sqlite" not in "\n".join(connection.iterdump())
-    assert any(record.exc_info and record.exc_info[1] is error for record in caplog.records)
+    assert any(record.exc_info is None and str(error) in record.getMessage() for record in caplog.records)
     assert str(error) in caplog.text
     original_items = case.sql(session_id, thread_id, "SELECT item_id,item_sequence,jsonl_offset,jsonl_length FROM item_catalog ORDER BY item_sequence")
 
@@ -382,7 +382,7 @@ async def test_tool_business_error_followed_by_success_has_no_turn_failure(sourc
         ("read_file", "failure"), ("wait_for_thread", "failure"), ("manage_task", "failure"),
     ]
     assert "wait selector 至多传一个" in results[1]["content"]
-    assert "当前没有进行中的 Goal" in results[2]["content"]
+    assert "当前 Goal 不存在或已变化" in results[2]["content"]
     snapshot = await case.client.get(
         f"/api/v1/sessions/{session_id}/turns/{accepted['turn_id']}/message-stream/snapshot",
         params={"thread_id": thread_id},

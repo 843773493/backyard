@@ -165,7 +165,7 @@ async def test_mixed_sources_keep_turn_agents_and_call_frozen_skill(
         ("mixed-load-a", "mixed-load-b", "mixed-load-c"), bodies, strict=True,
     )):
         wire = wires[(1, 2, 4)[index]]
-        receipt, = [json.loads(row["content"]) for row in wire
+        receipt, = [json.loads(row["content"])["result"] for row in wire
                     if row["role"] == "tool" and row["tool_call_id"] == call_id]
         assert receipt["status"] == "loaded" and receipt["error"] is None and not receipt["tracked"], receipt
         assert expected_body.strip() in json.dumps(wire, ensure_ascii=False)

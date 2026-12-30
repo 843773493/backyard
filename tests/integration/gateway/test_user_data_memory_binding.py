@@ -124,7 +124,7 @@ def test_memory_source_agrees_across_management_tool_and_model(memory_network, t
         tool, = [message for message in messages(last) if message["role"] == "tool"]
         assert tool["tool_call_id"] == "memory-default"
         # 撤权后扩展信封在进入记忆服务之前就拒绝调用，没有记忆写入回执。
-        result = tool["content"] if revoke else json.loads(tool["content"])
+        result = tool["content"] if revoke else json.loads(tool["content"])["result"]
         evidence.append({"request_id": sent.headers["X-Request-ID"], "calls": [first, last], "tool": result})
         (artifacts / "joint.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
         return json.dumps(messages(first), ensure_ascii=False), result

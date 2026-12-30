@@ -1,6 +1,6 @@
 import { formatNumber, t } from "../../../../shared/core/i18n/index.js";
 import type { TimelineItem } from "../timeline/timelineTypes";
-import { isRecord } from "../../utils/jsonDisplay";
+import { isRecord, toolBusinessValue } from "../../utils/jsonDisplay";
 import { truncateDisplayText } from "../../utils/displayText";
 import type { WorkspaceFileDownloadTarget } from "../../api/workspaceFilesystem";
 
@@ -40,9 +40,9 @@ function toolInputRecord(item: AggregatedToolItem): Record<string, unknown> {
 }
 
 function toolResultRecord(item: AggregatedToolItem): Record<string, unknown> {
-  return parseJsonRecord(item.resultText) ??
-    parseJsonRecord(item.rawEnd.result) ??
-    {};
+  const envelope = parseJsonRecord(item.resultText) ?? parseJsonRecord(item.rawEnd.result);
+  const result = toolBusinessValue(envelope);
+  return isRecord(result) ? result : envelope ?? {};
 }
 
 function fieldText(record: Record<string, unknown>, key: string): string {

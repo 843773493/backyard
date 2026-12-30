@@ -107,7 +107,7 @@ class ModelCase:
         messages = self.request(call_id)["messages"]
         result, = [message for message in messages if message.get("role") == "tool"
                    and message.get("tool_call_id") == tool_call_id]
-        return json.loads(result["content"])
+        return json.loads(result["content"])["result"]
 
 
 @pytest.fixture
@@ -573,7 +573,7 @@ async def test_setup_skill_and_plugin_check_follow_original_approval_policy(
                 messages = plugin_model.request(following)["messages"]
                 results = [item for item in messages if item["role"] == "tool"]
                 assert [item["tool_call_id"] for item in results] == [call["id"] for call in batch]
-                assert json.loads(results[1]["content"])["status"] == "saved"
+                assert json.loads(results[1]["content"])["result"]["status"] == "saved"
                 assert not rejected.exists()
                 if confirm_write:
                     assert "用户拒绝第二次写入" in results[2]["content"]

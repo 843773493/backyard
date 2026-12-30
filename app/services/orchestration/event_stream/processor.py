@@ -15,8 +15,12 @@ from app.agents.model_capability_routing import MODEL_FAILED_CUSTOM_EVENT
 from app.agents.model_tool_schema import filter_tool_event_injected_arguments
 from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
 from app.agents.tool_node_adapter import extract_agent_tools_by_name
-from app.agents.tool_result_text import extract_tool_result_text, tool_output_status
-from app.core.failures import failure_detail
+from app.agents.tool_result_text import (
+    extract_tool_result_text,
+    model_tool_message,
+    tool_output_status,
+)
+from app.core.failures import tool_failure_detail
 from app.core.job_context import set_active_tool_name, set_interruptible_phase
 from app.core.job_event_bus import EventType
 from app.core.model_delta_context import (
@@ -195,7 +199,7 @@ async def process_agent_event_stream(
                 detail = activity_result_detail(
                     result_text,
                     tool_name=display_context.tool_name,
-                    agent_id=agent_id,
+                    agent_id=agent_id, failed=failed,
                 )
                 if activity_kind == "resource.operation":
                     detail["operation"] = display_context.tool_name
@@ -712,7 +716,7 @@ async def process_agent_event_stream(
                     error = data.get("error")
                     if not isinstance(error, BaseException):
                         raise TypeError("工具错误事件缺少真实异常")
-                    failure_message = failure_detail(
+                    failure_message = tool_failure_detail(
                         error, stage="tool_callback", label="工具活动失败",
                     )
                     # SDK校验错误也有start/error，却没有end；不伪造ToolMessage覆盖框架处理后的结果。
@@ -748,6 +752,8 @@ async def process_agent_event_stream(
                         tool_call_id=raw_output.tool_call_id,
                         message=raw_output,
                     )
+                output = model_tool_message(output)
+                effective_tool_status = output.status
                 result_text = extract_tool_result_text(output)
                 last_tool_result_text = result_text
                 skill_names = skill_names_by_run_id.pop(run_id, ())
@@ -810,12 +816,13 @@ async def process_agent_event_stream(
                             "failed" if effective_tool_status == "error" else "succeeded"
                         ),
                         result=output.content,
+                        outcome="outcome_unknown" if output.response_metadata.get("error_code") == "tool_outcome_unknown" else None,
                         artifact=output.artifact,
                         error=result_text if effective_tool_status == "error" else None,
                     )
                 # 等待工具结果的消费者收到完成事件后必须能读取已提交的原回执。
                 await publish(EventType.TOOL_CALL_END, payload)
-                await close_tool_callback(run_id, display_context, result_text, failed=effective_tool_status == "error")
+                await close_tool_callback(run_id, display_context, raw_result_text, failed=effective_tool_status == "error")
 
     finally:
         primary_error = sys.exception()

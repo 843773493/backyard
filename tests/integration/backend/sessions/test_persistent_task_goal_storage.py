@@ -822,7 +822,7 @@ async def test_goal_pending_read_checkpoint_resumes_the_original_execution_witho
         call, = carrier["tool_calls"]
         assert call["id"] == "call_goal_pending_read" and call["function"]["name"] == "invoke_extension_tool"
         result, = [message for message in messages if message.get("role") == "tool"]
-        assert result["tool_call_id"] == call["id"] and json.loads(result["content"]) == read_result
+        assert result["tool_call_id"] == call["id"] and json.loads(result["content"])["result"] == read_result
         assert case.call_count(session_id, thread_id) == 3
         assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM turn_records") == [(1,)]
         await case.restart(hard=True)

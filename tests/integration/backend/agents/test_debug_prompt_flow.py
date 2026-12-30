@@ -190,7 +190,7 @@ async def test_save_backyard_debug_configuration_without_starting(
     assert [call.get("tool_name") for call in calls] == [
         "skill_load", "list_debug_configurations", "create_debug_configuration",
     ]
-    receipt = json.loads(str(calls[-1]["result"]))
+    receipt = json.loads(str(calls[-1]["result"]))["result"]
     assert receipt["ok"] is True and receipt["scope"] == "workspace"
     configs = await scripted_client.get("/api/v1/debug/node/workspace/configurations", params={"query": entry.name})
     assert configs.status_code == 200, configs.text
@@ -425,7 +425,7 @@ async def test_prompt_drives_agent_debug_tools_through_real_backend(
         for payload in payloads
     ), end_payloads_by_name
     decoded_results = {
-        name: json.loads(str(payloads[-1]["result"]))
+        name: json.loads(str(payloads[-1]["result"]))["result"]
         for name, payloads in end_payloads_by_name.items()
     }
     assert all(isinstance(result, dict) and result.get("ok") is True

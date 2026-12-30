@@ -66,7 +66,7 @@ def _measure(replay, evidence, workspace, *, probe):
             assert len(calls) == 3 and "approvalRequestId" not in case
             result, = [item for item in records[calls[-1]]["request"]["messages"]
                        if item.get("role") == "tool" and item.get("tool_call_id") == "apply"]
-            receipt = json.loads(result["content"])
+            receipt = json.loads(result["content"])["result"]
             assert receipt["saved"] and receipt["state"] == "active" and receipt["operation_id"]
         if case["kind"] not in {"query", "file"}:
             continue
@@ -90,7 +90,7 @@ def _measure(replay, evidence, workspace, *, probe):
             else:
                 assert declared["function"]["name"] == "invoke_extension_tool"
                 assert arguments["tool_name"] == operation + "_settings"
-                data = json.loads(output)
+                data = json.loads(output)["result"]
                 assert data["workspace_id"] == evidence["owner"]["workspace_id"]
                 assert data["gateway_id"] == evidence["owner"]["gateway_id"] and data["agent_id"] == "default"
                 item, = data["items"]

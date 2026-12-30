@@ -217,7 +217,9 @@ def test_warning_keeps_real_terminal_tool_bytes_and_workspace_records(logging_ca
     # 模型实际收到的 wire 请求、用户历史与 canonical 正文必须核对同一结果。
     wire = json.loads((case.replay.artifacts / f"{calls[1]}.json").read_text(encoding="utf-8"))["request"]
     tool_message, = [message for message in wire["messages"] if message["role"] == "tool"]
-    result = json.loads(tool_message["content"])
+    envelope = json.loads(tool_message["content"])
+    assert envelope["status"] == "error" and envelope["error"]["code"] == "command_failed"
+    result = envelope["result"]
     assert result["output"].encode("utf-8") == expected.encode("utf-8")
     assert result["exit_code"] == 7 and result["status"] == "error"
     resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
@@ -227,8 +229,8 @@ def test_warning_keeps_real_terminal_tool_bytes_and_workspace_records(logging_ca
     tool_results = [record for record in records if record.get("semantic_kind") == "tool_result"]
     tool_item, = [record for record in tool_results if record["producer_ref"]["producer_kind"] == "tool"]
     assert tool_item["payload"]["tool_call_id"] == f"{calls[0]}:tool-call:logging-terminal-bytes"
-    assert all(json.loads(record["payload"]["content"]) == result for record in tool_results)
-    assert json.loads(tool_item["payload"]["content"]) == result
+    assert all(json.loads(record["payload"]["content"]) == envelope for record in tool_results)
+    assert json.loads(tool_item["payload"]["content"]) == envelope
     history = case.client.post(f"/api/v1/sessions/{session_id}/history", json={"direction": "head", "turns": 10}).raise_for_status().json()["data"]
     turn, = history["items"]
     detail = case.client.post(f"/api/v1/sessions/{session_id}/history", json={
@@ -237,13 +239,13 @@ def test_warning_keeps_real_terminal_tool_bytes_and_workspace_records(logging_ca
     }).raise_for_status().json()["data"]
     (case.artifacts / "terminal-history.json").write_text(json.dumps(detail, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     visible_result, = [part for item in detail["items"] for part in item["response_items"] if part["kind"] == "tool_result"]
-    assert json.loads(visible_result["result"]) == result
+    assert json.loads(visible_result["result"]) == envelope
     assert visible_result["tool_call_id"] == tool_item["payload"]["tool_call_id"]
     logs = sorted((node / "logs/llm_requests").glob("*.json"))
     assert len(logs) == 2
     persisted = [json.loads(path.read_text(encoding="utf-8")) for path in logs]
     model_tools = [message for record in persisted for message in record["request"]["messages"] if message["type"] == "tool"]
-    assert len(model_tools) == 1 and json.loads(model_tools[0]["content"]) == result
+    assert len(model_tools) == 1 and json.loads(model_tools[0]["content"]) == envelope
     trace = node / "logs/traces/trace.sqlite"
     assert trace.stat().st_size > 0
     from tests.support.trace_storage import trace_bytes

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import nullcontext
 from dataclasses import replace
 from typing import cast
@@ -268,7 +269,8 @@ async def test_wait_receipt_is_frozen_only_for_authorized_requests(
             first = await asyncio.to_thread(prepare, "authorized", tools)
             wire = first["native_projection"]["request"]["input"]
             reply, = [entry for entry in wire if entry.get("type") == "function_call_output"]
-            assert (reply["call_id"], reply["output"]) == ("wait", result)
+            assert reply["call_id"] == "wait"
+            assert json.loads(reply["output"]) == {"status": "success", "result": json.loads(result)}
             await asyncio.to_thread(
                 cold.register_model_call, SESSION_ID, thread_id=thread, execution_id="resume-execution",
                 model_call_id=first["snapshot"].model_call_id, attempt=1, provider="terminal-owner",

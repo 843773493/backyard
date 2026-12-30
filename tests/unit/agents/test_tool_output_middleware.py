@@ -257,7 +257,7 @@ async def test_declared_failure_bypasses_output_preview(mode, declaration):
     store = Mock(spec=ToolOutputStore)
     middleware = ToolOutputMiddleware(session_id="ses_failure", store=store)
     request = SimpleNamespace(tool_call={"id": "call_failure", "name": "apply_patch", "args": {}})
-    source = ToolMessage(content=json.dumps({**declaration, "error": "失败详情" * 2000}), tool_call_id="call_failure")
+    source = ToolMessage(content=json.dumps({**declaration, "error": "失败详情" * 2000}), tool_call_id="call_failure", status="error")
     if mode == "sync":
         result = middleware.wrap_tool_call(request, lambda _: source)
     else:

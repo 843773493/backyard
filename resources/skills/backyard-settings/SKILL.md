@@ -21,7 +21,7 @@ description: 查找当前工作区与插件设置和来源、恢复继承，Sear
 stage = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {
     "draft_action": "stage", "draft_change": {"model_plans": {"default": {"name": "日常"}}}}})
 result = stage
-if stage["status"] == "succeeded":
+if stage["status"] == "success":
     draft = stage["result"]
     result = await call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {
         "domain": "draft", "identity": draft["draft_id"], "draft_revision": draft["revision"]}})

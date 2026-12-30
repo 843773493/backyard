@@ -133,7 +133,7 @@ async def test_hard_restart_replays_original_observation_and_one_tool_result(
     request = case.request(final)
     result, = [message for message in request["messages"] if message["role"] == "tool"]
     assert result["tool_call_id"] == provider_call and result["name"] == tool_name
-    payload = json.loads(result["content"])
+    payload = json.loads(result["content"])["result"]
     if operation == "read":
         assert payload["uri"] == session_resource_uri(case.backend.workspace_id, target, gateway_authority=case.gateway_id)
         assert not {"resource_identity", "scope"} & payload.keys()
@@ -286,7 +286,7 @@ async def test_hard_restart_preserves_unexpired_wait_budget_and_baseline(
             assert target_page.request == page.request and target_page.result == result
         tool_result, = [message for message in case.request(final)["messages"] if message["role"] == "tool" and message["name"] == "wait_for_thread"]
         assert tool_result["tool_call_id"] == "wait-budget-source"
-        assert json.loads(tool_result["content"]) == result
+        assert json.loads(tool_result["content"])["result"] == result
         canonical, = _tool_results(case.main_thread_node(source) / "rollout/index.sqlite", first + ":tool-call:wait-budget-source")
         assert canonical[1] == "completed"
         case.record("wait-unexpired-restart-" + str(timeout_seconds), {
@@ -303,7 +303,7 @@ async def test_hard_restart_preserves_unexpired_wait_budget_and_baseline(
         if restart is not None:
             await restart
     # 收件箱只负责接纳，领取后的 Job 归原投递操作。用发送时的地址查真实回执。
-    receipt = json.loads(case.tool_result(source, send + ":tool-call:wait-budget-send")["content"])
+    receipt = json.loads(case.tool_result(source, send + ":tool-call:wait-budget-send")["content"])["result"]
     assert receipt["communication_id"] == communication_id
     async with asyncio.timeout(60):
         while True:

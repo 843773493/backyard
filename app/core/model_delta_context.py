@@ -12,7 +12,7 @@ from backyard_plugin_sdk.tool_ui import ToolUi
 from langchain_core.callbacks import AsyncCallbackHandler, BaseCallbackHandler
 from langchain_core.messages import AIMessageChunk, ToolMessage
 
-ToolNonExecutionReason = Literal["user_approval", "policy_denied", "plugin_denied", "invalid_tool_call"]
+ToolNonExecutionReason = Literal["user_approval", "policy_denied", "plugin_denied", "invalid_tool_call", "tool_timeout"]
 
 
 class ModelDeltaSink(Protocol):
@@ -77,6 +77,10 @@ class _ToolInvocationIdentity:
 _CURRENT_TOOL_INVOCATION: ContextVar[_ToolInvocationIdentity | None] = ContextVar(
     "backyard_current_model_tool_invocation", default=None,
 )
+
+
+def current_model_tool_invocation() -> _ToolInvocationIdentity | None:
+    return _CURRENT_TOOL_INVOCATION.get()
 
 
 @contextmanager

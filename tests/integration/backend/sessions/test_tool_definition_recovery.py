@@ -83,7 +83,7 @@ async def test_search_history_releases_old_catalog_and_can_fork_after_compaction
         for item in items:
             if item.semantic_kind != "tool_result" or item.payload["name"] != "search_tools":
                 continue
-            entry, = json.loads(item.payload["content"])["results"]
+            entry, = json.loads(item.payload["content"])["result"]["results"]
             source = entry["provenance"]
             queued.append((item.item_id, source))
             with RolloutCheckpointSaver(case.runner.workspace / ".bkyd/sessions") as cold:
@@ -112,7 +112,7 @@ async def test_search_history_releases_old_catalog_and_can_fork_after_compaction
                    for source in case.model_dispatches[-1].snapshot.contributions)
     result, = [message for message in case.model_requests[-1]["messages"]
                if message.get("role") == "tool" and message.get("tool_call_id") == "definition-search_tools"]
-    entry, = json.loads(result["content"])["results"]
+    entry, = json.loads(result["content"])["result"]["results"]
     assert entry["tool_id"] == target and entry["schema_state"] == "inline_complete"
     old_activation = entry["provenance"]["activation_snapshot_id"]
     phase = "history"

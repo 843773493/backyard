@@ -292,7 +292,7 @@ async def verify_agents_source_boundary(
                     assert [row["role"] for row in tool_tail[:2]] == ["assistant", "tool"]
                     tool_call = tool_tail[0]["tool_calls"][0]["id"]
                     assert tool_tail[1]["tool_call_id"] == tool_call == f"mixed-load-{ordinal - 1}"
-                    receipt = json.loads(tool_tail[1]["content"])
+                    receipt = json.loads(tool_tail[1]["content"])["result"]
                     assert receipt["status"] == "loaded" and receipt["error"] is None and not receipt["tracked"]
                     assert receipt["revision"] == catalogs[ordinal - 1].entries[SKILL_NAME].activation_revision
                     assert SKILL_BODIES[len(receipts)].strip() in json.dumps(tool_tail, ensure_ascii=False)

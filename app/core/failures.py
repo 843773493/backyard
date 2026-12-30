@@ -162,6 +162,8 @@ def execution_failure_message(error: BaseException) -> str:
     """保留原执行分类，以及经过统一脱敏和预算处理的真实原因。"""
     if is_provider_failure(error):
         return failure_detail(error, stage="execution-provider", label="模型执行失败")
+    if (message := public_failure_message(error)) is not None:
+        return message
     from pydantic import ValidationError
 
     if isinstance(error, ValidationError):
@@ -229,6 +231,23 @@ def file_access(reference: str | None, stage: str) -> Iterator[None]:
                       f"error={type(error).__name__}, errno={error.errno}, reason={error}")
             mark_public_failure(error, report_failure(error, detail=detail))
         raise
+
+
+def tool_failure_detail(error: BaseException, *, stage: str, label: str) -> str:
+    """文件 owner 已声明的说明保留。工具内部诊断路径只进入日志，不进入后续请求。"""
+    if not is_provider_failure(error) and public_failure_message(error) is None:
+        reason = failure_message(error)
+        if _contains_absolute_path(reason) or _FAILURE_LOCATION.search(reason):
+            from app.domain.itemized.errors import ItemSchemaError
+
+            if isinstance(error, ItemSchemaError):
+                reason = f"执行数据校验失败: error={type(error).__name__}"
+            elif isinstance(error, OSError):
+                reason = _io_failure_message(error, include_filename=False)
+            else:
+                reason = redact_failure_locations(reason)
+            mark_public_failure(error, reason)
+    return failure_detail(error, stage=stage, label=label)
 
 
 def failure_detail(

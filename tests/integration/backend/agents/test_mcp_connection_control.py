@@ -72,7 +72,7 @@ async def test_first_oauth_remains_discoverable_and_connect_uses_real_call_ident
         records = [json.loads((replay.artifacts / f"{identity}.json").read_text())["request"] for identity in call_ids]
         results = [message for message in records[-1]["messages"] if message["role"] == "tool"]
         assert [message["tool_call_id"] for message in results] == [f"debug-e2e-call-{index}" for index in range(len(operations))]
-        found, listed, connected, observed = [json.loads(message["content"]) for message in results[:4]]
+        found, listed, connected, observed = [json.loads(message["content"])["result"] for message in results[:4]]
         discovered = {item["tool_id"]: item for item in found["results"]}
         assert discovered["connections.manage"]["schema_state"] == "inline_complete"
         assert discovered["connections.manage"]["origin"] == "custom"
@@ -88,13 +88,14 @@ async def test_first_oauth_remains_discoverable_and_connect_uses_real_call_ident
         assert observed["operation"]["status"] == "waiting_user"
         assert "参数校验失败" in results[4]["content"]
         sibling_result = results[5]["content"]
-        assert len(sibling_result) == 1 and sibling_result[0]["type"] == "text"
-        assert json.loads(sibling_result[0]["text"]) == {
+        assert [part["type"] for part in sibling_result] == ["text", "text"]
+        assert json.loads(sibling_result[0]["text"]) == {"status": "success", "result": None}
+        assert json.loads(sibling_result[1]["text"]) == {
             "name": "probe", "arguments": {"proof": "sibling-still-ready"},
         }
-        assert json.loads(results[7]["content"])["operation"]["status"] == "cancelled"
-        assert "所有使用该 Server 的 Agent 和用户" in json.loads(results[6]["content"])["impact"]
-        disconnected = json.loads(results[6]["content"])["operation"]
+        assert json.loads(results[7]["content"])["result"]["operation"]["status"] == "cancelled"
+        assert "所有使用该 Server 的 Agent 和用户" in json.loads(results[6]["content"])["result"]["impact"]
+        disconnected = json.loads(results[6]["content"])["result"]["operation"]
         disconnected_id = software_tool_operation_id("mcp_disconnect", session, thread, call_ids[6], "debug-e2e-call-6")
         assert disconnected["operation_id"] == disconnected_id
         final_disconnect = await client.get(f"/api/v1/mcp/connection-operations/{disconnected_id}")

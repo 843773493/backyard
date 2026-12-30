@@ -133,7 +133,7 @@ async def test_assisted_settings_in_workbench(chat_backend, chat_backend_backyar
         for index, name, state in [(-3, "closed", "unavailable"), (-1, "lost", "unknown")]:
             reply, = [item for item in records[evidence["planned"][index]]["messages"]
                       if item["role"] == "tool" and item.get("tool_call_id") == name]
-            assert json.loads(reply["content"]) == {"state": state}
+            assert json.loads(reply["content"])["result"] == {"state": state}
         return
     assert evidence["approvalPosts"] == (2 if scenario == "explicit-approval" else 0)
     for operation in evidence["operations"]:
@@ -145,7 +145,7 @@ async def test_assisted_settings_in_workbench(chat_backend, chat_backend_backyar
                   if entry.get("role") == "tool" and entry.get("tool_call_id") == "apply-" + step]
         if step == "reject":
             continue
-        result = json.loads(reply["content"])
+        result = json.loads(reply["content"])["result"]
         if step == "credential":
             assert result["state"] == "user_action_required" and not result["verified"]
             assert "设置 API 密钥" in result["entry"] and "reference" not in result and "saved" not in result
@@ -154,7 +154,7 @@ async def test_assisted_settings_in_workbench(chat_backend, chat_backend_backyar
     # 实际下一次模型请求须看到本轮刚启用的设置，不能混入提交前的固定版本。
     readback, = [entry for entry in records[evidence["readbackRequest"]]["messages"]
                  if entry.get("role") == "tool" and entry.get("tool_call_id") == "read-after-apply"]
-    item, = json.loads(readback["content"])["items"]
+    item, = json.loads(readback["content"])["result"]["items"]
     assert item["effective"] == item["saved"] == {"enabled": True, "model_plan_id": "daily" if second_provider else "naming"}
     title = records[evidence["planned"][-2]]
     assert not title.get("tools") and "请检查隔离目录" in json.dumps(title["messages"], ensure_ascii=False)

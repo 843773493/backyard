@@ -5,6 +5,14 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** 新工具结果只解开最外一层。原有封存和原始事件中的业务对象保持原义。 */
+export function toolBusinessValue(value: unknown): unknown {
+  if (!isRecord(value) || !Object.hasOwn(value, "result")) return value;
+  if (value.status === "success" || ((value.status === "error" || value.status === "partial")
+      && isRecord(value.error) && typeof value.error.code === "string")) return value.result;
+  return value;
+}
+
 /**
  * 单个字符串进入展示层前的保留上限。与 ProgressiveUserMessage 的
  * LARGE_USER_MESSAGE_RENDER_LIMIT 取同一量级：超大工具结果、超长 text_delta

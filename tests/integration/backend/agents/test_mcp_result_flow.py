@@ -180,9 +180,11 @@ async def test_product_discovery_parallel_results_and_cold_checkpoint(
     results = [message for message in last_request["messages"] if message.get("role") == "tool"
                and message.get("tool_call_id") in {call["id"] for call in calls}]
     assert len(results) == 2
-    for result in results:
-        assert [block["type"] for block in result["content"]] == ["text", "text", "text"]
-        assert "https://example.invalid/report" in result["content"][1]["text"]
+    for result, status in zip(results, ("success", "error"), strict=True):
+        assert [block["type"] for block in result["content"]] == ["text"] * 4
+        envelope = json.loads(result["content"][0]["text"])
+        assert envelope["status"] == status and envelope["result"] is None
+        assert "https://example.invalid/report" in result["content"][2]["text"]
     media = last_request["messages"][-1]
     assert media["role"] == "user"
     assert [block["type"] for block in media["content"]] == ["text", "image_url", "input_audio"] * 2
@@ -208,7 +210,7 @@ async def test_product_discovery_parallel_results_and_cold_checkpoint(
             matching = [item for item in items if item.semantic_kind == "tool_result" and item.tool_call_id.endswith(call_id)]
             assert matching and {item.payload["tool_outcome"] for item in matching} == {outcome}
             for item in matching:
-                assert [block["type"] for block in item.payload["content"]] == ["text", "image", "audio", "file", "text"]
+                assert [block["type"] for block in item.payload["content"]] == ["text", "text", "image", "audio", "file", "text"]
                 assert item.payload["artifact"] == {"structured_content": {"receipt": {"name": "probe", "arguments": {"result_mode": "success" if outcome == "success" else "error"}}}}
             restored = next(message for message in messages if getattr(message, "tool_call_id", None) == call_id)
             assert restored.content == matching[0].payload["content"] and restored.artifact == matching[0].payload["artifact"]
@@ -285,7 +287,7 @@ async def test_product_progress_then_disconnect_keeps_unknown_in_cold_history(
     records = [json.loads((state.artifacts / f"{call_id}.json").read_text()) for call_id in state.call_ids]
     last_result = next(message for message in records[-1]["request"]["messages"]
                        if message.get("role") == "tool" and message.get("tool_call_id") == calls[1]["id"])
-    assert json.loads(last_result["content"])["retryable"] is False
+    assert json.loads(last_result["content"])["result"]["retryable"] is False
     workspace = Path(integration_workspace_root_path)
     with RolloutCheckpointSaver(workspace / ".bkyd/sessions") as cold:
         items = cold._storage.storage.read_items(session, thread)

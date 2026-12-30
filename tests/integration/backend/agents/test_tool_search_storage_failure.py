@@ -98,12 +98,13 @@ async def test_definition_write_and_log_failure_keep_pairing_and_same_session_re
     assert stored.payload["tool_call_id"] == operation
     assert stored.payload["tool_outcome"] == "failure"
     failure = "definition-materialization-failed: error_type=FileExistsError, diagnostic_sink_error=NotADirectoryError"
-    assert stored.payload["content"] == failure
+    error = json.loads(stored.payload["content"])
+    assert error["status"] == "error" and error["result"] == error["error"]["message"] == failure
     failed_messages = case.request(followup)["messages"]
     assert isinstance(failed_messages, list)
     failed_message, = [message for message in failed_messages
                        if message["role"] == "tool" and message["tool_call_id"] == "definition-write-failed"]
-    assert failed_message["content"] == failure
+    assert failed_message["content"] == stored.payload["content"]
     assert blocker.read_text(encoding="utf-8") == "保留定义目录冲突原件"
     frozen_failure = stored.to_dict()
 
@@ -120,7 +121,7 @@ async def test_definition_write_and_log_failure_keep_pairing_and_same_session_re
     assert isinstance(recovered_messages, list)
     recovered_message, = [message for message in recovered_messages
                           if message["role"] == "tool" and message["tool_call_id"] == "definition-write-recovered"]
-    definition, = json.loads(recovered_message["content"])["results"]
+    definition, = json.loads(recovered_message["content"])["result"]["results"]
     assert definition["tool_id"] == "read_context" and definition["schema_state"] == "needs_read"
     assert "input_schema" not in definition
     assert definition["schema_ref"] == definition["read_path"]
@@ -145,13 +146,13 @@ async def test_definition_write_and_log_failure_keep_pairing_and_same_session_re
     assert isinstance(messages, list)
     read_message, = [message for message in messages
                     if message["role"] == "tool" and message["tool_call_id"] == "definition-read"]
-    text = read_message["content"]
+    text = json.loads(read_message["content"])["result"]
     assert not text.startswith("Error:") and "内容已截断" not in text
     actual = "".join(line.split("\t", 1)[1] for line in text.splitlines() if "\t" in line)
     assert actual.encode() == encoded
     original_message, = [message for message in messages
                          if message["role"] == "tool" and message["tool_call_id"] == "definition-write-failed"]
-    assert original_message["content"] == failure
+    assert original_message["content"] == stored.payload["content"]
     unchanged, = case.container.checkpointer._storage.storage.read_items(
         session, thread, item_ids=(stored.item_id,),
     )

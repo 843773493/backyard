@@ -232,7 +232,7 @@ async def test_history_evidence_uses_the_selected_route(
         await _completed(entrance.client, accepted["job_id"])
         if discover:
             found = case.tool_result(reader, f"{calls[0]}:tool-call:find-history")
-            history, memory = json.loads(found["content"])["results"]
+            history, memory = json.loads(found["content"])["result"]["results"]
             assert history["tool_id"] == "read_thread_evidence" and history["status"] == "available"
             assert "query" in history["input_schema"]["properties"] and not history["skill_names"]
             assert memory["tool_id"] == "manage_memory" and memory["error"]["code"] == "tool-disabled"
@@ -240,7 +240,7 @@ async def test_history_evidence_uses_the_selected_route(
         return case.tool_result(reader, f"{calls[-2]}:tool-call:{call_id}")
 
     read = await use_evidence("remote-evidence", discover=True)
-    assert json.loads(read["content"]) == second_data
+    assert json.loads(read["content"])["result"] == second_data
 
     await create_session(entrance.client, "历史证据")
     assert target.gateway is not None
@@ -274,9 +274,9 @@ async def test_history_evidence_uses_the_selected_route(
         "message": {"content": "找出远端同名会话的那段对话"}, "run": {"mode": "single_agent", "agent_id": "memory"},
     }))
     await _completed(entrance.client, ran.raise_for_status().json()["data"]["job_id"])
-    found = json.loads(case.tool_result(selected, f"{discover}:tool-call:discover-target")["content"])
+    found = json.loads(case.tool_result(selected, f"{discover}:tool-call:discover-target")["content"])["result"]
     assert target_uri in [item["uri"] for item in found["items"]]
-    searched = json.loads(case.tool_result(selected, f"{search}:tool-call:search-target")["content"])
+    searched = json.loads(case.tool_result(selected, f"{search}:tool-call:search-target")["content"])["result"]
     page_events = [event for event in searched if event["type"] == "page"]
     assert len(page_events) == 2 and all(event["branch"]["branch"]["uri"] == target_uri for event in page_events)
     pages = [event["page"] for event in page_events]
@@ -285,7 +285,7 @@ async def test_history_evidence_uses_the_selected_route(
     assert not {"workspace_id", "session_id", "thread_id"} & matching.keys()
     [message] = [item for page in pages if page.get("messages") for item in page["messages"]["items"]]
     assert message["thread"]["thread_uri"] == thread_uri and dialogues[0][1] in message["match"]["preview"]
-    selected_read = json.loads(case.tool_result(selected, f"{evidence}:tool-call:read-target")["content"])
+    selected_read = json.loads(case.tool_result(selected, f"{evidence}:tool-call:read-target")["content"])["result"]
     assert selected_read == second_data
 
     (await entrance.client.delete(f"/api/gateway/remote-gateways/{explicit}")).raise_for_status()
@@ -332,12 +332,12 @@ async def test_memory_write_and_receipt_use_target_home_without_approval(communi
     }))
     job = accepted.raise_for_status().json()["data"]["job_id"]
     await _completed(entrance.client, job)
-    committed = json.loads(case.tool_result(session, write + ":tool-call:create-memory")["content"])
+    committed = json.loads(case.tool_result(session, write + ":tool-call:create-memory")["content"])["result"]
     assert committed["status"] == "committed" and committed["target"] == owner and "text" not in committed
-    seen = json.loads(case.tool_result(session, read + ":tool-call:read-memory")["content"])
+    seen = json.loads(case.tool_result(session, read + ":tool-call:read-memory")["content"])["result"]
     assert seen["entries"] == [{"memory_id": committed["memory_id"], "version": committed["version"],
                                 "text": body["text"], "target": owner}]
-    assert json.loads(case.tool_result(session, local + ":tool-call:read-local-memory")["content"])["entries"] == []
+    assert json.loads(case.tool_result(session, local + ":tool-call:read-local-memory")["content"])["result"]["entries"] == []
 
     with closing(sqlite3.connect(entrance.workspace / ".bkyd/agent-memory.sqlite")) as database:
         [(identity,)] = database.execute("SELECT operation_id FROM memory_write_routes")
@@ -392,7 +392,7 @@ async def test_memory_write_and_receipt_use_target_home_without_approval(communi
         "action": "release_match", "barrier_id": interruption,
     })
     await _completed(entrance.client, fault_job)
-    unknown = json.loads(case.tool_result(session, fault_write + ":tool-call:interrupted-memory")["content"])
+    unknown = json.loads(case.tool_result(session, fault_write + ":tool-call:interrupted-memory")["content"])["result"]
     assert unknown["status"] == "unknown" and unknown["operation_id"] == stopped["operation_id"]
     await asyncio.to_thread(target.restart_backend, "start")
     lookup, _ = await case.plan(entrance, session, [
@@ -405,7 +405,7 @@ async def test_memory_write_and_receipt_use_target_home_without_approval(communi
         "message": {"content": "核实上次的记忆提交"}, "run": {"mode": "single_agent", "agent_id": "memory"},
     }))
     await _completed(entrance.client, checked.raise_for_status().json()["data"]["job_id"])
-    recovered = json.loads(case.tool_result(session, lookup + ":tool-call:reconcile-memory")["content"])
+    recovered = json.loads(case.tool_result(session, lookup + ":tool-call:reconcile-memory")["content"])["result"]
     assert recovered["status"] == "committed" and recovered["target"] == owner and "text" not in recovered
     view = (await entrance.client.post(endpoint + "/read", headers=headers, json={})).raise_for_status().json()["data"]
     assert view["entries"] == [{"memory_id": recovered["memory_id"], "version": recovered["version"], "text": body["text"]}]
@@ -427,7 +427,7 @@ async def test_memory_write_and_receipt_use_target_home_without_approval(communi
         "message": {"content": "通过原路由核实回执"}, "run": {"mode": "single_agent", "agent_id": "memory"},
     }))
     await _completed(entrance.client, checked.raise_for_status().json()["data"]["job_id"])
-    unbound = json.loads(case.tool_result(session, lookup + ":tool-call:read-after-unbind")["content"])
+    unbound = json.loads(case.tool_result(session, lookup + ":tool-call:read-after-unbind")["content"])["result"]
     assert unbound["status"] == "unknown" and unbound["operation_id"] == unknown["operation_id"]
 
 

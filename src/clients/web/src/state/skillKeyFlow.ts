@@ -1,5 +1,5 @@
 import { normalizeDisplayText, truncateDisplayText } from "../utils/displayText";
-import { isRecord } from "../utils/jsonDisplay";
+import { isRecord, toolBusinessValue } from "../utils/jsonDisplay";
 
 export interface KeyFlowToolCallSummary {
   toolName: string;
@@ -71,6 +71,7 @@ export function recordSkillLoadResult(
       return;
     }
   }
+  receipt = toolBusinessValue(receipt);
   if (isRecord(receipt)
       && typeof receipt.name === "string" && receipt.name.trim()
       && (receipt.mode === "snapshot" || receipt.mode === "tracked")

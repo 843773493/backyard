@@ -16,6 +16,7 @@ from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from app.agents.tool_invocation_context import bind_settings_operation
+from app.agents.tool_result_text import ToolFailure
 from app.core.config_sources import config_revision
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.execution_identity import require_current_gateway_id
@@ -900,7 +901,17 @@ def _tool(context: CustomToolFactoryContext, name: str, schema: type[BaseModel],
                     "action": error.action, "state": "unknown",
                     "message": "未收到可归因的插件操作回执；请按原目标核实，不要重发。"}
 
-    return StructuredTool.from_function(coroutine=invoke, name=name, args_schema=schema,
+    async def execute(**arguments: object) -> tuple[dict, ToolFailure | None]:
+        result = await invoke(**arguments)
+        state = result.get("state")
+        if state == "unknown":
+            return result, ToolFailure("tool_outcome_unknown", "请按原设置操作 ID 核实回执，不要重发。")
+        if state in {"failed", "rejected", "denied", "conflict", "cancelled"}:
+            return result, ToolFailure(result.get("reason") or ("aborted" if state == "cancelled" else "settings_error"),
+                                       result.get("message") or "设置操作未完成，请核对原目标、权限及修订。")
+        return result, None
+
+    return StructuredTool.from_function(coroutine=execute, response_format="content_and_artifact", name=name, args_schema=schema,
                                         description=description, handle_tool_error=True,
                                         metadata={"backyard_read_only": name in {"search_settings", "read_settings"}})
 

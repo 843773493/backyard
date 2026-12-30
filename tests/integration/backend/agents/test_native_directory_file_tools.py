@@ -58,7 +58,7 @@ async def test_model_tools_reopen_native_directory_without_registration(communic
     try:
         await asyncio.to_thread(case.replay.control.acknowledged, listing_call, "test.tool_result.accepted", 30)
         observed = case.tool_result(session, listing_call)
-        listing = json.loads(observed["content"])
+        listing = json.loads(observed["content"])["result"]
         entry, = listing["entries"]
         root = parse_resource_uri(listing["node"]["uri"])
         assert root.scope == "gateway" and root.scope_id == case.gateway_id and root.kind == "files"
@@ -79,15 +79,15 @@ async def test_model_tools_reopen_native_directory_without_registration(communic
     opened = await wait_for_opened_message(case.client, accepted.json()["data"])
     await _completed(case.client, opened["job_id"])
     tool_results = [message for message in case.request(calls[-1])["messages"] if message["role"] == "tool"]
-    assert json.loads(tool_results[0]["content"]) == listing
-    assert json.loads(tool_results[1]["content"])["entries"] == [entry]
+    assert json.loads(tool_results[0]["content"])["result"] == listing
+    assert json.loads(tool_results[1]["content"])["result"]["entries"] == [entry]
     assert tool_results[2]["content"] == tool_results[3]["content"]
-    assert "1\tnative-directory-needle Ω" in tool_results[3]["content"]
-    assert "sha256:" not in tool_results[3]["content"]
+    assert "1\tnative-directory-needle Ω" in json.loads(tool_results[3]["content"])["result"]
+    assert "sha256:" not in json.loads(tool_results[3]["content"])["result"]
     assert entry["uri"] in tool_results[4]["content"] and "native-directory-needle Ω" in tool_results[4]["content"]
     paths = (entry["uri"], root.display_uri + "/created.txt", entry["uri"])
     for message, expected in zip(tool_results[5:], paths, strict=True):
-        result = json.loads(message["content"])
+        result = json.loads(message["content"])["result"]
         assert (result["status"], result["effect"]) == ("success", "completed"), result
         published, = result["files"]
         assert published["path"] == expected and published["state"] == "published"

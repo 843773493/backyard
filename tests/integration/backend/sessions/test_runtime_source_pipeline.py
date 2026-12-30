@@ -294,8 +294,8 @@ class ModelReplayCase:
         assert event["details"]["item"]["payload"]["tool_call_id"] == call
         content = event["details"]["item"]["payload"]["content"]
         if isinstance(content, list):
-            content = content[0]["text"]
-        return json.loads(content)
+            return json.loads(content[1]["text"])
+        return json.loads(content)["result"]
 
     def write_actual(self, name: str, value: dict[str, object]) -> None:
         (self.artifacts_dir / f"{name}-actual.json").write_text(
@@ -3202,7 +3202,7 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
     assert json.loads(first_request["messages"][0]["content"]) == {"user_1": "以后请用中文写代码注释"}
     repeat_return, = [message for message in case.request(final)["messages"]
                       if message.get("tool_call_id") == "memory-repeat"]
-    assert json.loads(repeat_return["content"]) == {"status": "unchanged", "revision": 1}
+    assert json.loads(repeat_return["content"])["result"] == {"status": "unchanged", "revision": 1}
 
     with closing(AgentMemoryStore.workspace(case.workspace, workspace_id)) as store:
         previous = store.extraction_receipt(source)

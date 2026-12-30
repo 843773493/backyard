@@ -108,7 +108,7 @@ async def test_process_retention_across_hard_restarts(
     tool = case.tool_result(session, calls[0] + ":tool-call:hold-original-directory")
     assert tool["tool_outcome"] == "success" and tool["execution_confirmed"] is True, tool
     assert isinstance(tool["content"], str), tool
-    result = json.loads(tool["content"])
+    result = json.loads(tool["content"])["result"]
     assert "exit_code" not in result and "attachment-process-ready" in result["output"], result
     rid = result["terminal_id"]
     processes = [psutil.Process(pid) for pid in json.loads((process_control / "processes.json").read_bytes())]

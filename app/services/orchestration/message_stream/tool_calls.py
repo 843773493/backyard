@@ -15,7 +15,7 @@ from app.abstractions.turn_terminal_status import (
     ToolResultContent,
     tool_result_content_text,
 )
-from app.agents.tool_result_text import tool_output_status
+from app.agents.tool_result_text import model_tool_message, tool_output_status
 from app.core.identifier import create_prefixed_id
 from app.core.model_delta_context import ToolNonExecutionReason
 from app.domain.itemized.identity.item_projection import (
@@ -169,14 +169,24 @@ class MessageStreamToolCallsMixin:
     ) -> None:
         if self.writer is None:
             return
-        attempt = await self._program_attempt(model_call_id, parent_call_id)
+        if tool_name == "apply_settings" and target is None and status == "submitting" and settings_key:
+            attempt, name = await self._call_attempt(model_call_id, parent_call_id)
+            if name not in {"run_code", "apply_settings"}:
+                raise RuntimeError("设置回执与原工具不匹配")
+            if name == "apply_settings":
+                status = "running"
+        else:
+            attempt = await self._program_attempt(model_call_id, parent_call_id)
         await self.writer.record_subcall(attempt, sequence, operation_id, tool_name, target, status,
                                          settings_key, settings_ack)
 
-    async def _program_attempt(self, model_call_id: str, parent_call_id: str) -> str:
+    async def _call_attempt(self, model_call_id: str, parent_call_id: str) -> tuple[str, str]:
         raw = provider_tool_call_id(ItemProjectionIdentity(model_call_id=model_call_id), parent_call_id)
         call_id = self._tool_call_ids_by_provider_key[(model_call_id, raw)]
-        attempt, name = await self._require_tool_attempt(call_id)
+        return await self._require_tool_attempt(call_id)
+
+    async def _program_attempt(self, model_call_id: str, parent_call_id: str) -> str:
+        attempt, name = await self._call_attempt(model_call_id, parent_call_id)
         if name != "run_code":
             raise RuntimeError("子操作必须归属真实的 run_code attempt")
         return attempt
@@ -291,9 +301,13 @@ class MessageStreamToolCallsMixin:
         if not attempts:
             return
         execution_id, tool_name = attempts[0]
+        message = model_tool_message(ToolMessage(
+            content=error, status="error", name=tool_name, tool_call_id=tool_call_id,
+            artifact=artifact, response_metadata={"error_code": "tool_outcome_unknown"},
+        ))
         await self.complete_tool(
             tool_execution_id=execution_id, tool_call_id=call_id, tool_name=tool_name,
-            status="failed", result=error, error=error, artifact=artifact,
+            status="failed", result=message.content, error=error, artifact=artifact,
             outcome="outcome_unknown", completion_reason="execution_error",
         )
 
@@ -422,7 +436,10 @@ class MessageStreamToolCallsMixin:
                 tool_call_id=tool_call_id,
                 tool_name=tool_name,
                 status="failed",
-                result=error,
+                result=model_tool_message(ToolMessage(
+                    content=error, name=tool_name, tool_call_id=tool_call_id, status="error",
+                    response_metadata={"error_code": "tool_outcome_unknown"},
+                )).content,
                 error=error,
                 outcome="outcome_unknown",
                 completion_reason=completion_reason,
@@ -481,6 +498,8 @@ class MessageStreamToolCallsMixin:
             )
             if normalized_outcome == "unknown":
                 normalized_outcome = "outcome_unknown"
+            if normalized_outcome == "outcome_unknown":
+                normalized_status = "completed"
             if tool_call_id in self._tool_call_model_call_ids:
                 model_call_id = self._tool_call_model_call_ids[tool_call_id]
             else:
@@ -660,5 +679,6 @@ class MessageStreamToolCallsMixin:
         await self.complete_tool(
             tool_execution_id=execution_id, tool_call_id=tool_call_id, tool_name=tool_name,
             status=status, result=message.content, artifact=message.artifact,
+            outcome="outcome_unknown" if message.response_metadata.get("error_code") == "tool_outcome_unknown" else None,
             error=result if status == "failed" else None,
         )

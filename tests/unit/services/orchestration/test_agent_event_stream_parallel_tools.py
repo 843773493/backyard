@@ -640,7 +640,7 @@ async def test_tool_dispatch_progress_refreshes_wait_for_full_parallel_batch(dis
         f"tool-invocation:model_dispatch_progress:call_{index}"
         for index in reversed(range(len(case.call_ids)))
     ]
-    assert [completion.content for completion in completions] == [
+    assert [json.loads(completion.content)["result"] for completion in completions] == [
         f"result-{index}" for index in reversed(range(len(case.call_ids)))
     ]
     assert all(completion.tool_outcome == "success" for completion in completions)
@@ -1089,8 +1089,8 @@ async def test_parallel_schema_errors_keep_original_provider_arguments_and_claim
         f"tool-invocation:model_schema_calls:call_schema_{index}"
         for index in reversed(order)
     ]
-    assert [completion.content for completion in completions] == [
-        f"schema-error-{index}" if index >= 2 else send_tool_receipt
+    assert [json.loads(completion.content)["result"] for completion in completions] == [
+        f"schema-error-{index}" if index >= 2 else json.loads(send_tool_receipt)
         for index in reversed(order)
     ]
     assert [completion.tool_outcome for completion in completions] == [
@@ -1199,7 +1199,7 @@ async def test_custom_tool_execution_keeps_provider_tool_call_identity(
     )
     assert completion.tool_attempt_id == "run_unknown_tool"
     assert completion.tool_outcome == "success"
-    assert completion.content == "unknown tool"
+    assert json.loads(completion.content)["result"] == "unknown tool"
     assert completion.tool_name == tool_completed["tool_name"]
     tool_call_items = [
         item
@@ -1770,6 +1770,7 @@ async def test_structured_tool_error_is_not_treated_as_successful_apply_patch(
                         },
                         ensure_ascii=False,
                     ),
+                    status="error",
                     tool_call_id="call_apply_patch_error",
                     name="apply_patch",
                 )
@@ -1911,7 +1912,7 @@ async def test_command_tool_output_extracts_nested_tool_message(
         EventType.TOOL_CALL_END,
     ]
     assert published[1][1]["tool_call_id"] == "call_todos"
-    assert published[1][1]["result"] == "Updated todo list"
+    assert json.loads(published[1][1]["result"])["result"] == "Updated todo list"
     assert result.successful_tool_calls[0].tool_name == "write_todos"
 
 
@@ -2842,6 +2843,7 @@ def test_retryable_resource_failure_projects_recovery_metadata() -> None:
         ),
         tool_name="runPlaywrightCode",
         agent_id="default",
+        failed=True,
     )
 
     assert detail == {
@@ -2901,6 +2903,7 @@ async def test_retryable_resource_failure_does_not_abort_event_stream(
                             "error": "页面已重置，可重试",
                         }
                     ),
+                    status="error",
                     tool_call_id="call_page_error",
                     name="readPage",
                 )

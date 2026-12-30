@@ -25,6 +25,7 @@ from app.abstractions.workspace_resources import (
     ResourceRequestNotDispatched,
 )
 from app.agents.tool_invocation_context import ToolInvocationContext
+from app.agents.tool_result_text import ToolFailure
 from app.agents.tools.terminal_contract import (
     DEFAULT_EXEC_YIELD_TIME_MS,
     DEFAULT_MAX_OUTPUT_TOKENS,
@@ -214,6 +215,14 @@ async def _collect_terminal_output(
     return clean_terminal_delta("".join(chunks)), terminal, can_complete
 
 
+def _command_result(result: dict) -> tuple[dict, ToolFailure | None]:
+    if result["status"] != "error":
+        return result, None
+    if "exit_code" not in result:
+        return result, ToolFailure("tool_outcome_unknown", result["error"])
+    return result, ToolFailure("command_failed", f"命令退出码为 {result['exit_code']}，请查看输出。")
+
+
 def create_exec_command_tool(
     session_id: str | None,
     agent_id: str = "default",
@@ -223,7 +232,7 @@ def create_exec_command_tool(
 ) -> BaseTool:
     """创建 Codex 风格的持久终端命令工具。"""
 
-    @tool("exec_command")
+    @tool("exec_command", response_format="content_and_artifact")
     async def exec_command(
         cmd: str,
         workdir: str | None = None,
@@ -241,7 +250,7 @@ def create_exec_command_tool(
         lifetime: Annotated[Literal["managed", "independent"], Field(
             description="默认由应用托管。independent 启动可跨应用重启的非交互后台命令。"
         )] = "managed",
-    ) -> dict[str, Any]:
+    ) -> tuple[dict, ToolFailure | None]:
         """在目标工作区执行命令。返回 session_id 时，用 write_stdin 继续，不要重复执行。
 
         workdir 支持目录资源 URI、工作区相对路径和目标机器绝对路径；无需在 cmd 中再次 cd。
@@ -345,7 +354,7 @@ def create_exec_command_tool(
                 result["workdir_uri"] = terminal["workdir_uri"]
             if "completed_output" not in terminal:
                 await _settle_terminal_result(terminal_client, result, input_accepted=True, mark_backgrounded=True)
-            return result
+            return _command_result(result)
 
     exec_command.handle_tool_error = True
     return exec_command
@@ -361,14 +370,14 @@ def create_write_stdin_tool(
 
     owner_session_id = session_id
 
-    @tool("write_stdin")
+    @tool("write_stdin", response_format="content_and_artifact")
     async def write_stdin(
         session_id: Annotated[str, Field(description="同一工作区内的终端资源 ID，可由其他会话提供，不是聊天 Session。")],
         chars: Annotated[str, Field(description="空字符串只续读；非空向原终端发送输入。")] = "",
         keep_in_workspace: Annotated[bool, Field(description="显式保留原终端到工作区，不重启或关联。不指定时保持原范围。")] = False,
         yield_time_ms: Annotated[int, Field(ge=0, description="等待本次输出的窗口，不是命令超时。")] = DEFAULT_WRITE_STDIN_YIELD_TIME_MS,
         max_output_tokens: Annotated[int, Field(gt=0)] | None = None,
-    ) -> dict[str, Any]:
+    ) -> tuple[dict, ToolFailure | None]:
         """凭 session_id 直接接手同一工作区的终端，无需关联。chars="" 按本 Thread 位置只读新增输出；非空则写入后读取。
         管道按原文写入，换行用 LF；PTY 交互回车用 CR。独立后台命令只读。keep_in_workspace 会在读写前保留原实例。
 
@@ -426,7 +435,7 @@ def create_write_stdin_tool(
                 result["retention_scope"] = latest_terminal["retention_scope"]
             if can_complete:
                 await _settle_terminal_result(terminal_client, result, input_accepted=bool(chars))
-            return result
+            return _command_result(result)
 
     write_stdin.handle_tool_error = True
     return write_stdin

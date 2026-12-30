@@ -269,15 +269,15 @@ async def test_model_file_tools_execute_on_fixed_federated_owner(communication_t
     assert any(message["role"] == "user" and "federated-file-trigger" in str(message["content"]) for message in wire_messages)
     tool_results = [message for message in wire_messages if message["role"] == "tool"]
     assert len(tool_results) == 6
-    assert file_uri in {entry["uri"] for entry in json.loads(tool_results[0]["content"])["entries"]}
-    assert [entry["uri"] for entry in json.loads(tool_results[1]["content"])["entries"]] == [file_uri]
+    assert file_uri in {entry["uri"] for entry in json.loads(tool_results[0]["content"])["result"]["entries"]}
+    assert [entry["uri"] for entry in json.loads(tool_results[1]["content"])["result"]["entries"]] == [file_uri]
     assert file_uri in tool_results[2]["content"] and "TARGET OWNER" in tool_results[2]["content"]
-    assert "1\tneedle TARGET OWNER" in tool_results[3]["content"]
+    assert "1\tneedle TARGET OWNER" in json.loads(tool_results[3]["content"])["result"]
     assert "sha256:" not in tool_results[3]["content"]
-    missing = json.loads(tool_results[4]["content"])
+    missing = json.loads(tool_results[4]["content"])["result"]
     assert missing['owner'] == 'resource_file_operations'
     assert missing['code'] == 'file_not_found' and missing['reason'] == 'not_found'
-    bounded = json.loads(tool_results[5]['content'])
+    bounded = json.loads(tool_results[5]['content'])["result"]
     assert bounded['coverage'] == 'partial' and bounded['truncation_reason'] == 'response_byte_limit'
     assert bounded['matches'] and bounded['next_cursor']
     assert all(hit['uri'].startswith(root + '/search-response-budget/') for hit in bounded['matches'])
@@ -335,7 +335,7 @@ async def test_model_conditional_patch_shows_current_git_diff_without_snapshots(
             control.release(read_delete, "test.tool_result.accepted")
         try:
             await asyncio.to_thread(control.acknowledged, edit_read, "test.tool_result.accepted", 30)
-            receipt = json.loads(case.tool_result(session, patch_calls[0] + ":tool-call:call_conditional_patch")["content"])
+            receipt = json.loads(case.tool_result(session, patch_calls[0] + ":tool-call:call_conditional_patch")["content"])["result"]
             assert receipt["status"] == "success" and receipt["effect"] == "completed", receipt
             assert all(item["state"] == "published" for item in receipt["files"])
             assert receipt["target"] == root
@@ -352,7 +352,7 @@ async def test_model_conditional_patch_shows_current_git_diff_without_snapshots(
         await _completed(source.client, opened["job_id"])
     results = [message for message in case.request(following[-1])["messages"] if message["role"] == "tool"]
     assert len(results) == 6
-    edited, written = (json.loads(message["content"]) for message in results[4:])
+    edited, written = (json.loads(message["content"])["result"] for message in results[4:])
     assert edited["status"] == "success" and edited["effect"] == "completed", edited
     assert written["status"] == "success" and written["files"][0]["state"] == "published", written
     assert receipt is not None
@@ -435,7 +435,7 @@ async def test_model_remote_text_mutations_preserve_owner_versions_and_source_ch
             control.release(read_call, "test.tool_result.accepted")
         try:
             await asyncio.to_thread(control.acknowledged, delete_read, "test.tool_result.accepted", 30)
-            edited = json.loads(case.tool_result(session, edit_calls[0] + ":tool-call:call_remote_text_edit")["content"])
+            edited = json.loads(case.tool_result(session, edit_calls[0] + ":tool-call:call_remote_text_edit")["content"])["result"]
             assert edited["status"] == "success" and edited["effect"] == "completed", edited
             assert edited["files"][0]["path"] == root + "/remote-edit.txt"
             assert edited["files"][0]["content_hash"] == "sha256:" + hashlib.sha256(raw.replace(b"old", b"edited")).hexdigest()
@@ -450,7 +450,7 @@ async def test_model_remote_text_mutations_preserve_owner_versions_and_source_ch
         opened = await wait_for_opened_message(source.client, accepted.json()["data"])
         await _completed(source.client, opened["job_id"])
     results = [message for message in case.request(following[-1])["messages"] if message["role"] == "tool"]
-    patched, written = (json.loads(message["content"]) for message in results[3:5])
+    patched, written = (json.loads(message["content"])["result"] for message in results[3:5])
     assert patched["status"] == "success" and patched["effect"] == "completed", patched
     assert [item["state"] for item in patched["files"]] == ["published"] * 4
     assert written["status"] == "success" and written["effect"] == "completed", written
@@ -554,7 +554,8 @@ async def test_model_attachment_uri_reads_media_through_original_owner(communica
     messages = case.request(calls[-1])["messages"]
     reply, = [message for message in messages if message["role"] == "tool"]
     assert reply["tool_call_id"] == "call_attachment_media"
-    text, = reply["content"]
+    envelope, text = reply["content"]
+    assert json.loads(envelope["text"]) == {"status": "success", "result": None}
     local_uri = parse_attachment_uri(file_id, local_gateway_id=source.gateway_id, require_file=True).display_uri
     assert text["type"] == "text" and local_uri in text["text"] and "invalid_encoding" not in text["text"]
     media = messages[-1]

@@ -163,7 +163,7 @@ async def test_two_sources_observe_one_adopting_execution_without_broadcast(comm
                 await asyncio.sleep(.05)
         observed = []
         for source_session, identity, receipt, _, short, _, final in evidence:
-            result = json.loads(case.tool_result(source_session, short + ":tool-call:wait-while-adopted")["content"])
+            result = json.loads(case.tool_result(source_session, short + ":tool-call:wait-while-adopted")["content"])["result"]
             assert result["status"] == "timed_out"
             item, = result["observed"]
             assert (item["selector_id"], item["state"]) == (identity, "running")
@@ -174,7 +174,7 @@ async def test_two_sources_observe_one_adopting_execution_without_broadcast(comm
         for observation, (_, identity, _, job, _, _, final) in zip(observed, evidence, strict=True):
             await _completed(case.client, job)
             messages = case.request(final)["messages"]
-            result = json.loads([row["content"] for row in messages if row.get("name") == "wait_for_thread"][-1])
+            result = json.loads([row["content"] for row in messages if row.get("name") == "wait_for_thread"][-1])["result"]
             assert result["status"] == "completed"
             assert result["baseline_revision"] != result["latest_revision"]
             item, = result["observed"]

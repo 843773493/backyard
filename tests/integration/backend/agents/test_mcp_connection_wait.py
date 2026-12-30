@@ -152,7 +152,7 @@ async def test_authorization_continues_without_new_user_turn(
         original = json.loads((replay.artifacts / f"{call_ids[1]}.json").read_text())["request"]
         result = next(message for message in original["messages"] if message["role"] == "tool")
         assert result["tool_call_id"] == "debug-e2e-call-0"
-        wait = json.loads(result["content"])["wait"]
+        wait = json.loads(result["content"])["result"]["wait"]
         assert wait["task_id"] == task_id and wait["delivery"] == "next_model_boundary_or_follow_up"
         if fault is not None:
             replay.control.arm(task_id, fault)
@@ -225,10 +225,10 @@ async def test_authorization_continues_without_new_user_turn(
         resumed = records[2]
         assert any("MCP 连接操作已核实成功" in str(message["content"]) and operation_id in str(message["content"]) for message in resumed["messages"])
         final_results = [message for message in records[-1]["messages"] if message["role"] == "tool"]
-        found = next(json.loads(message["content"]) for message in final_results if message["tool_call_id"] == "debug-e2e-call-2")
+        found = next(json.loads(message["content"])["result"] for message in final_results if message["tool_call_id"] == "debug-e2e-call-2")
         assert found["results"][0]["status"] == "available"
         invocation = next(message for message in final_results if message["tool_call_id"] == "debug-e2e-call-3")
-        assert json.loads(invocation["content"][0]["text"])["arguments"] == {"proof": "authorized-continuation"}
+        assert json.loads(invocation["content"][1]["text"])["arguments"] == {"proof": "authorized-continuation"}
         assert secure.exchanges == secure.registrations == 1
         if child:
             compiled = [event for event in replay.control.events if event["phase"] == "agent.graph.compiled" and event.get("details", {}).get("thread_id") == thread]
@@ -294,7 +294,7 @@ async def test_current_agent_reads_original_thread_mailbox_after_backend_restart
             }))
             await wait_for_job_done(client, accepted.raise_for_status().json()["data"]["job_id"], max_attempts=120)
             wire = json.loads((replay.artifacts / f"{calls[-1]}.json").read_text())["request"]
-            batch = json.loads(next(message["content"] for message in reversed(wire["messages"]) if message["role"] == "tool"))
+            batch = json.loads(next(message["content"] for message in reversed(wire["messages"]) if message["role"] == "tool"))["result"]
             assert batch["thread_id"] == thread
             assert {message["source_id"] for message in batch["messages"]} == expected
             assert all(message["session_id"] == session and message["thread_id"] == thread for message in batch["messages"])

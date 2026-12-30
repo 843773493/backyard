@@ -41,8 +41,10 @@ PHASES = {
 
 @pytest.mark.parametrize("chat_backend", [{"assisted_settings": True, "tool_continuation": True}],
                          indirect=True, scope="function")
-@pytest.mark.parametrize("victim", ["backend", "worker"])
-@pytest.mark.parametrize("window", tuple(PHASES), ids=tuple(PHASES))
+@pytest.mark.parametrize(("window", "victim"), [
+    (window, victim) for window in PHASES for victim in ("backend", "worker", "direct")
+    if victim != "direct" or window != "before_parent_result"
+])
 def test_programmatic_settings_crash_reconciles_without_replay(
     request: pytest.FixtureRequest,
     chat_backend: tuple[str, Path, object],
@@ -113,13 +115,17 @@ def test_programmatic_settings_crash_reconciles_without_replay(
                     "action": "process", "name": "chat_backend", "operation": "status",
                 })["pid"]
                 backend = psutil.Process(backend_pid)
-                worker, = (child for child in backend.children() if child.name() in {"monty", "monty.exe"})
-                killed = worker if victim == "worker" else backend
+                workers = [child for child in backend.children() if child.name() in {"monty", "monty.exe"}]
+                if victim == "direct":
+                    assert not workers
+                killed = backend
+                if victim == "worker":
+                    killed, = workers
                 killed.kill()
                 # 等待系统退出通知。空闲 Worker 的父池可在下一次领取或关闭时回收退出码。
                 asyncio.run(asyncio.wait_for(wait_process_exit(killed.pid), 10))
                 control_request(address, {"action": "release_match", "barrier_id": barrier_id})
-                if victim == "backend":
+                if victim != "worker":
                     stopped = control_request(address, {
                         "action": "process", "name": "chat_backend", "operation": "stop",
                     })
@@ -128,6 +134,9 @@ def test_programmatic_settings_crash_reconciles_without_replay(
                         "action": "process", "name": "chat_backend", "operation": "start",
                     })
                     assert status["port"] == int(backend_url.rsplit(":", 1)[1])
+                    # 二次启动复核第一次恢复写回的结果不会重复派发。
+                    control_request(address, {"action": "process", "name": "chat_backend", "operation": "stop"})
+                    status = control_request(address, {"action": "process", "name": "chat_backend", "operation": "start"})
                 else:
                     status = control_request(address, {
                         "action": "process", "name": "chat_backend", "operation": "status",
@@ -151,7 +160,7 @@ def test_programmatic_settings_crash_reconciles_without_replay(
                 assert result["source_request_id"] and result["session_request_id"]
                 assert len([event for event in replay.control.events
                             if event["phase"] == "programmatic.before_dispatch"
-                            and event.get("details", {}).get("thread_id") == identity["thread_id"]]) == 7
+                            and event.get("details", {}).get("thread_id") == identity["thread_id"]]) == (0 if victim == "direct" else 7)
                 assert result["errors"] == []
                 storage = RolloutContextStore(workspace / ".bkyd" / "sessions").storage
                 items = storage.read_items(identity["session_id"], identity["thread_id"])
@@ -174,12 +183,21 @@ def test_programmatic_settings_crash_reconciles_without_replay(
                     assert projection.projection_identity.model_call_id == parent_result.projection_identity.model_call_id
                     assert projection.payload["content"] == parent_result.payload["content"]
                 parent_payload = json.loads(parent_result.payload["content"])
-                if victim == "backend":
+                if victim == "direct":
+                    assert parent_payload["status"] == ("error" if window == "before_commit" else "partial")
+                    assert parent_payload["error"]["code"] == (
+                        "tool_outcome_unknown" if window == "before_commit" else "result_unavailable"
+                    )
+                    receipt = parent_payload["result"]
+                    assert receipt["state"] == ("unknown" if window == "before_commit" else "active")
+                    assert receipt["operation_id"] == event["operation_id"]
+                    return
+                if victim != "worker":
                     assert parent_result.payload["tool_outcome"] == "unknown"
-                    assert parent_payload["status"] == "unknown"
+                    assert parent_payload["status"] == "partial"
                 else:
                     # 返回值已交给宿主后销毁空闲 Worker 不改变已完成的结果。
-                    assert parent_payload["status"] == ("completed" if window == "before_parent_result" else "unknown")
+                    assert parent_payload["status"] == ("success" if window == "before_parent_result" else "partial")
                     records = [json.loads(path.read_text(encoding="utf-8")) for path in replay.artifacts.glob("*.json")]
                     captured = {item["identity"]["model_call_id"]: item["request"] for item in records
                                 if item["identity"]["session_id"] == identity["session_id"]}
@@ -200,7 +218,7 @@ def test_programmatic_settings_crash_reconciles_without_replay(
                                 and event.get("details", {}).get("thread_id") == identity["thread_id"]]
                 assert receipt["operation_id"] == phase_event["operation_id"]
                 assert receipt["state"] == ("unknown" if window == "before_commit" else "active")
-                assert settings_call["status"] == ("unknown" if window == "before_commit" else "succeeded")
+                assert settings_call["status"] == ("error" if window == "before_commit" else "success")
             finally:
                 if process.poll() is None:
                     process.kill()

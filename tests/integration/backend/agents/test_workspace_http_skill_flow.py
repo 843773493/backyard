@@ -13,6 +13,7 @@ import pytest
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.api_helpers import with_message_run_operation_id
+from tests.support.api_waiters import wait_for_active_local_workspace
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
@@ -72,6 +73,7 @@ async def test_private_http_skill_updates_rebinds_explicitly_and_replays_frozen_
     receipts: dict[str, object] = {}
     try:
         async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, timeout=60, trust_env=False) as client:
+            await wait_for_active_local_workspace(base_url, LOCAL_TOKEN_HEADERS)
             info = await client.get("/api/v1/workspace")
             assert info.status_code == 200, info.text
             assert len(source.requests) == 1
@@ -110,7 +112,7 @@ async def test_private_http_skill_updates_rebinds_explicitly_and_replays_frozen_
             frozen_wire = json.dumps(state.requests[-1], ensure_ascii=False)
             assert "共享网络初始正文 Ω" in frozen_wire
             assert "封存后发布的当前正文 Ω" not in frozen_wire
-            loaded, = [json.loads(item["content"]) for item in state.requests[-1]["messages"]
+            loaded, = [json.loads(item["content"])["result"] for item in state.requests[-1]["messages"]
                        if item.get("role") == "tool" and item.get("tool_call_id") == "private_initial"]
             assert loaded["status"] == "loaded" and loaded["tracked"] is True, loaded
             assert loaded["content_hash"] == "sha256:" + sha256("共享网络初始正文 Ω\n".encode()).hexdigest()
@@ -173,6 +175,7 @@ async def test_private_http_skill_updates_rebinds_explicitly_and_replays_frozen_
 
         close_gateway_process(gateway)
         gateway = start("gateway-restarted")
+        await wait_for_active_local_workspace(base_url, LOCAL_TOKEN_HEADERS)
         async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, timeout=60, trust_env=False) as client:
             state.plan(session_id, thread_id, _text_reply("PRIVATE_COLD_REPLAY_OK"))
             job = await _job(client, session_id)

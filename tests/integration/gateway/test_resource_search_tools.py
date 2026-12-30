@@ -359,9 +359,9 @@ async def test_model_execution_invokes_discovery_and_resource_search_through_gat
             wire = case.request(calls[-1])
             tool_messages = [message for message in wire["messages"] if message["role"] == "tool"]
             assert len(tool_messages) == 4 and all(message["name"] == "invoke_extension_tool" for message in tool_messages)
-            assert {message["tool_call_id"]: json.loads(message["content"]) for message in tool_messages} == raw_results
+            assert {message["tool_call_id"]: json.loads(message["content"])["result"] for message in tool_messages} == raw_results
             discovery_wire, = [message for message in case.request(calls[1])["messages"] if message["role"] == "tool"]
-            assert json.loads(discovery_wire["content"]) == raw_results["call_discover"]
+            assert json.loads(discovery_wire["content"])["result"] == raw_results["call_discover"]
             assert len(case.requests()) == 6 and case.call_count(targets[0], main_threads[0]) == 0
             assert case.call_count(targets[1], main_threads[1]) == 1
             assert not ui.cookies and not (federated_search_network.stopped / ".bkyd/sessions").exists()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from unittest.mock import Mock
 
 import pytest
@@ -80,9 +81,9 @@ async def test_run_code_dispatches_through_the_registered_tool_node(program_pool
 
     assert result.status != "error"
     assert calls == [7]
-    assert '"status": "completed"' in result.content
+    assert '"status": "success"' in result.content
     assert '"tool_name": "lookup"' in result.content
-    assert '"return_value": {"value": 7}' in result.content
+    assert '"result": {"value": 7}' in result.content
 
 
 async def test_run_code_marks_confirmation_required_calls_not_started(program_pool):
@@ -110,8 +111,8 @@ async def test_run_code_marks_confirmation_required_calls_not_started(program_po
         request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert '"status": "partial"' in result.content
-    assert '"status": "not_started"' in result.content
+    assert '"status": "error"' in result.content
+    assert '"code": "permission_denied"' in result.content
 
 
 async def test_run_code_applies_confirmation_policy_to_dynamic_mcp_target(program_pool):
@@ -146,7 +147,7 @@ async def test_run_code_applies_confirmation_policy_to_dynamic_mcp_target(progra
         request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert '"status": "not_started"' in result.content
+    assert '"code": "permission_denied"' in result.content
     assert "需要显式人工确认" in result.content
     assert calls == []
 
@@ -231,7 +232,7 @@ async def test_parallel_read_results_keep_input_order_when_completion_is_reverse
     )
 
     assert completions == [2, 1]
-    assert '"return_value": [{"operation_id":' in result.content
+    assert '"result": [{"operation_id":' in result.content
     assert result.content.index('"sequence": 0') < result.content.index('"sequence": 1')
 
 
@@ -344,7 +345,7 @@ async def test_repeated_same_argument_subcalls_get_distinct_stable_operation_ids
     assert [event[2] for event in started] == [0, 1]
     assert len({event[3] for event in started}) == 2
     assert started[0][3].startswith("cop_") and started[1][3].startswith("cop_")
-    assert '"status": "completed"' in result.content
+    assert '"status": "success"' in result.content
 
 
 async def test_same_parent_tool_call_id_in_later_model_call_gets_new_subcall_identity(program_pool):
@@ -440,7 +441,7 @@ async def test_parallel_writes_use_one_execution_slot(program_pool):
         request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert '"status": "completed"' in result.content
+    assert '"status": "success"' in result.content
     assert peak == 1
     assert writes == [1, 2]
 
@@ -554,9 +555,9 @@ async def test_read_slot_limit_is_shared_by_nested_parents_and_ordinary_call(pro
     ordinary, *results = await asyncio.gather(
         execute_parent("ordinary"), execute_parent("parent-a"), execute_parent("parent-b"),
     )
-    assert ordinary.content == "99"
+    assert json.loads(ordinary.content) == {"status": "success", "result": "99"}
 
-    assert all('"status": "completed"' in result.content for result in results)
+    assert all('"status": "success"' in result.content for result in results)
     assert peak == 10
 
 
@@ -605,7 +606,7 @@ async def test_disabled_tool_is_not_started_and_parallel_child_cancellation_is_p
     )
 
     assert '"status": "partial"' in result.content
-    assert '"status": "cancelled"' in result.content
+    assert '"code": "aborted"' in result.content
     assert calls == [1]
 
 
@@ -718,7 +719,7 @@ async def test_pause_between_programmatic_calls_blocks_the_next_child_until_resu
         pause.resume()
         result = await asyncio.wait_for(task, timeout=1)
 
-    assert '"status": "completed"' in result.content
+    assert '"status": "success"' in result.content
     assert calls == [1, 2]
 
 
@@ -753,7 +754,7 @@ async def test_policy_disabled_registered_tool_is_not_executed(program_pool):
         request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert '"status": "not_started"' in result.content
+    assert '"code": "permission_denied"' in result.content
     assert calls == []
 
 
@@ -848,7 +849,7 @@ async def test_invalid_child_arguments_do_not_enter_tool_body(program_pool):
         request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert '"status": "partial"' in result.content
+    assert '"status": "error"' in result.content
     assert '"status": "error"' in result.content
     assert calls == []
 
@@ -942,7 +943,7 @@ async def test_programmatic_mcp_same_tool_name_routes_to_each_frozen_gateway_tar
         request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert '"return_value": ["alpha", "beta"]' in result.content
+    assert '"result": ["alpha", "beta"]' in result.content
     assert calls == [("alpha", "x"), ("beta", "x")]
 
 
@@ -993,7 +994,7 @@ async def test_programmatic_mcp_replacement_does_not_fall_back_and_invalid_param
         request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert '"status": "partial"' in result.content
+    assert '"status": "error"' in result.content
     assert "连接身份不一致" in result.content
     assert calls == []
 
@@ -1024,7 +1025,7 @@ async def test_programmatic_mcp_replacement_does_not_fall_back_and_invalid_param
         valid_request, lambda child: valid_node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert '"status": "partial"' in invalid_result.content
+    assert '"status": "error"' in invalid_result.content
     assert "issues" in invalid_result.content
     assert calls == []
 
@@ -1077,7 +1078,7 @@ async def test_two_programmatic_parents_serialize_writes_and_unknown_effects(pro
         execute("orchestration-b", ["workspace/real.txt"]),
     )
 
-    assert all('"status": "completed"' in result.content for result in results)
+    assert all('"status": "success"' in result.content for result in results)
     assert peak == 1
     assert sorted(writes) == ["workspace/alias.txt", "workspace/real.txt", "workspace/real.txt"]
 
@@ -1149,7 +1150,7 @@ async def test_two_programs_serialize_file_path_and_uri_alias_writes(program_poo
             execute("parent-a", ["same.txt", uri]),
             execute("parent-b", [uri]),
         )
-        assert all('"status": "completed"' in result.content for result in results)
+        assert all('"status": "success"' in result.content for result in results)
         assert peak == 1
         assert len(writes) == 3 and all(path == uri for path, _ in writes)
         assert target.read_text(encoding="utf-8") in {value for _, value in writes}

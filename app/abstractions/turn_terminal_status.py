@@ -19,6 +19,26 @@ ToolResultRecovery = Literal["observation", "restart"]
 ToolResultContent = str | list[str | dict[str, object]]
 
 
+def failure_result(code: str, message: str, result: object = None, *, partial: bool = False) -> dict:
+    return {"status": "partial" if partial else "error", "result": result,
+            "error": {"code": code, "message": message}}
+
+
+def program_result(calls: list[dict], value: object, error: str | None = None) -> dict:
+    """程序的退出状态不能覆盖已登记操作的执行结论。"""
+    ordered = sorted(calls, key=lambda call: call["sequence"])
+    unknown = [call["operation_id"] for call in ordered
+               if call.get("error", {}).get("code") == "tool_outcome_unknown"]
+    if error is None and all(call["status"] == "success" for call in ordered):
+        return {"status": "success", "result": value, "calls": ordered}
+    reason = error or "有子操作未成功，请逐项检查 calls 中的原操作和错误。"
+    if unknown:
+        reason += f" 操作 {', '.join(unknown)} 的结果尚未确认，请按原身份核实，不要重跑程序。"
+    return {**failure_result("tool_outcome_unknown" if unknown else "program_error" if error else "subcall_error",
+                             reason, value, partial=any(call["status"] in {"success", "partial"} for call in ordered)),
+            "calls": ordered}
+
+
 def tool_result_content_text(content: object) -> str:
     """工具事件与 request carrier 共用同一正文文本投影。"""
     if isinstance(content, str):

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import httpx
 import pytest
 from backyard_process_runtime import bounded_command_args
 
@@ -22,9 +23,17 @@ from tests.integration.clients.web.test_basic_chat_tool_loop import (
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_loop_web_assets as chat_loop_web_assets,  # noqa: PLC0414
 )
+from tests.support.developer_tools import (
+    enable_developer_tools_plugins,
+    seed_developer_tools_package,
+)
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import integration_ports_for_file
-from tests.support.processes.gateway import close_gateway_process, start_gateway_process
+from tests.support.processes.gateway import (
+    LOCAL_TOKEN_HEADERS,
+    close_gateway_process,
+    start_gateway_process,
+)
 
 
 @pytest.mark.parametrize(
@@ -38,6 +47,7 @@ async def test_manual_sse_programmatic_settings_through_workbench(
     chat_backend: tuple[str, Path, object],
     chat_backend_backyard_home: Path,
     chat_loop_web_assets: Path,
+    prepared_developer_tools_package: Path,
 ) -> None:
     backend_url, workspace, replay = chat_backend
     test_file = Path(request.node.path)
@@ -45,6 +55,7 @@ async def test_manual_sse_programmatic_settings_through_workbench(
     ports = integration_ports_for_file(test_file)
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "需要真实 Chromium"
+    seed_developer_tools_package(prepared_developer_tools_package, chat_backend_backyard_home)
     gateway = start_gateway_process(
         workspace_root=workspace,
         default_backend_url=backend_url,
@@ -58,6 +69,12 @@ async def test_manual_sse_programmatic_settings_through_workbench(
         "bun", "tests/integration/clients/web/programmatic_settings_sse.mjs",
     ]
     try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS, timeout=60) as client:
+            owner = (await client.get("/api/gateway/workspaces")).json()["data"]["active_workspace"]
+            await enable_developer_tools_plugins(
+                client, gateway_id=owner["gateway_id"], workspace_id=owner["workspace_id"],
+                package_version=prepared_developer_tools_package.name, plugin_ids=("terminal",),
+            )
         with chromium_temporary_environment(run.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(
                 subprocess.run,
@@ -101,12 +118,26 @@ async def test_manual_sse_programmatic_settings_through_workbench(
         for record in captures if record["identity"]["session_id"] in evidence["sessions"]
     }
     assert set(records) == set(evidence["planned"])
-    assert len(evidence["planned"]) == 6
+    assert len(evidence["planned"]) == 12
+    terminal = [
+        (msg["tool_call_id"], json.loads(msg["content"]))
+        for msg in records[evidence["planned"][9]]["messages"] if msg["role"] == "tool"
+    ]
+    assert [key for key, _ in terminal] == ["terminal-list", "terminal-assign", "terminal-summary"]
+    plain, assigned, summary = (value for _, value in terminal)
+    assert plain == {"status": "success", "result": {"sessions": []}}
+    assert assigned["status"] == summary["status"] == "success"
+    assert assigned["result"] is None and summary["result"] == {"count": 0, "sessions": []}
+    assert assigned["calls"][0]["operation_id"] != summary["calls"][0]["operation_id"]
+    for model_call in evidence["planned"][10:]:
+        assert [(msg["tool_call_id"], json.loads(msg["content"])) for msg in records[model_call]["messages"]
+                if msg["role"] == "tool"] == terminal
     assert evidence["ordinary_tool_rows"] == 3
     ordinary_request = records[evidence["planned"][3]]
     results = [message for message in ordinary_request["messages"] if message["role"] == "tool"]
     assert [message["tool_call_id"] for message in results] == ["ordinary-preview", "ordinary-apply", "ordinary-read"]
-    preview, applied, read = (json.loads(message["content"]) for message in results)
+    assert all(json.loads(message["content"])["status"] == "success" for message in results)
+    preview, applied, read = (json.loads(message["content"])["result"] for message in results)
     assert preview["preview_id"] == evidence["ordinary"]["preview_id"]
     assert preview["source_changes"]["after"] == preview["effective_changes"]["after"] == {
         "llm/model_plans/default/name": "日常方案", "llm/model_plans/naming/name": "普通命名验收",
@@ -133,31 +164,31 @@ async def test_manual_sse_programmatic_settings_through_workbench(
     assert evidence["resources"]["chromium_processes"]
     assert evidence["resources"]["node_max_rss_kb"] > 0
     assert evidence["resources"]["chromium_closed"] is True
-    next_request = records[evidence["planned"][-1]]
+    next_request = records[evidence["planned"][5]]
     parent_results = [
         message for message in next_request["messages"]
         if message.get("role") == "tool" and message.get("tool_call_id") == "parent-program-call"
     ]
     assert len(parent_results) == 1
     parent_result = json.loads(parent_results[0]["content"])
-    assert parent_result["status"] == "completed"
+    assert parent_result["status"] == "success"
     assert len(parent_result["calls"]) == 7
     assert all({"operation_id", "sequence", "tool_name", "status"}.issubset(call) for call in parent_result["calls"])
     assert all("result" not in call and "error" not in call for call in parent_result["calls"])
     assert sum(call["target"] == "apply_settings" for call in parent_result["calls"]) == 1
     assert sum(call["target"] == "read_settings" for call in parent_result["calls"]) == 3
     assert sum(call["target"] == "preview_settings" for call in parent_result["calls"]) == 3
-    assert all(call["status"] == "succeeded" for call in parent_result["calls"])
+    assert all(call["status"] == "success" for call in parent_result["calls"])
     assert all(record["model"] == "browser-chat-tool-loop-stub" for record in records.values())
     assert evidence["mode"] == "handwritten-sse"
     assert len([message for message in next_request["messages"] if message.get("role") == "tool"]) == 1
     receipt, = [call["receipt"] for call in parent_result["calls"] if call["target"] == "apply_settings"]
     assert receipt["state"] == "active" and receipt["saved"] and receipt["operation_id"] != applied["operation_id"]
-    assert parent_result["return_value"]["draft_revision"] == 2
+    assert parent_result["result"]["draft_revision"] == 2
     assert len({call["operation_id"] for call in parent_result["calls"]}) == len(parent_result["calls"])
     events = replay.control.events
     comparison = {}
-    for name, session, expected in zip(("ordinary", "programmatic"), evidence["sessions"], (4, 2), strict=True):
+    for name, session, expected in zip(("ordinary", "programmatic"), evidence["sessions"][:2], (4, 2), strict=True):
         calls = [record["identity"]["model_call_id"] for record in captures if record["identity"]["session_id"] == session]
         received = [event for event in events if event["phase"] == "model.request_received" and event["operation_id"] in calls]
         assert len(received) == len(calls) == expected

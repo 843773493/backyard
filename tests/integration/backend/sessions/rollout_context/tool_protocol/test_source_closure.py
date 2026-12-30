@@ -256,7 +256,7 @@ async def test_failed_parallel_result_keeps_skill_pending_until_complete_group(
     results = messages[call_index + 1:call_index + 3]
     assert [message["role"] for message in results] == ["tool", "tool"]
     assert [message["tool_call_id"] for message in results] == list(provider_ids)
-    assert json.loads(str(results[0]["content"]))["status"] == "loaded"
+    assert json.loads(str(results[0]["content"]))["result"]["status"] == "loaded"
     assert results[1]["content"] == "ResourceIdentity resource_identity 不得携带路径/URI/credential 形态"
     occurrences = [index for index, message in enumerate(messages) if body in json.dumps(message, ensure_ascii=False)]
     assert len(occurrences) == 1 and occurrences[0] > call_index + 2

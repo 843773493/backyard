@@ -46,7 +46,7 @@ async def test_python_tool_result_preserves_streams_without_interpreter_locator(
     await _completed(case.client, job_id)
     assert "python_exec" in {entry["function"]["name"] for entry in case.request(calls[0])["tools"]}
     tool_results = [message for message in case.request(calls[-1])["messages"] if message["role"] == "tool"]
-    result, = [json.loads(message["content"]) for message in tool_results]
+    result, = [json.loads(message["content"])["result"] for message in tool_results]
     assert result == {"returncode": 0, "stdout": "python stdout Ω\n", "stderr": "python stderr Ω\n"}
     assert str(case.workspace) not in json.dumps(result, ensure_ascii=False)
     assert len(tool_results) == 1
@@ -129,7 +129,7 @@ async def test_python_script_failures_return_to_model_without_ending_turn(
     provider_results = []
     for call in calls[1:]:
         message = [m for m in case.request(call)["messages"] if m["role"] == "tool"][-1]
-        provider_results.append(json.loads(message["content"]))
+        provider_results.append(json.loads(message["content"])["result"])
     import_failure, timeout, success = provider_results
     cause = f"ModuleNotFoundError: No module named '{missing_module}'"
     assert import_failure["result"] == f"{cause}（退出码 1）"
@@ -149,7 +149,7 @@ async def test_python_script_failures_return_to_model_without_ending_turn(
     assert not any(event["type"] == "stream.failed" for event in events)
     completed = [event["payload"] for event in events if event["type"] == "tool.completed"]
     assert [entry["status"] for entry in completed] == ["failed", "failed", "completed"]
-    assert [json.loads(entry["result"]) for entry in completed] == provider_results
+    assert [json.loads(entry["result"])["result"] for entry in completed] == provider_results
     history = await case.client.post(f"/api/v1/sessions/{session}/history", json={
         "turn_ids": [turn_id], "tool_call_ids": [entry["tool_call_id"] for entry in completed],
         "include": ["tool_call", "tool_result", "final_response"],
@@ -158,6 +158,6 @@ async def test_python_script_failures_return_to_model_without_ending_turn(
     detail, = history.json()["data"]["items"]
     results = [item for item in detail["response_items"] if item["kind"] == "tool_result"]
     assert [item["tool_outcome"] for item in results] == ["failure", "failure", "success"]
-    assert [json.loads(item["result"]) for item in results] == provider_results
+    assert [json.loads(item["result"])["result"] for item in results] == provider_results
     assert "789135509" in detail["final_response"]
     case.record("python-script-failure-recovery", {"provider_results": provider_results, "events": events})

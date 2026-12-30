@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
 from langchain_core.tools import BaseTool, StructuredTool
+
+from app.agents.tool_result_text import ToolFailure
 
 from .contracts import (
     BreakpointInput,
@@ -151,8 +154,18 @@ def _build_tool(
     action = cast(
         Callable[..., Awaitable[str]], getattr(factory, registration.action_name)
     )
+
+    async def execute(**arguments: object) -> tuple[str, ToolFailure | None]:
+        result = await action(**arguments)
+        payload = json.loads(result)
+        if payload.get("ok") is False:
+            error = payload["error"]
+            code = "tool_outcome_unknown" if error["code"] == "DEBUG_STOP_RESULT_UNKNOWN" else error["code"]
+            return result, ToolFailure(code, error["message"])
+        return result, None
+
     return StructuredTool.from_function(
-        coroutine=action,
+        coroutine=execute, response_format="content_and_artifact",
         name=name,
         description=registration.description,
         args_schema=registration.input_model,

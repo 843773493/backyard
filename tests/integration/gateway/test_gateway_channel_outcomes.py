@@ -307,7 +307,7 @@ def _send_result(request, call_id, *, expected="sent"):
         and any(call.get("id") == call_id for call in message.get("tool_calls", [])))
     messages = [message for message in messages[start + 1:] if message.get("role") == "tool" and message.get("tool_call_id") == call_id]
     assert len(messages) == 1, messages
-    result = json.loads(messages[0]["content"])
+    result = json.loads(messages[0]["content"])["result"]
     assert result["delivery"]["status"] == expected, result
     assert result["delivery"]["platform_message_ids"]
     return result
@@ -390,7 +390,7 @@ async def test_model_tool_progress_and_proactive_send_reach_next_request(channel
         detail = await _wait_turn(case, bound, {"turn_id": response.json()["data"]["turn_id"]})
         rejected = next(message for message in _request(case, selected_calls[1])["messages"]
             if message.get("role") == "tool" and message.get("tool_call_id") == "ambiguous-send")
-        rejected = json.loads(rejected["content"])
+        rejected = json.loads(rejected["content"])["result"]
         assert rejected["status"] == "failed" and len(rejected["context"]["bindings"]) == 2
         selected_result = _send_result(_request(case, selected_calls[2]), "selected-send")
         assert selected_result["binding"]["chat"]["conversation_id"] == "second-target"
@@ -425,7 +425,7 @@ async def test_model_tool_progress_and_proactive_send_reach_next_request(channel
         for call_id in ("fork-no-binding", "fork-parent-target"):
             result = next(message for message in _request(case, fork_calls[-1])["messages"]
                 if message.get("role") == "tool" and message.get("tool_call_id") == call_id)
-            result = json.loads(result["content"])
+            result = json.loads(result["content"])["result"]
             assert result["status"] == "failed" and result["context"]["bindings"] == []
         assert len((await _send_state(control))["receipts"]) == 4
         (case.context.artifacts_dir / "channel-tool-evidence.json").write_text(json.dumps({

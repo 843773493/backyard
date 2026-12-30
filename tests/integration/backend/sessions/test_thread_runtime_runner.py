@@ -2997,8 +2997,8 @@ async def test_real_runner_refreshes_tracked_skill_in_same_generation_and_stops_
     assert frozen_catalog.entries[skill_name].activation_revision == original_activation.revision
     assert frozen_catalog.catalog_revision == original_catalog.revision
     receipt = next(
-        json.loads(message["content"]) for message in case.model_requests[1]["messages"]
-        if message.get("role") == "tool" and json.loads(message["content"]).get("name") == skill_name
+        json.loads(message["content"])["result"] for message in case.model_requests[1]["messages"]
+        if message.get("role") == "tool" and json.loads(message["content"])["result"].get("name") == skill_name
     )
     assert receipt["status"] == "loaded" and receipt["tracked"] is True
     assert receipt["revision"] == original_activation.revision
@@ -3402,7 +3402,7 @@ async def test_real_runner_skill_tool_consumes_frozen_provenance_after_live_refr
         assert "冻结 Skill 正文 Ω 001" in serialized
         assert "当前 live Skill 正文 Ω 002" not in serialized
     receipts = [
-        json.loads(message["content"])
+        json.loads(message["content"])["result"]
         for message in case.model_requests[-1]["messages"]
         if message.get("role") == "tool"
     ]

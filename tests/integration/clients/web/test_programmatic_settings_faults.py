@@ -104,24 +104,24 @@ async def test_programmatic_settings_fault_branches(
                for call in evidence["planned"][1::2]]
     assert len(replies) == 9
     abandoned, stale, expired, preview, cross, conflict, revoked, response_lost, delayed = replies
-    assert abandoned["return_value"]["state"] == "abandoned"
+    assert abandoned["result"]["state"] == "abandoned"
     assert not any(call.get("target") == "apply_settings" for call in abandoned["calls"])
-    assert stale["return_value"]["result"]["reason"] == "draft_revision_conflict"
-    assert preview["status"] == "completed" and preview["return_value"]
+    assert stale["result"]["result"]["reason"] == "draft_revision_conflict"
+    assert preview["status"] == "success" and preview["result"]
     for result in (expired, cross, conflict, revoked):
-        assert result["status"] == "partial"
+        assert result["status"] == ("error" if result is cross else "partial")
         assert result["calls"][-1]["target"] == "apply_settings"
-        assert result["calls"][-1]["status"] != "succeeded"
-    assert conflict["return_value"]["result"]["reason"] == "source_baseline_conflict"
-    assert "禁用" in revoked["calls"][-1]["error"]
-    assert all(row["status"] == "succeeded" for row in revoked["calls"][:-1])
-    assert expired["return_value"]["result"]["reason"] == "preview_invalid"
-    assert cross["return_value"]["result"]["reason"] == "preview_invalid"
-    assert delayed["status"] == "completed"
-    assert delayed["return_value"]["commit"]["state"] == "active"
-    assert delayed["return_value"]["activation_conditions"]["current_execution_unchanged"] is True
-    assert response_lost["status"] == "completed"
-    receipt = response_lost["return_value"]["result"]
+        assert result["calls"][-1]["status"] != "success"
+    assert conflict["result"]["result"]["reason"] == "source_baseline_conflict"
+    assert revoked["calls"][-1]["error"]["code"] == "permission_denied"
+    assert all(row["status"] == "success" for row in revoked["calls"][:-1])
+    assert expired["result"]["result"]["reason"] == "preview_invalid"
+    assert cross["result"]["result"]["reason"] == "preview_invalid"
+    assert delayed["status"] == "success"
+    assert delayed["result"]["commit"]["state"] == "active"
+    assert delayed["result"]["activation_conditions"]["current_execution_unchanged"] is True
+    assert response_lost["status"] == "success"
+    receipt = response_lost["result"]["result"]
     assert receipt["state"] == "active" and receipt["saved"] is True
     assert receipt["operation_id"] == evidence["response_lost_after_save"]["operation_id"]
     assert sum(event["phase"] == "programmatic.settings.before_commit"

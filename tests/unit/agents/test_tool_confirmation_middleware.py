@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -117,7 +118,7 @@ def test_custom_tool_confirmation_rejection_skips_target_execution(
     assert isinstance(messages, list)
     assert isinstance(messages[-1], ToolMessage)
     assert messages[-1].status == "error"
-    assert messages[-1].content == "不要执行这个表达式"
+    assert json.loads(messages[-1].content)["result"] == "不要执行这个表达式"
     assert state["messages"][0].model_dump() == original
 
 
@@ -208,7 +209,7 @@ async def test_async_rejection_commits_result_with_original_model_call(
     recorded = sink.complete_tool_without_execution.await_args
     assert recorded.kwargs == {"model_call_id": "model-call-approval", "reason": "user_approval"}
     assert recorded.args[0].tool_call_id == "call-approval"
-    assert recorded.args[0].content == "用户拒绝" and recorded.args[0].status == "error"
+    assert json.loads(recorded.args[0].content)["result"] == "用户拒绝" and recorded.args[0].status == "error"
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
@@ -274,14 +275,16 @@ async def test_direct_edit_executes_selected_tool_without_rewriting_emitting_cal
     assert output["messages"][-1].name == "original_tool"
     if selected == "selected_tool":
         assert received == [("用户编辑", "original-model", "original-call")]
-        assert output["messages"][-1].content == "用户编辑"
+        assert json.loads(output["messages"][-1].content)["result"] == "用户编辑"
         sink.complete_tool_without_execution.assert_not_called()
     else:
         assert received == []
         assert output["messages"][-1].status == "error"
         assert "unknown_tool is not a valid tool" in output["messages"][-1].content
         if asynchronous:
-            sink.complete_tool_without_execution.assert_awaited_once_with(output["messages"][-1], model_call_id="original-model", reason="policy_denied")
+            sink.complete_tool_without_execution.assert_awaited_once_with(
+                output["messages"][-1].model_copy(update={"id": None}), model_call_id="original-model", reason="policy_denied",
+            )
     assert assistant.model_dump() == original
     # 下一次相同 provider ID 没有审批时，不得复用上批编辑。
     assert middleware.after_model(
@@ -308,7 +311,7 @@ def test_direct_and_extension_requests_preserve_order_and_allowed_decisions(monk
     assert captured["review_configs"][0]["allowed_decisions"] == ["approve", "reject"]
     messages = cast(list[ToolMessage], result["messages"])
     assert messages[0].tool_call_id == "extension-id"
-    assert messages[0].content == "用户结果"
+    assert json.loads(messages[0].content)["result"] == "用户结果"
 
 
 @pytest.mark.parametrize("asynchronous", [True, False])

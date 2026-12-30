@@ -133,7 +133,7 @@ async def test_rejected_identity_and_correction_survive_workbench_refresh(
             tools = [message for message in recorded[-1]["request"]["messages"] if message["role"] == "tool"]
             assert [message["tool_call_id"] for message in tools] == ["rejected-0", "rejected-1", "rejected-2", "corrected-0"]
             assert [message["content"] for message in tools[:3]] == actual["live"]["results"]
-            result_payload = json.loads(tools[-1]["content"])
+            result_payload = json.loads(tools[-1]["content"])["result"]
             assert not {"resource_identity", "scope"} & result_payload.keys()
             assert result_payload["uri"] == workspace_session_inventory_uri(session["workspace_id"], gateway_authority=active_owner["gateway_id"])
             assert result_payload["view"] == "inventory"

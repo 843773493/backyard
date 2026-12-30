@@ -390,8 +390,8 @@ class MessageStreamIndex:
         with self._connection(write=True) as connection:
             if status == "running":
                 connection.execute(
-                    "INSERT INTO stream_pending_subcalls VALUES (?,?,?,?,?,?,?,NULL,NULL)",
-                    (stream, attempt, sequence, operation_id, tool_name, target, status),
+                    "INSERT INTO stream_pending_subcalls VALUES (?,?,?,?,?,?,?,?,NULL)",
+                    (stream, attempt, sequence, operation_id, tool_name, target, status, settings_key),
                 )
                 return
             result = connection.execute(

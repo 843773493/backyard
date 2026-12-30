@@ -68,4 +68,4 @@ async def test_main_agent_leaves_question_without_waiting_and_child_has_no_tool(
     assert (await service.summary(session, thread)).count == 0
     assert [row for row in activity.list(after=cursor) if row.status == "question_created"] == [created]
     results = [message for message in case.model_requests[1]["messages"] if message.get("role") == "tool"]
-    assert json.loads(results[-1]["content"])["status"] == "saved"
+    assert json.loads(results[-1]["content"])["result"]["status"] == "saved"

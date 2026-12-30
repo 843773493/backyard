@@ -260,7 +260,14 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
                 messages = record["request"]["messages"]
                 index, = [i for i, message in enumerate(messages) if message.get("tool_call_id") == lost_call]
                 assert index > 0 and messages[index - 1]["tool_calls"][0]["id"] == lost_call
-                assert messages[index] == {"role": "tool", "tool_call_id": lost_call, "content": expected}
+                receipt = messages[index]
+                assert receipt["role"] == "tool" and receipt["tool_call_id"] == lost_call
+                result = json.loads(receipt["content"])
+                assert result["status"] == "error"
+                assert result["error"]["code"] == (
+                    "aborted_before_dispatch" if boundary == "approval" else "tool_outcome_unknown"
+                )
+                assert result["error"]["message"] == expected
     await _publish(case, {"mcp": {"servers": {}}, "plugins": {"runtime": {"entries": []}}}, "loss-unbind")
     async with asyncio.timeout(20):
         while True:

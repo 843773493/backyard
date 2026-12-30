@@ -187,8 +187,8 @@ async def test_agent_transfer_registers_same_file_owner_and_preserves_native_dow
     }))
     assert response.status_code == 200, response.text
     await _completed(case.client, response.json()["data"]["job_id"])
-    receipt = json.loads(case.tool_result(session_id, calls[0] + ":tool-call:call_file_start")["content"])
-    handoff = json.loads(case.tool_result(session_id, calls[1] + ":tool-call:call_file_download")["content"])
+    receipt = json.loads(case.tool_result(session_id, calls[0] + ":tool-call:call_file_start")["content"])["result"]
+    handoff = json.loads(case.tool_result(session_id, calls[1] + ":tool-call:call_file_download")["content"])["result"]
     assert receipt["state"] in {"queued", "running", "committed"}, receipt
     assert handoff["state"] == "awaiting_user_confirmation", handoff
     assert handoff["download"] == {
@@ -208,7 +208,7 @@ async def test_agent_transfer_registers_same_file_owner_and_preserves_native_dow
     }, headers=headers)
     outline.raise_for_status()
     results = [part for part in outline.json()["data"]["items"][0]["response_items"] if part["kind"] == "tool_result"]
-    assert [json.loads(part["text"]) for part in results if part["text"]] == [handoff]
+    assert [json.loads(part["text"])["result"] for part in results if part["text"]] == [handoff]
 
     async with asyncio.timeout(10):
         while True:
@@ -271,7 +271,7 @@ async def test_agent_transfer_retries_original_target_uri(communication_triad: F
         }))
         await _completed(origin.client, response.raise_for_status().json()["data"]["job_id"])
         result = case.tool_result(session, planned[0] + ":tool-call:" + tool_call_id)
-        return json.loads(result["content"])
+        return json.loads(result["content"])["result"]
 
     # 在真实接收方持久登记服务器源，让测试控制同名文件出现的时机。
     headers = {"X-Backyard-Target-Gateway-Id": target.gateway_id, "X-Backyard-Workspace-Id": target.workspace_id}
@@ -364,7 +364,7 @@ async def test_agent_transfer_survives_thread_interrupt_and_remote_pause(
         }))
         response.raise_for_status()
         await asyncio.to_thread(case.replay.control.acknowledged, calls[1], phase, 60)
-        receipt = json.loads(case.tool_result(session, calls[0] + ":tool-call:start")["content"])
+        receipt = json.loads(case.tool_result(session, calls[0] + ":tool-call:start")["content"])["result"]
         assert receipt["state"] == "receiving", receipt
         operation = TRANSFER + "/" + receipt["operation_id"]
         async with asyncio.timeout(25):

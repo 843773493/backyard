@@ -197,7 +197,7 @@ class SkillGatewayCase:
             assert f"skill-gateway-owner-{gateway}" in wire
             if not allow_history:
                 assert f"skill-gateway-owner-{other}" not in wire
-        results = [json.loads(message["content"]) for message in continuation["messages"]
+        results = [json.loads(message["content"])["result"] for message in continuation["messages"]
                    if message["role"] == "tool" and message.get("name") == "skill_load"]
         result, = results
         assert result["error"] is None, result
@@ -614,7 +614,7 @@ async def test_model_glob_read_and_search_gateway_skill_children_without_activat
         "call_model_overview_root", "call_model_read_skill", "call_model_overview_references", "call_model_overview_scripts",
         "call_model_glob", "call_model_grep", "call_model_read_child",
     }
-    listed = [json.loads(tools[name]["content"]) for name in (
+    listed = [json.loads(tools[name]["content"])["result"] for name in (
         "call_model_overview_root", "call_model_overview_references", "call_model_overview_scripts",
     )]
     assert [result["node"]["uri"] for result in listed] == [root_uri, root_uri + "/references", scripts_uri]
@@ -696,7 +696,7 @@ async def test_read_skill_does_not_replace_call_frozen_activation(skill_gateways
         case.replay.control.release(calls[1], phase)
     await _completed(target.client, opened["job_id"])
     payload = case.request(calls[-1])
-    receipts = [json.loads(message["content"]) for message in payload["messages"]
+    receipts = [json.loads(message["content"])["result"] for message in payload["messages"]
                 if message["role"] == "tool" and message.get("name") == "skill_load"]
     receipt, = receipts
     assert receipt["status"] == "loaded" and receipt["tracked"] is False, receipt
@@ -772,7 +772,7 @@ async def test_collaboration_input_cold_restore_uses_frozen_owner_without_reques
     request_id = "req-owner-input-source"
     source_job = await case.send("a", source_session, "owner-send-to-b", request_id)
     await _completed(source.client, source_job["job_id"])
-    receipt, = [json.loads(message["content"]) for message in case.request(source_calls[-1])["messages"]
+    receipt, = [json.loads(message["content"])["result"] for message in case.request(source_calls[-1])["messages"]
                 if message["role"] == "tool" and message.get("name") == "send_message_to_thread"]
     marker = case.context.artifacts_dir / "barrier-after_input.json"
     await _until(marker.exists)

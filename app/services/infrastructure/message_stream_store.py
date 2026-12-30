@@ -42,6 +42,8 @@ from pydantic_core import from_json, to_json
 from app.abstractions.turn_terminal_status import (
     ToolResultCompletion,
     TurnTerminalStatusWriter,
+    failure_result,
+    program_result,
 )
 from app.core.bounded_json import bound_json_value
 from app.core.exceptions import NotFoundError
@@ -201,7 +203,9 @@ MESSAGE_STREAM_MAINTENANCE_STREAMS = 64
 MESSAGE_STREAM_MAINTENANCE_SECONDS = 1.0
 TRANSCRIPT_SETTLED_CACHE_MAX_THREADS = 256
 COMPOSER_PREDICTION_EVENT_SECONDS = 30
-RECOVERED_TOOL_RESULT_UNKNOWN = "工作区后端重启，工具执行结果未知；未确认执行完成，不会自动重放。"
+RECOVERED_TOOL_RESULT_UNKNOWN = json.dumps(failure_result(
+    "tool_outcome_unknown", "工作区后端重启，工具执行结果未知。请按原操作核查，不要重发。",
+), ensure_ascii=False)
 INTERRUPTING_ALLOWED_EVENT_TYPES = frozenset(
     {
         "block.completed",
@@ -2534,7 +2538,7 @@ class MessageStreamStore:
         # 提交整体替换缓存状态；线程复制捕获的版本，不阻塞事件循环或重复复制控制帧。
         return await asyncio.to_thread(snapshot_projection, self._cached_state(turn_stream_id))
 
-    async def interrupted_program(self, session_id: str, stream_id: str, attempt: str) -> str | None:
+    async def interrupted_program(self, session_id: str, stream_id: str, attempt: str, *, direct: bool = False) -> str | None:
         calls = await run_sync_shielded(self._stream_index(session_id).pending_subcalls, stream_id, attempt)
         if not calls:
             return None
@@ -2557,16 +2561,34 @@ class MessageStreamStore:
                     call["status"] = "cancelled"
                 else:
                     call["status"] = "unknown"
-        return json.dumps({
-            "status": "unknown", "calls": calls, "error": "程序执行中断。仅按原操作核对结果，未重放程序。",
-        }, ensure_ascii=False, separators=(",", ":"))
+            status = call["status"]
+            if status == "succeeded":
+                call["status"] = "success"
+            else:
+                code = {"unknown": "tool_outcome_unknown", "cancelled": "aborted",
+                        "not_started": "tool_not_started"}.get(status, "tool_error")
+                call.update(status="partial" if status == "partial" else "error",
+                            error={"code": code, "message": "程序中断，请核对原操作和回执，不要重发。"})
+        if direct:
+            call, = calls
+            receipt = call["receipt"]
+            if receipt["operation_id"] != call["operation_id"]:
+                raise MessageStreamError("设置回执与原操作身份不一致")
+            if call["status"] == "success":
+                result = failure_result("result_unavailable", "原操作已确认，但返回正文缺失，不要重复提交。", receipt, partial=True)
+            else:
+                result = {**call, "result": receipt}
+                del result["receipt"]
+        else:
+            result = program_result(calls, None, "程序执行中断，未重放程序。")
+        return json.dumps(result, ensure_ascii=False)
 
     async def reconcile_job_tools(
         self, *, admission: ExecutionAdmission, terminal_status_writer: TurnTerminalStatusWriter,
-    ) -> int:
+    ) -> str | None:
         """先持久化原 attempt 的真实终态，再闭合它的消息流镜像。"""
         if admission.turn_id is None:
-            return 0
+            return None
         session_id, thread_id, job_id = admission.session_id, admission.thread_id, admission.job_id
         try:
             stream = await self.open_existing(
@@ -2574,20 +2596,22 @@ class MessageStreamStore:
                 turn_id=admission.turn_id, execution_id=admission.execution_id,
             )
         except (MessageStreamNotFoundError, MessageStreamExpiredError):
-            return 0
+            return None
         stream_id = stream.turn_stream_id
         state = await self.get_state(stream_id)
         if state["job_id"] != job_id:
             raise MessageStreamError("工具恢复的持久消息流与原 Job owner 不一致")
         if state["stream_status"] in TERMINAL_STREAM_STATUSES:
-            return 0
-        reconciled = 0
+            return None
+        stream_verified = True
         for attempt in state["tool_executions"]:
             if attempt["status"] != "running":
                 continue
             program = None
-            if attempt.get("tool_name") == "run_code":
-                program = await self.interrupted_program(session_id, stream_id, attempt["tool_execution_id"])
+            if attempt.get("tool_name") in {"run_code", "apply_settings"}:
+                program = await self.interrupted_program(
+                    session_id, stream_id, attempt["tool_execution_id"], direct=attempt["tool_name"] == "apply_settings",
+                )
             completion = ToolResultCompletion(
                 model_call_id=attempt.get("model_call_id"),
                 tool_call_id=attempt.get("tool_call_id"),
@@ -2597,7 +2621,7 @@ class MessageStreamStore:
                 tool_outcome="unknown",
                 tool_execution=replace(
                     ToolExecutionEvidence.from_started_snapshot(state, attempt),
-                    status="failed", outcome="outcome_unknown",
+                    status="completed", outcome="outcome_unknown",
                 ),
             )
             if completion.tool_attempt_id != attempt.get("tool_execution_id"):
@@ -2608,7 +2632,8 @@ class MessageStreamStore:
                 completion=completion, recovery="observation" if program else "restart",
             )
             if item is None:
-                # 原流失败事件会收口尚未结束的 attempt，不能凭开始记录制造 tool.completed。
+                # 原调用声明本身未提交，不能把缺口解释为未开始。
+                stream_verified = False
                 continue
             payload = item.payload
             outcome = payload["tool_outcome"]
@@ -2642,8 +2667,7 @@ class MessageStreamStore:
                 tool_attempt_id=completion.tool_attempt_id, job_id=job_id,
                 event_id=f"tool-terminal:{item.item_id}",
             )
-            reconciled += 1
-        return reconciled
+        return stream_id if stream_verified else None
 
     def _process_paths(self, session_id: str, stream_id: str) -> tuple[Path, Path, Path]:
         events = native_io_path(self._stream_path(session_id, stream_id))

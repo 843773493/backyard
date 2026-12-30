@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import replace
@@ -25,6 +26,7 @@ from app.agents.tool_invocation_context import (
     tool_execution_boundary,
     tool_requires_commit,
 )
+from app.agents.tool_result_text import model_tool_message
 from app.core.execution_pause import current_execution_pause
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.turn_execution_scope import get_current_turn_execution_scope
@@ -51,6 +53,7 @@ class DerivedToolPolicyMiddleware(AgentMiddleware):
             return ToolMessage(
                 content=f"derived-tool-denied: 本次派生未授权或当前策略已撤销工具 {target!r}",
                 name=request.tool_call["name"], tool_call_id=request.tool_call["id"], status="error",
+                response_metadata={"error_code": "permission_denied"},
             )
         return None
 
@@ -121,6 +124,8 @@ class AgentToolNode(ToolNode):
         if denied := self._denied_result(execution_request, request.tool_call):
             return denied
         result = super()._execute_tool_sync(execution_request, input_type, config)
+        if isinstance(result, ToolMessage) and execution_request.tool is None:
+            result.response_metadata["error_code"] = "tool_not_found"
         return self._restore_emitting_tool_name(result, request.tool_call, input_type) if execution_request is not request else result
 
     async def _execute_tool_async(self, request: ToolCallRequest, input_type, config: RunnableConfig):
@@ -136,14 +141,16 @@ class AgentToolNode(ToolNode):
         async with nullcontext() if envelope or orchestration else tool_execution_boundary(tool):
             if denied := self._denied_result(execution_request, request.tool_call):
                 if not child:
-                    await complete_unexecuted_tool(request.state, denied, reason="policy_denied")
+                    await complete_unexecuted_tool(request.state, model_tool_message(denied), reason="policy_denied")
                 return denied
             result = await super()._execute_tool_async(execution_request, input_type, config)
+            if isinstance(result, ToolMessage) and result.status == "error" and tool is None:
+                result.response_metadata["error_code"] = "tool_not_found"
         if execution_request is not request:
             result = self._restore_emitting_tool_name(result, request.tool_call, input_type)
-            if execution_request.tool is None:
-                assert isinstance(result, ToolMessage)
-                await complete_unexecuted_tool(request.state, result, reason="policy_denied")
+        if tool is None and not child:
+            assert isinstance(result, ToolMessage)
+            await complete_unexecuted_tool(request.state, model_tool_message(result), reason="policy_denied")
         return result
 
     def _restore_emitting_tool_name(
@@ -183,6 +190,12 @@ class AgentToolNode(ToolNode):
                 if isinstance(item, Command) else item for item in response]
 
 
+def _invalid_arguments(error) -> str:
+    # 仅交付字段路径与约束，不把可能含凭据的输入对象复制进失败正文。
+    issues = [{"field": ".".join(map(str, item["loc"])), "rule": item["type"]} for item in error.errors()]
+    return json.dumps({"code": "invalid_arguments", "message": "工具参数无效，请核对字段和类型。", "issues": issues}, ensure_ascii=False)
+
+
 def adapt_agent_tool_node(
     node: ToolNode, *, direct_tool_enabled: Callable[[str], bool] | None = None,
 ) -> ToolNode:
@@ -194,7 +207,8 @@ def adapt_agent_tool_node(
         # 这两类工具缺少 coroutine 时，LangChain 会把整个 invoke 连同开始回调移到工作线程。
         if isinstance(tool, (StructuredTool, Tool)) and tool.coroutine is None:
             raise TypeError(f"直接工具 {tool.name!r} 缺少异步入口，请提供 coroutine 以在执行事件循环中登记工具回调")
-        tools.append(tool if tool.handle_tool_error else tool.model_copy(update={"handle_tool_error": True}))
+        tools.append(tool.model_copy(update={"handle_tool_error": tool.handle_tool_error or True,
+                                            "handle_validation_error": tool.handle_validation_error or _invalid_arguments}))
     return AgentToolNode(
         tools, name=node.name, direct_tool_enabled=direct_tool_enabled,
         tags=list(node.tags) if node.tags is not None else None,

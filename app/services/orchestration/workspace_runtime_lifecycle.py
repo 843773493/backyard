@@ -229,9 +229,13 @@ class WorkspaceRuntimeLifecycleService:
                     if job.resume_checkpoint_id is None:
                         if self._terminal_status_writer is None:
                             raise RuntimeError("无法安全恢复的执行缺少 canonical terminal owner")
-                        await self._message_stream_store.reconcile_job_tools(
+                        verified_stream = await self._message_stream_store.reconcile_job_tools(
                             admission=admission, terminal_status_writer=self._terminal_status_writer,
                         )
+                        if verified_stream is not None:
+                            # 所有已登记尝试均已有配对结果。只对该次执行中仍缺结果的完整声明有效。
+                            failure = failure or {"code": "execution_lost", "message": loss_message}
+                            failure.setdefault("details", {})["verified_tool_stream"] = verified_stream
                         if not self._terminal_status_writer.mark_job_terminal_status(
                             session_id=admission.session_id, thread_id=admission.thread_id,
                             job_id=job.job_id, status="execution_lost", failure=failure,

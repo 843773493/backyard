@@ -215,6 +215,48 @@ committed = await call("invoke_extension_tool", {"tool_name": "apply_settings", 
     after_revision: after.active_revision,
     source_request_id: afterRead.requestId, source_bytes: afterRead.bytes,
   };
+  evidence.phase = 'terminal';
+  const terminal = await openSession('检查当前 Thread 的终端列表。');
+  const assignment = 'item = await call("invoke_extension_tool", {"tool_name": "list_terminal_sessions", "arguments": {}})';
+  const codeCall = (id, code) => ({ label: id, calls: [{ id, name: 'run_code', arguments: { code } }] });
+  await send('检查当前 Thread 的终端列表。', [
+    extension('terminal-list', 'list_terminal_sessions', {}),
+    codeCall('terminal-assign', assignment),
+    codeCall('terminal-summary', assignment + '\nsessions = item["result"]["sessions"]\n{"count": len(sessions), "sessions": sessions}'),
+    { label: 'terminal-end', text: '终端列表核对完成。' },
+  ], terminal);
+  await expect(terminal.thread.getByText('终端列表核对完成。', { exact: true })).toBeVisible({ timeout: 60000 });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(terminal.thread.getByText('终端列表核对完成。', { exact: true })).toBeVisible({ timeout: 30000 });
+  evidence.phase = 'reopened';
+  await send('沿用刚才的结果。', [{ label: 'reopened', text: '已沿用原结果。' }], terminal);
+  await expect(terminal.thread.getByText('已沿用原结果。', { exact: true })).toBeVisible({ timeout: 30000 });
+  const activity = terminal.thread.locator('.chat-turn-activity').first();
+  const toggle = activity.locator(':scope > .chat-process-header > .chat-thinking-toggle');
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  await expect(activity.locator('.chat-activity-group').first()).toBeVisible();
+  for (const group of await activity.locator('.chat-activity-group > button').all()) {
+    if (await group.getAttribute('aria-expanded') === 'false') await group.click({ force: true });
+  }
+  const row = activity.locator('.chat-tool-row[data-response-sources*="terminal-summary"]');
+  await expect(row).toBeVisible();
+  const anchor = JSON.parse(await row.getAttribute('data-response-sources')).find(part => part.kind === 'tool_result');
+  if (!anchor) throw new Error('重开未找到已完成工具的来源');
+  const prefix = '/api/v1/sessions/' + terminal.sessionId;
+  const query = new URLSearchParams({ thread_id: terminal.threadId, item_id: anchor.source.item_id, quick: 'true' });
+  const { data: point } = await api(prefix + '/fork-source-point?' + query, undefined, headers);
+  const { data: fork } = await api(prefix + '/fork-context', {
+    idempotency_key: crypto.randomUUID(), mode: 'view_prefix_fork', title: '终端结果分支',
+    source_uri: point.source_uri, target_container_uri: point.child_container_uri,
+    source_view_id: point.source_view_id, anchor_item_id: point.anchor_item_id,
+  }, headers);
+  evidence.phase = 'fork';
+  await command('_workbench.open', `backyard://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${terminal.sessionId}/threads/${fork.thread_id}`);
+  const forkThread = page.locator(`.backyard-thread[data-thread-id="${fork.thread_id}"]`);
+  await send('核实原结果。', [{ label: 'forked', text: '分支已保留原结果。' }],
+    { sessionId: terminal.sessionId, threadId: fork.thread_id, thread: forkThread });
+  await expect(forkThread.getByText('分支已保留原结果。', { exact: true })).toBeVisible({ timeout: 30000 });
+  expect((await sourceRead()).data.layer_revision).toBe(after.layer_revision);
   const heapBeforeClose = await sampleHeap();
   processSamples.push(await sampleBrowserProcesses());
   evidence.resources = { sampled_js_heap_before_close_bytes: heapBeforeClose,

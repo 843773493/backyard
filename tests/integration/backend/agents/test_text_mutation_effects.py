@@ -277,7 +277,7 @@ async def test_real_agent_cancellation_persists_original_unknown_tool_result(mut
     events = await source.client.get(f"/api/v1/sessions/{session}/turns/{accepted['turn_id']}/message-stream/events")
     assert events.status_code == 200, events.text
     result, = [item["payload"] for item in events.json()["data"] if item["type"] == "tool.completed"]
-    receipt = json.loads(result["result"])
+    receipt = json.loads(result["result"])["result"]
     assert result["outcome"] == "outcome_unknown" and result["tool_name"] == "apply_patch"
     assert receipt["code"] == "cancellation_requested" and receipt["effect"] == "unknown" and receipt["retryable"] is False
     assert receipt["target"] == command.target
@@ -301,6 +301,6 @@ async def test_real_agent_cancellation_persists_original_unknown_tool_result(mut
     detail, = history.json()["data"]["items"]
     persisted, = [part for part in detail["response_items"] if part["kind"] == "tool_result"]
     assert persisted["source"]["item_id"] and persisted["tool_call_id"] == result["tool_call_id"]
-    assert json.loads(persisted["result"]) == receipt
+    assert json.loads(persisted["result"])["result"] == receipt
     (artifacts / "cancel-agent-events.json").write_text(json.dumps(cold.json(), ensure_ascii=False, indent=2), encoding="utf-8")
     (artifacts / "cancel-agent-history.json").write_text(json.dumps(history.json(), ensure_ascii=False, indent=2), encoding="utf-8")

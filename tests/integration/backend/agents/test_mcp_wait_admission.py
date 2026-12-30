@@ -165,7 +165,7 @@ async def test_active_model_call_adopts_authorization_with_original_execution(
             notice, = notices
             assert tool < notice
             result = next(message for message in records[-1]["messages"] if message.get("tool_call_id") == "debug-e2e-call-3")
-            assert json.loads(result["content"][0]["text"])["arguments"] == {"proof": "authorized-continuation"}
+            assert json.loads(result["content"][1]["text"])["arguments"] == {"proof": "authorized-continuation"}
         assert (replay.artifacts / f"{calls[1]}.json").read_bytes() == old_request
         assert secure.exchanges == secure.registrations == 1
 
@@ -210,8 +210,8 @@ async def test_user_input_finishes_before_authorization_continuation(pending_wai
     assert any("MCP 连接操作已核实成功" in str(message["content"]) for message in records[3]["messages"])
     results = [message for message in records[-1]["messages"] if message["role"] == "tool"]
     assert [message["tool_call_id"] for message in results] == ["debug-e2e-call-0", "debug-e2e-call-3", "debug-e2e-call-4"]
-    assert json.loads(results[-2]["content"])["results"][0]["status"] == "available"
-    assert json.loads(results[-1]["content"][0]["text"])["arguments"] == {"proof": "authorized-continuation"}
+    assert json.loads(results[-2]["content"])["result"]["results"][0]["status"] == "available"
+    assert json.loads(results[-1]["content"][1]["text"])["arguments"] == {"proof": "authorized-continuation"}
     assert wait.secure.exchanges == wait.secure.registrations == 1
 
 
@@ -371,8 +371,8 @@ async def test_wait_registered_after_authorization_observes_original_terminal_st
                                              accepted["turn_id"], deadline, index), 5)
         results = [message for message in records[-1]["messages"] if message["role"] == "tool"]
         assert [message["tool_call_id"] for message in results] == ["debug-e2e-call-0", "debug-e2e-call-2", "debug-e2e-call-3"]
-        assert json.loads(results[0]["content"])["operation"]["status"] == "succeeded"
-        assert json.loads(results[-1]["content"][0]["text"])["arguments"] == {"proof": "authorized-continuation"}
+        assert json.loads(results[0]["content"])["result"]["operation"]["status"] == "succeeded"
+        assert json.loads(results[-1]["content"][1]["text"])["arguments"] == {"proof": "authorized-continuation"}
         assert secure.exchanges == secure.registrations == 1
 
 

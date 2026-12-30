@@ -100,7 +100,7 @@ async def test_read_cursor_rechecks_transit_and_keeps_original_snapshot(
     try:
         dispatch = await _message(source, source_session, "分页读取目标的冻结历史")
         await asyncio.to_thread(control.acknowledged, first_call, tool_phase, 60)
-        first_result = json.loads(case.tool_result(source_session, first_call)["content"])
+        first_result = json.loads(case.tool_result(source_session, first_call)["content"])["result"]
         assert first_result["next_cursor"].startswith("rc2.") and first_result["has_more"] is True
         assert len(first_result["items"]) == 1
         assert "policy-frozen-question" in json.dumps(first_result["items"])
@@ -182,7 +182,7 @@ async def test_read_cursor_rechecks_transit_and_keeps_original_snapshot(
         if second_operation is not None:
             control.release(second_operation, send_phase)
 
-    second_result = json.loads(case.tool_result(source_session, second_call)["content"])
+    second_result = json.loads(case.tool_result(source_session, second_call)["content"])["result"]
     assert second_result["revision"] == first_result["revision"]
     assert len(second_result["items"]) == 1
     assert "policy-frozen-answer" in json.dumps(second_result["items"])
@@ -202,7 +202,7 @@ async def test_read_cursor_rechecks_transit_and_keeps_original_snapshot(
         assert target0 == target_page and target1.page_identity == pending.page_identity
         assert target1.page_ordinal == 1 and recovered1.target_result == target1.result
     results = [item for item in case.request(final)["messages"] if item["role"] == "tool"]
-    assert [(item["tool_call_id"], json.loads(item["content"])) for item in results] == [
+    assert [(item["tool_call_id"], json.loads(item["content"])["result"]) for item in results] == [
         ("policy-page-0", first_result), ("policy-page-1", second_result),
     ]
     requests = [case.request(call) for call in (first, second, final)]

@@ -260,14 +260,17 @@ def create_extension_tool_invoker_tool(
                     )
                 _assert_sealed_target_matches_registration(sealed_target, target_tool)
             except (ExtensionCatalogBindingError, ResourceActivationStoreError) as error:
-                raise ToolException(str(error)) from error
+                return ToolMessage(content=str(error), status="error", name=envelope_name, tool_call_id=tool_call_id,
+                                   response_metadata={"error_code": "tool_not_found"})
             if sealed_target.origin == "custom":
                 await access.enter_async_context(tool_execution_boundary(target_tool))
             if is_tool_execution_enabled is not None and not is_tool_execution_enabled(
                 target_tool
             ):
                 # 权限撤销在执行点拒绝，并按 envelope 合同返回真实 paired result。
-                raise ToolException(f"扩展工具 {resolved_tool_name!r} 已被策略禁用")
+                return ToolMessage(content=f"扩展工具 {resolved_tool_name!r} 已被策略禁用", status="error",
+                                   name=envelope_name, tool_call_id=tool_call_id,
+                                   response_metadata={"error_code": "permission_denied"})
 
             from backyard_plugin_sdk.tool_ui import ToolUi
 
@@ -277,7 +280,11 @@ def create_extension_tool_invoker_tool(
                 raw_ui = (target_tool.metadata or {}).get("ui")
                 await sink.bind_tool_ui(invocation_context.require_model_call_id(), tool_call_id,
                                         None if raw_ui is None else ToolUi.model_validate(raw_ui))
-            call_arguments = _validate_target_arguments(target_tool, arguments)
+            try:
+                call_arguments = _validate_target_arguments(target_tool, arguments)
+            except ToolException as error:
+                return ToolMessage(content=str(error), status="error", name=envelope_name, tool_call_id=tool_call_id,
+                                   response_metadata={"error_code": "invalid_arguments"})
             binding_token = (
                 invocation_context.set_extension_catalog_binding(binding_ref)
                 if invocation_context is not None

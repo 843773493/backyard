@@ -90,9 +90,9 @@ async def test_identity_errors_and_corrections_share_canonical_and_model_request
     assert isinstance(after_invalid, list)
     rejected = [message for message in after_invalid if message["role"] == "tool"]
     assert [message["tool_call_id"] for message in rejected] == [entry[0] for entry in invalid_calls]
-    assert all(message["content"] == safe_error for message in rejected[:3])
+    assert all(json.loads(message["content"])["result"] == safe_error for message in rejected[:3])
     for message in rejected[3:]:
-        assert json.loads(message["content"].split("issues=", 1)[1]) == [
+        assert json.loads(json.loads(message["content"])["result"].split("issues=", 1)[1]) == [
             {"parameter": "resource_identity", "depth": 1, "rule": "extra_forbidden"},
         ]
     assistant, = [message for message in after_invalid if message["role"] == "assistant" and message.get("tool_calls")]
@@ -105,7 +105,7 @@ async def test_identity_errors_and_corrections_share_canonical_and_model_request
     final_tools = [message for message in final_messages if message["role"] == "tool"]
     assert [message["tool_call_id"] for message in final_tools] == [entry[0] for entry in invalid_calls + valid_calls]
     for message in final_tools[-2:]:
-        body = json.loads(message["content"])
+        body = json.loads(message["content"])["result"]
         assert body["uri"] == workspace_session_inventory_uri(case.container.workspace_id, gateway_authority=case.gateway_id)
         assert not {"resource_identity", "scope"} & body.keys()
         assert body["items"] if message["tool_call_id"] == "corrected-read_context" else body["matches"]

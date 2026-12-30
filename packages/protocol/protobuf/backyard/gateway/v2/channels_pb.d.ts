@@ -1569,7 +1569,7 @@ export declare type ChannelSendEventDTO = Message<"backyard.gateway.v2.ChannelSe
 export declare const ChannelSendEventDTOSchema: GenMessage<ChannelSendEventDTO>;
 
 /**
- * 模型只选择本 Thread 的完整聊天身份与当前绑定 revision，不接受平台裸地址。
+ * Workspace 解析模型所选短引用后交给 Gateway 的完整绑定。
  *
  * @generated from message backyard.gateway.v2.ChannelReplyTarget
  */
@@ -1640,6 +1640,11 @@ export declare type ChannelThreadContextDTO = Message<"backyard.gateway.v2.Chann
    * @generated from field: optional backyard.gateway.v2.ChannelRuntimeSender source_sender = 5;
    */
   sourceSender?: ChannelRuntimeSender | undefined;
+
+  /**
+   * @generated from field: map<string, string> display_names = 6;
+   */
+  displayNames: { [key: string]: string };
 };
 
 /**
@@ -1686,6 +1691,16 @@ export declare type ChannelMessageSendRequest = Message<"backyard.gateway.v2.Cha
    * @generated from field: bool recovery = 7;
    */
   recovery: boolean;
+
+  /**
+   * @generated from field: repeated string steering_operation_ids = 8;
+   */
+  steeringOperationIds: string[];
+
+  /**
+   * @generated from field: optional uint64 unique_binding_revision = 9;
+   */
+  uniqueBindingRevision?: bigint | undefined;
 };
 
 /**

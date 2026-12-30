@@ -5,10 +5,25 @@ package backyard.common.v1;
 // 展示字段不进入执行策略、模型 schema 或冻结工具正文。
 message ToolActivityUi {
   map<string, string> running = 1;
+  optional string category = 2;
+  optional string target_field = 3;
+  optional string target = 4;
+}
+
+message ProgramCategory {
+  string category = 1;
+  int32 count = 2;
+  int32 first = 3;
+}
+
+message ProgramSummary {
+  map<string, int32> states = 1;
+  repeated ProgramCategory categories = 2;
 }
 
 message ToolUi {
   optional ToolActivityUi activity = 1;
+  optional ProgramSummary program = 2;
 }
 
 message PluginServiceUi {

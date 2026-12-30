@@ -4383,6 +4383,7 @@ message TurnToolSummaryDTO {
   string status = 2;
   // 历史工具聚合引用：已知 emitting ModelCall 时由其 ID 与 Provider 原始 call ID 限定，未知时保留原 call ID；不同 ModelCall 重用同一原始 ID 仍分别展示。
   optional string tool_call_id = 3;
+  optional backyard.common.v1.ToolUi ui = 4;
 }
 
 message TurnUserMessageDTO {
@@ -5020,7 +5021,11 @@ message ContextContentReferenceDTO {
   optional string execution_id = 7;
   reserved 8;
   reserved "content_hash";
-  optional int64 item_sequence = 9;
+  reserved 9;
+  reserved "item_sequence";
+  optional string model_call_id = 10;
+  optional string output_id = 11;
+  optional int32 ordinal = 12;
 }
 
 message TranscriptHistoryVersionDTO {
@@ -5043,6 +5048,7 @@ message ProgramCallEvidence {
   optional google.protobuf.Struct receipt = 11;
   optional google.protobuf.Struct result_ref = 12;
   optional string full_output = 13;
+  optional backyard.common.v1.ToolUi ui = 14;
 }
 
 message HistoryEvidenceRequest {

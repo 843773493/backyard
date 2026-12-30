@@ -59,6 +59,20 @@ class DerivedItemReferenceDTO(_message.Message):
     item_sequence: int
     def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., item_id: _Optional[str] = ..., item_sequence: _Optional[int] = ...) -> None: ...
 
+class DerivedOutputReferenceDTO(_message.Message):
+    __slots__ = ("session_id", "thread_id", "model_call_id", "output_id", "ordinal")
+    SESSION_ID_FIELD_NUMBER: _ClassVar[int]
+    THREAD_ID_FIELD_NUMBER: _ClassVar[int]
+    MODEL_CALL_ID_FIELD_NUMBER: _ClassVar[int]
+    OUTPUT_ID_FIELD_NUMBER: _ClassVar[int]
+    ORDINAL_FIELD_NUMBER: _ClassVar[int]
+    session_id: str
+    thread_id: str
+    model_call_id: str
+    output_id: str
+    ordinal: int
+    def __init__(self, session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., model_call_id: _Optional[str] = ..., output_id: _Optional[str] = ..., ordinal: _Optional[int] = ...) -> None: ...
+
 class DerivedDispatchReferenceDTO(_message.Message):
     __slots__ = ("assembly_id", "model_call_id", "request_hash", "reference_hash")
     ASSEMBLY_ID_FIELD_NUMBER: _ClassVar[int]
@@ -72,18 +86,18 @@ class DerivedDispatchReferenceDTO(_message.Message):
     def __init__(self, assembly_id: _Optional[str] = ..., model_call_id: _Optional[str] = ..., request_hash: _Optional[str] = ..., reference_hash: _Optional[str] = ...) -> None: ...
 
 class DerivedExecutionResultDTO(_message.Message):
-    __slots__ = ("execution_id", "dispatch_ref", "output_refs", "output_ref_count", "output_refs_truncated")
+    __slots__ = ("execution_id", "dispatch_ref", "outputs", "output_ref_count", "output_refs_truncated")
     EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
     DISPATCH_REF_FIELD_NUMBER: _ClassVar[int]
-    OUTPUT_REFS_FIELD_NUMBER: _ClassVar[int]
+    OUTPUTS_FIELD_NUMBER: _ClassVar[int]
     OUTPUT_REF_COUNT_FIELD_NUMBER: _ClassVar[int]
     OUTPUT_REFS_TRUNCATED_FIELD_NUMBER: _ClassVar[int]
     execution_id: str
     dispatch_ref: DerivedDispatchReferenceDTO
-    output_refs: _containers.RepeatedCompositeFieldContainer[DerivedItemReferenceDTO]
+    outputs: _containers.RepeatedCompositeFieldContainer[DerivedOutputReferenceDTO]
     output_ref_count: int
     output_refs_truncated: bool
-    def __init__(self, execution_id: _Optional[str] = ..., dispatch_ref: _Optional[_Union[DerivedDispatchReferenceDTO, _Mapping]] = ..., output_refs: _Optional[_Iterable[_Union[DerivedItemReferenceDTO, _Mapping]]] = ..., output_ref_count: _Optional[int] = ..., output_refs_truncated: _Optional[bool] = ...) -> None: ...
+    def __init__(self, execution_id: _Optional[str] = ..., dispatch_ref: _Optional[_Union[DerivedDispatchReferenceDTO, _Mapping]] = ..., outputs: _Optional[_Iterable[_Union[DerivedOutputReferenceDTO, _Mapping]]] = ..., output_ref_count: _Optional[int] = ..., output_refs_truncated: _Optional[bool] = ...) -> None: ...
 
 class DerivedExecutionDTO(_message.Message):
     __slots__ = ("task_id", "session_id", "thread_id", "status", "created_at", "started_at", "ended_at", "result", "source_view_id", "source_last_ref", "error")

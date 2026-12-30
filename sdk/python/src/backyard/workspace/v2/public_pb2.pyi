@@ -7406,14 +7406,16 @@ class TurnThinkingBlockDTO(_message.Message):
     def __init__(self, kind: _Optional[str] = ..., text: _Optional[str] = ...) -> None: ...
 
 class TurnToolSummaryDTO(_message.Message):
-    __slots__ = ("tool_name", "status", "tool_call_id")
+    __slots__ = ("tool_name", "status", "tool_call_id", "ui")
     TOOL_NAME_FIELD_NUMBER: _ClassVar[int]
     STATUS_FIELD_NUMBER: _ClassVar[int]
     TOOL_CALL_ID_FIELD_NUMBER: _ClassVar[int]
+    UI_FIELD_NUMBER: _ClassVar[int]
     tool_name: str
     status: str
     tool_call_id: str
-    def __init__(self, tool_name: _Optional[str] = ..., status: _Optional[str] = ..., tool_call_id: _Optional[str] = ...) -> None: ...
+    ui: _tool_ui_pb2.ToolUi
+    def __init__(self, tool_name: _Optional[str] = ..., status: _Optional[str] = ..., tool_call_id: _Optional[str] = ..., ui: _Optional[_Union[_tool_ui_pb2.ToolUi, _Mapping]] = ...) -> None: ...
 
 class TurnUserMessageDTO(_message.Message):
     __slots__ = ("message_id", "content", "content_truncated", "attachments", "metadata", "created_at", "steer", "logical_item_ordinal", "supplement_item_id", "supplement_model_call_id")
@@ -8416,7 +8418,7 @@ class LLMRequestLogSummaryPageDTO(_message.Message):
     def __init__(self, items: _Optional[_Iterable[_Union[LLMRequestLogSummaryDTO, _Mapping]]] = ..., next_cursor: _Optional[str] = ...) -> None: ...
 
 class ContextContentReferenceDTO(_message.Message):
-    __slots__ = ("kind", "item_id", "session_id", "thread_id", "assembly_id", "contribution_id", "execution_id", "item_sequence")
+    __slots__ = ("kind", "item_id", "session_id", "thread_id", "assembly_id", "contribution_id", "execution_id", "model_call_id", "output_id", "ordinal")
     KIND_FIELD_NUMBER: _ClassVar[int]
     ITEM_ID_FIELD_NUMBER: _ClassVar[int]
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
@@ -8424,7 +8426,9 @@ class ContextContentReferenceDTO(_message.Message):
     ASSEMBLY_ID_FIELD_NUMBER: _ClassVar[int]
     CONTRIBUTION_ID_FIELD_NUMBER: _ClassVar[int]
     EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
-    ITEM_SEQUENCE_FIELD_NUMBER: _ClassVar[int]
+    MODEL_CALL_ID_FIELD_NUMBER: _ClassVar[int]
+    OUTPUT_ID_FIELD_NUMBER: _ClassVar[int]
+    ORDINAL_FIELD_NUMBER: _ClassVar[int]
     kind: str
     item_id: str
     session_id: str
@@ -8432,8 +8436,10 @@ class ContextContentReferenceDTO(_message.Message):
     assembly_id: str
     contribution_id: str
     execution_id: str
-    item_sequence: int
-    def __init__(self, kind: _Optional[str] = ..., item_id: _Optional[str] = ..., session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., assembly_id: _Optional[str] = ..., contribution_id: _Optional[str] = ..., execution_id: _Optional[str] = ..., item_sequence: _Optional[int] = ...) -> None: ...
+    model_call_id: str
+    output_id: str
+    ordinal: int
+    def __init__(self, kind: _Optional[str] = ..., item_id: _Optional[str] = ..., session_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., assembly_id: _Optional[str] = ..., contribution_id: _Optional[str] = ..., execution_id: _Optional[str] = ..., model_call_id: _Optional[str] = ..., output_id: _Optional[str] = ..., ordinal: _Optional[int] = ...) -> None: ...
 
 class TranscriptHistoryVersionDTO(_message.Message):
     __slots__ = ("projection_epoch", "history_view_revision")
@@ -8444,7 +8450,7 @@ class TranscriptHistoryVersionDTO(_message.Message):
     def __init__(self, projection_epoch: _Optional[int] = ..., history_view_revision: _Optional[int] = ...) -> None: ...
 
 class ProgramCallEvidence(_message.Message):
-    __slots__ = ("sequence", "operation_id", "tool_name", "target", "status", "elapsed_ms", "unavailable", "arguments", "result", "error", "receipt", "result_ref", "full_output")
+    __slots__ = ("sequence", "operation_id", "tool_name", "target", "status", "elapsed_ms", "unavailable", "arguments", "result", "error", "receipt", "result_ref", "full_output", "ui")
     SEQUENCE_FIELD_NUMBER: _ClassVar[int]
     OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
     TOOL_NAME_FIELD_NUMBER: _ClassVar[int]
@@ -8458,6 +8464,7 @@ class ProgramCallEvidence(_message.Message):
     RECEIPT_FIELD_NUMBER: _ClassVar[int]
     RESULT_REF_FIELD_NUMBER: _ClassVar[int]
     FULL_OUTPUT_FIELD_NUMBER: _ClassVar[int]
+    UI_FIELD_NUMBER: _ClassVar[int]
     sequence: int
     operation_id: str
     tool_name: str
@@ -8471,7 +8478,8 @@ class ProgramCallEvidence(_message.Message):
     receipt: _struct_pb2.Struct
     result_ref: _struct_pb2.Struct
     full_output: str
-    def __init__(self, sequence: _Optional[int] = ..., operation_id: _Optional[str] = ..., tool_name: _Optional[str] = ..., target: _Optional[str] = ..., status: _Optional[str] = ..., elapsed_ms: _Optional[float] = ..., unavailable: _Optional[str] = ..., arguments: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., result: _Optional[_Union[_struct_pb2.Value, _Mapping]] = ..., error: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., receipt: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., result_ref: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., full_output: _Optional[str] = ...) -> None: ...
+    ui: _tool_ui_pb2.ToolUi
+    def __init__(self, sequence: _Optional[int] = ..., operation_id: _Optional[str] = ..., tool_name: _Optional[str] = ..., target: _Optional[str] = ..., status: _Optional[str] = ..., elapsed_ms: _Optional[float] = ..., unavailable: _Optional[str] = ..., arguments: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., result: _Optional[_Union[_struct_pb2.Value, _Mapping]] = ..., error: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., receipt: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., result_ref: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., full_output: _Optional[str] = ..., ui: _Optional[_Union[_tool_ui_pb2.ToolUi, _Mapping]] = ...) -> None: ...
 
 class HistoryEvidenceRequest(_message.Message):
     __slots__ = ("mode", "item_uri", "sequence", "expected_version", "start", "end", "limit", "cursor", "include_tool_results")

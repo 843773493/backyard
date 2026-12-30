@@ -112,7 +112,7 @@ export declare type DerivedExecutionScopeRequest = Message<"backyard.workspace.v
 export declare const DerivedExecutionScopeRequestSchema: GenMessage<DerivedExecutionScopeRequest>;
 
 /**
- * 只返回已有 canonical 结果的身份；答案与冻结输入仍由原详情 owner 读取。
+ * 来源历史与执行结果使用各自的有序坐标。
  *
  * @generated from message backyard.workspace.v2.DerivedItemReferenceDTO
  */
@@ -143,6 +143,42 @@ export declare type DerivedItemReferenceDTO = Message<"backyard.workspace.v2.Der
  * Use `create(DerivedItemReferenceDTOSchema)` to create a new message.
  */
 export declare const DerivedItemReferenceDTOSchema: GenMessage<DerivedItemReferenceDTO>;
+
+/**
+ * @generated from message backyard.workspace.v2.DerivedOutputReferenceDTO
+ */
+export declare type DerivedOutputReferenceDTO = Message<"backyard.workspace.v2.DerivedOutputReferenceDTO"> & {
+  /**
+   * @generated from field: string session_id = 1;
+   */
+  sessionId: string;
+
+  /**
+   * @generated from field: string thread_id = 2;
+   */
+  threadId: string;
+
+  /**
+   * @generated from field: string model_call_id = 3;
+   */
+  modelCallId: string;
+
+  /**
+   * @generated from field: string output_id = 4;
+   */
+  outputId: string;
+
+  /**
+   * @generated from field: int32 ordinal = 5;
+   */
+  ordinal: number;
+};
+
+/**
+ * Describes the message backyard.workspace.v2.DerivedOutputReferenceDTO.
+ * Use `create(DerivedOutputReferenceDTOSchema)` to create a new message.
+ */
+export declare const DerivedOutputReferenceDTOSchema: GenMessage<DerivedOutputReferenceDTO>;
 
 /**
  * @generated from message backyard.workspace.v2.DerivedDispatchReferenceDTO
@@ -190,9 +226,9 @@ export declare type DerivedExecutionResultDTO = Message<"backyard.workspace.v2.D
   dispatchRef?: DerivedDispatchReferenceDTO | undefined;
 
   /**
-   * @generated from field: repeated backyard.workspace.v2.DerivedItemReferenceDTO output_refs = 3;
+   * @generated from field: repeated backyard.workspace.v2.DerivedOutputReferenceDTO outputs = 6;
    */
-  outputRefs: DerivedItemReferenceDTO[];
+  outputs: DerivedOutputReferenceDTO[];
 
   /**
    * @generated from field: int32 output_ref_count = 4;

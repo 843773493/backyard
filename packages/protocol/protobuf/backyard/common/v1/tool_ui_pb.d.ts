@@ -20,6 +20,21 @@ export declare type ToolActivityUi = Message<"backyard.common.v1.ToolActivityUi"
    * @generated from field: map<string, string> running = 1;
    */
   running: { [key: string]: string };
+
+  /**
+   * @generated from field: optional string category = 2;
+   */
+  category?: string | undefined;
+
+  /**
+   * @generated from field: optional string target_field = 3;
+   */
+  targetField?: string | undefined;
+
+  /**
+   * @generated from field: optional string target = 4;
+   */
+  target?: string | undefined;
 };
 
 /**
@@ -29,6 +44,53 @@ export declare type ToolActivityUi = Message<"backyard.common.v1.ToolActivityUi"
 export declare const ToolActivityUiSchema: GenMessage<ToolActivityUi>;
 
 /**
+ * @generated from message backyard.common.v1.ProgramCategory
+ */
+export declare type ProgramCategory = Message<"backyard.common.v1.ProgramCategory"> & {
+  /**
+   * @generated from field: string category = 1;
+   */
+  category: string;
+
+  /**
+   * @generated from field: int32 count = 2;
+   */
+  count: number;
+
+  /**
+   * @generated from field: int32 first = 3;
+   */
+  first: number;
+};
+
+/**
+ * Describes the message backyard.common.v1.ProgramCategory.
+ * Use `create(ProgramCategorySchema)` to create a new message.
+ */
+export declare const ProgramCategorySchema: GenMessage<ProgramCategory>;
+
+/**
+ * @generated from message backyard.common.v1.ProgramSummary
+ */
+export declare type ProgramSummary = Message<"backyard.common.v1.ProgramSummary"> & {
+  /**
+   * @generated from field: map<string, int32> states = 1;
+   */
+  states: { [key: string]: number };
+
+  /**
+   * @generated from field: repeated backyard.common.v1.ProgramCategory categories = 2;
+   */
+  categories: ProgramCategory[];
+};
+
+/**
+ * Describes the message backyard.common.v1.ProgramSummary.
+ * Use `create(ProgramSummarySchema)` to create a new message.
+ */
+export declare const ProgramSummarySchema: GenMessage<ProgramSummary>;
+
+/**
  * @generated from message backyard.common.v1.ToolUi
  */
 export declare type ToolUi = Message<"backyard.common.v1.ToolUi"> & {
@@ -36,6 +98,11 @@ export declare type ToolUi = Message<"backyard.common.v1.ToolUi"> & {
    * @generated from field: optional backyard.common.v1.ToolActivityUi activity = 1;
    */
   activity?: ToolActivityUi | undefined;
+
+  /**
+   * @generated from field: optional backyard.common.v1.ProgramSummary program = 2;
+   */
+  program?: ProgramSummary | undefined;
 };
 
 /**

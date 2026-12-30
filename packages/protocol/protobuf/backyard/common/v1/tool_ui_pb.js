@@ -8,7 +8,7 @@ import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
  * Describes the file backyard/common/v1/tool_ui.proto.
  */
 export const file_backyard_common_v1_tool_ui = /*@__PURE__*/
-  fileDesc("CiBiYWNreWFyZC9jb21tb24vdjEvdG9vbF91aS5wcm90bxISYmFja3lhcmQuY29tbW9uLnYxIoIBCg5Ub29sQWN0aXZpdHlVaRJACgdydW5uaW5nGAEgAygLMi8uYmFja3lhcmQuY29tbW9uLnYxLlRvb2xBY3Rpdml0eVVpLlJ1bm5pbmdFbnRyeRouCgxSdW5uaW5nRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4ASJQCgZUb29sVWkSOQoIYWN0aXZpdHkYASABKAsyIi5iYWNreWFyZC5jb21tb24udjEuVG9vbEFjdGl2aXR5VWlIAIgBAUILCglfYWN0aXZpdHkimgEKD1BsdWdpblNlcnZpY2VVaRI9CgV0b29scxgBIAMoCzIuLmJhY2t5YXJkLmNvbW1vbi52MS5QbHVnaW5TZXJ2aWNlVWkuVG9vbHNFbnRyeRpICgpUb29sc0VudHJ5EgsKA2tleRgBIAEoCRIpCgV2YWx1ZRgCIAEoCzIaLmJhY2t5YXJkLmNvbW1vbi52MS5Ub29sVWk6AjgBIiQKDkFjdGl2aXR5VGltaW5nEhIKCmVsYXBzZWRfbXMYASABKANiBnByb3RvMw");
+  fileDesc("CiBiYWNreWFyZC9jb21tb24vdjEvdG9vbF91aS5wcm90bxISYmFja3lhcmQuY29tbW9uLnYxIvIBCg5Ub29sQWN0aXZpdHlVaRJACgdydW5uaW5nGAEgAygLMi8uYmFja3lhcmQuY29tbW9uLnYxLlRvb2xBY3Rpdml0eVVpLlJ1bm5pbmdFbnRyeRIVCghjYXRlZ29yeRgCIAEoCUgAiAEBEhkKDHRhcmdldF9maWVsZBgDIAEoCUgBiAEBEhMKBnRhcmdldBgEIAEoCUgCiAEBGi4KDFJ1bm5pbmdFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBQgsKCV9jYXRlZ29yeUIPCg1fdGFyZ2V0X2ZpZWxkQgkKB190YXJnZXQiQQoPUHJvZ3JhbUNhdGVnb3J5EhAKCGNhdGVnb3J5GAEgASgJEg0KBWNvdW50GAIgASgFEg0KBWZpcnN0GAMgASgFIrgBCg5Qcm9ncmFtU3VtbWFyeRI+CgZzdGF0ZXMYASADKAsyLi5iYWNreWFyZC5jb21tb24udjEuUHJvZ3JhbVN1bW1hcnkuU3RhdGVzRW50cnkSNwoKY2F0ZWdvcmllcxgCIAMoCzIjLmJhY2t5YXJkLmNvbW1vbi52MS5Qcm9ncmFtQ2F0ZWdvcnkaLQoLU3RhdGVzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgFOgI4ASKWAQoGVG9vbFVpEjkKCGFjdGl2aXR5GAEgASgLMiIuYmFja3lhcmQuY29tbW9uLnYxLlRvb2xBY3Rpdml0eVVpSACIAQESOAoHcHJvZ3JhbRgCIAEoCzIiLmJhY2t5YXJkLmNvbW1vbi52MS5Qcm9ncmFtU3VtbWFyeUgBiAEBQgsKCV9hY3Rpdml0eUIKCghfcHJvZ3JhbSKaAQoPUGx1Z2luU2VydmljZVVpEj0KBXRvb2xzGAEgAygLMi4uYmFja3lhcmQuY29tbW9uLnYxLlBsdWdpblNlcnZpY2VVaS5Ub29sc0VudHJ5GkgKClRvb2xzRW50cnkSCwoDa2V5GAEgASgJEikKBXZhbHVlGAIgASgLMhouYmFja3lhcmQuY29tbW9uLnYxLlRvb2xVaToCOAEiJAoOQWN0aXZpdHlUaW1pbmcSEgoKZWxhcHNlZF9tcxgBIAEoA2IGcHJvdG8z");
 
 /**
  * Describes the message backyard.common.v1.ToolActivityUi.
@@ -18,23 +18,37 @@ export const ToolActivityUiSchema = /*@__PURE__*/
   messageDesc(file_backyard_common_v1_tool_ui, 0);
 
 /**
+ * Describes the message backyard.common.v1.ProgramCategory.
+ * Use `create(ProgramCategorySchema)` to create a new message.
+ */
+export const ProgramCategorySchema = /*@__PURE__*/
+  messageDesc(file_backyard_common_v1_tool_ui, 1);
+
+/**
+ * Describes the message backyard.common.v1.ProgramSummary.
+ * Use `create(ProgramSummarySchema)` to create a new message.
+ */
+export const ProgramSummarySchema = /*@__PURE__*/
+  messageDesc(file_backyard_common_v1_tool_ui, 2);
+
+/**
  * Describes the message backyard.common.v1.ToolUi.
  * Use `create(ToolUiSchema)` to create a new message.
  */
 export const ToolUiSchema = /*@__PURE__*/
-  messageDesc(file_backyard_common_v1_tool_ui, 1);
+  messageDesc(file_backyard_common_v1_tool_ui, 3);
 
 /**
  * Describes the message backyard.common.v1.PluginServiceUi.
  * Use `create(PluginServiceUiSchema)` to create a new message.
  */
 export const PluginServiceUiSchema = /*@__PURE__*/
-  messageDesc(file_backyard_common_v1_tool_ui, 2);
+  messageDesc(file_backyard_common_v1_tool_ui, 4);
 
 /**
  * Describes the message backyard.common.v1.ActivityTiming.
  * Use `create(ActivityTimingSchema)` to create a new message.
  */
 export const ActivityTimingSchema = /*@__PURE__*/
-  messageDesc(file_backyard_common_v1_tool_ui, 3);
+  messageDesc(file_backyard_common_v1_tool_ui, 5);
 

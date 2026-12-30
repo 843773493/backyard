@@ -375,7 +375,7 @@ message ChannelSendEventDTO {
   optional ChannelFailureDTO failure = 9;
 }
 
-// 模型只选择本 Thread 的完整聊天身份与当前绑定 revision，不接受平台裸地址。
+// Workspace 解析模型所选短引用后交给 Gateway 的完整绑定。
 message ChannelReplyTarget {
   ChannelChatIdentity chat = 1;
   uint64 binding_revision = 2;
@@ -390,6 +390,7 @@ message ChannelThreadContextDTO {
   optional ChannelReplyTarget source = 3;
   optional string source_message_id = 4;
   optional ChannelRuntimeSender source_sender = 5;
+  map<string, string> display_names = 6;
 }
 message ChannelMessageSendRequest {
   ChannelBindingTarget owner = 1;
@@ -399,6 +400,8 @@ message ChannelMessageSendRequest {
   optional ChannelReplyTarget target = 5;
   optional uint32 timeout_ms = 6;
   bool recovery = 7;
+  repeated string steering_operation_ids = 8;
+  optional uint64 unique_binding_revision = 9;
 }
 message ChannelMessageSendResult {
   ChannelBindingDTO binding = 1;

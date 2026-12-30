@@ -11,6 +11,9 @@ export const protobufPackage = "backyard.common.v1";
 /** 展示字段不进入执行策略、模型 schema 或冻结工具正文。 */
 export interface ToolActivityUi {
   running: { [key: string]: string };
+  category?: string | undefined;
+  target_field?: string | undefined;
+  target?: string | undefined;
 }
 
 export interface ToolActivityUi_RunningEntry {
@@ -18,8 +21,25 @@ export interface ToolActivityUi_RunningEntry {
   value: string;
 }
 
+export interface ProgramCategory {
+  category: string;
+  count: number;
+  first: number;
+}
+
+export interface ProgramSummary {
+  states: { [key: string]: number };
+  categories: ProgramCategory[];
+}
+
+export interface ProgramSummary_StatesEntry {
+  key: string;
+  value: number;
+}
+
 export interface ToolUi {
   activity?: ToolActivityUi | undefined;
+  program?: ProgramSummary | undefined;
 }
 
 export interface PluginServiceUi {
@@ -36,7 +56,7 @@ export interface ActivityTiming {
 }
 
 function createBaseToolActivityUi(): ToolActivityUi {
-  return { running: {} };
+  return { running: {}, category: undefined, target_field: undefined, target: undefined };
 }
 
 export const ToolActivityUi: MessageFns<ToolActivityUi> = {
@@ -56,6 +76,9 @@ export const ToolActivityUi: MessageFns<ToolActivityUi> = {
           {},
         )
         : {},
+      category: isSet(object.category) ? globalThis.String(object.category) : undefined,
+      target_field: isSet(object.target_field) ? globalThis.String(object.target_field) : undefined,
+      target: isSet(object.target) ? globalThis.String(object.target) : undefined,
     };
   },
 
@@ -69,6 +92,15 @@ export const ToolActivityUi: MessageFns<ToolActivityUi> = {
           obj.running[k] = v;
         });
       }
+    }
+    if (message.category !== undefined) {
+      obj.category = message.category;
+    }
+    if (message.target_field !== undefined) {
+      obj.target_field = message.target_field;
+    }
+    if (message.target !== undefined) {
+      obj.target = message.target;
     }
     return obj;
   },
@@ -87,6 +119,9 @@ export const ToolActivityUi: MessageFns<ToolActivityUi> = {
       },
       {},
     );
+    message.category = object.category ?? undefined;
+    message.target_field = object.target_field ?? undefined;
+    message.target = object.target ?? undefined;
     return message;
   },
 };
@@ -125,19 +160,161 @@ export const ToolActivityUi_RunningEntry: MessageFns<ToolActivityUi_RunningEntry
   },
 };
 
+function createBaseProgramCategory(): ProgramCategory {
+  return { category: "", count: 0, first: 0 };
+}
+
+export const ProgramCategory: MessageFns<ProgramCategory> = {
+  fromJSON(object: any): ProgramCategory {
+    return {
+      category: isSet(object.category) ? globalThis.String(object.category) : "",
+      count: isSet(object.count) ? globalThis.Number(object.count) : 0,
+      first: isSet(object.first) ? globalThis.Number(object.first) : 0,
+    };
+  },
+
+  toJSON(message: ProgramCategory): unknown {
+    const obj: any = {};
+    if (message.category !== "") {
+      obj.category = message.category;
+    }
+    if (message.count !== 0) {
+      obj.count = Math.round(message.count);
+    }
+    if (message.first !== 0) {
+      obj.first = Math.round(message.first);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ProgramCategory>, I>>(base?: I): ProgramCategory {
+    return ProgramCategory.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ProgramCategory>, I>>(object: I): ProgramCategory {
+    const message = createBaseProgramCategory();
+    message.category = object.category ?? "";
+    message.count = object.count ?? 0;
+    message.first = object.first ?? 0;
+    return message;
+  },
+};
+
+function createBaseProgramSummary(): ProgramSummary {
+  return { states: {}, categories: [] };
+}
+
+export const ProgramSummary: MessageFns<ProgramSummary> = {
+  fromJSON(object: any): ProgramSummary {
+    return {
+      states: isObject(object.states)
+        ? (globalThis.Object.entries(object.states) as [string, any][]).reduce(
+          (acc: { [key: string]: number }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.Number(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+      categories: globalThis.Array.isArray(object?.categories)
+        ? object.categories.map((e: any) => ProgramCategory.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ProgramSummary): unknown {
+    const obj: any = {};
+    if (message.states) {
+      const entries = globalThis.Object.entries(message.states) as [string, number][];
+      if (entries.length > 0) {
+        obj.states = {};
+        entries.forEach(([k, v]) => {
+          obj.states[k] = Math.round(v);
+        });
+      }
+    }
+    if (message.categories?.length) {
+      obj.categories = message.categories.map((e) => ProgramCategory.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ProgramSummary>, I>>(base?: I): ProgramSummary {
+    return ProgramSummary.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ProgramSummary>, I>>(object: I): ProgramSummary {
+    const message = createBaseProgramSummary();
+    message.states = (globalThis.Object.entries(object.states ?? {}) as [string, number][]).reduce(
+      (acc: { [key: string]: number }, [key, value]: [string, number]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.Number(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    message.categories = object.categories?.map((e) => ProgramCategory.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseProgramSummary_StatesEntry(): ProgramSummary_StatesEntry {
+  return { key: "", value: 0 };
+}
+
+export const ProgramSummary_StatesEntry: MessageFns<ProgramSummary_StatesEntry> = {
+  fromJSON(object: any): ProgramSummary_StatesEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.Number(object.value) : 0,
+    };
+  },
+
+  toJSON(message: ProgramSummary_StatesEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== 0) {
+      obj.value = Math.round(message.value);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ProgramSummary_StatesEntry>, I>>(base?: I): ProgramSummary_StatesEntry {
+    return ProgramSummary_StatesEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ProgramSummary_StatesEntry>, I>>(object: I): ProgramSummary_StatesEntry {
+    const message = createBaseProgramSummary_StatesEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? 0;
+    return message;
+  },
+};
+
 function createBaseToolUi(): ToolUi {
-  return { activity: undefined };
+  return { activity: undefined, program: undefined };
 }
 
 export const ToolUi: MessageFns<ToolUi> = {
   fromJSON(object: any): ToolUi {
-    return { activity: isSet(object.activity) ? ToolActivityUi.fromJSON(object.activity) : undefined };
+    return {
+      activity: isSet(object.activity) ? ToolActivityUi.fromJSON(object.activity) : undefined,
+      program: isSet(object.program) ? ProgramSummary.fromJSON(object.program) : undefined,
+    };
   },
 
   toJSON(message: ToolUi): unknown {
     const obj: any = {};
     if (message.activity !== undefined) {
       obj.activity = ToolActivityUi.toJSON(message.activity);
+    }
+    if (message.program !== undefined) {
+      obj.program = ProgramSummary.toJSON(message.program);
     }
     return obj;
   },
@@ -149,6 +326,9 @@ export const ToolUi: MessageFns<ToolUi> = {
     const message = createBaseToolUi();
     message.activity = (object.activity !== undefined && object.activity !== null)
       ? ToolActivityUi.fromPartial(object.activity)
+      : undefined;
+    message.program = (object.program !== undefined && object.program !== null)
+      ? ProgramSummary.fromPartial(object.program)
       : undefined;
     return message;
   },

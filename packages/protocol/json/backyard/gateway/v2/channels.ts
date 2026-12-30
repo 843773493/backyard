@@ -399,7 +399,7 @@ export interface ChannelSendEventDTO {
   failure?: ChannelFailureDTO | undefined;
 }
 
-/** 模型只选择本 Thread 的完整聊天身份与当前绑定 revision，不接受平台裸地址。 */
+/** Workspace 解析模型所选短引用后交给 Gateway 的完整绑定。 */
 export interface ChannelReplyTarget {
   chat: ChannelChatIdentity | undefined;
   binding_revision: number;
@@ -416,6 +416,12 @@ export interface ChannelThreadContextDTO {
   source?: ChannelReplyTarget | undefined;
   source_message_id?: string | undefined;
   source_sender?: ChannelRuntimeSender | undefined;
+  display_names: { [key: string]: string };
+}
+
+export interface ChannelThreadContextDTO_DisplayNamesEntry {
+  key: string;
+  value: string;
 }
 
 export interface ChannelMessageSendRequest {
@@ -426,6 +432,8 @@ export interface ChannelMessageSendRequest {
   target?: ChannelReplyTarget | undefined;
   timeout_ms?: number | undefined;
   recovery: boolean;
+  steering_operation_ids: string[];
+  unique_binding_revision?: number | undefined;
 }
 
 export interface ChannelMessageSendResult {
@@ -3109,7 +3117,14 @@ export const ChannelThreadContextRequest: MessageFns<ChannelThreadContextRequest
 };
 
 function createBaseChannelThreadContextDTO(): ChannelThreadContextDTO {
-  return { owner: undefined, bindings: [], source: undefined, source_message_id: undefined, source_sender: undefined };
+  return {
+    owner: undefined,
+    bindings: [],
+    source: undefined,
+    source_message_id: undefined,
+    source_sender: undefined,
+    display_names: {},
+  };
 }
 
 export const ChannelThreadContextDTO: MessageFns<ChannelThreadContextDTO> = {
@@ -3122,6 +3137,20 @@ export const ChannelThreadContextDTO: MessageFns<ChannelThreadContextDTO> = {
       source: isSet(object.source) ? ChannelReplyTarget.fromJSON(object.source) : undefined,
       source_message_id: isSet(object.source_message_id) ? globalThis.String(object.source_message_id) : undefined,
       source_sender: isSet(object.source_sender) ? ChannelRuntimeSender.fromJSON(object.source_sender) : undefined,
+      display_names: isObject(object.display_names)
+        ? (globalThis.Object.entries(object.display_names) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.String(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
     };
   },
 
@@ -3142,6 +3171,15 @@ export const ChannelThreadContextDTO: MessageFns<ChannelThreadContextDTO> = {
     if (message.source_sender !== undefined) {
       obj.source_sender = ChannelRuntimeSender.toJSON(message.source_sender);
     }
+    if (message.display_names) {
+      const entries = globalThis.Object.entries(message.display_names) as [string, string][];
+      if (entries.length > 0) {
+        obj.display_names = {};
+        entries.forEach(([k, v]) => {
+          obj.display_names[k] = v;
+        });
+      }
+    }
     return obj;
   },
 
@@ -3161,6 +3199,53 @@ export const ChannelThreadContextDTO: MessageFns<ChannelThreadContextDTO> = {
     message.source_sender = (object.source_sender !== undefined && object.source_sender !== null)
       ? ChannelRuntimeSender.fromPartial(object.source_sender)
       : undefined;
+    message.display_names = (globalThis.Object.entries(object.display_names ?? {}) as [string, string][]).reduce(
+      (acc: { [key: string]: string }, [key, value]: [string, string]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.String(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    return message;
+  },
+};
+
+function createBaseChannelThreadContextDTO_DisplayNamesEntry(): ChannelThreadContextDTO_DisplayNamesEntry {
+  return { key: "", value: "" };
+}
+
+export const ChannelThreadContextDTO_DisplayNamesEntry: MessageFns<ChannelThreadContextDTO_DisplayNamesEntry> = {
+  fromJSON(object: any): ChannelThreadContextDTO_DisplayNamesEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: ChannelThreadContextDTO_DisplayNamesEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ChannelThreadContextDTO_DisplayNamesEntry>, I>>(
+    base?: I,
+  ): ChannelThreadContextDTO_DisplayNamesEntry {
+    return ChannelThreadContextDTO_DisplayNamesEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ChannelThreadContextDTO_DisplayNamesEntry>, I>>(
+    object: I,
+  ): ChannelThreadContextDTO_DisplayNamesEntry {
+    const message = createBaseChannelThreadContextDTO_DisplayNamesEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
     return message;
   },
 };
@@ -3174,6 +3259,8 @@ function createBaseChannelMessageSendRequest(): ChannelMessageSendRequest {
     target: undefined,
     timeout_ms: undefined,
     recovery: false,
+    steering_operation_ids: [],
+    unique_binding_revision: undefined,
   };
 }
 
@@ -3187,6 +3274,12 @@ export const ChannelMessageSendRequest: MessageFns<ChannelMessageSendRequest> = 
       target: isSet(object.target) ? ChannelReplyTarget.fromJSON(object.target) : undefined,
       timeout_ms: isSet(object.timeout_ms) ? globalThis.Number(object.timeout_ms) : undefined,
       recovery: isSet(object.recovery) ? globalThis.Boolean(object.recovery) : false,
+      steering_operation_ids: globalThis.Array.isArray(object?.steering_operation_ids)
+        ? object.steering_operation_ids.map((e: any) => globalThis.String(e))
+        : [],
+      unique_binding_revision: isSet(object.unique_binding_revision)
+        ? globalThis.Number(object.unique_binding_revision)
+        : undefined,
     };
   },
 
@@ -3213,6 +3306,12 @@ export const ChannelMessageSendRequest: MessageFns<ChannelMessageSendRequest> = 
     if (message.recovery !== false) {
       obj.recovery = message.recovery;
     }
+    if (message.steering_operation_ids?.length) {
+      obj.steering_operation_ids = message.steering_operation_ids;
+    }
+    if (message.unique_binding_revision !== undefined) {
+      obj.unique_binding_revision = Math.round(message.unique_binding_revision);
+    }
     return obj;
   },
 
@@ -3232,6 +3331,8 @@ export const ChannelMessageSendRequest: MessageFns<ChannelMessageSendRequest> = 
       : undefined;
     message.timeout_ms = object.timeout_ms ?? undefined;
     message.recovery = object.recovery ?? false;
+    message.steering_operation_ids = object.steering_operation_ids?.map((e) => e) || [];
+    message.unique_binding_revision = object.unique_binding_revision ?? undefined;
     return message;
   },
 };

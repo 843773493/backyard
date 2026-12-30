@@ -18963,6 +18963,11 @@ export declare type TurnToolSummaryDTO = Message<"backyard.workspace.v2.TurnTool
    * @generated from field: optional string tool_call_id = 3;
    */
   toolCallId?: string | undefined;
+
+  /**
+   * @generated from field: optional backyard.common.v1.ToolUi ui = 4;
+   */
+  ui?: ToolUi | undefined;
 };
 
 /**
@@ -21634,9 +21639,19 @@ export declare type ContextContentReferenceDTO = Message<"backyard.workspace.v2.
   executionId?: string | undefined;
 
   /**
-   * @generated from field: optional int64 item_sequence = 9;
+   * @generated from field: optional string model_call_id = 10;
    */
-  itemSequence?: bigint | undefined;
+  modelCallId?: string | undefined;
+
+  /**
+   * @generated from field: optional string output_id = 11;
+   */
+  outputId?: string | undefined;
+
+  /**
+   * @generated from field: optional int32 ordinal = 12;
+   */
+  ordinal?: number | undefined;
 };
 
 /**
@@ -21736,6 +21751,11 @@ export declare type ProgramCallEvidence = Message<"backyard.workspace.v2.Program
    * @generated from field: optional string full_output = 13;
    */
   fullOutput?: string | undefined;
+
+  /**
+   * @generated from field: optional backyard.common.v1.ToolUi ui = 14;
+   */
+  ui?: ToolUi | undefined;
 };
 
 /**

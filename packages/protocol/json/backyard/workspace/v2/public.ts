@@ -4498,6 +4498,7 @@ export interface TurnToolSummaryDTO {
   status: string;
   /** 历史工具聚合引用：已知 emitting ModelCall 时由其 ID 与 Provider 原始 call ID 限定，未知时保留原 call ID；不同 ModelCall 重用同一原始 ID 仍分别展示。 */
   tool_call_id?: string | undefined;
+  ui?: ToolUi | undefined;
 }
 
 export interface TurnUserMessageDTO {
@@ -5129,7 +5130,9 @@ export interface ContextContentReferenceDTO {
   assembly_id?: string | undefined;
   contribution_id?: string | undefined;
   execution_id?: string | undefined;
-  item_sequence?: number | undefined;
+  model_call_id?: string | undefined;
+  output_id?: string | undefined;
+  ordinal?: number | undefined;
 }
 
 export interface TranscriptHistoryVersionDTO {
@@ -5152,6 +5155,7 @@ export interface ProgramCallEvidence {
   receipt?: { [key: string]: any } | undefined;
   result_ref?: { [key: string]: any } | undefined;
   full_output?: string | undefined;
+  ui?: ToolUi | undefined;
 }
 
 export interface HistoryEvidenceRequest {
@@ -34273,7 +34277,7 @@ export const TurnThinkingBlockDTO: MessageFns<TurnThinkingBlockDTO> = {
 };
 
 function createBaseTurnToolSummaryDTO(): TurnToolSummaryDTO {
-  return { tool_name: "", status: "", tool_call_id: undefined };
+  return { tool_name: "", status: "", tool_call_id: undefined, ui: undefined };
 }
 
 export const TurnToolSummaryDTO: MessageFns<TurnToolSummaryDTO> = {
@@ -34282,6 +34286,7 @@ export const TurnToolSummaryDTO: MessageFns<TurnToolSummaryDTO> = {
       tool_name: isSet(object.tool_name) ? globalThis.String(object.tool_name) : "",
       status: isSet(object.status) ? globalThis.String(object.status) : "",
       tool_call_id: isSet(object.tool_call_id) ? globalThis.String(object.tool_call_id) : undefined,
+      ui: isSet(object.ui) ? ToolUi.fromJSON(object.ui) : undefined,
     };
   },
 
@@ -34296,6 +34301,9 @@ export const TurnToolSummaryDTO: MessageFns<TurnToolSummaryDTO> = {
     if (message.tool_call_id !== undefined) {
       obj.tool_call_id = message.tool_call_id;
     }
+    if (message.ui !== undefined) {
+      obj.ui = ToolUi.toJSON(message.ui);
+    }
     return obj;
   },
 
@@ -34307,6 +34315,7 @@ export const TurnToolSummaryDTO: MessageFns<TurnToolSummaryDTO> = {
     message.tool_name = object.tool_name ?? "";
     message.status = object.status ?? "";
     message.tool_call_id = object.tool_call_id ?? undefined;
+    message.ui = (object.ui !== undefined && object.ui !== null) ? ToolUi.fromPartial(object.ui) : undefined;
     return message;
   },
 };
@@ -38264,7 +38273,9 @@ function createBaseContextContentReferenceDTO(): ContextContentReferenceDTO {
     assembly_id: undefined,
     contribution_id: undefined,
     execution_id: undefined,
-    item_sequence: undefined,
+    model_call_id: undefined,
+    output_id: undefined,
+    ordinal: undefined,
   };
 }
 
@@ -38278,7 +38289,9 @@ export const ContextContentReferenceDTO: MessageFns<ContextContentReferenceDTO> 
       assembly_id: isSet(object.assembly_id) ? globalThis.String(object.assembly_id) : undefined,
       contribution_id: isSet(object.contribution_id) ? globalThis.String(object.contribution_id) : undefined,
       execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
-      item_sequence: isSet(object.item_sequence) ? globalThis.Number(object.item_sequence) : undefined,
+      model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : undefined,
+      output_id: isSet(object.output_id) ? globalThis.String(object.output_id) : undefined,
+      ordinal: isSet(object.ordinal) ? globalThis.Number(object.ordinal) : undefined,
     };
   },
 
@@ -38305,8 +38318,14 @@ export const ContextContentReferenceDTO: MessageFns<ContextContentReferenceDTO> 
     if (message.execution_id !== undefined) {
       obj.execution_id = message.execution_id;
     }
-    if (message.item_sequence !== undefined) {
-      obj.item_sequence = Math.round(message.item_sequence);
+    if (message.model_call_id !== undefined) {
+      obj.model_call_id = message.model_call_id;
+    }
+    if (message.output_id !== undefined) {
+      obj.output_id = message.output_id;
+    }
+    if (message.ordinal !== undefined) {
+      obj.ordinal = Math.round(message.ordinal);
     }
     return obj;
   },
@@ -38323,7 +38342,9 @@ export const ContextContentReferenceDTO: MessageFns<ContextContentReferenceDTO> 
     message.assembly_id = object.assembly_id ?? undefined;
     message.contribution_id = object.contribution_id ?? undefined;
     message.execution_id = object.execution_id ?? undefined;
-    message.item_sequence = object.item_sequence ?? undefined;
+    message.model_call_id = object.model_call_id ?? undefined;
+    message.output_id = object.output_id ?? undefined;
+    message.ordinal = object.ordinal ?? undefined;
     return message;
   },
 };
@@ -38377,6 +38398,7 @@ function createBaseProgramCallEvidence(): ProgramCallEvidence {
     receipt: undefined,
     result_ref: undefined,
     full_output: undefined,
+    ui: undefined,
   };
 }
 
@@ -38396,6 +38418,7 @@ export const ProgramCallEvidence: MessageFns<ProgramCallEvidence> = {
       receipt: isObject(object.receipt) ? object.receipt : undefined,
       result_ref: isObject(object.result_ref) ? object.result_ref : undefined,
       full_output: isSet(object.full_output) ? globalThis.String(object.full_output) : undefined,
+      ui: isSet(object.ui) ? ToolUi.fromJSON(object.ui) : undefined,
     };
   },
 
@@ -38440,6 +38463,9 @@ export const ProgramCallEvidence: MessageFns<ProgramCallEvidence> = {
     if (message.full_output !== undefined) {
       obj.full_output = message.full_output;
     }
+    if (message.ui !== undefined) {
+      obj.ui = ToolUi.toJSON(message.ui);
+    }
     return obj;
   },
 
@@ -38461,6 +38487,7 @@ export const ProgramCallEvidence: MessageFns<ProgramCallEvidence> = {
     message.receipt = object.receipt ?? undefined;
     message.result_ref = object.result_ref ?? undefined;
     message.full_output = object.full_output ?? undefined;
+    message.ui = (object.ui !== undefined && object.ui !== null) ? ToolUi.fromPartial(object.ui) : undefined;
     return message;
   },
 };

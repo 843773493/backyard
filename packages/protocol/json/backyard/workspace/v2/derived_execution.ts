@@ -31,12 +31,20 @@ export interface DerivedExecutionScopeRequest {
   thread_id: string;
 }
 
-/** 只返回已有 canonical 结果的身份；答案与冻结输入仍由原详情 owner 读取。 */
+/** 来源历史与执行结果使用各自的有序坐标。 */
 export interface DerivedItemReferenceDTO {
   session_id: string;
   thread_id: string;
   item_id: string;
   item_sequence: number;
+}
+
+export interface DerivedOutputReferenceDTO {
+  session_id: string;
+  thread_id: string;
+  model_call_id: string;
+  output_id: string;
+  ordinal: number;
 }
 
 export interface DerivedDispatchReferenceDTO {
@@ -49,7 +57,7 @@ export interface DerivedDispatchReferenceDTO {
 export interface DerivedExecutionResultDTO {
   execution_id: string;
   dispatch_ref: DerivedDispatchReferenceDTO | undefined;
-  output_refs: DerivedItemReferenceDTO[];
+  outputs: DerivedOutputReferenceDTO[];
   output_ref_count: number;
   output_refs_truncated: boolean;
 }
@@ -268,6 +276,55 @@ export const DerivedItemReferenceDTO: MessageFns<DerivedItemReferenceDTO> = {
   },
 };
 
+function createBaseDerivedOutputReferenceDTO(): DerivedOutputReferenceDTO {
+  return { session_id: "", thread_id: "", model_call_id: "", output_id: "", ordinal: 0 };
+}
+
+export const DerivedOutputReferenceDTO: MessageFns<DerivedOutputReferenceDTO> = {
+  fromJSON(object: any): DerivedOutputReferenceDTO {
+    return {
+      session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
+      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : "",
+      output_id: isSet(object.output_id) ? globalThis.String(object.output_id) : "",
+      ordinal: isSet(object.ordinal) ? globalThis.Number(object.ordinal) : 0,
+    };
+  },
+
+  toJSON(message: DerivedOutputReferenceDTO): unknown {
+    const obj: any = {};
+    if (message.session_id !== "") {
+      obj.session_id = message.session_id;
+    }
+    if (message.thread_id !== "") {
+      obj.thread_id = message.thread_id;
+    }
+    if (message.model_call_id !== "") {
+      obj.model_call_id = message.model_call_id;
+    }
+    if (message.output_id !== "") {
+      obj.output_id = message.output_id;
+    }
+    if (message.ordinal !== 0) {
+      obj.ordinal = Math.round(message.ordinal);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DerivedOutputReferenceDTO>, I>>(base?: I): DerivedOutputReferenceDTO {
+    return DerivedOutputReferenceDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DerivedOutputReferenceDTO>, I>>(object: I): DerivedOutputReferenceDTO {
+    const message = createBaseDerivedOutputReferenceDTO();
+    message.session_id = object.session_id ?? "";
+    message.thread_id = object.thread_id ?? "";
+    message.model_call_id = object.model_call_id ?? "";
+    message.output_id = object.output_id ?? "";
+    message.ordinal = object.ordinal ?? 0;
+    return message;
+  },
+};
+
 function createBaseDerivedDispatchReferenceDTO(): DerivedDispatchReferenceDTO {
   return { assembly_id: "", model_call_id: "", request_hash: undefined, reference_hash: "" };
 }
@@ -313,13 +370,7 @@ export const DerivedDispatchReferenceDTO: MessageFns<DerivedDispatchReferenceDTO
 };
 
 function createBaseDerivedExecutionResultDTO(): DerivedExecutionResultDTO {
-  return {
-    execution_id: "",
-    dispatch_ref: undefined,
-    output_refs: [],
-    output_ref_count: 0,
-    output_refs_truncated: false,
-  };
+  return { execution_id: "", dispatch_ref: undefined, outputs: [], output_ref_count: 0, output_refs_truncated: false };
 }
 
 export const DerivedExecutionResultDTO: MessageFns<DerivedExecutionResultDTO> = {
@@ -327,8 +378,8 @@ export const DerivedExecutionResultDTO: MessageFns<DerivedExecutionResultDTO> = 
     return {
       execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : "",
       dispatch_ref: isSet(object.dispatch_ref) ? DerivedDispatchReferenceDTO.fromJSON(object.dispatch_ref) : undefined,
-      output_refs: globalThis.Array.isArray(object?.output_refs)
-        ? object.output_refs.map((e: any) => DerivedItemReferenceDTO.fromJSON(e))
+      outputs: globalThis.Array.isArray(object?.outputs)
+        ? object.outputs.map((e: any) => DerivedOutputReferenceDTO.fromJSON(e))
         : [],
       output_ref_count: isSet(object.output_ref_count) ? globalThis.Number(object.output_ref_count) : 0,
       output_refs_truncated: isSet(object.output_refs_truncated)
@@ -345,8 +396,8 @@ export const DerivedExecutionResultDTO: MessageFns<DerivedExecutionResultDTO> = 
     if (message.dispatch_ref !== undefined) {
       obj.dispatch_ref = DerivedDispatchReferenceDTO.toJSON(message.dispatch_ref);
     }
-    if (message.output_refs?.length) {
-      obj.output_refs = message.output_refs.map((e) => DerivedItemReferenceDTO.toJSON(e));
+    if (message.outputs?.length) {
+      obj.outputs = message.outputs.map((e) => DerivedOutputReferenceDTO.toJSON(e));
     }
     if (message.output_ref_count !== 0) {
       obj.output_ref_count = Math.round(message.output_ref_count);
@@ -366,7 +417,7 @@ export const DerivedExecutionResultDTO: MessageFns<DerivedExecutionResultDTO> = 
     message.dispatch_ref = (object.dispatch_ref !== undefined && object.dispatch_ref !== null)
       ? DerivedDispatchReferenceDTO.fromPartial(object.dispatch_ref)
       : undefined;
-    message.output_refs = object.output_refs?.map((e) => DerivedItemReferenceDTO.fromPartial(e)) || [];
+    message.outputs = object.outputs?.map((e) => DerivedOutputReferenceDTO.fromPartial(e)) || [];
     message.output_ref_count = object.output_ref_count ?? 0;
     message.output_refs_truncated = object.output_refs_truncated ?? false;
     return message;

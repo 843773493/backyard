@@ -29,7 +29,7 @@ message DerivedExecutionScopeRequest {
   string thread_id = 2;
 }
 
-// 只返回已有 canonical 结果的身份；答案与冻结输入仍由原详情 owner 读取。
+// 来源历史与执行结果使用各自的有序坐标。
 message DerivedItemReferenceDTO {
   string session_id = 1;
   string thread_id = 2;
@@ -37,6 +37,14 @@ message DerivedItemReferenceDTO {
   reserved 4;
   reserved "content_hash";
   int64 item_sequence = 5;
+}
+
+message DerivedOutputReferenceDTO {
+  string session_id = 1;
+  string thread_id = 2;
+  string model_call_id = 3;
+  string output_id = 4;
+  int32 ordinal = 5;
 }
 
 message DerivedDispatchReferenceDTO {
@@ -49,7 +57,9 @@ message DerivedDispatchReferenceDTO {
 message DerivedExecutionResultDTO {
   string execution_id = 1;
   DerivedDispatchReferenceDTO dispatch_ref = 2;
-  repeated DerivedItemReferenceDTO output_refs = 3;
+  reserved 3;
+  reserved "output_refs";
+  repeated DerivedOutputReferenceDTO outputs = 6;
   int32 output_ref_count = 4;
   bool output_refs_truncated = 5;
 }

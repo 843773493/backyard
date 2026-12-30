@@ -640,21 +640,30 @@ class ChannelThreadContextRequest(_message.Message):
     def __init__(self, owner: _Optional[_Union[ChannelBindingTarget, _Mapping]] = ..., source_operation_id: _Optional[str] = ...) -> None: ...
 
 class ChannelThreadContextDTO(_message.Message):
-    __slots__ = ("owner", "bindings", "source", "source_message_id", "source_sender")
+    __slots__ = ("owner", "bindings", "source", "source_message_id", "source_sender", "display_names")
+    class DisplayNamesEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: str
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
     OWNER_FIELD_NUMBER: _ClassVar[int]
     BINDINGS_FIELD_NUMBER: _ClassVar[int]
     SOURCE_FIELD_NUMBER: _ClassVar[int]
     SOURCE_MESSAGE_ID_FIELD_NUMBER: _ClassVar[int]
     SOURCE_SENDER_FIELD_NUMBER: _ClassVar[int]
+    DISPLAY_NAMES_FIELD_NUMBER: _ClassVar[int]
     owner: ChannelBindingTarget
     bindings: _containers.RepeatedCompositeFieldContainer[ChannelBindingDTO]
     source: ChannelReplyTarget
     source_message_id: str
     source_sender: ChannelRuntimeSender
-    def __init__(self, owner: _Optional[_Union[ChannelBindingTarget, _Mapping]] = ..., bindings: _Optional[_Iterable[_Union[ChannelBindingDTO, _Mapping]]] = ..., source: _Optional[_Union[ChannelReplyTarget, _Mapping]] = ..., source_message_id: _Optional[str] = ..., source_sender: _Optional[_Union[ChannelRuntimeSender, _Mapping]] = ...) -> None: ...
+    display_names: _containers.ScalarMap[str, str]
+    def __init__(self, owner: _Optional[_Union[ChannelBindingTarget, _Mapping]] = ..., bindings: _Optional[_Iterable[_Union[ChannelBindingDTO, _Mapping]]] = ..., source: _Optional[_Union[ChannelReplyTarget, _Mapping]] = ..., source_message_id: _Optional[str] = ..., source_sender: _Optional[_Union[ChannelRuntimeSender, _Mapping]] = ..., display_names: _Optional[_Mapping[str, str]] = ...) -> None: ...
 
 class ChannelMessageSendRequest(_message.Message):
-    __slots__ = ("owner", "source_operation_id", "operation_id", "text", "target", "timeout_ms", "recovery")
+    __slots__ = ("owner", "source_operation_id", "operation_id", "text", "target", "timeout_ms", "recovery", "steering_operation_ids", "unique_binding_revision")
     OWNER_FIELD_NUMBER: _ClassVar[int]
     SOURCE_OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
     OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
@@ -662,6 +671,8 @@ class ChannelMessageSendRequest(_message.Message):
     TARGET_FIELD_NUMBER: _ClassVar[int]
     TIMEOUT_MS_FIELD_NUMBER: _ClassVar[int]
     RECOVERY_FIELD_NUMBER: _ClassVar[int]
+    STEERING_OPERATION_IDS_FIELD_NUMBER: _ClassVar[int]
+    UNIQUE_BINDING_REVISION_FIELD_NUMBER: _ClassVar[int]
     owner: ChannelBindingTarget
     source_operation_id: str
     operation_id: str
@@ -669,7 +680,9 @@ class ChannelMessageSendRequest(_message.Message):
     target: ChannelReplyTarget
     timeout_ms: int
     recovery: bool
-    def __init__(self, owner: _Optional[_Union[ChannelBindingTarget, _Mapping]] = ..., source_operation_id: _Optional[str] = ..., operation_id: _Optional[str] = ..., text: _Optional[str] = ..., target: _Optional[_Union[ChannelReplyTarget, _Mapping]] = ..., timeout_ms: _Optional[int] = ..., recovery: _Optional[bool] = ...) -> None: ...
+    steering_operation_ids: _containers.RepeatedScalarFieldContainer[str]
+    unique_binding_revision: int
+    def __init__(self, owner: _Optional[_Union[ChannelBindingTarget, _Mapping]] = ..., source_operation_id: _Optional[str] = ..., operation_id: _Optional[str] = ..., text: _Optional[str] = ..., target: _Optional[_Union[ChannelReplyTarget, _Mapping]] = ..., timeout_ms: _Optional[int] = ..., recovery: _Optional[bool] = ..., steering_operation_ids: _Optional[_Iterable[str]] = ..., unique_binding_revision: _Optional[int] = ...) -> None: ...
 
 class ChannelMessageSendResult(_message.Message):
     __slots__ = ("binding", "delivery")

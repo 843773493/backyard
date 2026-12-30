@@ -17,7 +17,7 @@ from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from app.agents.tool_invocation_context import bind_settings_operation
-from app.agents.tool_result_text import ToolFailure
+from app.agents.tool_result_text import ToolFailure, require_tool_permissions
 from app.core.config_sources import config_revision
 from app.core.execution_admission_context import require_current_execution_admission
 from app.core.execution_identity import require_current_gateway_id
@@ -812,9 +812,7 @@ class SettingsSession:
         async def preferences() -> dict:
             if not connected:
                 return {"state": "unavailable", "reason": "gateway_unbound"}
-            if not context.job_service or not context.job_service.permits_client_action(require_current_execution_admission()):
-                return {"state": "denied"}
-            return await request_client_action(service, "settings", {
+            return await request_client_action(service, context.job_service, "settings", {
                 "action": "search", "query": query, "offset": offset, "limit": limit,
             }, client_ref=ref, operation_id=create_uuid_hex())
 
@@ -837,16 +835,16 @@ class SettingsSession:
         result = await search_pages(reads, query=query, offset=offset, limit=limit, deadline=deadline,
                                     cursor=cursor, can_read=can_read)
         with self.permissions() as current:
-            if not current("search_settings") or can_read and not current("read_settings"):
-                raise SettingsToolError("permission_denied", "查询期间设置权限已变化")
+            require_tool_permissions(current, "search_settings")
+            if can_read:
+                require_tool_permissions(current, "read_settings")
         return result
 
     async def _run(self, name: str, arguments: dict, context: CustomToolFactoryContext) -> dict:
         gateway_id = require_current_gateway_id("工作区设置")
         service = self.service
         with self.permissions() as allowed:
-            if not allowed(name):
-                raise SettingsToolError("permission_denied", "当前 Agent 已无权执行该设置工具")
+            require_tool_permissions(allowed, name)
             revision = arguments.pop("revision", None)
             if name == "search_settings":
                 if arguments.get("domain") in (None, "field", "client", "plugin_field"):
@@ -859,14 +857,12 @@ class SettingsSession:
                 ref = arguments.pop("client_ref", None)
                 domain = arguments.get("domain")
                 if domain in ("client", "clients"):
-                    if not context.job_service or not context.job_service.permits_client_action(require_current_execution_admission()):
-                        raise SettingsToolError("permission_denied", "只有当前用户发起的执行可查看工作台偏好")
                     if arguments.get("target") or any(arguments.get(k) is not None for k in ("start", "end", "draft_revision")):
                         raise SettingsToolError("target_mismatch", "工作台偏好只接受入口的窗口目标")
                     payload = {"action": "list_clients"} if domain == "clients" else {
                         "action": "read", "identity": arguments["identity"], "revision": revision,
                     }
-                    return await request_client_action(service, "settings", payload, client_ref=ref, operation_id=create_uuid_hex())
+                    return await request_client_action(service, context.job_service, "settings", payload, client_ref=ref, operation_id=create_uuid_hex())
                 if ref is not None:
                     raise SettingsToolError("target_mismatch", "窗口引用只用于工作台偏好")
             if name == "read_settings":
@@ -926,8 +922,7 @@ class SettingsSession:
                     ))
                     return _installation_result(receipt, target.gateway_connection_id)
                 if domain == "definitions":
-                    if not allowed("read_settings"):
-                        raise SettingsToolError("permission_denied", "缺少导入来源的读取权限")
+                    require_tool_permissions(allowed, "read_settings")
                     if target is None:
                         target = SettingsTarget(gateway_id=gateway_id, workspace_id=service.get_active_snapshot().graph.owner_id,
                                                 source_key=WORKSPACE_SOURCE)
@@ -941,8 +936,9 @@ class SettingsSession:
                             "items": rows[offset:offset+limit], "next_offset": offset + limit if offset + limit < len(rows) else None}
                 if domain == "mcp":
                     connections = context.mcp_connection_service
-                    if not connections or not allowed("connections.manage") or not allowed("read_settings"):
-                        raise SettingsToolError("permission_denied", "无权查看工作区 MCP 注册")
+                    require_tool_permissions(allowed, "connections.manage", "read_settings")
+                    if not connections:
+                        raise SettingsToolError("unavailable", "当前工作区不支持 MCP 注册")
                     if target and (target.gateway_id != gateway_id or target.scope != "workspace"
                                    or target.workspace_id not in (None, connections.workspace_id)
                                    or target.source_key not in (None, WORKSPACE_SOURCE) or target.gateway_connection_id):
@@ -963,8 +959,7 @@ class SettingsSession:
                     return {"gateway_id": gateway_id, "workspace_id": connections.workspace_id, "items": items,
                             "next_offset": offset + limit if offset + limit < len(rows) else None}
                 if domain in ("plugin", "plugin_field"):
-                    if not allowed("read_settings"):
-                        raise SettingsToolError("permission_denied", "当前 Agent 已无权查看插件设置")
+                    require_tool_permissions(allowed, "read_settings")
                     if domain == "plugin_field" and (
                         not revision or target is None or target.source_key or target.scope == "template"
                         or target.scope == "workspace" and not target.workspace_id
@@ -1089,12 +1084,9 @@ class SettingsSession:
                                                    if entry.path.startswith("/api_mode/model_info/")]
                 return result
             admission = require_current_execution_admission()
-            if admission.execution_origin != "turn":
-                raise SettingsToolError("permission_denied", "后台执行无权代替用户变更设置")
             target = SettingsTarget.model_validate(arguments["target"]) if arguments.get("target") else None
             if target and self._uses_target_owner(target, gateway_id):
-                if not allowed("read_settings") or not allowed("apply_settings"):
-                    raise SettingsToolError("permission_denied", "当前 Agent 缺少目标设置的读取或修改权限")
+                require_tool_permissions(allowed, "read_settings", "apply_settings")
                 change = SettingsChange.model_validate(arguments)
                 if change.draft_action:
                     raise SettingsToolError("target_mismatch", "分批草稿仅限当前工作区来源")
@@ -1113,8 +1105,7 @@ class SettingsSession:
             operation_id = self._operation_id(gateway_id, admission, preview_id)
             prepared = self._preview(gateway_id, admission, preview_id) if name == "apply_settings" else None
             if arguments.get("definition_import"):
-                if not allowed("read_settings") or not allowed("apply_settings"):
-                    raise SettingsToolError("permission_denied", "缺少配置导入权限")
+                require_tool_permissions(allowed, "read_settings", "apply_settings")
                 prepared = await self._import_preview(DefinitionImport.model_validate(arguments["definition_import"]), operation_id)
                 self.pending = (gateway_id, admission, preview_id, prepared)
                 self.finalized_draft = None
@@ -1158,16 +1149,13 @@ class SettingsSession:
                 self.finalized_draft = None
                 return {"preview_id": preview_id, **details}
             if name == "preview_settings" and arguments.get("client_ref"):
-                if not context.job_service or not context.job_service.permits_client_action(admission):
-                    raise SettingsToolError("permission_denied", "当前执行不能预览工作台操作")
-                if not allowed("read_settings") or not allowed("apply_settings"):
-                    raise SettingsToolError("permission_denied", "缺少客户端设置的读取或修改权限")
+                require_tool_permissions(allowed, "read_settings", "apply_settings")
                 key = next(iter(arguments["fields"] or arguments["remove"]))
                 path = parts(key)
                 if len(path) != 1:
                     raise ValueError("请使用查到的偏好字段路径")
                 payload = {"setting": path[0], "remove": bool(arguments["remove"]), "value": arguments["fields"].get(key)}
-                result = await request_client_action(service, "settings", {"action": "preview", **payload},
+                result = await request_client_action(service, context.job_service, "settings", {"action": "preview", **payload},
                                                      client_ref=arguments["client_ref"], operation_id=operation_id)
                 if result.get("state") != "preview":
                     return result
@@ -1176,10 +1164,7 @@ class SettingsSession:
                 self.finalized_draft = None
                 return {"preview_id": preview_id, **result}
             if name == "preview_settings" and arguments.get("plugin_action") is not None:
-                if not allowed("read_settings"):
-                    raise SettingsToolError("permission_denied", "当前 Agent 已无权查看插件设置")
-                if not allowed("apply_settings"):
-                    raise SettingsToolError("permission_denied", "当前 Agent 无权预览将提交的插件操作")
+                require_tool_permissions(allowed, "read_settings", "apply_settings")
                 action = PluginAction.model_validate(arguments["plugin_action"])
                 if action.action in {"enable", "disable", "set_parameter"}:
                     prepared = await self._config_plugin_preview(action, gateway_id, operation_id)
@@ -1191,21 +1176,17 @@ class SettingsSession:
             if name == "apply_settings":
                 if isinstance(prepared, ClientPreview):
                     self.pending = None
-                    if not context.job_service or not context.job_service.permits_client_action(admission):
-                        raise SettingsToolError("permission_denied", "当前执行不能提交工作台操作")
-                    if not allowed("preview_settings") or not allowed("read_settings"):
-                        raise SettingsToolError("permission_denied", "客户端设置权限已变化")
                     await bind_settings_operation(SettingsOperation(gateway_id=gateway_id, action="client", operation_id=operation_id))
-                    try:
-                        result = await request_client_action(service, "settings", {"action": "apply", **prepared.payload},
-                                                             client_ref=prepared.client_ref, operation_id=operation_id)
-                    except (TimeoutError, httpx.TransportError, OSError):
-                        result = {"state": "unknown"}
+                    with self.permissions() as current:
+                        require_tool_permissions(current, "apply_settings", "preview_settings", "read_settings")
+                    result = await request_client_action(
+                        service, context.job_service, "settings", {"action": "apply", **prepared.payload},
+                        client_ref=prepared.client_ref, operation_id=operation_id,
+                    )
                     return {**result, "operation_id": operation_id}
                 if isinstance(prepared, SourcePreview):
                     self.pending = None
-                    if not allowed("read_settings") or not allowed("preview_settings"):
-                        raise SettingsToolError("permission_denied", "当前 Agent 已无权读取或预览目标设置")
+                    require_tool_permissions(allowed, "read_settings", "preview_settings")
                     return await self._apply_source_action(prepared)
                 if isinstance(prepared, SettingsPreview) and prepared.change.target:
                     target = prepared.change.target
@@ -1215,8 +1196,8 @@ class SettingsSession:
             if target and target.workspace_id not in (None, document.workspace_id):
                 raise SettingsToolError("target_mismatch", "当前工作区与原目标不符")
             if name == "preview_settings":
-                if arguments.get("plugin") and not allowed("read_settings"):
-                    raise SettingsToolError("permission_denied", "当前 Agent 已无权查看插件设置")
+                if arguments.get("plugin"):
+                    require_tool_permissions(allowed, "read_settings")
                 preview = await preview_settings(service, document, self.agent_id, SettingsChange(**arguments), operation_id)
                 self.finalized_draft = None
                 self.pending = (gateway_id, admission, preview_id, preview)
@@ -1228,11 +1209,9 @@ class SettingsSession:
                 if preview is None:
                     raise SettingsToolError("preview_invalid", "缺少本次执行的有效预览，请重新预览")
                 self.pending = None
-                if not allowed("preview_settings"):
-                    raise SettingsToolError("permission_denied", "当前 Agent 已无权预览设置")
+                require_tool_permissions(allowed, "preview_settings")
                 if isinstance(preview, PluginActionPreview):
-                    if not allowed("read_settings"):
-                        raise SettingsToolError("permission_denied", "当前 Agent 已无权查看插件设置")
+                    require_tool_permissions(allowed, "read_settings")
                     if preview.action.action in {"install", "uninstall", "restart"}:
                         return await self._apply_plugin_action(preview)
                     raise ValueError("插件配置动作未保存配置预览")
@@ -1248,8 +1227,8 @@ class SettingsSession:
                         return await run_model_probe(service, preview, operation_id)
                     except OSError:
                         return {"operation_id": operation_id, "state": "unknown"}
-                if preview.change.plugin and not allowed("read_settings"):
-                    raise SettingsToolError("permission_denied", "当前 Agent 已无权查看插件设置")
+                if preview.change.plugin:
+                    require_tool_permissions(allowed, "read_settings")
                 await bind_settings_operation(SettingsOperation(
                     gateway_id=gateway_id, operation_id=operation_id, action="local",
                     workspace_id=document.workspace_id, source_key=document.source_key,
@@ -1307,8 +1286,7 @@ class SettingsSession:
         if not document.writable:
             raise SettingsToolError("permission_denied", "当前工作区来源不可写")
         if action == "finalize":
-            if not allowed("apply_settings"):
-                raise SettingsToolError("permission_denied", "当前 Agent 无权预览可提交设置")
+            require_tool_permissions(allowed, "apply_settings")
             if draft.missing:
                 raise SettingsToolError("missing_reference", "请先补齐草稿中的缺失引用")
             change = SettingsChange.model_validate({**draft.change, "target": arguments.get("target")})

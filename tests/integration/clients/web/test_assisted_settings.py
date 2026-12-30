@@ -210,7 +210,10 @@ async def test_assisted_settings_in_workbench(chat_backend, chat_backend_backyar
         return
     if scenario == "client-action":
         assert evidence["phase"] == "done"
-        assert evidence["actions"] == {"owner": 1, "observer": 23}
+        assert evidence["actions"] == {"owner": 1, "observer": 25}
+        actions = evidence["taskActions"]
+        assert evidence["task"] and {row["kind"] for row in actions} == {"settings"}
+        applied, = [row for row in actions if row["action"] == "apply"]
         results = {item["tool_call_id"]: json.loads(item["content"])["result"]
                    for record in records.values() for item in record["messages"] if item["role"] == "tool"}
         assert results["clients"]["total"] == 2 and results["ambiguous"]["state"] == "ambiguous"
@@ -229,6 +232,9 @@ async def test_assisted_settings_in_workbench(chat_backend, chat_backend_backyar
             assert result["state"] == {"closed": "unavailable", "lost": "unknown"}.get(key, "applied")
             if result["state"] == "applied":
                 assert result["actual"] == action["value"] and result["client_ref"] == evidence["target"]
+        assert any(item["id"] == "/editor.fontSize" for item in results["ptc-search"]["items"])
+        assert results["ptc-before"]["effective"] != 19
+        assert applied["operation_id"] == results["ptc-edit"]["operation_id"]
         assert results["ptc-edit"]["actual"] == results["edit-read"]["effective"] == 19
         assert results["owner-sound"]["effective"] is True and results["target-sound"]["effective"] is False
         assert results["target-background"]["effective"] == "off" and results["target-overlay"]["effective"] == "#12345680"

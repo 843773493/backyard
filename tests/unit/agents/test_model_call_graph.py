@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -305,7 +306,7 @@ async def test_derived_graph_isolates_execution_and_enforces_tool_policy_through
     ):
         assert [event[0] for event in events] == ["model", "continue", "model", "converge"]
         assert events[1][2:5] == (tool_name, call_id, "error")
-        assert "derived-tool-denied" in events[1][5]
+        assert "不在本次执行的授权范围" in events[1][5]
         assert events[-1][1] == "completed"
     assert [event[0] for event in command_blocked] == ["model", "converge"]
     assert command_blocked[-1] == ("converge", "failed", "assembly-1")
@@ -424,7 +425,7 @@ async def test_pause_defers_tool_scope_timeout_and_preserves_graph(paused_tool_g
         assert len(executor.calls) == 2
         assert [message.content for message in result["messages"] if isinstance(message, AIMessage)] == ["", "完成"]
         tools = [message for message in result["messages"] if isinstance(message, ToolMessage)]
-        assert len(tools) == 1 and tools[0].status == "success" and tools[0].content == "结果"
+        assert len(tools) == 1 and tools[0].status == "success" and json.loads(tools[0].content) == {"status": "success", "result": "结果"}
     finally:
         if not execution.done():
             execution.cancel()

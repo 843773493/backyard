@@ -272,6 +272,10 @@ class PersistentTaskService:
             raise RuntimeError("冻结任务引用缺少明确Thread")
         return TaskThreadTargetDTO(session_id=session_id, thread_id=thread_id, uri=uri)
 
+    def run_instructions(self, task_id: str, run_id: str) -> str:
+        """只取触发时的任务定义，排除后续编辑、外部触发内容和模型判断。"""
+        return self._store.configuration(self._store.run(task_id, run_id)).context.content
+
     async def inspect_run(self, task_id: str, run_id: str) -> PersistentTaskRunDetailDTO:
         run = self._store.run(task_id, run_id)
         configuration = self._store.configuration(run)

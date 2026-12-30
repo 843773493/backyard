@@ -1,4 +1,4 @@
-import { launchSettingsDesktop } from '../../../support/workbench/settings_desktop.mjs';
+import { launchSettingsDesktop, scheduleSettingsTask } from '../../../support/workbench/settings_desktop.mjs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
@@ -90,7 +90,7 @@ try {
   evidence.focus = [await focus.evaluate(node => node.localName + '.' + node.className)];
   const layout = await draft.boundingBox();
   await owner.bringToFront();
-  const composer = owner.getByTestId('composer-input');
+  const schedule = content => scheduleSettingsTask({ ...scene, token, gateway, session, thread }, content);
   evidence.planned = [];
   const code = `async def ui(args):
     response = await call("invoke_extension_tool", {"tool_name":"workbench_ui","arguments":args})
@@ -165,6 +165,9 @@ await ui({"action":"close","view_ref":view})
     { label: 'discovery', calls: [{ id: 'discover', name: 'search_tools', arguments: { tool_ids: ['workbench_ui'] } }] },
     extension('clients', 'workbench_ui', { action: 'list_clients' }),
     extension('ambiguous', 'workbench_ui', { action: 'open', page: 'notifications' }),
+    extension('current', 'workbench_ui', { action: 'open', page: 'notifications', client_target: 'current' }),
+    extension('gone', 'workbench_ui', { action: 'open', page: 'notifications', client_ref: '0'.repeat(32) }),
+    extension('wrong', 'workbench_ui', { action: 'open', page: 'notifications', client_ref: ownerRef, mode: 'existing' }),
     { label: 'ui', calls: [{ id: 'ui', name: 'run_code', arguments: { code } }] },
     extension('verify', 'read_settings', { domain: 'client', identity: '/backyard.notifications.newReply.sound', client_ref: ref }),
     extension('unsupported', 'workbench_ui', { action: 'open', page: 'updates', client_ref: ref }),
@@ -176,9 +179,7 @@ await ui({"action":"close","view_ref":view})
   ];
   evidence.planned = await planChatCalls(session, thread, planned, 'browser-chat-tool-loop-stub', scene.endpoint);
   evidence.phase = 'ui';
-  await composer.fill('在指定的第二个工作台中关闭通知声音，添加测试工作区，再查看连接。');
-  await expect(owner.getByTestId('composer-send')).toHaveAttribute('aria-disabled', 'false');
-  await composer.press('Enter');
+  evidence.task = await schedule('/workbench existing ' + ref + '\n在指定的第二个工作台中关闭通知声音，添加测试工作区，再查看连接。');
   await expect.poll(() => replies.some(reply => reply.receipt?.state === 'created'), { timeout: 90000 }).toBe(true);
   await expect(draft).toContainText('observer-draft');
   expect(await draft.boundingBox()).toEqual(layout);
@@ -241,7 +242,9 @@ await ui({"action":"close","view_ref":view})
     const update = `async def ui(args):
     response = await call("invoke_extension_tool", {"tool_name":"workbench_ui","arguments":args})
     return response["result"]
-view = (await ui({"action":"open","page":"updates","client_ref":"${ref}"}))["view_ref"]
+denied = await ui({"action":"open","page":"updates","client_ref":"${ref}","mode":"existing"})
+opened = await ui({"action":"open","page":"updates","client_target":"electron"})
+view = opened["view_ref"]
 async def snap():
     return await ui({"action":"snapshot","view_ref":view})
 states = []
@@ -253,14 +256,12 @@ for expected in ["idle","available","ready"]:
     start = [item for item in state["items"] if item.get("name") == "检查并更新"][0]
     await ui({"action":"click","view_ref":view,"control_ref":start["control_ref"]})
 await ui({"action":"close","view_ref":view})
-[states, [item.get("name") for item in state["items"] if item.get("control_ref")]]`;
+[denied["state"], opened["mode"], states, [item.get("name") for item in state["items"] if item.get("control_ref")]]`;
     evidence.updatePlan = await planChatCalls(session, thread, [
       { label: 'updates', calls: [{ id: 'updates', name: 'run_code', arguments: { code: update } }] },
       { label: 'end-updates', text: '更新准备流程已结束' },
     ], 'browser-chat-tool-loop-stub', scene.endpoint);
-    await composer.fill('检查并准备桌面更新，不重启');
-    await expect(owner.getByTestId('composer-send')).toHaveAttribute('aria-disabled', 'false');
-    await composer.press('Enter');
+    evidence.updateTask = await schedule('检查并准备桌面更新，不重启');
     await expect(owner.getByText('更新准备流程已结束', { exact: true })).toBeVisible({ timeout: 60000 });
     evidence.bridge = await boundary.evaluate(finish => finish());
     expect(evidence.bridge).toEqual({ calls: ['check', 'download'], subscriptions: 0 });

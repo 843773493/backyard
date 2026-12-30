@@ -29,6 +29,7 @@ from app.schemas.internal_v2.persistent_task import (
 )
 from app.services.business.persistent_task_service import PersistentTaskService
 from app.services.business.session_goal_service import GoalRequestRejected
+from app.services.infrastructure.client_actions import existing_window_request
 from app.services.orchestration.persistent_tasks.goal import (
     require_goal_revision_for_model_call,
 )
@@ -110,6 +111,8 @@ async def _manage_persistent_task(
     if action in ("create", "edit"):
         if configuration is None or not service.targets_thread(configuration, session_id, thread_id):
             raise ToolException("configuration 的动作目标必须是当前 Thread")
+        if existing_window_request(configuration.context.content):
+            raise ToolException("只有用户可在任务编辑器中指定附着现有窗口，请使用独立页面")
     elif configuration is not None:
         raise ToolException("只有 create 和 edit 接受 configuration")
     if action == "list":

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from importlib import import_module
 from pathlib import Path
@@ -67,6 +67,7 @@ class CustomToolFactoryContext:
     session_turn_history_service: SessionTurnHistoryService | None = None
     gateway_channel_client: GatewayChannelClient | None = None
     settings_session: SettingsSession | None = None
+    task_instructions: Callable[[str, str], str] | None = None
     tool_options: Mapping[str, object] = field(default_factory=dict)
     node_debug_service: NodeDebugService | None = None
     mcp_connection_service: McpConnectionService | None = None

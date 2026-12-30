@@ -40,6 +40,7 @@
 
 ### Thread 自循环与用户操作
 
+- 工具执行权统一由现有 Agent 工具策略和本次执行的工具范围决定，普通调用与 `run_code` 子调用一致。不得按用户消息、持久任务、Goal、跨 Thread 投递或后台唤醒等触发来源额外放行或拒绝。公共入口核验当前执行及取消状态，业务方核验实际目标、资源权限和操作条件。派生执行保留专属工具范围。客户端动作遵循[工作台目标选择与授权](openspec/changes/add-agent-assisted-backyard-settings/specs/workbench-ui-automation/spec.md)，不继承历史窗口或用户身份。
 - [Thread 工具续跑合同](openspec/changes/optimize-agent-tool-continuation/specs/itemized-rollout-context/spec.md)适用于所有输入来源、内置和扩展工具、插件及客户端动作。默认不等待用户响应。只保留用户显式配置的 LangChain 人工确认能力，不默认配置审批项，不按业务或工具名强制中断，不实现第二套审批或自动代批。
 - 已获准的操作由原入口校验并执行。缺少权限明确拒绝，需要本人登录、选目标或授予许可时返回原因和操作入口，结清当前调用。需要补充信息可用 `ask_user_async`。不阻塞同批工具，不轮询，不依赖用户点击或超时继续。用户主动暂停、打断和手工管理保留原语义。
 - 变更时同步核对配置、工具说明、Skill、客户端和恢复入口。默认回归无人点击也要看到下一次模型请求，另测显式策略。历史批准不扩权，待审批不自动放行，结果未知只沿原身份核验。详见[接入与现状](docs/architecture/agent-skills.md#工具执行与本人操作)。

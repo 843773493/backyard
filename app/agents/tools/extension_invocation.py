@@ -25,6 +25,7 @@ from app.agents.tool_invocation_context import (
     ToolInvocationContext,
     tool_execution_boundary,
 )
+from app.agents.tool_result_text import ToolPolicyDenied
 from app.core.failures import failure_detail
 from app.schemas.internal_v2.mcp import McpInvocationReceipt
 from app.services.infrastructure.mcp.extension_catalog import (
@@ -188,7 +189,10 @@ async def _invoke_target_tool_without_nested_callbacks(
 ) -> Any:
     # 复用 BaseTool 的结果格式、错误策略与同步／异步执行；只隔离内层继承的事件回调。
     tool_input = {"type": "tool_call", "name": target_tool.name, "id": tool_call_id, "args": call_arguments} if tool_call_id else call_arguments
-    result = await target_tool.ainvoke(tool_input, config={"callbacks": []})
+    try:
+        result = await target_tool.ainvoke(tool_input, config={"callbacks": []})
+    except ToolPolicyDenied as denied:
+        return denied.message(envelope_name, tool_call_id)
     if isinstance(result, ToolMessage):
         if tool_call_id and result.tool_call_id != tool_call_id:
             raise RuntimeError("扩展工具返回了与原调用不一致的 tool_call_id")
@@ -268,9 +272,7 @@ def create_extension_tool_invoker_tool(
                 target_tool
             ):
                 # 权限撤销在执行点拒绝，并按 envelope 合同返回真实 paired result。
-                return ToolMessage(content=f"扩展工具 {resolved_tool_name!r} 已被策略禁用", status="error",
-                                   name=envelope_name, tool_call_id=tool_call_id,
-                                   response_metadata={"error_code": "permission_denied"})
+                return ToolPolicyDenied(resolved_tool_name).message(envelope_name, tool_call_id)
 
             from backyard_plugin_sdk.tool_ui import ToolUi
 

@@ -94,7 +94,7 @@ async def test_frozen_workspace_tool_cannot_dispatch_to_new_registration(previou
     local_tool.metadata = {WORKSPACE_TOOL_REGISTRATION_METADATA: f"{WORKSPACE_TOOL_REGISTRATION_PREFIX}current"}
     payload = {"tool_name": "local_tool", "arguments": {}}
     frozen_invoker = create_extension_tool_invoker_tool([local_tool], catalog_binding_resolver=frozen_resolver)
-    assert "与 Workspace 当前工具注册代次不一致" in await frozen_invoker.ainvoke(payload)
+    assert "与 Workspace 当前工具注册代次不一致" in (await frozen_invoker.ainvoke(payload)).text
     current_invoker = create_extension_tool_invoker_tool(
         [local_tool], catalog_binding_resolver=create_extension_catalog_resolver_from_tools([local_tool]),
     )
@@ -131,9 +131,9 @@ async def test_sealed_resolution_is_isolated_from_live_catalog_changes():
     live_beta_result = await invoker.ainvoke(
         {"tool_name": "live_beta", "arguments": {}},
     )
-    assert isinstance(live_beta_result, str)
-    assert "live_beta" in live_beta_result
-    assert "不存在 target" in live_beta_result
+    assert isinstance(live_beta_result, ToolMessage) and live_beta_result.response_metadata["error_code"] == "tool_not_found"
+    assert "live_beta" in live_beta_result.text
+    assert "不存在 target" in live_beta_result.text
 
 
 @pytest.mark.asyncio
@@ -155,8 +155,8 @@ async def test_sealed_target_missing_registration_fails_closed():
     missing_result = await invoker.ainvoke(
         {"tool_name": "sealed_gamma", "arguments": {}},
     )
-    assert isinstance(missing_result, str)
-    assert "缺少可执行注册" in missing_result
+    assert isinstance(missing_result, ToolMessage) and missing_result.response_metadata["error_code"] == "tool_not_found"
+    assert "缺少可执行注册" in missing_result.text
 
 
 @pytest.mark.asyncio
@@ -194,8 +194,8 @@ async def test_sealed_mcp_target_requires_matching_server_and_connection_identit
     drifted_result = await drifted_invoker.ainvoke(
         {"tool_name": "sealed_mcp_status", "arguments": {"value": "ready"}},
     )
-    assert isinstance(drifted_result, str)
-    assert "身份不一致" in drifted_result
+    assert isinstance(drifted_result, ToolMessage) and drifted_result.response_metadata["error_code"] == "tool_not_found"
+    assert "身份不一致" in drifted_result.text
 
 
 def test_owner_resolved_invoker_does_not_retain_initial_tools():

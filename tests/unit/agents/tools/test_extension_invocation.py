@@ -22,6 +22,7 @@ from app.agents.tool_invocation_context import (
     ToolInvocationContextMiddleware,
 )
 from app.agents.tool_node_adapter import extract_agent_tools_by_name
+from app.agents.tool_result_text import tool_result
 from app.agents.tools.debugging import create_debugging_tools
 from app.agents.tools.extension_invocation import (
     create_extension_catalog_resolver_from_tools,
@@ -210,10 +211,10 @@ async def test_envelope_rejects_unknown_and_runtime_arguments_before_target() ->
                 "arguments": {field_name: "model-supplied"},
             }
         )
-        assert isinstance(result, str), field_name
-        assert "参数校验失败" in result, result
-        assert field_name in result, result
-        assert "list_breakpoints" in result, result
+        assert isinstance(result, ToolMessage) and result.response_metadata["error_code"] == "invalid_arguments", field_name
+        assert "参数校验失败" in result.text, result
+        assert field_name in result.text, result
+        assert "list_breakpoints" in result.text, result
 
     result = await envelope.ainvoke(
         {
@@ -221,8 +222,8 @@ async def test_envelope_rejects_unknown_and_runtime_arguments_before_target() ->
             "arguments": {"unexpected": 1},
         }
     )
-    assert "参数校验失败" in result
-    assert "unexpected" in result
+    assert "参数校验失败" in result.text
+    assert "unexpected" in result.text
     service.get_state.assert_not_awaited()
 
     ok_result = await envelope.ainvoke(
@@ -399,7 +400,7 @@ async def test_envelope_preserves_original_tool_call_id_pairing() -> None:
 
     assert isinstance(result, ToolMessage)
     assert result.tool_call_id == "call_debug_envelope"
-    assert json.loads(result.content)["ok"] is True
+    assert json.loads(result.content)["result"]["ok"] is True
     recorded_call_ids = {
         call_args.kwargs["tool_call_id"]
         for call_args in service.record_tool_action.await_args_list
@@ -470,8 +471,11 @@ async def test_extension_invoker_rechecks_effective_execution_policy(
     denied_result = await invoker.ainvoke(
         {"tool_name": "test_tool_2", "arguments": {}},
     )
-    assert isinstance(denied_result, str)
-    assert "已被策略禁用" in denied_result
+    assert isinstance(denied_result, ToolMessage)
+    denied = tool_result(denied_result)
+    assert denied["status"] == "error" and denied["result"] is None
+    assert denied["error"]["code"] == "permission_denied"
+    assert "test_tool_2" in denied["error"]["message"] and "已被策略禁用" in denied["error"]["message"]
 
 
 @pytest.mark.asyncio

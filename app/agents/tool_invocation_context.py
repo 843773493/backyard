@@ -22,8 +22,10 @@ from langgraph.types import Command
 from app.abstractions.turn_terminal_status import failure_result
 from app.agents.builtin_tool_registry import builtin_tool_ids
 from app.agents.file_read_ahead import FileReadAhead
+from app.agents.policy.tool_policy import DEFAULT_AGENT_TOOL_NAMES
 from app.agents.tool_output_middleware import executed_tool_identity
 from app.agents.tool_result_text import (
+    ToolPolicyDenied,
     model_tool_message,
     model_tool_output,
     tool_output_status,
@@ -478,9 +480,10 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
                         else "该子调用需要显式人工确认；当前编排无法安全暂停并续接程序，未执行"
                     )
                     return failure_result("invalid_arguments" if recursive else "permission_denied", reason)
-                if tool is None:
+                # 禁用的直接工具可能已从本轮 schema 移除，仍由同一个 ToolNode 判断当前策略。
+                if tool is None and name not in DEFAULT_AGENT_TOOL_NAMES:
                     if name in builtin_tool_ids():
-                        return failure_result("permission_denied", "工具当前不可用，请核查权限")
+                        return tool_result(ToolPolicyDenied(None, outside_scope=True).message(name, child_id))
                     return failure_result("tool_not_found", "未知工具，未执行。扩展请经 invoke_extension_tool 调用。")
                 child_call = {"name": name, "args": arguments, "id": child_id, "type": "tool_call"}
                 child_request = replace(

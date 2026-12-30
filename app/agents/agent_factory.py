@@ -366,6 +366,7 @@ def assemble_deep_agent(
                 browser_resource_owner=browser_resource_owner,
                 invocation_context=tool_invocation_context,
                 settings_session=settings_session,
+                task_instructions=persistent_task_service.run_instructions if persistent_task_service else None,
                 node_debug_service=node_debug_service,
                 mcp_connection_service=mcp_connection_service,
                 gateway_channel_client=gateway_channel_client,

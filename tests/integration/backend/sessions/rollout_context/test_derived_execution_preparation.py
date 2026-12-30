@@ -407,7 +407,7 @@ async def test_public_default_empty_authorization_pairs_denial_without_loading_o
         assert wire["tools"] == parent["wire_request"]["tools"]
     second = case.requests[1]
     tool, = (message for message in second["messages"] if message["role"] == "tool")
-    assert tool["tool_call_id"] == "read-large" and "derived-tool-denied" in str(tool["content"])
+    assert tool["tool_call_id"] == "read-large" and "不在本次执行的授权范围" in str(tool["content"])
     assert second["messages"][-2]["tool_calls"][0]["id"] == tool["tool_call_id"]
     assert "完整派生答案" not in str(second)
     assert case.connection.execute("SELECT COUNT(*) FROM item_catalog WHERE semantic_kind='tool_result'").fetchone() == (1,)

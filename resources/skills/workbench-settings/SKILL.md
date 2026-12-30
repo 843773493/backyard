@@ -8,7 +8,7 @@ description: 工作台外观、配色、切换或关闭插件主题、壁纸与�
 1. 用 search_settings 的 client 域和 client_ref 查询具体偏好，沿返回的 next_action 调用 read_settings 查看有效值和可选项。
 2. preview_settings 传同一 client_ref 和一个字段。fields 使用返回的完整路径，remove 移除本层覆盖。核对原值和生效范围，再把本次 preview_id 交给 apply_settings。按 actual 和回读结果结算。
 3. 关闭插件主题只清除 /backyard.appearance.theme，不卸载主题包，不改基础配色。壁纸用 off 或 follow_theme，遮罩用颜色值或 none。通知许可由本人在系统处理。
-4. 检查或准备桌面更新用 workbench_ui 打开 updates，按快照操作并核实实际状态。准备完成后由用户决定何时重启。回执未知只查询，不重试写入。
+4. 后台任务也可在获准范围内独立读写偏好，无需界面控制权。检查或准备桌面更新用 workbench_ui 以 client_target="electron" 在独立视图打开 updates，按快照操作并核实实际状态。准备完成后由用户决定何时重启。回执未知只查询，不重试写入。
 
 ```json
 {"tool_name":"search_settings","arguments":{"domain":"clients"}}

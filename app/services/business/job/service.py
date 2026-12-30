@@ -685,14 +685,24 @@ class JobService:
             ended_at=job.ended_at
         )
 
-    def permits_client_action(self, admission: ExecutionAdmission) -> bool:
-        """一次性用户输入才可发起工作台操作，沿原领取记录排除后台唤醒与恢复执行。"""
-        if self.active_thread_execution_admission(admission.session_id, admission.thread_id) != admission:
-            return False
+    def active_execution_input(self, admission: ExecutionAdmission, gateway_id: str) -> str | tuple[str, str] | None:
+        """核实运行中的原执行。返回原用户输入或任务运行身份，不采用上轮输入。"""
+        if (self.active_thread_execution_admission(admission.session_id, admission.thread_id) != admission
+                or self.execution_control_blocker(admission.job_id)):
+            raise PermissionError("原执行已取消、暂停或被替换")
         job = self._jobs[admission.job_id]
-        return bool(job.queue_record and job.queue_record.composer_operation_id
-                    and job.queue_record.composer_source == "user" and job.queue_record.task_trigger is None
-                    and not job.restoring_execution and job.user_interrupt.request_id is None)
+        if job.gateway_id != gateway_id:
+            raise PermissionError("当前入口与执行所属 Gateway 不匹配")
+        if not job.restoring_execution and job.queue_record:
+            if job.queue_record.composer_source == "user":
+                return job.message
+            if job.queue_record.composer_source == "persistent_task":
+                task_id = job.message_metadata["task_id"]
+                run_id = job.message_metadata["task_run_id"]
+                if not isinstance(task_id, str) or not isinstance(run_id, str):
+                    raise RuntimeError("持久任务执行缺少原运行身份")
+                return task_id, run_id
+        return None
 
     def is_persistent_task_root(self, job_id: str) -> bool:
         """开轮来源由原领取记录冻结。后续轮内追加不会改变该执行的用量归属。"""

@@ -161,7 +161,11 @@ async def test_initially_disabled_tool_is_known_but_never_reaches_server(
         found = json.loads(results[0]["content"])["result"]["results"]
         assert [item["error"]["code"] for item in found] == ["tool-disabled", "tool-model-hidden", "tool-not-found"]
         assert all("input_schema" not in item and "description" not in item for item in found)
-        assert "策略禁用" in results[1]["content"]
+        denied = json.loads(results[1]["content"])
+        assert denied["status"] == "error" and denied["result"] is None
+        assert denied["error"]["code"] == "permission_denied"
+        assert "mcp__schema__probe" in denied["error"]["message"] and "策略禁用" in denied["error"]["message"]
+        assert "must-not-run" not in results[1]["content"]
         assert not sibling.receipts.exists() or not sibling.receipts.read_text().strip()
         resolver = get_session_path_resolver(case.mount.workspace_root / ".bkyd/sessions")
         with RolloutCheckpointSaver(resolver.sessions_root) as saver:

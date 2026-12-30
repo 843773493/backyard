@@ -122,16 +122,20 @@ def test_workspace_management_controls_one_online_window(target_gateway_network,
     assert not process.returncode, process.stderr
     assert before == [client.get(source).raise_for_status().json()["data"]["file_digest"] for client in (a, b)]
     evidence = json.loads((artifacts / "browser-result.json").read_text())
-    assert len(evidence["planned"]) == 11
+    assert evidence["task"] and len(evidence["planned"]) == 14
     record = json.loads((replay.artifacts / f"{evidence['planned'][-1]}.json").read_text())
     messages = [message for message in record["request"]["messages"] if message["role"] == "tool"]
     assert [message["tool_call_id"] for message in messages] == [
-        "discover", "clients", "ambiguous", "ui", "verify", "unsupported", "create", "connection", "navigate", "release",
+        "discover", "clients", "ambiguous", "current", "gone", "wrong", "ui", "verify", "unsupported", "create", "connection", "navigate", "release",
     ]
     assert "workbench_ui" in messages[0]["content"]
     results = {message["tool_call_id"]: json.loads(message["content"])["result"] for message in messages[1:]}
     assert results["clients"]["total"] == 2
     assert results["ambiguous"]["state"] == "ambiguous"
+    assert results["current"]["state"] == "ambiguous"
+    assert results["gone"]["state"] == "unavailable"
+    assert results["wrong"] == {"state": "denied", "reason": "existing_view_not_requested",
+                                 "operation_id": results["wrong"]["operation_id"]}
     assert results["ui"] == ["isolated", "dispatched", "expired_control", "closed", "conflict"]
     assert results["verify"]["effective"] is False
     assert results["unsupported"]["state"] == ("opened" if desktop and evidence["updates"] else "unsupported")
@@ -154,7 +158,8 @@ def test_workspace_management_controls_one_online_window(target_gateway_network,
         updated = json.loads((replay.artifacts / f"{evidence['updatePlan'][-1]}.json").read_text())
         message, = [m for m in updated["request"]["messages"] if m.get("tool_call_id") == "updates"]
         assert "private-source" not in message["content"]
-        receipts, controls = json.loads(message["content"])["result"]
+        denied, mode, receipts, controls = json.loads(message["content"])["result"]
+        assert evidence["updateTask"] and (denied, mode) == ("denied", "isolated")
         assert [row["state"] for row in receipts] == ["idle", "available", "ready"]
         assert receipts[-1]["operation"] == receipts[1]["operation"] == "test-operation"
         assert "重启并安装" not in controls and "编辑更新来源" not in controls

@@ -26,7 +26,7 @@ from app.agents.tool_invocation_context import (
     tool_execution_boundary,
     tool_requires_commit,
 )
-from app.agents.tool_result_text import model_tool_message
+from app.agents.tool_result_text import ToolPolicyDenied, model_tool_message
 from app.core.execution_pause import current_execution_pause
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.turn_execution_scope import get_current_turn_execution_scope
@@ -48,14 +48,12 @@ class DerivedToolPolicyMiddleware(AgentMiddleware):
         if target == EXTENSION_TOOL_INVOKER_NAME:
             arguments = call.get("args")
             target = arguments.get("tool_name") if isinstance(arguments, Mapping) else None
-        if (not isinstance(target, str) or target not in self._allowed
-                or self._permit is not None and not self._permit(target)):
-            return ToolMessage(
-                content=f"derived-tool-denied: 本次派生未授权或当前策略已撤销工具 {target!r}",
-                name=request.tool_call["name"], tool_call_id=request.tool_call["id"], status="error",
-                response_metadata={"error_code": "permission_denied"},
-            )
-        return None
+        outside = not isinstance(target, str) or target not in self._allowed
+        if not outside and (self._permit is None or self._permit(target)):
+            return None
+        # 未授权的扩展名称可能是任意输入，不据此确认隐藏定义。
+        public = target if not outside or call["name"] != EXTENSION_TOOL_INVOKER_NAME else None
+        return ToolPolicyDenied(public, outside_scope=outside).message(request.tool_call["name"], request.tool_call["id"])
 
     @staticmethod
     def _result(result: ToolMessage | Command) -> ToolMessage:
@@ -89,10 +87,7 @@ class AgentToolNode(ToolNode):
         if (self._direct_tool_enabled is None or target == EXTENSION_TOOL_INVOKER_NAME
                 or self._direct_tool_enabled(target)):
             return None
-        return ToolMessage(
-            name=emitting["name"], tool_call_id=emitting["id"], status="error",
-            content=f"工具 {target!r} 已被策略禁用", artifact={"non_execution_reason": "policy_denied"},
-        )
+        return ToolPolicyDenied(target).message(emitting["name"], emitting["id"])
 
     async def _arun_one(
         self, call: ToolCall, input_type: Literal["list", "dict", "tool_calls"],

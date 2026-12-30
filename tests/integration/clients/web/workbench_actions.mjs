@@ -1,4 +1,4 @@
-import { launchSettingsDesktop } from '../../../support/workbench/settings_desktop.mjs';
+import { launchSettingsDesktop, scheduleSettingsTask } from '../../../support/workbench/settings_desktop.mjs';
 import { spawnSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -23,8 +23,13 @@ try {
       : await browser.newPage({ viewport: { width: kind === 'observer' ? 820 : 1280, height: 860 } });
     page.on('pageerror', error => evidence.errors.push(error.message));
     page.on('websocket', socket => socket.on('framereceived', ({ payload }) => {
-      if (typeof payload === 'string' && payload.includes('"event":"action"') && payload.includes('"action_id"'))
+      if (typeof payload === 'string' && payload.includes('"event":"action"') && payload.includes('"action_id"')) {
         evidence.actions[kind]++;
+        if (evidence.phase === 'ptc') {
+          const { kind, operation_id, payload: command } = JSON.parse(payload).data;
+          evidence.taskActions.push({ kind, operation_id, action: command.action });
+        }
+      }
     }));
     if (!desktop) await page.goto(baseURL + '?client=' + kind, { waitUntil: 'domcontentloaded' });
     await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30000 });
@@ -81,6 +86,12 @@ try {
     const text = '工作台操作结束 ' + id;
     evidence.planned.push(...await planChatCalls(sessionId, threadId, [...steps, { label: 'done-' + id, text }],
       'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT));
+    if (id === 'ptc') {
+      evidence.task = await scheduleSettingsTask({ url: baseURL, token, gateway: target.gateway_id,
+        workspace: target.workspace_id, session: sessionId, thread: threadId }, '定时核对并修改指定工作台的编辑器字号');
+      await expect(thread(owner).getByText(text, { exact: true })).toBeVisible({ timeout: 60000 });
+      return;
+    }
     await owner.bringToFront();
     await thread(owner).getByTestId('composer-input').fill('请处理工作台设置 ' + id);
     const accepted = owner.waitForResponse(r => r.url().endsWith('/threads/' + threadId + '/messages') && r.request().method() === 'POST');
@@ -194,10 +205,21 @@ stale = await call("invoke_extension_tool", {"tool_name":"read_settings","argume
     await change('disable-plugin-theme', targetRef, setting, null);
     await expect(root).not.toHaveClass(/backyard-theme-composer-ornament/);
     await change('sound', targetRef, '/backyard.notifications.newReply.sound', false);
+    const permission = await fetch(new URL('/api/v1/tools/selection', baseURL), { method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', 'X-Local-Token': token,
+        'X-Backyard-Target-Gateway-Id': target.gateway_id, 'X-Backyard-Workspace-Id': target.workspace_id },
+      body: JSON.stringify({ agent_id: 'default', changes: [
+        { tool_id: 'workbench_ui', execution_enabled: false, model_visible: false },
+      ] }) });
+    if (!permission.ok) throw new Error(await permission.text());
+    evidence.taskActions = [];
     const code = `p = await call("invoke_extension_tool", {"tool_name":"preview_settings","arguments":{"client_ref":"${targetRef}","fields":{"/editor.fontSize":19}}})
 r = await call("invoke_extension_tool", {"tool_name":"apply_settings","arguments":{"preview_id":p["result"]["preview_id"]}})
 r["result"]`;
-    await send('ptc', [{ label: 'ptc-edit', calls: [{ name: 'run_code', id: 'ptc-edit', arguments: { code } }] },
+    await send('ptc', [
+      extension('ptc-search', 'search_settings', { domain: 'client', client_ref: targetRef, query: 'editor.fontSize' }),
+      read('ptc-before', '/editor.fontSize'),
+      { label: 'ptc-edit', calls: [{ name: 'run_code', id: 'ptc-edit', arguments: { code } }] },
       read('edit-read', '/editor.fontSize'), read('owner-sound', '/backyard.notifications.newReply.sound', home),
       read('target-sound', '/backyard.notifications.newReply.sound'), read('target-background', '/backyard.appearance.overrides.background'),
       read('target-overlay', '/backyard.appearance.overrides.background.overlay')]);

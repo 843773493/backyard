@@ -42,6 +42,10 @@ from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
+from app.services.infrastructure.gateway_client_common import (
+    GatewayRequests,
+    GatewayTransportConnection,
+)
 from app.services.infrastructure.node_debug.service import NodeDebugService
 from app.services.infrastructure.node_debug.session.session_store import (
     NodeDebugSessionStore,
@@ -182,6 +186,13 @@ def _debug_service(
     *,
     session_store: NodeDebugSessionStore | None = None,
 ) -> NodeDebugService:
+    if not config_service.has_gateway_requests:
+        requests = GatewayRequests(
+            GatewayTransportConnection(gateway_url=gateway.gateway_url), gateway.client,
+            lambda: gateway.workspace_headers["X-Local-Token"],
+        )
+        requests.bind_workspace_loop()
+        config_service.bind_gateway_requests(requests)
     return NodeDebugService(
         workspace_root=workspace_root,
         workspace_id=gateway.workspace_id,
@@ -412,14 +423,7 @@ async def test_node_inspector_tool_adapter_integration_session(
         workspace_root=workspace_root,
     )
     config_service.validate_workspace_config()
-    service = NodeDebugService(
-        workspace_root=workspace_root,
-        workspace_id=debug_plugin_gateway.workspace_id,
-        file_paths=node_debug_file_paths(workspace_root),
-        config_service=config_service,
-        session_admission=permissive_node_debug_session_admission(),
-        external_resource_leases=ExternalResourceLeaseLedger(),
-    )
+    service = _debug_service(workspace_root, config_service, debug_plugin_gateway)
     tools = _debug_tools_by_name(service)
 
     try:
@@ -929,7 +933,7 @@ async def test_human_and_agent_share_cross_file_debug_runtime(
         after = await service.get_state(TEST_SESSION_ID, TEST_THREAD_ID)
         assert after.run_id == human_state.run_id and after.actions[-1].actor == "ai"
         allowed.clear()
-        assert "已被策略禁用" in await invoker.ainvoke(request)
+        assert "已被策略禁用" in (await invoker.ainvoke(request)).text
         denied = await service.get_state(TEST_SESSION_ID, TEST_THREAD_ID)
         assert denied.status == "paused" and denied.run_id == after.run_id
         assert denied.evaluations == after.evaluations and len(denied.evaluations) == 1

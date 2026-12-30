@@ -239,5 +239,5 @@ async def test_tool_revocation_is_checked_again_before_each_actual_invocation(de
     denied = await middleware.awrap_tool_call(request.override(tool_call={**request.tool_call, "id": "read-two"}), execute)
     assert first.status == "success"
     assert denied.status == "error" and denied.tool_call_id == "read-two"
-    assert "derived-tool-denied" in denied.content
+    assert "已被策略禁用" in denied.content
     assert executed == ["read-one"]

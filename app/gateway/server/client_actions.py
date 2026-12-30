@@ -70,8 +70,12 @@ class ClientActions:
     async def dispatch(self, command: ClientActionDispatchDTO) -> dict:
         windows = [w for w in self._windows.values() if command.kind in w.description.capabilities
                    and (command.client_ref is None or w.reference == command.client_ref)]
+        target = command.payload.get("client_target")
+        if target in ("web", "electron"):
+            windows = [w for w in windows if w.description.host == target]
         listing = command.payload.get("action") == "list_clients"
-        if listing or len(windows) != 1:
+        # 目前没有可信的当次发起窗口绑定。即便只剩一个候选也不据此推断。
+        if listing or target == "current" or len(windows) != 1:
             return {"state": "listed" if listing else "ambiguous" if windows else "unavailable",
                     "clients": [{"client_ref": w.reference, **w.description.model_dump()} for w in windows[:32]],
                     "total": len(windows)}
@@ -80,7 +84,7 @@ class ClientActions:
             return {"state": "busy"}
         action_id = secrets.token_hex(16)
         request = ClientActionRequestDTO(action_id=action_id, operation_id=command.operation_id,
-                                         kind=command.kind, payload=command.payload)
+                                         kind=command.kind, payload={k: v for k, v in command.payload.items() if k != "client_target"})
         pending = window.pending[action_id] = _Pending(asyncio.get_running_loop().create_future())
         window.events.put_nowait(request)
         try:

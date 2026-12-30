@@ -7,7 +7,11 @@ from contextlib import AsyncExitStack, aclosing
 import pytest
 
 from app.gateway.server.client_actions import ClientActions
-from app.schemas.gateway.client_actions import ClientActionDispatchDTO, ClientActionReplyDTO, ClientWindowDTO
+from app.schemas.gateway.client_actions import (
+    ClientActionDispatchDTO,
+    ClientActionReplyDTO,
+    ClientWindowDTO,
+)
 
 
 @pytest.fixture
@@ -47,6 +51,21 @@ async def test_client_refs_are_not_credentials_or_reassigned_on_reconnect(window
     async with aclosing(owner.subscribe(window)) as replacement:
         await anext(replacement)
         assert (await owner.dispatch(command))["state"] == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_only_window_is_not_issuing_window_and_profile_change_retires_reference(window, command):
+    owner = ClientActions()
+    async with aclosing(owner.subscribe(window)) as stream:
+        await anext(stream)
+        current = command.model_copy(update={"payload": {"action": "read", "client_target": "current"}})
+        result = await asyncio.wait_for(owner.dispatch(current), 1)
+        assert result["state"] == "ambiguous" and result["total"] == 1
+        old = result["clients"][0]["client_ref"]
+    async with aclosing(owner.subscribe(window.model_copy(update={"profile": "other"}))) as stream:
+        await anext(stream)
+        apply = command.model_copy(update={"payload": {"action": "apply"}, "client_ref": old})
+        assert (await asyncio.wait_for(owner.dispatch(apply), 1))["state"] == "unavailable"
 
 
 @pytest.mark.asyncio

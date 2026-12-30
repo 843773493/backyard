@@ -16,6 +16,7 @@ from backyard_plugin_sdk.lifecycle import LifetimeScope
 from watchfiles import Change
 
 from app.agents.policy import ToolMetadata
+from app.agents.tool_result_text import ToolPolicyDenied
 from app.core.config_sources import read_stable_config_file
 from app.core.mounted_workspaces import MountedWorkspace
 from app.core.path_utils import get_workspace_config_path
@@ -4187,7 +4188,8 @@ async def test_assisted_settings_rechecks_user_tool_selection(settings_call_cont
     read = create_read_settings_tool(context)
     arguments = {"domain": "task", "identity": "automatic"}
     context.selection.snapshot.return_value = ToolSelectionSnapshot("default", {"read_settings": False}, {})
-    assert (await read.ainvoke(arguments))["reason"] == "permission_denied"
+    with pytest.raises(ToolPolicyDenied):
+        await read.ainvoke(arguments)
     context.selection.snapshot.return_value = ToolSelectionSnapshot("default", {"read_settings": True}, {})
     assert (await read.ainvoke(arguments))["items"][0]["id"] == "automatic"
 
@@ -4272,10 +4274,11 @@ async def test_assisted_settings_preview_is_bound_and_consumed(settings_call_con
     ):
         assert (await apply.ainvoke(arguments))["reason"] == "preview_invalid"
     with execution_admission_scope(replace(admission, execution_origin="internal", turn_id=None), langgraph_thread_id="thread"):
-        assert (await apply.ainvoke(arguments))["reason"] == "permission_denied"
+        assert (await apply.ainvoke(arguments))["reason"] == "preview_invalid"
     with monkeypatch.context() as patch:
         patch.setattr(service, "resolve_agent_tool_policy", lambda _: SimpleNamespace(enabled_extension_names={"apply_settings"}))
-        assert (await apply.ainvoke(arguments))["reason"] == "permission_denied"
+        with pytest.raises(ToolPolicyDenied):
+            await apply.ainvoke(arguments)
     assert (await apply.ainvoke(arguments))["reason"] == "preview_invalid"
     old = await invoke("preview_settings", **intent)
     arguments = {"preview_id": (await invoke("preview_settings", **intent))["preview_id"]}
@@ -4790,7 +4793,8 @@ async def test_assisted_settings_diagnostics_only_bound_metering(settings_call_c
         context.invocation_context.thread_binding = None
         assert "无法访问" in (await tool.ainvoke(request))["message"]
         monkeypatch.setattr(service, "resolve_agent_tool_policy", Mock(return_value=Mock(enabled_extension_names=())))
-        assert (await tool.ainvoke(request))["reason"] == "permission_denied"
+        with pytest.raises(ToolPolicyDenied):
+            await tool.ainvoke(request)
     finally:
         store.close()
 
@@ -4881,8 +4885,10 @@ async def test_assisted_settings_bound_plugin_fields(settings_call_context, monk
         listed = await search.ainvoke({"domain": "plugin"})
         assert listed["items"][0]["settings"]["writable_source"] is None
         granted.remove("read_settings")
-        assert (await search.ainvoke({"domain": "plugin"}))["reason"] == "permission_denied"
-        assert (await preview.ainvoke({"plugin": change}))["reason"] == "permission_denied"
+        with pytest.raises(ToolPolicyDenied):
+            await search.ainvoke({"domain": "plugin"})
+        with pytest.raises(ToolPolicyDenied):
+            await preview.ainvoke({"plugin": change})
     for revoked in (True, False):
         result = await preview.ainvoke({"plugin": change})
         assert identity in result["scope"] and "4321" not in json.dumps(result)

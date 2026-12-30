@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Literal
 
@@ -27,6 +27,25 @@ class ToolFailure:
 class ProgramReport:
     calls: list[dict]
     error: str | None = None
+
+
+class ToolPolicyDenied(Exception):
+    """仅由工具执行策略生成，业务拒绝和未知回执保留各自的结论。"""
+
+    def __init__(self, target: str | None, *, outside_scope: bool = False) -> None:
+        label = f"工具 {target!r}" if target else "该工具"
+        super().__init__(f"{label} 不在本次执行的授权范围内" if outside_scope else f"{label} 已被策略禁用（当前 Agent）")
+
+    def message(self, name: str, call_id: str) -> ToolMessage:
+        return ToolMessage(name=name, tool_call_id=call_id, content=str(self), status="error",
+                           artifact={"non_execution_reason": "policy_denied"},
+                           response_metadata={"error_code": "permission_denied"})
+
+
+def require_tool_permissions(allowed: Callable[[str], bool], *targets: str) -> None:
+    for target in targets:
+        if not allowed(target):
+            raise ToolPolicyDenied(target)
 
 
 def serialize_tool_value(value: object) -> str:
@@ -76,7 +95,9 @@ def tool_result(message: ToolMessage) -> dict:
         return {"status": "success", "result": value}
     if McpInvocationReceipt.from_artifact(artifact) is not None:
         return failure_result("tool_outcome_unknown", "MCP 回执缺失，请核查原连接和操作，不要重发。", value)
-    if isinstance(artifact, Mapping) and artifact.get("non_execution_reason"):
+    if isinstance(artifact, Mapping) and artifact.get("non_execution_reason") == "policy_denied":
+        return failure_result("permission_denied", str(value))
+    if isinstance(artifact, Mapping) and artifact.get("non_execution_reason") == "plugin_denied":
         return failure_result("permission_denied", str(value)[:512], value)
     # 只有框架已判失败时才提取错误详情。成功查询的同名字段不参与判定。
     data = value if isinstance(value, Mapping) else {}

@@ -190,7 +190,7 @@ def test_unwindowed_thread_settings_tool_targets_remote_gateway_and_honors_revoc
                 assert current["active_revision"] == preview["active_revision"]
 
                 service.permissions.remove("apply_settings")
-                with pytest.raises(Exception, match="无权执行该设置工具"):
+                with pytest.raises(Exception, match="apply_settings.*已被策略禁用"):
                     await session.run("apply_settings", {"preview_id": preview["preview_id"]}, context)
                 unchanged = client_b.get(source_path).raise_for_status().json()["data"]
                 assert unchanged["active_revision"] == current["active_revision"]

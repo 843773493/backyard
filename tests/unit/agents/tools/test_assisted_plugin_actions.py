@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from app.agents.tool_result_text import ToolPolicyDenied
 from app.agents.tools.settings import (
     PluginActionPreview,
     SettingsSession,
@@ -603,12 +604,10 @@ async def test_plugin_action_preview_requires_apply_permission_before_inventory(
     service.gateway_plugin_management_client = Management()
     service.get_tool_policy_resolver = lambda _agent_id: ReadOnlyResolver()
 
-    with pytest.raises(SettingsToolError) as raised:
+    with pytest.raises(ToolPolicyDenied, match="apply_settings"):
         await session.run("preview_settings", {"plugin_action": {
             "action": "enable", "identity": IDENTITY,
         }}, None)
-
-    assert raised.value.reason == "permission_denied"
     assert inventory_calls == []
 
 
@@ -815,9 +814,9 @@ async def test_single_grant_cannot_manage_plugin(action_context, granted):
     service, session, _ = action_context
     service.get_tool_policy_resolver = lambda _id: SimpleNamespace(
         allows_custom_tool=lambda name, **_kwargs: name == granted)
-    with pytest.raises(SettingsToolError) as rejected:
+    with pytest.raises(ToolPolicyDenied):
         await session.run("preview_settings", {"plugin_action": {"action": "enable", "identity": IDENTITY}}, None)
-    assert rejected.value.reason == "permission_denied" and session.pending is None
+    assert session.pending is None
 
 
 @pytest.mark.asyncio

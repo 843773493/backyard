@@ -189,7 +189,7 @@ Workbench Quick Access 的设置查找与 `search_settings` SHALL 在相同权�
 
 ### Requirement: 设置工具提交仅接受原执行的有效预览
 
-通过预览引用提交的操作 SHALL 核验本次操作、发起身份、目标、来源、版本、权限及预览内容。默认情况下，已获准的 `apply_settings` 和 `connections.manage` 运行时操作 MUST NOT 等待人工审批或要求批准票据。预览引用不能授予权限。未获准、预览失效或版本冲突时明确拒绝，后台执行不得冒充用户。
+通过预览引用提交的操作 SHALL 核验本次操作、发起身份、目标、来源、版本、权限及预览内容。默认情况下，已获准的 `apply_settings` 和 `connections.manage` 运行时操作 MUST NOT 等待人工审批或要求批准票据。预览引用不能授予权限。未获准、预览失效或版本冲突时明确拒绝。后台执行使用自身身份办理获准操作，不得冒充用户完成本人登录、授权或系统手势。
 
 #### Scenario: 无人点击时提交和拒绝均可结清
 - **WHEN** 当前执行持有原预览，分别提交已获准的变更、过期预览和越权变更
@@ -285,7 +285,7 @@ Workbench Quick Access 的设置查找与 `search_settings` SHALL 在相同权�
 
 ### Requirement: 客户端本人操作独立于工具返回
 
-四个设置工具、`workbench_ui` 和 `model.credential` SHALL 区分客户端机器响应与用户操作。需要本人选择、登录、授权或系统手势时 MUST 返回可操作原因与可信入口并结束本次工具调用。不得自动弹出确认框、等待有人点击或等超时后才继续。仅原用户发起的后续交互可按实际权限提交，不能冒充原工具成功。
+四个设置工具、`workbench_ui` 和 `model.credential` SHALL 区分客户端机器响应与用户操作。需要本人选择、登录、授权或系统手势时 MUST 返回可操作原因与可信入口并结束本次工具调用。不得自动弹出确认框、等待有人点击或等超时后才继续。仅需本人办理的步骤由用户从原入口独立完成，不能据此将原工具调用记为成功。
 
 #### Scenario: 缺少登录或同步选择
 - **WHEN** 模型请求绑定凭据、打开管理入口、创建工作区或同步配置，发起窗口无人操作
@@ -437,7 +437,12 @@ Workbench Quick Access 的设置查找与 `search_settings` SHALL 在相同权�
 
 ### Requirement: 设备偏好由选定客户端处理
 
-系统 SHALL 移除 `workbench_settings` 模型工具，保留 `workbench-settings` Skill。客户端偏好沿 `workbench-ui-automation` 的在线客户端选择规则，通过 `search_settings`、`read_settings`、`preview_settings` 和 `apply_settings` 使用原 Profile 设置服务。普通偏好随原设置定义自动接入，保持原 Profile 共享语义。MUST NOT 为此挂载操作界面、写入 Workspace JSONC、要求界面控制权或将偏好权限扩大为界面控制权。
+系统 SHALL 移除 `workbench_settings` 模型工具，保留 `workbench-settings` Skill。客户端偏好沿 `workbench-ui-automation` 的工具权限和在线客户端选择规则，通过 `search_settings`、`read_settings`、`preview_settings` 和 `apply_settings` 使用原 Profile 设置服务。普通偏好随原设置定义自动接入，保持原 Profile 共享语义。MUST NOT 为此挂载操作界面、写入 Workspace JSONC、要求界面控制权或将偏好权限扩大为界面控制权。
+
+#### Scenario: 后台任务只有偏好操作权限
+- **WHEN** 定时任务获准使用四个设置工具，未获准使用 `workbench_ui`，要求修改指定在线客户端的通知偏好
+- **THEN** 可按本次执行身份查找目标、读取、预览、凭本次返回的 `preview_id` 提交并回读。仅目标 Profile 写入一次，不打开界面，不能借偏好权限执行界面动作
+- **AND** 若预览后撤销权限或取消执行，提交不得写入。若提交后丢失回执，恢复时仅按原操作身份核实，不能沿用旧预览重新提交或改投其他窗口
 
 #### Scenario: 偏好变更与旧入口隔离
 - **WHEN** 仅获偏好读写权限的 Agent 查找所选窗口的编辑器设置并准备变更

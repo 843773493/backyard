@@ -764,7 +764,9 @@ async def test_policy_disabled_registered_tool_is_not_executed(program_pool):
         request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert json.loads(result.content)["error"]["affected"][0]["error"]["code"] == "permission_denied"
+    affected, = json.loads(result.content)["error"]["affected"]
+    assert affected["error"]["code"] == "permission_denied"
+    assert "read_context" in affected["error"]["message"]
     assert calls == []
 
 

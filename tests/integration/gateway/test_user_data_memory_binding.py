@@ -124,7 +124,9 @@ def test_memory_source_agrees_across_management_tool_and_model(memory_network, t
         tool, = [message for message in messages(last) if message["role"] == "tool"]
         assert tool["tool_call_id"] == "memory-default"
         # 撤权后扩展信封在进入记忆服务之前就拒绝调用，没有记忆写入回执。
-        result = tool["content"] if revoke else json.loads(tool["content"])["result"]
+        result = json.loads(tool["content"])
+        if not revoke:
+            result = result["result"]
         evidence.append({"request_id": sent.headers["X-Request-ID"], "calls": [first, last], "tool": result})
         (artifacts / "joint.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
         return json.dumps(messages(first), ensure_ascii=False), result
@@ -184,7 +186,8 @@ def test_memory_source_agrees_across_management_tool_and_model(memory_network, t
     _, denied = invoke_memory("manage_memory", {
         "action": "create", "audience": "home", "text": "撤权后不允许写入",
     }, revoke=True)
-    assert denied == "扩展工具 'manage_memory' 已被策略禁用"
+    assert denied["error"]["code"] == "permission_denied" and denied["result"] is None
+    assert "manage_memory" in denied["error"]["message"]
     assert personal(source, remote) == {"personal-only-b"}
     write_permission(True)
 

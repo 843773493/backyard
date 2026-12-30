@@ -192,6 +192,69 @@ async def test_workspace_migration_reenters_coverage_without_reopening_previous_
         await cold.discovery
         assert store.pending_thread_recoveries() == []
 
+
+@pytest.mark.parametrize("interrupt", ["before_commit", "after_commit", None])
+async def test_coverage_recovers_an_earlier_key_after_discovery_pass(tmp_path, scope, monkeypatch, interrupt):
+    """补登记发生在候选分页结束后，不能依赖下一次扫描或易丢的内存通知。"""
+    with closing(SQLiteStateDatabase(
+        path=tmp_path / ".bkyd/state/workspace.sqlite", schema_version=36, migrations=_WORKSPACE_MIGRATIONS[:36],
+    )):
+        pass
+    earlier, last = ("a", "old"), ("z", "last")
+    resumed = []
+
+    async def pending(*key):
+        return key == earlier and earlier not in resumed
+
+    async def resume(*key):
+        resumed.append(key)
+
+    def page(cursor):
+        return [] if cursor else [("a", True)]
+
+    async def mount(store):
+        recovery = ThreadRecovery(store)
+        await _start(recovery, scope, resume=resume, pending=pending, page=page, threads=lambda _: ("old",))
+        return recovery
+
+    with closing(WorkspaceStateStore(workspace_root=tmp_path)) as store:
+        store.register_thread_recovery(*last)
+        register = store.register_thread_recovery
+
+        def interrupted_register(*key):
+            if key == earlier:
+                if interrupt == "after_commit":
+                    register(*key)
+                raise asyncio.CancelledError
+            return register(*key)
+
+        if interrupt:
+            monkeypatch.setattr(store, "register_thread_recovery", interrupted_register)
+        recovery = await mount(store)
+        if interrupt:
+            with pytest.raises(asyncio.CancelledError):
+                await recovery.discovery
+            assert store.thread_recovery_coverage() == ""
+            assert store.has_thread_recovery(*earlier) == (interrupt == "after_commit")
+            assert earlier not in resumed
+        else:
+            await recovery.discovery
+            assert resumed.count(earlier) == 1
+        recovery.stop()
+
+    with closing(WorkspaceStateStore(workspace_root=tmp_path)) as store:
+        recovery = await mount(store)
+        await recovery.discovery
+        assert resumed.count(earlier) == 1
+        assert store.thread_recovery_coverage() is None
+        assert store.pending_thread_recoveries() == []
+        recovery.stop()
+        repeated = ThreadRecovery(store)
+        await _start(repeated, scope, resume=resume)
+        await repeated.discovery
+        assert resumed.count(earlier) == 1
+
+
 def test_recovery_binding_rejects_unpaired_checks_and_duplicates():
     def pending(_session, _thread):
         return False

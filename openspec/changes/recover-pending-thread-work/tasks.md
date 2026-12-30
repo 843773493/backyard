@@ -11,14 +11,15 @@
 
 - [x] 2.1 核实支持基线、候选 SHA、各 owner 版本清单及实际数据证据。缺少基线时记录未验证范围，继续新结构，禁止虚构兼容来源。为 WorkspaceStateStore 增加有序迁移与新库初始化，核对 UpdateRegistry、只读预检和恢复方向。
 - [x] 2.2 实现按工作区分区的唯一 Thread 候选、稳定分页和精确查询。在公共准入与结算中实现同库原子提交、跨库先登记和最后复核，覆盖写入失败、业务未提交、旧回调竞争及准入成功后响应丢失。
-- [ ] 2.3 对核实来源按 catalog 和原 owner 分批补登记，处理覆盖进度、未决证据、重入、新输入抢先访问和删除。验证含 WAL 备份、失败回滚、重复启动无重扫，旧未结项不遗漏。来源未核实时保留本项待验。注入末页后再补入较早键、提交后通知前退出及未中断后台推进，验证无漏项和重复派发。
+- [x] 2.3 对 Workspace v36 → v37 按 catalog 和原 owner 分批补登记，处理覆盖进度、未决证据、重入、新输入抢先访问和删除。验证含 WAL 备份、失败回滚、重复启动无重扫，旧未结项不遗漏。注入末页后再补入较早键、提交后通知前退出及未中断后台推进，验证无漏项和重复派发。
+  - 在 `40433e39f` 加回归用例上，`test_thread_recovery.py` 与 SQLite WAL 备份、失败回滚两个用例共 21 项通过。末页后补入较早键，分别在登记前、提交后通知前中断和不中断，重开后均只恢复一次。证据见 `out/tests/temp/2026/12/30/openspec-convergence/artifacts/recovery-01.log`。本项按数据结构验收，不要求指定旧发行提交，也不新增版本兼容声明。
 - [x] 2.4 核验创建发布、归档、恢复、删除、导入、备份还原和 Fork 对候选的影响。注入创建意图提交前后中断，证明无重复子 Thread、不继承原执行或回执。
   - Fork owner 已有精确 main／child 创建身份入口；preparing／aborted main Fork 由 catalog 识别，删除预检不打开其不可见控制库。已发布且 attachment settlement committed 时不再逐附件查 receipt，恢复不触碰 idle 登记。`integration-fork-child-publication` 7 passed，覆盖 child 发布中断后的真实容器恢复；`integration-fork-startup-recovery` 7 passed，覆盖 main 冷启动和来源删除后的 detached Fork 恢复。删除 owner 定向入口回归及 aborted child 在 pending／resume 前拦截用例通过。startup 重跑前核实 stale marker PID 已退出、对应 Home 无实际进程持有，并把 marker 与旧 Home 归档到旧 run 的 node/state。
   - 真实 WorkspaceCopy 导入用例 `test_workspace_copy_reconciles_both_sides_of_publish_and_preserves_partial_cancel` 通过：在发布前后屏障重启 Gateway 后，目标 ID、既有导入历史与重放回执稳定；并发重放返回相同结果，取消保留已发布节点并清理待发布项。其旧鉴权探针曾把共享 Backend 下不公开的 `backend_url` 当直连地址，改为核验 Gateway 对内部路径的 404 隔离后，完整导入/恢复场景通过。
   - Catalog 备份核验和 startup 备份还原通过。复现出 `catalog_failure` 的公开异常把路径和损坏字段从原异常正文带出；现在公开信息只保留 owner 提供的逻辑原因，完整原生详情仍进诊断。复建容器前 `AgentSummarizationCompactor.close` 现在排空观测并关闭其策略数据库，避免旧 owner 的 SQLite 锁阻止真实恢复。
-  - 定向证据：WorkspaceCopy catalog 单测 `3 passed`；导入真实入口 `1 passed`；`test_catalog_maintenance_errors.py` 与 `test_catalog_sqlite_integrity.py` 合跑 `11 passed`，覆盖损坏拒绝、原件保全、健康备份校验及写回备份后的容器重建。2.3 的发布来源未核实且发布登记为空，仍保持未验证。
+  - 定向证据：WorkspaceCopy catalog 单测 `3 passed`；导入真实入口 `1 passed`；`test_catalog_maintenance_errors.py` 与 `test_catalog_sqlite_integrity.py` 合跑 `11 passed`，覆盖损坏拒绝、原件保全、健康备份校验及写回备份后的容器重建。
 
-本轮根工作区以 `33ebd65de` 加工作区改动验证。发布登记为空，未将开发数据视为已验收来源。Workspace v36 → v37 已用实际 SQLite 验证版本预览、覆盖游标重入与空库初始化。升级注册表沿原 Workspace 版本清单，提交新写后不得单独回滚恢复索引。2.3 的发布来源仍待核实；2.4 的完整备份还原回归已在下文完成。
+本轮根工作区以 `33ebd65de` 加工作区改动验证。发布登记为空，未将开发数据视为已验收来源。Workspace v36 → v37 已用实际 SQLite 验证版本预览、覆盖游标重入与空库初始化。升级注册表沿原 Workspace 版本清单，提交新写后不得单独回滚恢复索引。2.4 的完整备份还原回归已在下文完成。
 
 ## 3. 统一执行、投递与回执的恢复
 

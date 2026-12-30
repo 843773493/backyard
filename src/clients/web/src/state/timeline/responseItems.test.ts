@@ -177,7 +177,7 @@ describe("responseItemsToTimelineItems", () => {
     });
     if (item?.kind !== "aggregated_tool") throw new Error("应生成工具时间线项");
     const display = deriveToolRowDisplay(item, true);
-    expect(display.previewText).toBe("命令已结束");
+    expect(display.previewText).toBe("");
     expect(display.detailsContent?.result).toContain("/workspace");
   });
 
@@ -209,7 +209,7 @@ describe("responseItemsToTimelineItems", () => {
     const display = deriveToolRowDisplay(item, true);
     expect(display.detailsContent?.input).toContain("ls");
     expect(display.detailsContent?.result).toContain("README.md");
-    expect(display.previewText).toBe("命令已结束");
+    expect(display.previewText).toBe("");
   });
 
   it("历史 summary 没有正文时保留 tool_call_id，供 ToolRow 加载 detail", () => {
@@ -235,7 +235,7 @@ describe("responseItemsToTimelineItems", () => {
     });
     if (item?.kind !== "aggregated_tool") throw new Error("应生成工具时间线项");
     expect(item.declared).toBe(true);
-    expect(deriveToolRowDisplay(item, false).previewText).toBe("尚无执行状态");
+    expect(deriveToolRowDisplay(item, false).previewText).toBe("");
   });
 
   it("按统一语义模型渲染历史 content、工具和最终文本", () => {

@@ -247,6 +247,7 @@ def activity_items_from_projection(
                 tool_name=tool_name if isinstance(tool_name, str) else None,
                 tool_execution=(ToolExecutionSummaryDTO.model_validate(raw["tool_execution"])
                                 if raw.get("tool_execution") is not None else None),
+                ui=raw.get("ui"),
                 tool_outcome=raw.get("tool_outcome"),
                 outcome_unknown=raw.get("tool_outcome") == "unknown",
                 completion_reason=(
@@ -585,6 +586,7 @@ def response_items_from_internal_item(
                 tool_call_id=tool_call_id if isinstance(tool_call_id, str) else None,
                 tool_name=tool_name if isinstance(tool_name, str) else None,
                 result=result if detailed else None,
+                ui=payload.get("tool_ui") if isinstance(payload, Mapping) else None,
                 tool_outcome=payload.get("tool_outcome") if isinstance(payload, Mapping) else None,
                 truncated=truncated,
             )

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal, get_args
 
-from backyard_plugin_sdk.tool_ui import ActivityTiming, ToolUi
+from backyard_plugin_sdk.tool_ui import ActivityTiming, ToolCallUi
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from app.schemas.event import ModelTokenUsagePayload
@@ -94,6 +94,7 @@ class TurnUserMessageSummaryDTO(BaseModel):
 
 
 class TurnToolSummaryDTO(BaseModel):
+    ui: ToolCallUi | None = None
     tool_name: str
     status: str
     tool_call_id: str | None = Field(default=None, description="历史工具聚合引用：已知 emitting ModelCall 时由其 ID 与 Provider 原始 call ID 限定，未知时保留原 call ID；不同 ModelCall 重用同一原始 ID 仍分别展示。")
@@ -204,7 +205,7 @@ class TurnResponseItemDTO(BaseModel):
     content: dict[str, JsonValue] | None = None
     tool_call_id: str | None = Field(default=None, max_length=256, description="保留 canonical payload 中合法的工具调用 ID 表示，可为 Provider 原始 ID 或已有 ModelCall 限定 ID；不等同于历史工具 Trace/摘要的聚合引用，也不等同于 id。")
     tool_name: str | None = Field(default=None, max_length=256)
-    ui: ToolUi | None = None
+    ui: ToolCallUi | None = None
     activity_timing: ActivityTiming | None = None
     started_at: datetime | None = None
     tool_execution: ToolExecutionSummaryDTO | None = None

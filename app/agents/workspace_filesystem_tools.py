@@ -504,12 +504,17 @@ def configure_workspace_filesystem_tools(
         except (OSError, RuntimeError, ValueError, httpx.HTTPError, FederationError) as error:
             return _path_error(tool_name, runtime, error)
 
-    running = {
-        "read_file": {"zh-cn": "正在读取文件", "en": "Reading files"},
-        "write_file": {"zh-cn": "正在写入文件", "en": "Writing files"},
-        "edit_file": {"zh-cn": "正在编辑代码", "en": "Editing code"},
-        "glob": {"zh-cn": "正在查找文件", "en": "Finding files"},
-        "grep": {"zh-cn": "正在搜索内容", "en": "Searching content"},
+    activities = {
+        "read_file": {"category": "read", "target_field": "path",
+                      "running": {"zh-cn": "正在读取文件", "en": "Reading files"}},
+        "write_file": {"category": "write", "target_field": "file_path",
+                      "running": {"zh-cn": "正在写入文件", "en": "Writing files"}},
+        "edit_file": {"category": "edit", "target_field": "file_path",
+                      "running": {"zh-cn": "正在编辑代码", "en": "Editing code"}},
+        "glob": {"category": "glob", "target_field": "pattern",
+                      "running": {"zh-cn": "正在查找文件", "en": "Finding files"}},
+        "grep": {"category": "grep", "target_field": "pattern",
+                      "running": {"zh-cn": "正在搜索内容", "en": "Searching content"}},
     }
     replacements = {
         "read_file": (sync_read_file, async_read_file, WorkspaceReadFileSchema),
@@ -527,7 +532,7 @@ def configure_workspace_filesystem_tools(
         tool_type = WorkspaceReadTool if schema is WorkspaceReadFileSchema else StructuredTool
         middleware.tools[index] = tool_type.from_function(
             name=tool.name,
-            metadata={"ui": {"activity": {"running": running[tool.name]}},
+            metadata={"ui": {"activity": activities[tool.name]},
                       "backyard_read_only": tool.name in {"read_file", "glob", "grep"},
                       "backyard_parallel_safe": tool.name in {"read_file", "glob", "grep"}},
             description=FILESYSTEM_TOOL_DESCRIPTIONS[tool.name],

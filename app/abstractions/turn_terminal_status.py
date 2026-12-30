@@ -4,6 +4,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from backyard_plugin_sdk.tool_ui import ToolCallUi
+
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     ExecutionTerminalResult,
@@ -74,6 +76,7 @@ class ToolResultCompletion:
     artifact: object = None
     tool_execution: ToolExecutionEvidence | None = None
     program_calls: list[dict] | None = None
+    ui: ToolCallUi | None = None
 
     def __post_init__(self) -> None:
         for name in ("model_call_id", "tool_call_id", "tool_invocation_id", "tool_attempt_id", "tool_name"):

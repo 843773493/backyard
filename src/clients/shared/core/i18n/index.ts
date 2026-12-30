@@ -14,6 +14,10 @@ export function getLocale(): DisplayLocale {
   return activeLocale;
 }
 
+export function hasMessage(key: string): boolean {
+  return Object.hasOwn(activeMessages, key);
+}
+
 export function t(key: string, ...args: readonly (string | number | boolean | null | undefined)[]): string {
   const message = activeMessages[key];
   if (message === undefined) throw new Error(`缺少当前语言资源：${key}`);

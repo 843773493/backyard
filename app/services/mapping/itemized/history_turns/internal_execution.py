@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from backyard_plugin_sdk.tool_ui import ToolCallUi
+
 from app.domain.itemized.enums import ControlOutcome
 from app.schemas.internal_v2.turn import (
     InternalExecutionHistoryDTO,
@@ -76,7 +78,7 @@ def build_internal_execution_history(
         if entry.activity is not None:
             activity = [{**member, **(entry.coordinates or {}),
                          "tool_execution": entry.tool_execution.to_dict() if entry.tool_execution is not None else None,
-                         "tool_outcome": entry.tool_outcome,
+                         "tool_outcome": entry.tool_outcome, "ui": ToolCallUi.model_validate(entry.tool_ui) if entry.tool_ui else None,
                          "elapsed_ms": entry.elapsed_ms if index == 0 else 0}
                 for index, member in enumerate(entry.activity["activity_items"])]
             projection.response_items.extend(activity_items_from_projection({"activity_items": activity},
@@ -90,7 +92,7 @@ def build_internal_execution_history(
                 logical_item_ordinal=entry.logical_item_ordinal,
                 elapsed_ms=entry.elapsed_ms,
             )
-        projection.response_items.extend(part.model_copy(update={"tool_execution": execution, "activity_timing": execution.activity_timing if execution is not None else None, "tool_outcome": entry.tool_outcome, "source":part.source.model_copy(
+        projection.response_items.extend(part.model_copy(update={"tool_execution": execution, "activity_timing": execution.activity_timing if execution is not None else None, "tool_outcome": entry.tool_outcome, "ui": ToolCallUi.model_validate(entry.tool_ui) if entry.tool_ui else None, "source":part.source.model_copy(
             update=entry.coordinates or {})}) for part in parts)
 
     # 与同页 Turn 消费同一个正文预算；保留全部成员身份和明确截断事实。

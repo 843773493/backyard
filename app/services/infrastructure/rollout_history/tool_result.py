@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from app.core.exceptions import NotFoundError
 from app.core.execution_identity import get_current_gateway_id
 from app.core.resource_uri import parse_thread_item_uri
+from app.core.tool_activity import subcall_state
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.domain.itemized.records import CanonicalItemRecord
@@ -115,9 +116,9 @@ def read_program_evidence(
         page.read_bytes += calls.get("byte_count", 0)
         if request.sequence is None:
             end = offset + request.limit
-            rows = tuple({key: row[key] for key in (
-                "sequence", "operation_id", "tool_name", "target", "elapsed_ms", "status", "unavailable"
-            ) if key in row} for row in records[offset:end])
+            rows = tuple({"status": subcall_state(row), **{key: row[key] for key in (
+                "sequence", "operation_id", "tool_name", "target", "elapsed_ms", "unavailable", "ui"
+            ) if key in row}} for row in records[offset:end])
             if end < len(records):
                 page.next_cursor = f"{identity}:{end}"
         else:

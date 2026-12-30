@@ -472,7 +472,7 @@ function upsertBlock(
   }
   const block: MessageStreamBlock = {
     block_id: blockId,
-    model_call_id: stringValue(payload.model_call_id),
+    model_call_id: stringValue(payload.model_call_id) ?? event.model_call_id ?? null,
     block_index: numberValue(payload.block_index) ?? state.blocks.length,
     carrier_type: defaultedTextValue(payload.carrier_type, "text"),
     status,

@@ -23,10 +23,12 @@ from app.agents.tool_identity import (
 )
 from app.agents.tool_invocation_context import (
     ToolInvocationContext,
+    bind_target_activity,
     tool_execution_boundary,
 )
 from app.agents.tool_result_text import ToolPolicyDenied
 from app.core.failures import failure_detail
+from app.core.tool_activity import project_tool_ui
 from app.schemas.internal_v2.mcp import McpInvocationReceipt
 from app.services.infrastructure.mcp.extension_catalog import (
     ExtensionCatalogBindingError,
@@ -274,19 +276,14 @@ def create_extension_tool_invoker_tool(
                 # 权限撤销在执行点拒绝，并按 envelope 合同返回真实 paired result。
                 return ToolPolicyDenied(resolved_tool_name).message(envelope_name, tool_call_id)
 
-            from backyard_plugin_sdk.tool_ui import ToolUi
-
-            from app.core.model_delta_context import get_current_model_delta_sink
-            sink = get_current_model_delta_sink()
-            if sink is not None and invocation_context is not None:
-                raw_ui = (target_tool.metadata or {}).get("ui")
-                await sink.bind_tool_ui(invocation_context.require_model_call_id(), tool_call_id,
-                                        None if raw_ui is None else ToolUi.model_validate(raw_ui))
             try:
                 call_arguments = _validate_target_arguments(target_tool, arguments)
             except ToolException as error:
                 return ToolMessage(content=str(error), status="error", name=envelope_name, tool_call_id=tool_call_id,
                                    response_metadata={"error_code": "invalid_arguments"})
+            if invocation_context is not None:
+                await bind_target_activity(invocation_context.require_model_call_id(), tool_call_id,
+                                           project_tool_ui(target_tool.metadata, call_arguments))
             binding_token = (
                 invocation_context.set_extension_catalog_binding(binding_ref)
                 if invocation_context is not None

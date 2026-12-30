@@ -62,6 +62,7 @@ export function upsertTool(
     (tool) => tool.tool_execution_id === executionId,
   );
   const execution = { ...existingExecution, ...toolFromPayload(payload, status, executionId) };
+  execution.ui ??= existingExecution?.ui;
   applyLifecycle(execution, event, status !== "running");
   // 工具开始是源端观察；信封时间只记录镜像发布，不补造执行边界。
   execution.started_at = stringValue(payload.started_at) ?? existingExecution?.started_at;

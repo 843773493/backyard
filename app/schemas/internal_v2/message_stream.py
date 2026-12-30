@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from backyard_plugin_sdk.tool_ui import ActivityTiming, ToolUi
+from backyard_plugin_sdk.tool_ui import ActivityTiming, ToolCallUi
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from app.domain.itemized.derived_execution import COMPOSER_PREDICTION_DRAFT_BYTES
@@ -127,7 +127,7 @@ class MessageStreamBlockSnapshotDTO(_MessageStreamDTO):
 
 
 class MessageStreamToolExecutionSnapshotDTO(_MessageStreamDTO):
-    ui: ToolUi | None = None
+    ui: ToolCallUi | None = None
     activity_timing: ActivityTiming | None = None
     # tool_execution_id 标识一次工具执行；tool_call_id 是对应模型调用作用域内
     # 的规范工具调用身份。当前工具执行事件将 tool_attempt_id 写成同一个执行 ID；

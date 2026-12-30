@@ -225,7 +225,7 @@ def restore_group_manifests(
         )
         identity = manifest.projection_identity
         values = {field.name: getattr(manifest, field.name) for field in fields(manifest)
-                  if field.name not in {"tool_execution", "tool_outcome", "output_block_type"}}
+                  if field.name not in {"tool_execution", "tool_outcome", "output_block_type", "tool_ui"}}
         values["payload"] = item.payload
         if TOOL_BINDING_FIELD in entry:
             binding = entry[TOOL_BINDING_FIELD]
@@ -261,6 +261,10 @@ def restore_group_manifests(
                 raise ValueError("checkpoint 工具执行证据只属于结构化 tool_result")
             # 轻量 manifest 是原结果 payload 的镜像，不是 canonical 顶层字段。
             values["payload"] = {**values["payload"], "tool_execution": manifest.tool_execution.to_dict()}
+        if manifest.tool_ui is not None:
+            if item.semantic_kind != "tool_result" or not isinstance(values["payload"], Mapping):
+                raise ValueError("checkpoint 工具展示只属于结构化 tool_result")
+            values["payload"] = {**values["payload"], "tool_ui": manifest.tool_ui}
         if manifest.tool_outcome is not None:
             if item.semantic_kind != "tool_result" or not isinstance(values["payload"], Mapping):
                 raise ValueError("checkpoint 结果 marker 只属于结构化 tool_result")

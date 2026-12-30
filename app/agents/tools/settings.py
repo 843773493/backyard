@@ -1379,7 +1379,7 @@ def _tool(context: CustomToolFactoryContext, name: str, schema: type[BaseModel],
 
     return StructuredTool.from_function(coroutine=execute, response_format="content_and_artifact", name=name, args_schema=schema,
                                         description=description, handle_tool_error=True,
-                                        metadata={"backyard_read_only": name in {"search_settings", "read_settings"}})
+                                        metadata={"ui": {"activity": {"category": "settings"}}, "backyard_read_only": name in {"search_settings", "read_settings"}})
 
 
 def create_search_settings_tool(context: CustomToolFactoryContext) -> BaseTool:

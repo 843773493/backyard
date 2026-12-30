@@ -62,6 +62,7 @@ def _finalize_activity_projection(projection: dict[str, object]) -> None:
                     "tool_call_id": item.get("tool_call_id"),
                     "model_call_id": item.get("model_call_id"),
                     "tool_name": item.get("tool_name"),
+                    "ui": item.get("ui"),
                     "status": item.get("status"),
                 }
             )

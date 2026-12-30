@@ -19,7 +19,8 @@ import { renderProcessRows, transcriptScrollerSelector } from "../TranscriptProc
 import MarkdownContent from "../MarkdownContent";
 import ContextNotice from "../ContextNotice";
 import ToolRow from "../ToolRow";
-import { ProgramActivityContext } from "../ProgramCalls";
+import { groupSummary } from "../../../state/display/toolActivity";
+import { ProgramActivityContext, liveProgramRows } from "../ProgramCalls";
 import { errorMessage } from "../../../utils/errorMessage";
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import type { LoadTurnDetails } from "../../../api/session/sessionTurnHistory";
@@ -182,7 +183,8 @@ function ActivityDetails({ items, showRawDetails, onForkItem, parent, load }: {
     : <ActivityItem item={item} parent={parent} load={load} onForkItem={onForkItem} />);
 }
 
-function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, activeItem, itemRunning, itemStatus, baseline, showThinkingCount }: {
+function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, activeItem, itemRunning, itemStatus, baseline, showThinkingCount, partial }: {
+  partial: boolean;
   group: Extract<RenderGroup, {kind: "work"}>; parent: TranscriptNodeKey; showRawDetails: boolean;
   showThinkingCount: boolean;
   activeItem?: LiveActivityItem; itemRunning: boolean; itemStatus?: string;
@@ -199,6 +201,14 @@ function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, active
   React.useEffect(() => { if (containsTarget) setOpen(true); }, [navigationTarget, containsTarget, setOpen]);
   const thinking = group.items.filter(item => item.kind === "aggregated_text").length;
   const tools = group.items.length - thinking;
+  const summary = groupSummary(group.items);
+  const activities = React.useContext(ProgramActivityContext);
+  const childCount = summary.children + group.items.reduce((count, item) => {
+    if (item.kind !== "aggregated_tool" || !item.active || item.ui?.program) return count;
+    const attempt = item.toolAttemptId;
+    return count + liveProgramRows(activities, attempt).length;
+  }, 0);
+  const hover = useChatHover(summary.text ? [{label: t("chat.process.activity"), value: summary.text}] : []);
   let label = t("chat.process.thinking");
   if (thinking && showThinkingCount) {
     label = tools ? t("chat.process.group", formatNumber(thinking), formatNumber(tools))
@@ -206,6 +216,8 @@ function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, active
   } else if (tools) {
     label = t("chat.process.toolCount", formatNumber(tools));
   }
+  if (childCount) label += t("chat.action.childCount", childCount);
+  if (partial) label += " · " + t("chat.action.partial");
   const menu = useChatItemMenu(() => {
     if (!onForkItem) return [];
     return (["tool_call", "tool_result"] as const).flatMap(kind => {
@@ -231,7 +243,8 @@ function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, active
     <button {...menu} ref={focus.header} className="chat-thinking-toggle" type="button" {...nodeAttributes(key, parent)} data-transcript-members={JSON.stringify(group.items.flatMap(workItemMembers))} aria-expanded={open} onClick={() => { if (open && containsTarget) location.close(); setOpen(!open); }}>
       <span className="codicon codicon-list-tree" aria-hidden="true" />
       <span className="chat-activity-summary">{label}</span>
-      <LiveActivityLabel item={activeItem} running={itemRunning} status={itemStatus} baseline={baseline} />
+      {activeItem ? <LiveActivityLabel item={activeItem} running={itemRunning} status={itemStatus} baseline={baseline} />
+        : <span className="chat-live-activity" ref={hover}><span className="chat-live-activity-description">{summary.text}</span></span>}
       <span className={`codicon codicon-chevron-${open ? "down" : "right"}`} aria-hidden="true" />
     </button>
     {open ? <div className="chat-thinking-body"><ActivityDetails items={group.items} parent={key} showRawDetails={showRawDetails} load={load} onForkItem={onForkItem} /></div> : null}
@@ -477,6 +490,7 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
           const member = settled ? undefined : activityItemForGroup(group, groups, activityItems);
           const images = imageGroups.get(group.id);
           return <><ActivityGroup group={group} activeItem={member}
+            partial={Boolean(beforeCursor && group === groups[0] || afterCursor && group === groups.at(-1) || !outline && truncated)}
             baseline={member && member.id === activeItem?.id ? itemBaseline : undefined}
             itemRunning={itemRunning && !settled} itemStatus={itemStatus} parent={header}
             showThinkingCount={showThinkingCount} showRawDetails={showRawDetails} load={load} onForkItem={onForkItem} />

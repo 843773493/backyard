@@ -54,7 +54,7 @@ class SearchToolsInput(BaseModel):
 
 SEARCH_TOOLS_TOOL = StructuredTool(
     name=TOOL_DISCOVERY_NAME, args_schema=SearchToolsInput,
-    metadata={"backyard_read_only": True, "backyard_parallel_safe": True},
+    metadata={"ui": {"activity": {"category": "discovery", "target_field": "query"}}, "backyard_read_only": True, "backyard_parallel_safe": True},
     description=(
         "当前请求直接提供的工具按其参数定义调用，无需搜索。"
         "本工具仅用于发现未直接提供的扩展工具：按任务 query 搜索，或用 tool_ids 读取完整定义，二者互斥。"

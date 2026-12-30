@@ -211,6 +211,7 @@ class InternalExecutionHistoryEntry:
     terminal_commit_id: int | None = None
     tool_execution: ToolExecutionEvidence | None = None
     tool_outcome: str | None = None
+    tool_ui: dict[str, object] | None = None
 
 
 @dataclass(frozen=True, slots=True)

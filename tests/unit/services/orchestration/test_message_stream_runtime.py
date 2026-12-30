@@ -181,7 +181,9 @@ async def test_failure_commits_exact_active_attempt_once_before_return(tool_fail
     assert completion.tool_invocation_id == "tool-invocation:original-model:target"
     assert completion.tool_attempt_id == "native-target"
     assert completion.tool_name == "read_context"
-    assert completion.content == "target-deleted"
+    failure = json.loads(completion.content)
+    assert failure["status"] == "error" and failure["result"] == "target-deleted"
+    assert failure["error"]["code"] == "tool_outcome_unknown"
     # handler 抛错时 canonical 结果保留未知，运行镜像用 execution_error 说明失败归属。
     assert completion.tool_outcome == "unknown"
     target_events = [
@@ -193,7 +195,7 @@ async def test_failure_commits_exact_active_attempt_once_before_return(tool_fail
     assert len(target_events) == 1
     target_event = target_events[0]
     assert target_event.args[1]["tool_execution_id"] == "native-target"
-    assert target_event.args[1]["status"] == "failed"
+    assert target_event.args[1]["status"] == "completed"
     assert target_event.args[1]["outcome"] == "outcome_unknown"
     assert target_event.args[1]["completion_reason"] == "execution_error"
     assert target_event.args[1]["error"] == "target-deleted"
@@ -1697,14 +1699,14 @@ async def test_writerless_internal_failure_marks_model_call_failed() -> None:
 async def test_callback_ui_and_real_start_flow_through_original_attempt(stream_writer):
     from datetime import UTC, datetime
 
-    from backyard_plugin_sdk.tool_ui import ToolUi
+    from backyard_plugin_sdk.tool_ui import ToolCallUi
 
     runtime = MessageStreamRuntime(stream_writer())
     await runtime.start_model("activity-model", "primary")
     await runtime.accept_message_chunk(AIMessageChunk(content="", tool_call_chunks=[
         {"index": 0, "id": "activity-call", "name": "read_file", "args": "{}"},
     ]))
-    ui = ToolUi.model_validate({"activity": {"running": {"en": "Reading files"}}})
+    ui = ToolCallUi.model_validate({"activity": {"running": {"en": "Reading files"}}})
     runtime.register_tool_start("activity-model", "activity-call", "callback", ui)
     binding = await runtime.tool_binding_for_callback("callback")
     await runtime.start_tool(tool_execution_id="attempt", tool_call_id=binding.tool_call_id,
@@ -1768,7 +1770,7 @@ def test_activity_timing_uses_event_time_and_stays_stable_on_replay(monkeypatch)
 
 @pytest.mark.parametrize("bind_before_start", [True, False])
 async def test_target_ui_uses_claimed_callback_without_another_attempt(stream_writer, bind_before_start):
-    from backyard_plugin_sdk.tool_ui import ToolUi
+    from backyard_plugin_sdk.tool_ui import ToolCallUi
 
     runtime = MessageStreamRuntime(stream_writer())
     await runtime.start_model("target-model", "primary")
@@ -1779,7 +1781,7 @@ async def test_target_ui_uses_claimed_callback_without_another_attempt(stream_wr
     runtime.register_tool_start("target-model", "target-call", "target-attempt")
     callback = await runtime.tool_binding_for_callback("target-attempt")
     original_start = callback.started_at
-    ui = ToolUi.model_validate({"activity": {"running": {"zh-cn": "正在读取文件"}}})
+    ui = ToolCallUi.model_validate({"activity": {"running": {"zh-cn": "正在读取文件"}}})
     if bind_before_start:
         await runtime.bind_tool_ui("target-model", "target-call", ui)
     await runtime.start_tool(tool_execution_id="target-attempt", tool_call_id=callback.tool_call_id,

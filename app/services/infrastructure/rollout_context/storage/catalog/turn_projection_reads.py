@@ -606,6 +606,7 @@ class TurnProjectionReadMixin:
                 tool_result = tool_results.get(member["item_id"])
                 if tool_result is not None:
                     member["tool_outcome"] = tool_result.tool_outcome
+                    member["ui"] = tool_result.tool_ui
                     if tool_result.tool_execution is not None:
                         member["tool_execution"] = tool_result.tool_execution.to_dict()
                 members.append(member)

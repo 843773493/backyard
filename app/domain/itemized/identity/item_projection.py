@@ -305,6 +305,7 @@ class ItemProjectionManifest:
     tool_execution: ToolExecutionEvidence | None = None
     tool_outcome: str | None = None
     output_block_type: str | None = None
+    tool_ui: dict[str, object] | None = None
 
     def __post_init__(self) -> None:
         if self.tool_outcome not in (None, "success", "failure", "cancelled", "unknown"):
@@ -315,7 +316,7 @@ class ItemProjectionManifest:
     @classmethod
     def from_dict(cls, value: object) -> ItemProjectionManifest:
         if (not isinstance(value, Mapping)
-                or set(value) - _ITEM_PROJECTION_MANIFEST_FIELDS - {"tool_execution", "tool_outcome", "output_block_type"}
+                or set(value) - _ITEM_PROJECTION_MANIFEST_FIELDS - {"tool_execution", "tool_outcome", "output_block_type", "tool_ui"}
                 or _ITEM_PROJECTION_MANIFEST_FIELDS - set(value)):
             raise ItemSchemaError("item projection manifest 字段缺失或含未知字段")
         validate_extensions(value["extensions"])
@@ -331,7 +332,7 @@ class ItemProjectionManifest:
                    dict(value["extensions"]),
                    ToolExecutionEvidence.from_dict(value["tool_execution"])
                    if value.get("tool_execution") is not None else None,
-                   value.get("tool_outcome"), value.get("output_block_type"))
+                   value.get("tool_outcome"), value.get("output_block_type"), value.get("tool_ui"))
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -342,6 +343,7 @@ class ItemProjectionManifest:
             "provenance_relations": [entry.to_dict() for entry in self.provenance_relations],
             "extensions": dict(self.extensions),
             **({"tool_execution": self.tool_execution.to_dict()} if self.tool_execution is not None else {}),
+            **({"tool_ui": self.tool_ui} if self.tool_ui is not None else {}),
             **({"tool_outcome": self.tool_outcome} if self.tool_outcome is not None else {}),
             **({"output_block_type": self.output_block_type} if self.output_block_type is not None else {}),
         }

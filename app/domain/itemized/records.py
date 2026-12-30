@@ -714,6 +714,8 @@ class CanonicalItemRecord:
             self.payload.get("tool_outcome")
             if self.semantic_kind == SemanticKind.TOOL_RESULT and isinstance(self.payload, Mapping) else None,
             self.output_block_type,
+            self.payload.get("tool_ui")
+            if self.semantic_kind == SemanticKind.TOOL_RESULT and isinstance(self.payload, Mapping) else None,
         ).to_dict()
 
     @property

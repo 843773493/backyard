@@ -1,5 +1,7 @@
 import React from "react";
-import { getLocale, t } from "../../../../../shared/core/i18n/index.js";
+import { actionLabel } from "../../../state/display/toolActivity";
+import { ProgramActivityContext, liveProgramRows } from "../ProgramCalls";
+import { t } from "../../../../../shared/core/i18n/index.js";
 import type { LiveActivityItem } from "../../../state/timeline/liveActivitySummary";
 import { TranscriptVisibilityContext } from "../TranscriptViewContext";
 import { useChatHover } from "../itemContextMenu";
@@ -57,10 +59,15 @@ export default function LiveActivityLabel({item, running, status, baseline}: {
     : item?.status === "stopping" ? t("chat.activity.stopping")
       : ["paused", "unknown"].includes(item?.status ?? "") ? t("chat.activity.connectionUnconfirmed") : undefined;
   const elapsed = useItemElapsed(item, running && visible && !itemStatus, baseline);
+  const activities = React.useContext(ProgramActivityContext);
+  const children = item?.ui?.activity?.category === "program"
+    ? liveProgramRows(activities, item.id).filter(row => row.status === "running") : [];
   const description = !item ? undefined : status || itemStatus ? status ?? itemStatus : item.kind === "thinking"
     ? t("chat.process.thinkingRunning")
-    : item.ui?.activity?.running[getLocale()] ?? t("chat.process.toolRunning");
-  const duration = elapsed === undefined ? undefined : formatItemDuration(elapsed);
+    : children.length ? t("chat.action.program") + " · " + (children.length === 1
+      ? actionLabel(children[0].ui, children[0].tool_name, true) : t("chat.action.concurrent", children.length))
+      : actionLabel(item.ui, item.toolName, true);
+  const duration = children.length || elapsed === undefined ? undefined : formatItemDuration(elapsed);
   const hover = useChatHover([
     ...(description ? [{label:t("chat.process.activity"),value:description}] : []),
     ...(item?.toolName ? [{label:t("chat.activity.tool"),value:item.toolName}] : []),

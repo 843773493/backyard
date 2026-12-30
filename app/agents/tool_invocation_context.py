@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.tool_ui import ToolCallUi
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import BaseTool
@@ -40,6 +41,7 @@ from app.core.model_delta_context import (
     model_tool_invocation_scope,
 )
 from app.core.phase_observer import observe_phase
+from app.core.tool_activity import project_tool_ui, retained_ui, subcall_state
 from app.core.turn_execution_scope import (
     ScopeCancelledError,
     get_current_turn_execution_scope,
@@ -80,7 +82,7 @@ if TYPE_CHECKING:
     )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class ProgrammaticSubcall:
     model_call_id: str
     parent_call_id: str
@@ -88,6 +90,7 @@ class ProgrammaticSubcall:
     operation_id: str
     tool_name: str
     target: str | None
+    ui: ToolCallUi | None
 
     async def record(
         self, status: str, *, settings_key: str | None = None, settings_ack: str | None = None,
@@ -95,12 +98,22 @@ class ProgrammaticSubcall:
         if sink := get_current_model_delta_sink():
             await sink.record_tool_subcall(
                 self.model_call_id, self.parent_call_id, self.sequence, self.operation_id, self.tool_name,
-                self.target, status, settings_key, settings_ack,
+                self.target, status, settings_key, settings_ack, self.ui,
             )
 
 
 # 仅宿主在进入子调用时设置。Provider 配对、冻结目录和图回调仍然归属父调用。
 _SUBCALL = contextvars.ContextVar[ProgrammaticSubcall | None]("programmatic_subcall", default=None)
+
+
+async def bind_target_activity(model_call_id: str, call_id: str, ui: ToolCallUi | None) -> None:
+    if ui is None:
+        return
+    if child := _SUBCALL.get():
+        child.ui = ui
+        await child.record("bound")
+    elif sink := get_current_model_delta_sink():
+        await sink.bind_tool_ui(model_call_id, call_id, ui)
 
 
 def programmatic_parent_call_id() -> str | None:
@@ -517,7 +530,8 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
                     raise RuntimeError("run_code 父调用已经结束")
                 if tool_scope is not None:
                     tool_scope.raise_if_cancelled()
-                child = ProgrammaticSubcall(model_call_id, parent_id, sequence, operation_id, name, target)
+                child = ProgrammaticSubcall(model_call_id, parent_id, sequence, operation_id, name, target,
+                                           project_tool_ui(tool.metadata, arguments) if tool else None)
                 token = _SUBCALL.set(child)
                 try:
                     await child.record("running")
@@ -543,10 +557,10 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
                 entry = {"operation_id": operation_id, "sequence": sequence, "tool_name": name, **entry}
                 receipt = entry.get("receipt")
                 ack = json.dumps(receipt, ensure_ascii=False) if isinstance(receipt, dict) and receipt.get("operation_id") else None
-                code = entry.get("error", {}).get("code")
-                status = {"tool_outcome_unknown": "unknown", "aborted": "cancelled", "aborted_before_dispatch": "not_started", "tool_not_found": "not_started",
-                          "permission_denied": "not_started", "invalid_arguments": "not_started"}.get(code)
-                await child.record(status or ("succeeded" if entry["status"] == "success" else entry["status"]), settings_ack=ack)
+                state = subcall_state(entry)
+                await child.record(entry["status"] if state == "failed" else state, settings_ack=ack)
+                if ui := retained_ui(child.ui):
+                    entry["ui"] = ui
                 if target:
                     entry["target"] = target
                 return entry

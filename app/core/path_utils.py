@@ -183,13 +183,18 @@ def get_gateway_root() -> Path:
     return get_backyard_home() / "state" / "gateway"
 
 
+def current_workspace_root() -> Path | None:
+    """读取已绑定的根，供可选展示投影使用，不解析默认工作区。"""
+    binding = _WORKSPACE_CONTEXT.get()
+    return binding[1] if binding else None
+
+
 def get_workspace_root() -> Path:
     """取得显式寻址请求绑定的工作区根目录，不读取进程环境默认值。"""
-
-    binding = _WORKSPACE_CONTEXT.get()
-    if binding is None:
+    root = current_workspace_root()
+    if root is None:
         raise RuntimeError("工作区根目录解析必须位于显式 workspace_id 请求上下文中")
-    return binding[1]
+    return root
 
 
 def get_workspace_id() -> str:

@@ -176,6 +176,8 @@ describe("消息流响应投影排序", () => {
       model_calls: [], activities: [], resource_refs: [], resumable: false,
     }, identity);
     expect(messageStreamToResponseItems(refreshed)).toEqual(parts);
+    emit("model.completed", { model_call_id: "model-1" });
+    expect(messageStreamToResponseItems(state).map(part => part.id)).toEqual(["text", "a", "b", "b:result"]);
   });
 
   test("反序启动与完成保留声明顺序，刷新保留真实完成观察", () => {

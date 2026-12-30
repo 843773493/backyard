@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
-from backyard_plugin_sdk.tool_ui import ToolUi
+from backyard_plugin_sdk.tool_ui import ToolCallUi
 from langchain_core.messages import ToolMessage
 
 from app.abstractions.turn_terminal_status import (
@@ -18,6 +18,7 @@ from app.abstractions.turn_terminal_status import (
 from app.agents.tool_result_text import model_tool_message, tool_output_status
 from app.core.identifier import create_prefixed_id
 from app.core.model_delta_context import ToolNonExecutionReason
+from app.core.tool_activity import result_ui
 from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
     ToolExecutionEvidence,
@@ -32,7 +33,7 @@ class ToolCallbackBinding:
     tool_call_id: str
     model_call_id: str
     started_at: str
-    ui: ToolUi | None = None
+    ui: ToolCallUi | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,7 +41,7 @@ class ActiveToolExecution:
     tool_call_id: str
     tool_name: str
     evidence: ToolExecutionEvidence | None = None
-    ui: ToolUi | None = None
+    ui: ToolCallUi | None = None
     program_calls: list[dict] | None = None
 
 
@@ -88,7 +89,7 @@ class MessageStreamToolCallsMixin:
         return await asyncio.shield(self._tool_call_binding(callback_run_id))
 
     def register_tool_start(
-        self, model_call_id: str, tool_call_id: str, callback_run_id: str, ui: ToolUi | None = None,
+        self, model_call_id: str, tool_call_id: str, callback_run_id: str, ui: ToolCallUi | None = None,
     ) -> None:
         """源端 callback 冻结开始观察，并复用原身份交接，不另存计时表。"""
         started_at = datetime.now(UTC).isoformat()
@@ -98,7 +99,7 @@ class MessageStreamToolCallsMixin:
             raise RuntimeError(f"工具开始回调重复绑定: {callback_run_id}")
         binding.set_result(ToolCallbackBinding(call_id, model_call_id, started_at, ui))
 
-    async def bind_tool_ui(self, model_call_id: str, tool_call_id: str, ui: ToolUi | None) -> None:
+    async def bind_tool_ui(self, model_call_id: str, tool_call_id: str, ui: ToolCallUi | None) -> None:
         """目标解析之后只补原 attempt 的展示值，下一份正常快照自然交付。"""
         if ui is None:
             return
@@ -173,7 +174,7 @@ class MessageStreamToolCallsMixin:
     async def record_tool_subcall(
         self, model_call_id: str, parent_call_id: str, sequence: int, operation_id: str,
         tool_name: str, target: str | None, status: str,
-        settings_key: str | None = None, settings_ack: str | None = None,
+        settings_key: str | None = None, settings_ack: str | None = None, ui: ToolCallUi | None = None,
     ) -> None:
         if self.writer is None:
             return
@@ -185,12 +186,18 @@ class MessageStreamToolCallsMixin:
                 status = "running"
         else:
             attempt = await self._program_attempt(model_call_id, parent_call_id)
-        await self.writer.record_subcall(attempt, sequence, operation_id, tool_name, target, status,
-                                         settings_key, settings_ack)
+        if status != "bound":
+            await self.writer.record_subcall(attempt, sequence, operation_id, tool_name, target, status,
+                                             settings_key, settings_ack)
         if status == "submitting" or self.activities is None or self._active_tool_executions[attempt].tool_name != "run_code":
             return
-        detail = {"attempt": attempt, "sequence": sequence, "tool_name": (target or tool_name)[:256], "state": status}
-        if status == "running":
+        detail = {"attempt": attempt, "sequence": sequence, "tool_name": tool_name[:256], "state": status}
+        if ui:
+            detail["ui"] = ui.model_dump(mode="json", exclude_none=True)
+        if status == "bound":
+            detail["state"] = "running"
+            await self.activities.updated(activity_id=operation_id, kind="program.call", detail=detail)
+        elif status == "running":
             await self.activities.started(activity_id=operation_id, kind="program.call", scope_ref=attempt, detail=detail)
         elif status == "succeeded":
             await self.activities.completed(activity_id=operation_id, kind="program.call", detail=detail)
@@ -216,7 +223,7 @@ class MessageStreamToolCallsMixin:
         tool_call_id: str,
         tool_name: str,
         started_at: str | None = None,
-        ui: ToolUi | None = None,
+        ui: ToolCallUi | None = None,
     ) -> None:
         if tool_execution_id in self._completed_tool_execution_ids:
             return
@@ -548,8 +555,9 @@ class MessageStreamToolCallsMixin:
                 tool_execution_id, normalized_status, normalized_outcome,
             )
             active = self._active_tool_executions.get(tool_execution_id)
-            if active is not None and active.ui is not None:
-                payload["ui"] = active.ui.model_dump(mode="json", exclude_none=True)
+            ui = result_ui(active.ui, active.program_calls) if active is not None else None
+            if ui:
+                payload["ui"] = ui.model_dump(mode="json", exclude_none=True)
             if evidence is not None:
                 payload["started_at"] = evidence.started_at
                 payload["execution_completed_at"] = evidence.execution_completed_at
@@ -573,7 +581,7 @@ class MessageStreamToolCallsMixin:
                     tool_invocation_id=tool_invocation_id, tool_attempt_id=tool_execution_id,
                     tool_name=tool_name,
                     content=result, artifact=artifact, tool_outcome=result_outcome,
-                    program_calls=active.program_calls if active is not None else None,
+                    program_calls=active.program_calls if active is not None else None, ui=ui,
                     tool_execution=evidence,
                 )
                 try:

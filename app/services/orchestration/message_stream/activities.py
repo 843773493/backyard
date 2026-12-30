@@ -112,7 +112,7 @@ class ActivityHandlerRegistry:
     def _register_builtin_handlers(self) -> None:
         self.register(
             kind="program.call",
-            handler=SafeDetailActivityHandler(frozenset({"attempt", "sequence", "tool_name", "state"})),
+            handler=SafeDetailActivityHandler(frozenset({"attempt", "sequence", "tool_name", "state", "ui"})),
             capabilities=ActivityCapabilities(detail=True, progress=True),
         )
         self.register(

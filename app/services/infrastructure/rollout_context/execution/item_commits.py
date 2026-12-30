@@ -12,6 +12,7 @@ from app.abstractions.turn_terminal_status import (
     ToolResultRecovery,
 )
 from app.core.sqlite_state import utc_now_text as _now
+from app.core.tool_activity import retained_ui
 from app.domain.itemized.enums import (
     CommitKind,
     SemanticKind,
@@ -73,6 +74,7 @@ def freeze_tool_result(
     admission: ExecutionAdmission, completion: ToolResultCompletion, tool_name: str, *, created_at: str | None = None,
 ) -> CanonicalItemRecord:
     """实时接纳和冷恢复使用相同的真实 attempt 载体。"""
+    ui = retained_ui(completion.ui)
     return CanonicalItemRecord.create(
         item_sequence=1, item_id=completion.item_id,
         semantic_kind="tool_result", payload_kind="tool_result", status="completed",
@@ -84,6 +86,7 @@ def freeze_tool_result(
             "result_id": completion.tool_attempt_id, "name": tool_name,
             "content": completion.content, "tool_outcome": completion.tool_outcome,
             "execution_confirmed": completion.tool_outcome != "unknown",
+            **({"tool_ui": ui} if ui else {}),
             **({"artifact": completion.artifact} if completion.artifact is not None else {}),
             **({"tool_execution": completion.tool_execution.to_dict()}
                if completion.tool_execution is not None else {}),

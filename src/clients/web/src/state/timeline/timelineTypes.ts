@@ -53,6 +53,8 @@ export type TimelineItem = {
       toolName: string;
       toolCallId?: string;
       toolAttemptId?: string;
+      ui?: TurnResponseItem["ui"];
+      succeeded?: boolean;
       toolDetailState?: string | null;
       inputText: string;
       resultText: string;

@@ -1335,7 +1335,11 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   .chat-live-activity-description { display: none; }
 }
 @container (max-width: 160px) {
-  .chat-activity-group > .chat-thinking-toggle > .chat-activity-summary { display: none; }
+  .chat-activity-group > .chat-thinking-toggle > .chat-activity-summary {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 
 .chat-file-reference[aria-invalid="true"] .codicon-error { color: var(--bkyd-error-foreground); }

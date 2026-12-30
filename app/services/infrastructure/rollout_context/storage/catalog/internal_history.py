@@ -594,6 +594,7 @@ class InternalExecutionHistoryMixin:
                 gap=gaps.get(row[1]), item=None if row[1] in activities else items_by_id.get(row[1]),
                 activity=activities.get(row[1]), coordinates=coordinates.get(row[1]),
                 tool_execution=tool_results[row[1]].tool_execution if row[1] in tool_results else None,
+                tool_ui=tool_results[row[1]].tool_ui if row[1] in tool_results else None,
                 tool_outcome=tool_results[row[1]].tool_outcome if row[1] in tool_results else None,
             )
             for row in selected

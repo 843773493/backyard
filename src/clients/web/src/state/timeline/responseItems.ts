@@ -84,11 +84,12 @@ function outputMedia(content: TurnResponseItem["content"]): Extract<TimelineItem
 }
 
 function toolState(part: TurnResponseItem, result: TurnResponseItem | undefined, options: ResponseItemsProjectionOptions):
-  Pick<ToolItem, "active" | "declared" | "failed" | "incomplete" | "outcomeUnknown"> {
+  Pick<ToolItem, "ui" | "succeeded" | "active" | "declared" | "failed" | "incomplete" | "outcomeUnknown"> {
   const execution = result?.tool_execution ?? part.tool_execution;
   const outcome = result?.tool_outcome ?? part.tool_outcome;
+  const ui = result?.ui ?? part.ui;
   if (outcome != null) {
-    return { active: false, declared: false, failed: outcome === "failure",
+    return { ui, succeeded: outcome === "success", active: false, declared: false, failed: outcome === "failure",
       incomplete: outcome === "cancelled", outcomeUnknown: outcome === "unknown" };
   }
   const hasResult = result !== undefined || part.kind === "tool_result";
@@ -103,7 +104,7 @@ function toolState(part: TurnResponseItem, result: TurnResponseItem | undefined,
   const failed = !incomplete && ((!execution && part.status === "failed") || result?.status === "failed"
     || execution?.status === "failed" || execution?.outcome === "provider_error" || unresolvedTerminal);
   const active = execution?.status === "running" && !hasResult && !incomplete && !unresolvedTerminal;
-  return { active, failed, incomplete, outcomeUnknown,
+  return { ui, succeeded: execution?.outcome === "success", active, failed, incomplete, outcomeUnknown,
     declared: !active && !failed && !incomplete && !outcomeUnknown && !hasResult && !terminalExecution };
 }
 
@@ -326,7 +327,9 @@ export function mergeCanonicalItem(previous: TurnResponseItem | undefined, incom
   const tool_outcome = previous.tool_outcome != null && (incoming.tool_outcome == null
     || previous.tool_outcome !== "unknown" && incoming.tool_outcome === "unknown")
     ? previous.tool_outcome : incoming.tool_outcome;
-  return { ...merged, tool_execution, tool_outcome };
+  const ui = previous.ui?.program && !incoming.ui?.program || before && execution === before && after?.status === "running"
+    ? previous.ui : incoming.ui ?? previous.ui;
+  return { ...merged, tool_execution, tool_outcome, ui };
 }
 
 /** 片段只覆盖已声明的 canonical 内容，同绑定轻摘要不能降级已读正文。 */

@@ -170,6 +170,7 @@ def build_detail(
                 TurnToolSummaryDTO(
                     tool_name=tool_name,
                     status=status,
+                    ui=raw_item.get("ui"),
                     tool_call_id=history_tool_call_id(identity, tool_call_id),
                 )
             )
@@ -212,6 +213,7 @@ def build_detail(
             TurnToolSummaryDTO(
                 tool_name=item.tool_name or "tool",
                 status=item.status,
+                ui=item.ui,
                 tool_call_id=item.part_id,
             )
             for item in decoded_tool_items

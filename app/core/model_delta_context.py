@@ -8,9 +8,11 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import Literal, Protocol
 
-from backyard_plugin_sdk.tool_ui import ToolUi
+from backyard_plugin_sdk.tool_ui import ToolCallUi
 from langchain_core.callbacks import AsyncCallbackHandler, BaseCallbackHandler
 from langchain_core.messages import AIMessageChunk, ToolMessage
+
+from app.core.tool_activity import project_tool_ui
 
 ToolNonExecutionReason = Literal["user_approval", "policy_denied", "plugin_denied", "invalid_tool_call", "tool_timeout"]
 
@@ -19,10 +21,10 @@ class ModelDeltaSink(Protocol):
     async def reject_invalid_tool_call(self, model_call_id: str, tool_call_id: str, error: str) -> None: ...
 
     def register_tool_start(
-        self, model_call_id: str, tool_call_id: str, callback_run_id: str, ui: ToolUi | None = None,
+        self, model_call_id: str, tool_call_id: str, callback_run_id: str, ui: ToolCallUi | None = None,
     ) -> None: ...
 
-    async def bind_tool_ui(self, model_call_id: str, tool_call_id: str, ui: ToolUi | None) -> None: ...
+    async def bind_tool_ui(self, model_call_id: str, tool_call_id: str, ui: ToolCallUi | None) -> None: ...
 
     def observe_tool_completion(self, callback_run_id: str) -> None: ...
 
@@ -45,7 +47,7 @@ class ModelDeltaSink(Protocol):
     async def record_tool_subcall(
         self, model_call_id: str, parent_call_id: str, sequence: int, operation_id: str,
         tool_name: str, target: str | None, status: str,
-        settings_key: str | None = None, settings_ack: str | None = None,
+        settings_key: str | None = None, settings_ack: str | None = None, ui: ToolCallUi | None = None,
     ) -> None: ...
 
     def reject_tool_start(self, callback_run_id: str, error: BaseException) -> None: ...
@@ -192,7 +194,7 @@ class AgentToolExecutionCallbackHandler(BaseCallbackHandler):
             raise RuntimeError("LangChain tool start 回调缺少 run_id")
         self._sink.register_tool_start(
             invocation.model_call_id, invocation.tool_call_id, callback_run_id=str(run_id),
-            ui=ToolUi.model_validate(kwargs["metadata"]["ui"]) if (kwargs.get("metadata") or {}).get("ui") is not None else None,
+            ui=project_tool_ui(kwargs.get("metadata"), kwargs.get("inputs")),
         )
 
     def on_tool_end(self, *_args: object, **kwargs: object) -> None:

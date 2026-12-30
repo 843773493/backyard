@@ -80,7 +80,7 @@ def create_apply_patch_tool(*, text_mutations: WorkspaceTextMutationOwner,
         func=apply_patch,
         coroutine=async_apply_patch,
         name=APPLY_PATCH_TOOL_NAME,
-        metadata={"ui": {"activity": {"running": {"zh-cn": "正在编辑代码", "en": "Editing code"}}}},
+        metadata={"ui": {"activity": {"category": "edit", "running": {"zh-cn": "正在编辑代码", "en": "Editing code"}}}},
         description=APPLY_PATCH_DESCRIPTION,
         args_schema=ApplyPatchInput,
     )

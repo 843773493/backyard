@@ -1,5 +1,7 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import type { HistoryEvidencePage, ProgramCallEvidence, TranscriptHistoryVersionDTO } from "@backyard/protocol/json/workspace/v2/public";
+import { actionLabel } from "../../state/display/toolActivity";
+import { toolUiFromValue } from "../../state/messageStream/state";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { HttpRequestError, isTransientNetworkError, onWorkspaceAccessInvalidated } from "../../api/http";
 import { canReusePreview } from "../../api/gateway/connectionDirectory";
@@ -75,7 +77,7 @@ function useEvidence(owner: ProgramHistoryOwner | undefined, open: boolean, sequ
   return { ...current, invalidate, retry: () => setResult(undefined) };
 }
 
-type Row = Pick<ProgramCallEvidence, "sequence" | "tool_name" | "target" | "status" | "elapsed_ms" | "unavailable">;
+type Row = Pick<ProgramCallEvidence, "sequence" | "tool_name" | "target" | "status" | "elapsed_ms" | "unavailable" | "ui">;
 
 function ChildCall({ row, owner, version, invalidate }: { row: Row; invalidate: (reason: string) => void; owner?: ProgramHistoryOwner; version?: TranscriptHistoryVersionDTO }) {
   const [open, setOpen] = useState(false);
@@ -84,11 +86,14 @@ function ChildCall({ row, owner, version, invalidate }: { row: Row; invalidate: 
   useEffect(() => {
     if (issue?.state === "access") invalidate(issue.reason);
   }, [issue?.state, issue?.reason]);
-  const name = row.target ?? row.tool_name;
+  const name = actionLabel(row.ui, row.tool_name, row.status === "running");
   const active = row.status === "running";
   const success = row.status === "success" || row.status === "succeeded";
-  const unknown = row.status === "unknown";
-  const label = t(active ? "chat.tool.running" : success ? "chat.tool.completed" : unknown ? "chat.tool.unknown" : "chat.tool.failed", name);
+  const issueLabel = row.status === "unknown" ? "chat.tool.unknown"
+    : row.status === "partial" ? "chat.tool.partial"
+    : row.status === "not_started" ? "chat.tool.notStarted"
+    : row.status === "cancelled" ? "chat.tool.cancelled" : "chat.tool.failed";
+  const label = active || success ? name : t(issueLabel, name);
   return <div className="chat-tool-row" data-program-sequence={row.sequence}>
     <div className="chat-tool-actions">
       <TooltipButton type="button" className="chat-tool-summary" aria-expanded={open} disabled={!owner}
@@ -104,6 +109,18 @@ function ChildCall({ row, owner, version, invalidate }: { row: Row; invalidate: 
   </div>;
 }
 
+export function liveProgramRows(activities?: readonly MessageStreamActivity[], attempt?: string): Row[] {
+  const rows: Row[] = [];
+  if (attempt) for (const activity of activities ?? []) {
+    const detail = activity.detail;
+    if (activity.kind === "program.call" && detail?.attempt === attempt && typeof detail.sequence === "number"
+      && typeof detail.tool_name === "string" && typeof detail.state === "string") {
+      rows.push({sequence: detail.sequence, tool_name: detail.tool_name, status: detail.state, ui: toolUiFromValue(detail.ui)});
+    }
+  }
+  return rows;
+}
+
 export type CallDisplay = { summary?: string; status?: React.ReactNode; content?: React.ReactNode };
 
 export function ProgramCalls({ attempt, itemId, open, children, view }: {
@@ -115,14 +132,7 @@ export function ProgramCalls({ attempt, itemId, open, children, view }: {
   const owner = apiPort != null && workspaceId && sessionId && threadId && itemId
     ? { apiPort, workspaceId, sessionId, threadId, itemId, view } : undefined;
   const list = useEvidence(owner, open);
-  const live: Row[] = [];
-  if (attempt && !list.page && !list.issue) for (const activity of activities ?? []) {
-    const detail = activity.detail;
-    if (activity.kind === "program.call" && detail?.attempt === attempt && typeof detail.sequence === "number"
-      && typeof detail.tool_name === "string" && typeof detail.state === "string") {
-      live.push({ sequence: detail.sequence, tool_name: detail.tool_name, status: detail.state });
-    }
-  }
+  const live = !list.page && !list.issue ? liveProgramRows(activities, attempt) : [];
   const rows = list.page?.program_calls ?? live.sort((a, b) => a.sequence - b.sequence);
   const running = rows.filter(row => row.status === "running").length;
   const failed = rows.filter(row => !["success", "succeeded", "running"].includes(row.status)).length;

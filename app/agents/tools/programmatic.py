@@ -64,6 +64,7 @@ def create_run_code_tool(*, invocation_context: ToolInvocationContext) -> BaseTo
             start = perf_counter()
             result = await invocation_context.dispatch_programmatic_call(name, arguments)
             call_records.append(_call_record(result, arguments, (perf_counter() - start) * 1000))
+            result.pop("ui", None)
             return result
 
         sink = get_current_model_delta_sink()
@@ -98,4 +99,5 @@ def create_run_code_tool(*, invocation_context: ToolInvocationContext) -> BaseTo
             )
         return json.dumps(value, ensure_ascii=False), ProgramReport(call_records, error_message)
 
+    run_code.metadata = {"ui": {"activity": {"category": "program"}}}
     return run_code

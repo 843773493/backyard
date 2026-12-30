@@ -126,28 +126,27 @@ export function messageStreamToResponseItems(
       ? { ...right.value, ...state.toolCalls[right.value.tool_call_id] } : right.value },
   ));
 
-  // 工具数组与正文 block 的 index 属于不同坐标域。先沿生命周期定位槽位，
-  // 再仅替换同一模型调用的工具槽位，避免混合比较器产生非传递排序。
-  const callGroups = new Map<string, { positions: number[]; calls: MessageStreamResponseEntity[] }>();
+  // 流中只重排工具槽。完整响应由原消息按 content、tool_calls 两段封存，
+  // 此时同一调用的正文也进入排序，避免晚到的说明文字在刷新后跨组。
+  const callGroups = new Map<string, { positions: number[]; members: MessageStreamResponseEntity[] }>();
+  const declaration = (entity: MessageStreamResponseEntity) => entity.kind === "tool_execution"
+    ? state.toolCalls[entity.value.tool_call_id] : entity.kind === "tool_call" ? entity.value : undefined;
   for (const [position, entity] of entities.entries()) {
-    if (entity.kind === "block") continue;
-    const call = entity.kind === "tool_execution" ? state.toolCalls[entity.value.tool_call_id] : entity.value;
-    if (typeof call?.model_call_id !== "string") continue;
-    const group = callGroups.get(call.model_call_id) ?? { positions: [], calls: [] };
+    const id = entity.kind === "block" ? entity.value.model_call_id : declaration(entity)?.model_call_id;
+    if (typeof id !== "string" || entity.kind === "block" && state.modelCalls[id]?.status !== "completed") continue;
+    const group = callGroups.get(id) ?? { positions: [], members: [] };
     group.positions.push(position);
-    group.calls.push(entity);
-    callGroups.set(call.model_call_id, group);
+    group.members.push(entity);
+    callGroups.set(id, group);
   }
-  for (const { positions, calls } of callGroups.values()) {
-    const indexOf = (entity: MessageStreamResponseEntity): number | undefined => {
-      if (entity.kind === "block") return undefined;
-      const call = entity.kind === "tool_execution" ? state.toolCalls[entity.value.tool_call_id] : entity.value;
-      return typeof call?.provider_call_index === "number" ? call.provider_call_index : undefined;
-    };
-    // 没有来源顺序时保留已知顺序，不把到达顺序补成 Provider 顺序。
-    if (calls.some(call => indexOf(call) === undefined)) continue;
-    calls.sort((left, right) => indexOf(left)! - indexOf(right)!);
-    positions.forEach((position, index) => { entities[position] = calls[index]; });
+  for (const { positions, members } of callGroups.values()) {
+    const calls = members.filter(member => member.kind !== "block");
+    if (!calls.length) continue;
+    if (calls.every(call => typeof declaration(call)?.provider_call_index === "number")) {
+      calls.sort((a, b) => Number(declaration(a)?.provider_call_index) - Number(declaration(b)?.provider_call_index));
+    }
+    const ordered = [...members.filter(member => member.kind === "block"), ...calls];
+    positions.forEach((position, index) => { entities[position] = ordered[index]; });
   }
 
   for (const entity of entities) {

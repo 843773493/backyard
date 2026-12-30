@@ -1,3 +1,4 @@
+import { ToolUi } from "@backyard/protocol/json/common/v1/tool_ui";
 // 消息流状态构造与共享原语：缓存淘汰、生命周期、排序与值归一。
 import type {
   MessageStreamActivity,
@@ -340,10 +341,7 @@ export function booleanValue(value: unknown): boolean | null {
   return typeof value === "boolean" ? value : null;
 }
 
-/** 可选展示值只接受语言到纯文本的映射，不解释参数或目录身份。 */
+/** 事件与快照共用协议解码；调用侧不读取工具声明的字段路径。 */
 export function toolUiFromValue(value: unknown): import("../../types/backend").TurnResponseItem["ui"] {
-  if (!isRecord(value) || !isRecord(value.activity) || !isRecord(value.activity.running)) return undefined;
-  const running = Object.fromEntries(Object.entries(value.activity.running)
-    .filter((entry): entry is [string, string] => typeof entry[1] === "string" && Boolean(entry[1].trim())));
-  return {activity: {running}};
+  return isRecord(value) ? ToolUi.fromJSON(value) : undefined;
 }

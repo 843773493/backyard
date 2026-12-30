@@ -36,7 +36,7 @@ from uuid import uuid4
 from weakref import WeakValueDictionary, ref
 
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
-from backyard_plugin_sdk.tool_ui import ToolUi
+from backyard_plugin_sdk.tool_ui import ToolCallUi
 from pydantic_core import from_json, to_json
 
 from app.abstractions.turn_terminal_status import (
@@ -59,6 +59,7 @@ from app.core.session_catalog_resolver import SessionCatalogPathResolver
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.sqlite_state import IdleSQLiteConnection
+from app.core.tool_activity import result_ui
 from app.domain.itemized.execution_admission import (
     ExecutionAdmission,
     ExecutionTerminalResult,
@@ -765,7 +766,7 @@ class MessageStreamWriter:
             event_id=event_id,
         )
 
-    async def bind_tool_ui(self, execution_id: str, ui: ToolUi) -> None:
+    async def bind_tool_ui(self, execution_id: str, ui: ToolCallUi) -> None:
         await self.observe(
             lambda: self._store.bind_tool_ui(self.turn_stream_id, execution_id, ui),
             ui.model_dump(mode="json", exclude_none=True),
@@ -2278,7 +2279,7 @@ class MessageStreamStore:
                 job_id=job_id,
             )
 
-    async def bind_tool_ui(self, turn_stream_id: str, execution_id: str, ui: ToolUi) -> None:
+    async def bind_tool_ui(self, turn_stream_id: str, execution_id: str, ui: ToolCallUi) -> None:
         async with self._lock_for(turn_stream_id):
             state = self._states[turn_stream_id]
             candidate = {**state, "tool_executions": [
@@ -2624,6 +2625,8 @@ class MessageStreamStore:
                 tool_attempt_id=attempt.get("tool_attempt_id"),
                 tool_name=attempt.get("tool_name"), content=program or RECOVERED_TOOL_RESULT_UNKNOWN,
                 program_calls=calls if attempt["tool_name"] == "run_code" else None,
+                ui=result_ui(ToolCallUi.model_validate(attempt["ui"]) if attempt.get("ui") else None,
+                             calls if attempt["tool_name"] == "run_code" else None),
                 tool_outcome="unknown",
                 tool_execution=replace(
                     ToolExecutionEvidence.from_started_snapshot(state, attempt),

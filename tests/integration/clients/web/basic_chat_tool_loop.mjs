@@ -849,7 +849,7 @@ try {
     if (await group.getAttribute('aria-expanded') === 'false') await group.click();
   }
   const completedTool = turn.locator(".chat-tool-row.is-complete").filter({
-    hasText: "已运行 read_file",
+    hasText: "读取文件",
   });
   await completedTool.waitFor({ state: "visible", timeout: 30_000 });
   await completedTool.locator(".chat-tool-summary").click();

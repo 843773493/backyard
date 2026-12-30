@@ -12,7 +12,7 @@ import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { MessageSearchLocation, MessageSearchLocationContext } from "./messageSearchLocation";
 import { useWorkspaceFileReferenceContext } from "../workspace/WorkspaceFileReferenceContext";
 import TooltipButton from "../overlays/TooltipButton";
-import { useHoverCard } from "../overlays/TooltipButton";
+import { actionLabel, toolIssue } from "../../state/display/toolActivity";
 import { responseItemForkActions, responseItemMenuActions, responseItemTarget, TranscriptCodeMenuContext,
   useChatItemMenu, type ForkItem } from "./itemContextMenu";
 
@@ -29,25 +29,29 @@ function toolStatus(item: ToolItem, toolLabel?: string): {
   if (item.active) {
     return {
       icon: "codicon-loading codicon-modifier-spin",
-      label: t("chat.tool.running", name),
+      label: actionLabel(item.ui, name, true),
       className: "is-active",
     };
   }
-  if (item.incomplete) {
+  const issue = toolIssue(item);
+  if (issue === "cancelled") {
     return {
       icon: "codicon-debug-stop",
       label: t("chat.tool.incomplete", name),
       className: "is-incomplete",
     };
   }
-  if (item.outcomeUnknown) {
+  if (issue === "unknown") {
     return {
       icon: "codicon-warning",
       label: t("chat.tool.unknown", name),
       className: "is-unknown",
     };
   }
-  if (item.failed) {
+  if (issue === "partial") {
+    return { icon: "codicon-warning", label: t("chat.tool.partial", name), className: "is-incomplete" };
+  }
+  if (issue === "failed") {
     return {
       icon: "codicon-error",
       label: t("chat.tool.failed", name),
@@ -112,18 +116,8 @@ function ToolRow({
   const canLoadDetails = Boolean(item.toolCallId && onLoadDetails && hasSummary);
   const hasDetails = hasMaterializedDetails || canLoadDetails;
   const renderMcp = React.useContext(McpToolReferenceContext);
-  const { toolLabel, previewText, parametersText, detailsContent, download, mcp } = deriveToolRowDisplay(item, open);
+  const { toolLabel, previewText, detailsContent, download, mcp } = deriveToolRowDisplay(item, open);
   const status = toolStatus(item, toolLabel);
-  // 折叠时悬停行内即可核对完整参数；展开后与正文重复，因此不再显示。
-  const parameterCard = !open && parametersText
-    ? <>
-        <div className="chat-tool-parameter-heading">{t("chat.tool.parameters")}</div>
-        <pre className="chat-tool-parameter-body">{parametersText}</pre>
-      </>
-    : undefined;
-  const {
-    anchor: parameterAnchor, trigger: parameterTrigger, overlay: parameterOverlay,
-  } = useHoverCard<HTMLElement>(parameterCard, {}, "product-tooltip-tool-parameters");
   const downloadLabel = download ? t("chat.file.download", download.name) : "";
   React.useEffect(() => {
     if (!open || loading || error || !canLoadDetails || !onLoadDetails || locatedItemId) return;
@@ -142,8 +136,7 @@ function ToolRow({
   const inputMenu = useChatItemMenu(() => responseItemMenuActions(item, onForkItem, "tool_call"), Boolean(inputSource), inputTarget);
   const resultMenu = useChatItemMenu(() => responseItemMenuActions(item, onForkItem, "tool_result"), Boolean(resultSource), resultTarget);
   const render = (calls: CallDisplay) => (
-    <section {...parameterTrigger} ref={element => { focus.root.current = element; locateRef(element); parameterAnchor.current = element; }} data-tool-result-item-id={locatedToolId} className={`chat-tool-row ${status.className}`} data-response-sources={item.responseSources ? JSON.stringify(item.responseSources) : undefined}>
-      {parameterOverlay}
+    <section ref={element => { focus.root.current = element; locateRef(element); }} data-tool-result-item-id={locatedToolId} className={`chat-tool-row ${status.className}`} data-response-sources={item.responseSources ? JSON.stringify(item.responseSources) : undefined}>
       <div className="chat-tool-actions">
         <TooltipButton ref={focus.header}
           type="button"
@@ -151,13 +144,13 @@ function ToolRow({
           data-fork-view-id={inputPoint?.view_id} data-fork-view-revision={inputPoint?.view_revision}
           aria-expanded={open}
           aria-busy={loading} aria-description={loading ? t("chat.tool.loading") : undefined}
-          tooltip={toolLabel && hasDetails && !open ? t("chat.tool.viewRawResult") : undefined}
+          tooltip={[status.label, item.active ? calls.summary : previewText].filter(Boolean).join(" · ")}
           disabled={!hasDetails}
           onClick={() => void handleClick()}
         >
           <span className={`codicon ${loadingVisible ? "codicon-loading codicon-modifier-spin" : status.icon}`} aria-hidden="true" />
           <span className="chat-tool-label">{status.label}</span>
-          {!download || !fileReferences ? <span className="chat-tool-preview">{calls.summary ?? previewText}</span> : null}
+          {!download || !fileReferences ? <span className="chat-tool-preview">{item.active ? calls.summary : previewText || calls.summary}</span> : null}
           {hasDetails ? (
             <span
               className={`codicon ${open ? "codicon-chevron-down" : "codicon-chevron-right"}`}

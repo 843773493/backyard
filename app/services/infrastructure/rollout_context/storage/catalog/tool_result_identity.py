@@ -41,7 +41,7 @@ def _comparable_tool_result_payload(
     comparable = {
         key: item
         for key, item in value.items()
-        if key not in {"result_id", "tool_invocation_id", "tool_attempt_id", "tool_execution"}
+        if key not in {"result_id", "tool_invocation_id", "tool_attempt_id", "tool_execution", "tool_ui"}
     }
     tool_call_id = comparable.get("tool_call_id")
     if isinstance(tool_call_id, str) and tool_call_id:
@@ -97,12 +97,13 @@ def read_tool_result_summaries(
             continue
         # request／runtime 是同一结果的合法载体，分别保留内容身份；
         # 调用摘要只合并两者已有的安全事实，不按载体落盘先后丢失执行证据。
-        for field in ("tool_outcome", "tool_execution"):
+        for field in ("tool_outcome", "tool_execution", "tool_ui"):
             known, incoming = getattr(previous, field), getattr(manifest, field)
             if known is not None and incoming is not None and known != incoming:
                 raise RuntimeError(f"同一工具调用的结果载体{field}冲突: {item_id}")
         result[item_id] = replace(
             previous, tool_outcome=previous.tool_outcome or manifest.tool_outcome,
+            tool_ui=previous.tool_ui or manifest.tool_ui,
             tool_execution=previous.tool_execution or manifest.tool_execution,
         )
     return result

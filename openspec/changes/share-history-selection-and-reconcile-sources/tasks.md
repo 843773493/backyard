@@ -87,7 +87,8 @@
   - `retire331` 全部八组每次准备平均约 13,980 SQLite VM 步，包含 checkpoint 的后台提交平均 21,875–27,160 步。每次持久化访问一条旧边界引用的 24 个字段，未展开旧帧。结清退役 20 份的总工作量均约 32,200 步，每份恢复一个旧边界条目。20 次追加从 checkpoint 到调用结果登记的进程 write_bytes 共 8,728,576–11,878,400 B，退役后 SQLite 已用页相对种子净增 262,144–280,576 B，空闲页留在库内。采样步长 100，诊断插桩时间不作延迟验收。
 - [x] 6.2 复用协议负载矩阵，每协议每档至少 40 个暖样本。核对接收端完整字节、请求次数及时间分段。单列真实上游用量或标明未测，不将本地命中等同上游命中
   - 根目录 `out/tests/temp/2026/12/27/protocol226/artifacts/` 中 `full65`、`delta65` 与 `verify65` 均退出 0。独立进程随机交错各档，Chat、Responses、ChatGPT 各 7 档，逐档首次单列再连续 40 暖，每侧实收 861 次，逐请求比对原字节一致，840 次暖调用均复用先前帧和编码。原始记录含模型调用和装配身份，`verify/confirmed.json` 分列各阶段 p50、p95、最大值。增强组缓存峰值 10,332,463 B，单次在途最大 5,015,640 B，21 组结清后留存均为零。仅回环接收，未测上游用量。
-- [ ] 6.3 按原预算执行真实工具、分支、恢复及必要的工作台交互回归。保留数据规模、源码版本、原始样本、request_id、首轮、p50、p95、最大值、失败与未验证范围。超限先定位原因
+- [x] 6.3 按原预算执行真实工具、分支、恢复及必要的工作台交互回归。保留数据规模、源码版本、原始样本、request_id、首轮、p50、p95、最大值、失败与未验证范围。超限先定位原因
+  - 真实 Workbench 在 `583e9f4b0` 加工作树 `6cbb9ba2` 的 run-475ac19e819a 完成 44 场景、109 次回放。文件对照首次 214 ms，20 次暖读 p50／p95／最大 201／300／561 ms。读取通过，启动 p95 93 ms、框架 p95 278 ms、交接 p50 123 ms 超限。与下列分支、恢复证据合计完成本项核验，续跑专项预算未过。请求身份及原始样本在同次 artifacts/measurements.json。
   - 在 `74476739a` 加工作树改动上复测相同工具链。Linux 真实 Workbench 的 run-3e919a621d53 文件对照首次 186 ms，20 次暖读 p50/p95/max 为 178/229/230 ms。启动 p95 75 ms，交接 p50 105 ms，仍超预算。原始时序、大小和请求身份在 `out/tests/integration/clients/web/test_assisted_settings_performance/runs/run-3e919a621d53/nodes/` 下的 artifacts/measurements.json。此组未重跑重启矩阵，不覆盖下述恢复和分支结论。
   - 真实工作台 `run-4a30745a91f8` 短历史、128 Turn 各 20 对强退与正常重启，80 次实收顺序和原执行边界正确，发送至实收全部超过 500 ms。源码指纹、请求和分组数据见[续跑验收依据](../optimize-agent-tool-continuation/tasks.md#验收依据)。删除 Fork 来源后恢复续聊在 Linux、hyf_win 各 7 项通过。
   - 共享 Fork 的工具续跑曾误将父 Thread 的两条显式引用当成子 Thread 本地索引。修复后要求本地完整核实前驱，逐次核对实收中继承的用户消息与模型答复顺序。Linux `run-c9bf372c2aef` 7 项通过，hyf_win `run-6775ef740917` 冷恢复和切换 Agent 两项通过。强退时 Windows 回放端记录一次连接重置，见 `continuation-merge/artifacts/audit1117.log`。详见[工具续跑验收依据](../optimize-agent-tool-continuation/tasks.md#验收依据)。

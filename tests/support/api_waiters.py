@@ -7,6 +7,16 @@ import httpx
 import pytest
 
 
+async def wait_for_active_local_workspace(base_url: str, headers: dict[str, str]) -> None:
+    """单机装具等 Gateway 选中的本地工作区就绪，代理健康响应不含控制面 envelope。"""
+    async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=30) as client:
+        health = (await client.get("/api/gateway/health")).raise_for_status().json()["data"]
+        directory = (await client.get("/api/gateway/workspaces")).raise_for_status().json()["data"]
+        active = directory["active_workspace"]
+        assert active and active["gateway_id"] == health["gateway_id"]
+        await wait_for_workspace_ready(client, active["workspace_id"])
+
+
 async def wait_for_workspace_ready(client: httpx.AsyncClient, workspace_id: str) -> None:
     """仅等待所选工作区的启动回执，其他健康错误立即暴露。"""
     async with asyncio.timeout(60):

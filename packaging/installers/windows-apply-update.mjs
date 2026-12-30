@@ -195,7 +195,8 @@ async function switchVersion(context, idle, rollback = false) {
     child.unref();
     const receipt = await waitForTrial(pending, targetExe, child);
     const selected = await readWindowsInstallation(root);
-    await settleWindowsSwitch(root, selected, pending, receipt, { accepted: true });
+    const runtime = loadRuntimeManifest(path.join(windowsVersionRoot(root, target), 'runtime', 'runtime-manifest.json'));
+    await settleWindowsSwitch(root, selected, pending, receipt, { accepted: true, runtime });
   } catch (error) {
     if (attempted) await closeInstalledDesktop(root, home, id, true);
     const current = await readWindowsInstallation(root);

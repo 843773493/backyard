@@ -710,8 +710,9 @@ def preview_runtime_logging_migration(
             unsettled.append({"source": str(path), "kind": "legacy_layout", "id": path.name, "state": "migration_required"})
     for domain, path in files:
         snapshot = read_stable_config_file(path)
-        payload = (_json_payload(planned_files[path].decode("utf-8"), source=str(path))
-                   if planned_files is not None and path in planned_files else parse_stable_config_file(snapshot))
+        candidate = (StableConfigFile(path, "present", planned_files[path], None)
+                     if planned_files is not None and path in planned_files else snapshot)
+        payload = parse_stable_config_file(candidate)
         key = "workspace_root_mutable_override" if domain == "workspace" and path.parent.name == ".bkyd" else path.name
         inputs.append(LoggingMigrationInput(domain, path, "file", key, payload, snapshot.digest))
     if any(item.domain == "gateway" and item.config_version == 5 for item in inputs):

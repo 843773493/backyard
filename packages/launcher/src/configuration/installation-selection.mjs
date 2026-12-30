@@ -2,11 +2,15 @@ import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
-export async function writeInstallationRecord(file, state) {
+export function writeInstallationRecord(file, state) {
+  return writeInstallationFile(file, JSON.stringify(state));
+}
+
+export async function writeInstallationFile(file, content) {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const stage = file + "." + randomUUID();
   try {
-    await writeFile(stage, JSON.stringify(state), { mode: 0o600, flag: "wx", flush: true });
+    await writeFile(stage, content, { mode: 0o600, flag: "wx", flush: true });
     await rename(stage, file);
   } finally {
     await rm(stage, { force: true });

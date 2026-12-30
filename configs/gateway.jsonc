@@ -1,0 +1,7 @@
+// 安装新包时整份替换。需要保留的设置请写入 gateway_local.jsonc。
+{
+  "$schema": "./gateway_schema.jsonc",
+  "config_version": 6,
+  "extends": "builtin:gateway",
+  "settings": {}
+}

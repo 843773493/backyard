@@ -64,7 +64,7 @@ def validate_config_resource_pair(config_source: Path, schema_source: Path) -> N
 
 
 def _profile_config_resource(domain: str, profile: ConfigProfile) -> str:
-    suffix = "_dev" if profile == "development" else "_inline"
+    suffix = "_dev" if profile == "development" else ""
     return f"{domain}{suffix}.jsonc"
 
 
@@ -81,6 +81,17 @@ def install_workspace_configuration(
         document = {"config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local", "settings": settings}
         atomic_write(target, (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode(), 0o600)
     return target
+
+
+def package_defaults(config_root: Path, project_root: Path | None) -> dict[Path, bytes]:
+    """预检直接使用将要覆盖的发行文档，不解析被替换文件。"""
+    result = {}
+    for domain in CONFIG_DOMAINS:
+        source = resolve_config_resource_source(f"{domain}.jsonc", project_root=project_root)
+        schema = resolve_config_resource_source(f"{domain}_schema.jsonc", project_root=project_root)
+        validate_config_resource_pair(source, schema)
+        result[config_root / source.name] = source.read_bytes()
+    return result
 
 
 def install_user_configuration(
@@ -146,16 +157,18 @@ def install_user_configuration(
                 atomic_write(managed_target, managed_content, 0o600)
                 created_config_paths.append(managed_target)
         if force or not config_target.exists():
-            if managed_target is not None or config_source.name == f"{domain}_inline.jsonc":
+            if managed_target is not None:
                 config = _read_jsonc_object(config_source)
                 content = (json.dumps({
                     "$schema": f"./{domain}_schema.jsonc", "config_version": config["config_version"],
-                    "extends": managed_target.name if managed_target is not None else f"builtin:{domain}",
+                    "extends": managed_target.name,
                     "settings": {},
                 }, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
             else:
                 content = config_source.read_bytes()
-            if config_target.name == "gateway.jsonc" and bundled_packages:
+            if config_target.name == "gateway.jsonc" and bundled_packages and not _read_jsonc_object(
+                config_source,
+            )["settings"].get("gateway", {}).get("plugins", {}).get("workspace_defaults"):
                 # 系统默认项记录跟随意图，已有来源不按推测重写。
                 bundled_ids = {entry["package_id"] for entry in bundled_packages}
                 config = commentjson.loads(content.decode())

@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { mkdir, open, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { watch } from "node:fs";
-import { verifyUpgrade } from "./config-bootstrap.mjs";
+import { commitPackageDefaults, verifyUpgrade } from "./config-bootstrap.mjs";
 import { verifyRollback } from "./rollback.mjs";
 import { writeInstallationRecord } from "./configuration/installation-selection.mjs";
 import { legacyCompletedNpmUpdate } from "./configuration/migrations/v1_json_to_v2_json.mjs";
@@ -420,7 +420,9 @@ export async function switchNpmRuntime(runtime, backyardHome, environment, {
     url = await confirmGeneration(target, runtime, backyardHome, trial ? token : null);
     if (trial) {
       await assertCandidate?.();
-      await enableNpmRelease(backyardHome, owner, release, selected, { rollback, operation, source });
+      const select = () => enableNpmRelease(backyardHome, owner, release, selected, { rollback, operation, source });
+      if (rollback) await select();
+      else await commitPackageDefaults(runtime, backyardHome, select);
     }
   } catch (error) {
     try {

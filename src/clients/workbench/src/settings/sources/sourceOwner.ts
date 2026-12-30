@@ -42,7 +42,8 @@ export function sourceEditorChoice(target: GatewayRequestTarget, source: {
     sourceKey: source.source_key!,
     label: info?.label ?? source.source_key!,
     description: info?.description ?? t('settings.editor.layerPresencePriority', source.layer, source.presence, source.precedence),
-    detail: info ? t('settings.editor.layerPresencePriority', source.source_key!, source.presence, source.precedence) : source.uri ?? undefined,
+    detail: source.layer === 'user' ? t('configuration.sync.defaultsHint')
+      : info ? t('settings.editor.layerPresencePriority', source.source_key!, source.presence, source.precedence) : source.uri ?? undefined,
     tooltip: source.uri ?? undefined,
   };
 }
@@ -176,7 +177,7 @@ export function sourceStatus(document: SourceDocument): string {
     edit.layer_imported ? t('settings.source.layerImported') : t('settings.source.layerNotImported'), edit.idempotency_key, edit.state) : '',
   document.active_revision ?? t('plugins.none'), status?.pending_revision ?? t('plugins.none'),
   status?.restart_required ? t('settings.source.restartRequired') : t('settings.source.noRestart'))
-    + [status?.reason, status?.last_error].filter(Boolean).map(line => '\n' + line).join('') + sourceFanoutStatus(document);
+    + [document.layer === 'user' ? t('configuration.sync.defaultsHint') : '', status?.reason, status?.last_error].filter(Boolean).map(line => '\n' + line).join('') + sourceFanoutStatus(document);
 }
 
 /** 已保存和层导入是不同领域结果；关联留在诊断中，不把成功保存改成异常提交。 */

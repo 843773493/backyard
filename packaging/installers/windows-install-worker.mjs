@@ -168,6 +168,7 @@ if (phase === 'commit') {
       throw error;
     });
     state.trust = trust;
+    const runtime = loadRuntimeManifest(path.join(root, 'versions', digest, 'runtime', 'runtime-manifest.json'));
     if (manifest.runtime_only) {
       const versionRoot = path.join(root, 'versions', digest);
       for (const component of manifest.components) {
@@ -177,11 +178,11 @@ if (phase === 'commit') {
           throw new Error(`独立后台安装组件损坏：${component.id}`);
         }
       }
-      await verifyUpgrade(loadRuntimeManifest(path.join(versionRoot, 'runtime', 'runtime-manifest.json')), state.home);
-      await settleWindowsSwitch(root, state, state.pending, null, { accepted: true, verifiedRuntime: true });
+      await verifyUpgrade(runtime, state.home);
+      await settleWindowsSwitch(root, state, state.pending, null, { accepted: true, runtime, verifiedRuntime: true });
     } else {
       const receipt = await verifyTrial(state.pending, 1000);
-      await settleWindowsSwitch(root, state, state.pending, receipt, { accepted: true });
+      await settleWindowsSwitch(root, state, state.pending, receipt, { accepted: true, runtime });
     }
     selected = await readWindowsInstallation(root);
   } else {

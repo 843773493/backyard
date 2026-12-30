@@ -229,7 +229,7 @@ for (const scenario of ['normal', 'empty', 'candidate-failed', 'dropped']) {
       expect(failure).toBeUndefined();
       const result = { id: pending.id, operation: pending.id, status: 'ready', installation: root, backyardHome: home,
         current_version: target.version, ...target, pid: process.pid };
-      await settleWindowsSwitch(root, frozen, pending, result, { accepted: true });
+      await settleWindowsSwitch(root, frozen, pending, result, { accepted: true, runtime: { applicationRoot: process.cwd() } });
       expect((await readWindowsInstallation(root)).current).toEqual(target);
     } else {
       expect(failure.message).toMatch(scenario === 'candidate-failed' ? /exit=9/ : /控制连接|ECONNRESET|EPIPE/);

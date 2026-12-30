@@ -294,7 +294,8 @@ class SettingsSession:
             layers.update(("user", "user_local", "source"))
         if selected and selected.layer not in layers:
             raise ValueError("配置来源超出目标范围，工作区动作不能写入共享层")
-        candidates = [selected] if selected else [item for item in sources if item.layer in layers]
+        default_layer = "workspace" if target.scope == "workspace" else "user_local"
+        candidates = [selected] if selected else [item for item in sources if item.layer == default_layer]
         for source in candidates:
             if source is None or source.source_key is None:
                 continue
@@ -1069,6 +1070,8 @@ class SettingsSession:
                     raise ConfigConflictError("设置来源已变化，请重新查找")
                 result = query_settings(document, self.agent_id, scope=target.scope if target else "workspace",
                                         schema=schema, **arguments)
+                if document.source_key in {"gateway_mutable_override", "workspace_mutable_override"}:
+                    result["source_notice"] = "可编辑，安装新包时会覆盖。长期设置请保存到本地或项目配置。"
                 if name == "read_settings" and domain == "model":
                     provider, model_id = arguments["identity"].split("/", 1)
                     inspection = await asyncio.to_thread(service.get_active_options_inspection, gateway_id=gateway_id,

@@ -5,6 +5,8 @@ description: 用 search_settings / read_settings 核对当前工作区的有效�
 
 用 search_tools 读取当前工具参数，再用 invoke_extension_tool 调用。也可按普通文件权限直接编辑配置、使用补丁或 Shell。先核实目标、继承链和并发修改，保留注释与无关字段，写后检查预检、生效或需重启状态。不要在对话中收集密钥。
 
+日常修改当前 Gateway 用 gateway_local.jsonc，所有工作区用 workspace_local.jsonc（仅影响同一 Home 内继承该文件的工作区），当前项目用 .bkyd/workspace.jsonc。显式指定来源时沿用目录返回的 source_key。gateway.jsonc 和 workspace.jsonc 可直接编辑，安装新包时整份覆盖，不用于长期保存。无需额外确认。
+
 工作台配色、插件主题选择与关闭、壁纸和遮罩属于所选工作台 Profile 的外观。直接加载 `workbench-settings` 并使用四个设置工具的客户端偏好入口，无需在工作区或 Gateway 配置中搜索。
 
 按用户目标用 search_tools 核对可用操作。search_settings 省略 domain 可同时查当前工作区、所属 Gateway 和在线窗口。优先调用命中项的 next_action。sources 中标明未完成范围，翻页仅用对应来源的 next_action，失效后重新查找。read_settings 用 identity 读取 effective、saved、inherited 和 origins。同名选项请用户选择。fields 用 JSON Pointer 指定改动，显式 null 是值。remove 列出要恢复继承的叶字段路径。

@@ -110,12 +110,12 @@ Promise<{ location: TargetSettingsLocation; document: SourceDocument } | undefin
       controller.signal.throwIfAborted();
       const sources = listed.sources.filter(source => source.source_key).map(source => ({
         ...sourceEditorChoice(owner.target, source),
-        layer: source.layer, precedence: source.precedence, scope: settingsSourceScope(owner.target, source) }));
-      // 默认入口优先共享后端来源；父链只有工作区来源时，明确进入工作区范围。
-      const candidates = sources.filter(source => source.layer !== 'inline' && source.layer !== 'runtime_override')
-        .sort((a, b) => b.precedence - a.precedence);
-      const preferred = explicit?.source_scope === 'default' ? candidates.find(source => source.scope === 'backend') ?? candidates[0]
-        : candidates.find(source => source.scope === explicit?.source_scope);
+        layer: source.layer, scope: settingsSourceScope(owner.target, source) }));
+      // 仅按实际父链选择。临时补丁和自定义文件始终由用户显式指定。
+      const layer = explicit?.source_scope === 'workspace' ? 'workspace' : 'user_local';
+      const preferred = explicit?.source_scope === 'default'
+        ? sources.find(source => source.layer === 'user_local') ?? sources.find(source => source.layer === 'workspace')
+        : sources.find(source => source.scope === explicit?.source_scope && source.layer === layer);
       const selected = explicit?.source_scope ? preferred : await quick.pick(sources,
         { title: t('settings.editor.chooseFormalSource'), prompt: `${frozen.gateway_id} · ${scope.label}`,
           matchOnDescription: true, matchOnDetail: true, placeHolder: t('settings.editor.sourceAccessBoundary') }, cancellation.token);

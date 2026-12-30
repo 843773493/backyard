@@ -1,0 +1,7 @@
+// 安装新包时整份替换。需要保留的设置请写入 workspace_local.jsonc 或项目的 .bkyd/workspace.jsonc。
+{
+  "$schema": "./workspace_schema.jsonc",
+  "config_version": 7,
+  "extends": "builtin:workspace",
+  "settings": {}
+}

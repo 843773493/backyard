@@ -34,4 +34,5 @@
 - 插件版本解析唯一入口是 `configs/plugin_versions.py` 的 `resolve_plugin_version`：`pinned: true` 的绑定保持原版本；清单声明的内置包中**所有未固定绑定**（含 `@bundled` 与旧确切版本）一律解析为清单当前版本，由 `follows_bundled()` 判定；清单未声明该包时未固定绑定保持原版本、`@bundled` 直接报错，`pinned` 与 `@bundled` 同时出现一律拒绝。消费方（Gateway 运行时、绑定冻结、面板文案）不得自行推断“是否跟随内置”，也不得在清单缺失时猜测版本。
 - 使用 `uv run python -m configs.backyard` 调用配置安装器，不从源码文件位置向上推导项目根目录。
 - 默认生成的模型配置只包含协议必需字段，不补齐可省略的请求参数；只有用户明确要求或官方接口验证为必需时才添加请求参数覆盖。
+- 发行输入 `gateway.jsonc` 和 `workspace.jsonc` 是可编辑的默认补丁。新包预检使用包内文档，提交时整份替换目标 Home 同名文件。日常设置写入 `*_local.jsonc` 或项目工作区入口。
 - 初始化先执行适用的启动迁移，再补缺失配置并刷新变更的 schema。`--force` 显式重建 Home 的 Gateway／Workspace 用户层及机器私有配置，工作区级入口仍仅在缺失时创建。写入用原子替换，失败时说明源、目标和处理建议。

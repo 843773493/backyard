@@ -24,7 +24,7 @@ function sourceFile(doc: SourceTree, node: Node) {
   const reference = node.reference.split('#')[0];
   if (!('workspace_id' in doc)) {
     if (layer === 'inline') return { node, label: t('workbench.settings.builtInSource'), description: 'gateway_inline.jsonc', detail: '' };
-    if (layer === 'user') return { node, label: t('settings.category.gateway'), description: 'gateway.jsonc', detail: '' };
+    if (layer === 'user') return { node, label: t('settings.category.gateway'), description: 'gateway.jsonc', detail: t('configuration.sync.defaultsHint') };
     if (layer === 'user_local') return { node, label: t('workbench.settings.localSource'), description: 'gateway_local.jsonc', detail: '' };
   }
   return { node, label: t('configuration.tree.extra'), description: 'layer_by_key' in doc ? node.reference : decodeURIComponent(reference.split('/').pop() || reference),
@@ -73,7 +73,7 @@ export function SourceInheritance({ doc, open, layout }: {
   const button = (node: Node, content: ReactNode) => {
     const current = !node.definition_path && node.source_key === doc.source_key;
     return <TooltipButton className="source-row" type="button" disabled={!node.source_uri}
-      aria-current={current || undefined} tooltip={node.reference} onClick={() => open(node)}>
+      aria-current={current || undefined} tooltip={node.definition_path ? node.reference : [node.reference, sourceFile(doc, node).detail].filter(Boolean).join('\n')} onClick={() => open(node)}>
       <span aria-hidden="true" className={'codicon codicon-' + (node.definition_path ? 'symbol-property' : 'file-code')} />
       {content}{current && <b>{t('configuration.tree.current')}</b>}
     </TooltipButton>;
@@ -81,6 +81,7 @@ export function SourceInheritance({ doc, open, layout }: {
   return <details className="source-tree" onToggle={layout}>
     <summary>{t('configuration.node.tree')}</summary>
     <p>{t('configuration.tree.inspect')}</p>
+    {doc.layer === 'user' && <p>{t('configuration.sync.defaultsHint')}</p>}
     {fileBranches(doc, files, node => button(node, caption(sourceFile(doc, node))))}
     {!!profiles.length && <details onToggle={layout}>
       <summary>{t('configuration.tree.profiles', profiles.length)}</summary>

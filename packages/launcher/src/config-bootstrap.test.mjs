@@ -25,7 +25,7 @@ describe("config bootstrap", () => {
       bundledPlugins: [],
     };
     const preview = (report) => verifyUpgrade(runtime, fixtureBackyardHome, {}, async (command, options) => {
-      expect(command).toEqual([fixturePythonExecutable, "-m", "configs.backyard", "migrate", "--preview", "--bundled-plugins", "[]"]);
+      expect(command).toEqual([fixturePythonExecutable, "-m", "configs.backyard", "migrate", "--preview", "--package-defaults", "--bundled-plugins", "[]"]);
       expect(options.env.BACKYARD_HOME).toBe(fixtureBackyardHome);
       expect(options.cwd).toBe(fixtureApplicationRoot);
       return { stdout: JSON.stringify(report) };

@@ -44,7 +44,8 @@ export function copyApplicationSources(projectRoot, applicationRoot, { nativeBro
       ...copyOptions,
       filter(source) {
         return copyOptions.filter(source)
-          && source !== path.join(projectRoot, "configs", "workspace_dev.jsonc")
+          && !/(?:_dev|_local)\.jsonc$/.test(source)
+          && !path.basename(source).startsWith(".env")
           && source !== path.join(projectRoot, "configs", "tests");
       },
     },

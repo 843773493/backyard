@@ -53,6 +53,10 @@ test('独立后台安装校验组件后提交选择，无桌面试启动回执',
   mkdirSync(path.dirname(path.join(incoming, relative)), { recursive: true });
   writeFileSync(path.join(incoming, relative), '独立后台 Node');
   const application = path.join(incoming, 'runtime/application');
+  mkdirSync(path.join(application, 'configs'), { recursive: true });
+  for (const domain of ['gateway', 'workspace']) {
+    writeFileSync(path.join(application, 'configs', domain + '.jsonc'), '新包 ' + domain);
+  }
   const binding = path.join(application, 'packages/process-runtime/bindings/node/process-runtime.mjs');
   mkdirSync(path.dirname(binding), { recursive: true });
   writeFileSync(path.join(incoming, 'runtime/runtime-manifest.json'), JSON.stringify({
@@ -63,7 +67,7 @@ test('独立后台安装校验组件后提交选择，无桌面试启动回执',
   writeFileSync(binding, `
     export function processSupervisorPath(root) { return root; }
     export function spawnOwnedProcess(root, command) {
-      if (!command.includes('--preview')) throw new Error('缺少预检');
+      if (!command.includes('--package-defaults') || !command.includes('--preview')) throw new Error('缺少预检');
       return { capture: () => ({ stdout: JSON.stringify({ action: 'migrate', read_only: true,
         upgrade_required: false, upgrades: {} }) }) };
     }
@@ -85,4 +89,7 @@ test('独立后台安装校验组件后提交选择，无桌面试启动回执',
   const selected = JSON.parse(readFileSync(path.join(root, 'installation.json'), 'utf8'));
   expect(selected.current.manifest_sha256).toBe(sha256(body));
   expect(selected.pending).toBeNull();
+  for (const domain of ['gateway', 'workspace']) {
+    expect(readFileSync(path.join(home, 'config', domain + '.jsonc'), 'utf8')).toBe('新包 ' + domain);
+  }
 });

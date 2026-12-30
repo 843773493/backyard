@@ -21,6 +21,7 @@ from configs.installer import (
     install_bundled_plugins,
     install_source_development_configuration,
     install_user_configuration,
+    package_defaults,
     resolve_config_resource_source,
 )
 
@@ -61,6 +62,7 @@ def _prepare_startup_configuration(
     migrate_only: bool,
     preview: bool = False,
     include_deferred_rollouts: bool = False,
+    replacements: dict[Path, bytes] | None = None,
 ) -> dict[str, object]:
     from configs.maintenance.layout import (
         migrate_legacy_user_configuration,
@@ -124,6 +126,7 @@ def _prepare_startup_configuration(
         # 全来源版本、日志取舍和目标候选先在内存中确认；首个搬动或拆分之前不提交其他资产。
         plans = ([user_plan] if user_plan is not None else []) + workspace_plans
         planned_files = {path: content for plan in plans for path, content in plan.targets}
+        planned_files.update(replacements or {})
         upgrades = prepare_startup_migrations(
             backyard_home=backyard_home, project_root=project_root or Path.cwd(),
             gateway_root=source_gateway_root, workspaces=tuple(roots), preview=True,
@@ -165,7 +168,7 @@ def _prepare_startup_configuration(
         backyard_home=backyard_home, project_root=project_root or Path.cwd(),
         gateway_root=gateway_root, workspaces=tuple(roots),
         preview=preview, allow_incompatible_workspaces=not migrate_only,
-        include_deferred_rollouts=include_deferred_rollouts,
+        include_deferred_rollouts=include_deferred_rollouts, planned_files=replacements,
     )
     return {"migrated_user_layout": migrated_user, "migrated_workspace_layout": migrated_workspace,
             "upgrades": upgrades,
@@ -306,6 +309,7 @@ def main() -> None:
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--migration-workspace", type=Path, action="append", default=[])
     parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--package-defaults", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--gateway-startup", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--rollback-check", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--verify-remote", action="store_true", help="身份预检时通过既有凭据和 SSH 隧道只读核验远端，不自动配对或启动服务")
@@ -320,6 +324,8 @@ def main() -> None:
         help="显式用普通静态模板重建 Gateway 与 Workspace 用户配置",
     )
     args = parser.parse_args()
+    if args.package_defaults and (args.action != "migrate" or not args.preview or args.rollback_check):
+        parser.error("--package-defaults 仅用于新包安装前的只读预检")
     if args.gateway_startup and (
         args.action not in {"initialize", "install-source-development"} or args.preview or args.force or args.workspace
     ):
@@ -372,6 +378,7 @@ def main() -> None:
             project_root=project_root,
             migrate_only=args.action == "migrate", preview=args.preview,
             include_deferred_rollouts=args.rollback_check,
+            replacements=package_defaults(config_root, project_root) if args.package_defaults else None,
         )
         if args.preview:
             print(json.dumps({"action": args.action, "read_only": True,

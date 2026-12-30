@@ -26,5 +26,15 @@ export async function stageBundledPlugins(applicationRoot, options) {
     if (plugin && entry.package_version !== "@bundled") config = applyEdits(config, modify(config, [...prefix, index, "package_version"], plugin.package_version, {}));
   }
   writeFileSync(configPath, config);
+  // 首装、预检、升级提交消费相同的包内默认层。显式编辑的插件列表（包括空列表）优先。
+  const defaultsPath = path.join(applicationRoot, "configs/gateway.jsonc");
+  const defaults = readFileSync(defaultsPath, "utf8");
+  if (parse(defaults).settings?.gateway?.plugins?.workspace_defaults === undefined) {
+    const follow = entries.map(entry => bundled.some(plugin => plugin.package_id === entry.package_id)
+      ? { ...entry, package_version: "@bundled" } : entry);
+    writeFileSync(defaultsPath, applyEdits(defaults, modify(defaults, prefix, follow, {
+      formattingOptions: { insertSpaces: true, tabSize: 2 },
+    })));
+  }
   return { bundled, optional };
 }

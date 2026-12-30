@@ -38,9 +38,9 @@ test('Windows 试启只提交匹配安装、Home 和清单的目标', async () =
     installation: root, backyardHome: home, pid: process.pid,
     current_version: newer.version, operation: pending.id, status: 'ready' };
   await expect(settleWindowsSwitch(root, frozen, pending, { ...result, backyardHome: path.join(root, 'other') },
-    { accepted: true })).rejects.toThrow('回执');
+    { accepted: true, runtime: { applicationRoot: process.cwd() } })).rejects.toThrow('回执');
   expect((await readWindowsInstallation(root)).current).toEqual(older);
-  const selected = await settleWindowsSwitch(root, frozen, pending, result, { accepted: true });
+  const selected = await settleWindowsSwitch(root, frozen, pending, result, { accepted: true, runtime: { applicationRoot: process.cwd() } });
   expect(selected.current).toEqual(newer);
   expect(selected.previous).toEqual(older);
   expect(selected.pending).toBeNull();
@@ -57,7 +57,7 @@ test('Windows 提交标记写入失败时以已提交选择恢复标记', async 
   const receipt = { id: pending.id, version: newer.version, manifest_sha256: newer.manifest_sha256,
     installation: root, backyardHome: home, pid: process.pid,
     current_version: newer.version, operation: pending.id, status: 'ready' };
-  await settleWindowsSwitch(root, await readWindowsInstallation(root), pending, receipt, { accepted: true });
+  await settleWindowsSwitch(root, await readWindowsInstallation(root), pending, receipt, { accepted: true, runtime: { applicationRoot: process.cwd() } });
   const preserved = await readWindowsInstallation(root);
   expect(preserved.current).toEqual(newer);
   expect(preserved.pending).toBeNull();

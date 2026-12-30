@@ -65,6 +65,10 @@ test.each(["stable", "insiders"])("复制 %s 应用源码时仅交付所选品�
     ["configs/工作区 config.jsonc", Buffer.from('{"enabled": true}\n')],
     [".env", Buffer.from("OPENAI_API_KEY=isolated-staging-test\n")],
     ["configs/workspace_inline.jsonc", readFileSync("configs/workspace_inline.jsonc")],
+    ["configs/gateway.jsonc", Buffer.from("// 自定义发行 Gateway\n{}")],
+    ["configs/workspace.jsonc", Buffer.from("// 自定义发行 Workspace\n{}")],
+    ["configs/gateway_dev.jsonc", Buffer.from("开发专用")],
+    ["configs/gateway_local.jsonc", Buffer.from("个人设置")],
     ["configs/workspace_dev.jsonc", readFileSync("configs/workspace_dev.jsonc")],
     ["configs/tests/workspace/default.jsonc", Buffer.from("测试模型配置")],
     ["configs/__pycache__/cached.pyc", Buffer.from("ignored config cache")],
@@ -124,7 +128,7 @@ test.each(["stable", "insiders"])("复制 %s 应用源码时仅交付所选品�
     .filter(([relative]) =>
       !relative.split("/").includes("__pycache__") && !relative.endsWith(".pyc") &&
       (!relative.startsWith("plugins/") || relative.endsWith("/browserStateStore.js") || relative.endsWith("/v1_json_to_v2_bcp.js")) && !relative.endsWith(".test.js") &&
-      relative !== ".env" && relative !== "configs/workspace_dev.jsonc" && !relative.startsWith("configs/tests/") &&
+      relative !== ".env" && !/(?:_dev|_local)\.jsonc$/.test(relative) && !relative.startsWith("configs/tests/") &&
       !relative.startsWith("resources/branding/"),
     )
     .concat(icons.map((name) => [`resources/branding/${name}`, Buffer.from(`${id === "insiders" ? "黄色" : "绿色"} ${name}`)]))

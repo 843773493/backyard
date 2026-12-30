@@ -373,7 +373,9 @@ scenario('Backend 未就绪时设置来源入口显错且不读取或打开虚�
 scenario('配置菜单明确指定层时直接打开原 owner 来源，不弹目标或文件选择且不回退到其它层', async () => {
   const f = sourceSelectionFixture();
   try {
-    const captured = await f.capture(undefined, { workspace_id: 'workspace-B', source_scope: 'backend' });
+    await expect(f.capture(undefined, { workspace_id: 'workspace-B', source_scope: 'backend' }))
+      .rejects.toThrow(t('settings.editor.selectedSourceIdentityMissing', 'backend'));
+    const captured = await f.capture(undefined, { workspace_id: 'workspace-B', source_key: 'workspace_user' });
     expect(captured.location).toEqual({ version: 2, gateway_id: 'gateway-B', gateway_connection_id: 'route-B',
       workspace_id: 'workspace-B', source_key: 'workspace_user', name: t('workbench.settings.sharedDefaults') });
     expect(f.picks).toEqual([]);
@@ -396,7 +398,7 @@ scenario('Provider 默认入口按实际父链打开工作区来源；明确指�
   } finally { f.dispose(); }
 });
 
-scenario('后端默认入口选择实际父链最高优先级来源；Gateway 不依赖 user 层名', async () => {
+scenario('共享范围和 Gateway 默认选择本地配置，即使自定义来源优先级更高', async () => {
   const f = sourceSelectionFixture([
     { source_key: 'root', layer: 'workspace', precedence: 3 },
     { source_key: 'user', layer: 'user', precedence: 1 },
@@ -408,7 +410,7 @@ scenario('后端默认入口选择实际父链最高优先级来源；Gateway �
     expect(captured.location.source_key).toBe('local');
     const gateway = await f.capture(undefined, { source_scope: 'gateway' });
     expect(gateway.location.workspace_id).toBeUndefined();
-    expect(gateway.location.source_key).toBe('root');
+    expect(gateway.location.source_key).toBe('local');
     expect(settingsSourceScope({ workspace_id: 'workspace-B' }, { layer: 'source', uri: 'backyard://workspace/workspace-B/resources/config/custom' })).toBe('workspace');
     expect(settingsSourceScope({ workspace_id: 'workspace-B' }, { layer: 'source', uri: 'backyard://user/user-B/resources/config/custom' })).toBe('backend');
   } finally { f.dispose(); }

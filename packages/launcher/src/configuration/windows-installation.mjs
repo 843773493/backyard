@@ -1,6 +1,7 @@
 import { lstat, mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { commitPackageDefaults } from '../config-bootstrap.mjs';
 import { rejectInstallation, selectInstallation, writeInstallationRecord } from './installation-selection.mjs';
 import { readComponentManifest, sha256 } from './component-manifest.mjs';
 import { refreshWindowsRegistration } from './windows-trial.mjs';
@@ -72,7 +73,7 @@ export async function beginWindowsSwitch(root, state, target, { id = randomUUID(
   return pending;
 }
 
-export async function settleWindowsSwitch(root, state, pending, receipt, { accepted, verifiedRuntime = false, attempted = true, failure }) {
+export async function settleWindowsSwitch(root, state, pending, receipt, { accepted, runtime, verifiedRuntime = false, attempted = true, failure }) {
   if (state.pending?.id !== pending.id || state.pending.target.manifest_sha256 !== pending.target.manifest_sha256 ||
       state.home !== pending.home) {
     throw new Error('Windows 试启动事务与安装记录不一致');
@@ -90,7 +91,9 @@ export async function settleWindowsSwitch(root, state, pending, receipt, { accep
     delete next.failure;
   } else if (failure) next.failure = { operation: pending.id, version: pending.target.version, error: failure.slice(-1024) };
   const record = path.join(root, 'installation.json');
-  await writeInstallationRecord(record, next);
+  const select = () => writeInstallationRecord(record, next);
+  if (accepted && !pending.rollback) await commitPackageDefaults(runtime, state.home, select);
+  else await select();
   if (accepted) refreshWindowsRegistration(root, next);
   const active = path.join(root, '.backyard-updates', 'active.json');
   try {

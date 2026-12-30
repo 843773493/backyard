@@ -318,6 +318,8 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
           { package_id: "backyard.developer-tools", package_version: "0.1.0" },
           { package_id: "backyard.team", package_version: "@bundled" },
         ];
+        write(path.relative(fixtureRoot, path.join(application, "configs/gateway.jsonc")),
+          JSON.stringify({ settings: mode === "linux" ? {} : { gateway: { plugins: { workspace_defaults: { entries: [] } } } } }));
         write(path.relative(fixtureRoot, path.join(application, "configs/gateway_inline.jsonc")),
           JSON.stringify({ settings: { gateway: { plugins: { workspace_defaults: { entries } } } } }));
       },
@@ -468,6 +470,11 @@ async function observeBuilderPackageStaging(builderUrl, mode, launcherSourceRoot
     { package_id: themeManifest.package_id, package_version: themeVersion, archive: themeArchive },
     { package_id: "backyard.team", package_version: fixturePluginVersion, archive: "application/resources/plugins/team.zip" },
   ]);
+  const defaults = JSON.parse(fs.readFileSync(path.join(runtimePackageRoot, "application/configs/gateway.jsonc"), "utf8"));
+  assert.deepEqual(defaults.settings.gateway.plugins.workspace_defaults.entries, mode === "linux" ? [
+    { package_id: "backyard.developer-tools", package_version: "@bundled" },
+    { package_id: "backyard.team", package_version: "@bundled" },
+  ] : []);
   const stagedConfig = JSON.parse(fs.readFileSync(path.join(runtimePackageRoot, runtimeManifest.config_resources.gateway_inline), "utf8"));
   assert.deepEqual(stagedConfig.settings.gateway.plugins.workspace_defaults.entries, [
     { package_id: "backyard.developer-tools", package_version: fixturePluginVersion },

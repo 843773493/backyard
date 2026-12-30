@@ -142,9 +142,7 @@ class SettingsQuickAccess implements IQuickAccessProvider {
         void request(JSON.stringify(target), async () => {
           const { sources } = await owner.list(signal);
           signal.throwIfAborted();
-          const source = sources.filter(item => item.source_key && (target.workspace_id
-            ? item.layer === 'workspace' : ['user', 'user_local', 'source'].includes(item.layer)))
-            .sort((a, b) => b.precedence - a.precedence)[0];
+          const source = sources.find(item => item.source_key && item.layer === (target.workspace_id ? 'workspace' : 'user_local'));
           if (!source?.source_key) throw new Error(t('workbench.settings.identityChanged'));
           const sourceKey = source.source_key, location = { ...owner.target, version: 2, source_key: sourceKey, name };
           paginate(sourceKey, name + ' · ' + sourceEditorChoice(owner.target, source).label,

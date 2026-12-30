@@ -391,6 +391,7 @@ def test_changed_schema_is_validated_before_replacing_installed_resources(
     for domain in ("gateway", "workspace"):
         source = ('{"config_version": 6, "settings": {}}'
                   if domain == "gateway" else '{"config_version":4,"settings":{}}')
+        (sources / f"{domain}.jsonc").write_text(source)
         (sources / f"{domain}_inline.jsonc").write_text(source)
         (sources / f"{domain}_schema.jsonc").write_text('{"type": "object"}')
     config_root = tmp_path / "config"
@@ -416,6 +417,7 @@ def test_source_development_install_uses_dev_workspace_and_source_env(
         encoding="utf-8",
     )
     for config_resource_name in (
+        "gateway.jsonc",
         "gateway_dev.jsonc",
         "gateway_inline.jsonc",
         "gateway_schema.jsonc",

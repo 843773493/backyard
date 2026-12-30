@@ -177,3 +177,31 @@ def test_unsettled_publications_do_not_block_next_batch(tmp_path: Path) -> None:
         reopened.release_outputs("session", "thread")
         assert reopened.collect_outputs(item, released=True, decide=lambda *_: False) == (HISTORY_PRUNE_BATCH, True)
         assert reopened.collect_outputs(item, released=True, decide=lambda *_: False) == (0, False)
+
+
+@pytest.mark.parametrize(("artifact", "expected"), [
+    ({}, "not_retained"),
+    ({"calls": {"version": 2, "count": 1}}, "expired"),
+    ({"calls": {"version": 1, "count": 1, "items": [{"sequence": 0, "result": "大" * 90000}]}}, "limited"),
+])
+def test_read_historical_program_gaps_and_budget(tmp_path: Path, artifact, expected):
+    from types import SimpleNamespace
+
+    from app.core.resource_uri import thread_resource_uri
+    from app.schemas.internal_v2.history_evidence import HistoryEvidenceRequest
+    from app.services.infrastructure.rollout_history.tool_result import (
+        read_program_evidence,
+    )
+
+    workspace = "00000000-0000-4000-8000-000000000001"
+    item = SimpleNamespace(item_sequence=1, payload={"name": "run_code", "artifact": artifact}, source_manifest=None)
+    snapshot = SimpleNamespace(thread_node=tmp_path)
+    part = SimpleNamespace(history=SimpleNamespace(snapshot=snapshot, chain=()))
+    reader = SimpleNamespace(workspace_id=workspace, read_canonical_items=lambda *_a, **_kw: [item],
+                             read_result_attempt=lambda *_a: item)
+    view = SimpleNamespace(reader=reader, thread_id="thread", projection_epoch=1, revision=1,
+                           find_item=lambda _: (part, SimpleNamespace(semantic_kind="tool_result", byte_length=42)))
+    query = HistoryEvidenceRequest(mode="program_calls", sequence=0,
+        item_uri=thread_resource_uri(workspace, "session", "thread", item_id="parent"))
+    page = read_program_evidence(view, "session", query, None)
+    assert page.detail_state == expected and not page.program_calls and not page.complete

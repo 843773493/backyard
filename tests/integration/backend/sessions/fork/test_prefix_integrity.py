@@ -864,6 +864,13 @@ else:
                for mode in ("full_rollout_copy", "last_completed_turn_fork")]
 
     details = storage.root(session, thread_id=thread) / "program-details" / calls["key"]
+    intact = details.read_bytes()
+    details.write_bytes(bytes(len(intact)))
+    corrupted = await case.client.post(f"{source_path}/history/evidence", json={
+        "mode": "program_calls", "item_uri": result_uri, "sequence": 0,
+    })
+    damaged = corrupted.raise_for_status().json()["data"]
+    assert damaged["detail_state"] == "expired" and not damaged.get("program_calls")
     details.unlink()
     expired = await case.client.post(f"{source_path}/history/evidence", json={
         "mode": "program_calls", "item_uri": result_uri,

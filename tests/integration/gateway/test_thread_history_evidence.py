@@ -298,6 +298,47 @@ async def test_history_evidence_uses_the_selected_route(
 
 
 @pytest.mark.asyncio
+async def test_program_evidence_follows_item_owner_without_reexecuting(communication_triad: FederatedCommunicationCase) -> None:
+    case = communication_triad
+    entrance, target = case.nodes["a"], case.nodes["c"]
+
+    async def invoke(node, tool, arguments, call_id):
+        session = await create_session(node.client, call_id)
+        first, _ = await case.plan(node, session, [_tool(tool, arguments, call_id), {"content": "已结束"}])
+        accepted = await node.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
+            "message": {"content": call_id}, "run": {"agent_id": "default"},
+        }))
+        await _completed(node.client, accepted.raise_for_status().json()["data"]["job_id"])
+        return session, case.planned_calls[first]["thread_id"], case.tool_result(session, f"{first}:tool-call:{call_id}")
+
+    session, thread, _ = await invoke(target, "run_code", {
+        "code": 'item = await call("search_tools", {"tool_ids":["read_settings"]})\nitem["status"]',
+    }, "program-source")
+    endpoint = f"/api/v1/sessions/{session}/threads/{thread}/history/evidence"
+    recent = await target.client.post(endpoint, json={"mode": "recent", "include_tool_results": True})
+    item, = (row for row in recent.raise_for_status().json()["data"]["items"] if row["role"] == "tool")
+    query = {"mode": "program_calls", "item_uri": item["item_uri"], "sequence": 0}
+    disabled = await target.client.patch("/api/v1/tools/selection", json={
+        "agent_id": "default", "changes": [{"tool_id": "run_code", "execution_enabled": False, "model_visible": False}],
+    })
+    disabled.raise_for_status()
+    connection = await _add_history_connection(entrance, target, "rgw_c3_c")
+    arguments = {"tool_name": "read_thread_evidence", "arguments": {"query": query, "connection_id": connection}}
+    _, _, result = await invoke(entrance, "invoke_extension_tool", arguments, "program-read")
+    data = json.loads(result["content"])["result"]
+    child, = data["program_calls"]
+    assert child["sequence"] == 0 and child["tool_name"] == "search_tools" and child["status"] == "success"
+    stale = dict(data["version"])
+    stale["history_view_revision"] += 1
+    response = await target.client.post(endpoint, json={**query, "expected_version": stale})
+    assert response.status_code == 409, response.text
+    await _retire_after_history_reads(entrance, connection)
+    _, _, rejected = await invoke(entrance, "invoke_extension_tool", arguments, "program-revoked")
+    assert child["operation_id"] not in rejected["content"] and "program_calls" not in rejected["content"]
+    assert len(case.requests()) == 6
+
+
+@pytest.mark.asyncio
 async def test_memory_write_and_receipt_use_target_home_without_approval(communication_triad: FederatedCommunicationCase) -> None:
     case = communication_triad
     entrance, target = case.nodes["a"], case.nodes["c"]

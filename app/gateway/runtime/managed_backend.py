@@ -10,12 +10,12 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 from app.core.identifier import validate_gateway_id
+from app.core.process_exit import wait_process_exit
 from app.core.workspace_identity import validate_workspace_id
 from app.gateway.runtime.diagnostic_events import DiagnosticEvents, process_log_identity
 from app.gateway.runtime.process_lifecycle import (
     ManagedProcess,
     ManagedProcessHandle,
-    wait_process_exit,
 )
 
 if TYPE_CHECKING:

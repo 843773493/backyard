@@ -640,6 +640,9 @@ class MessageStreamWriter:
             size = self._store._cached_stream_size_bytes(retained)
             await queue.submit(after_commit, size)
 
+    async def interrupted_program(self, attempt: str) -> str | None:
+        return await self._store.interrupted_program(self.session_id, self.turn_stream_id, attempt)
+
     async def record_subcall(
         self, attempt: str, sequence: int, operation_id: str, tool_name: str,
         target: str | None, status: str, settings_key: str | None, settings_ack: str | None,
@@ -2531,7 +2534,7 @@ class MessageStreamStore:
         # 提交整体替换缓存状态；线程复制捕获的版本，不阻塞事件循环或重复复制控制帧。
         return await asyncio.to_thread(snapshot_projection, self._cached_state(turn_stream_id))
 
-    async def _interrupted_program(self, session_id: str, stream_id: str, attempt: str) -> str | None:
+    async def interrupted_program(self, session_id: str, stream_id: str, attempt: str) -> str | None:
         calls = await run_sync_shielded(self._stream_index(session_id).pending_subcalls, stream_id, attempt)
         if not calls:
             return None
@@ -2584,7 +2587,7 @@ class MessageStreamStore:
                 continue
             program = None
             if attempt.get("tool_name") == "run_code":
-                program = await self._interrupted_program(session_id, stream_id, attempt["tool_execution_id"])
+                program = await self.interrupted_program(session_id, stream_id, attempt["tool_execution_id"])
             completion = ToolResultCompletion(
                 model_call_id=attempt.get("model_call_id"),
                 tool_call_id=attempt.get("tool_call_id"),

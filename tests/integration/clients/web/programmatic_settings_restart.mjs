@@ -61,20 +61,20 @@ try {
   const secondName = `崩溃窗口验收-${evidence.crash_window}`;
   const program = `
 settings_target = ${JSON.stringify(target)}
-target_result = call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "model_plan", "identity": "default", "target": settings_target}})
+target_result = await call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "model_plan", "identity": "default", "target": settings_target}})
 if target_result["result"]["items"][0]["id"] != "default":
-    return "unexpected target read"
-first = call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_change": {"model_plans": {"default": {"name": ${JSON.stringify(finalName)}}}}}})
+    raise ValueError("unexpected target read")
+first = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_change": {"model_plans": {"default": {"name": ${JSON.stringify(finalName)}}}}}})
 draft_id = first["result"]["draft_id"]
 revision = first["result"]["revision"]
-second = call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_id": draft_id, "draft_revision": revision,
+second = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_id": draft_id, "draft_revision": revision,
     "draft_change": {"model_plans": {"naming": {"name": ${JSON.stringify(secondName)}}}}}})
 revision = second["result"]["revision"]
-page_one = call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "draft", "identity": draft_id, "draft_revision": revision, "offset": 0, "limit": 1}})
-page_two = call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "draft", "identity": draft_id, "draft_revision": revision, "offset": page_one["result"]["next_offset"], "limit": 1}})
+page_one = await call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "draft", "identity": draft_id, "draft_revision": revision, "offset": 0, "limit": 1}})
+page_two = await call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "draft", "identity": draft_id, "draft_revision": revision, "offset": page_one["result"]["next_offset"], "limit": 1}})
 if page_two["result"]["next_offset"] != None or page_two["result"]["total"] != 2:
-    return "unexpected draft"
-preview = call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "finalize", "draft_id": draft_id, "draft_revision": revision}})
+    raise ValueError("unexpected draft")
+preview = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "finalize", "draft_id": draft_id, "draft_revision": revision}})
 expected = {"llm/model_plans/default/name": ${JSON.stringify(finalName)}, "llm/model_plans/naming/name": ${JSON.stringify(secondName)}}
 details = preview["result"]
 if (details["source_changes"]["after"] != expected or details["effective_changes"]["after"] != expected
@@ -86,15 +86,17 @@ if (details["source_changes"]["after"] != expected or details["effective_changes
     or details["source_info"]["layer_digest"] == None
     or details["activation_conditions"]["when"] != "after_save_and_apply"
     or details["activation_conditions"]["current_execution_unchanged"] != True):
-    return "unexpected preview"
-committed = call("invoke_extension_tool", {"tool_name": "apply_settings", "arguments": {"preview_id": details["preview_id"]}})
-return {"target": target_result["status"], "draft_revision": revision, "committed": committed["result"]["state"]}
+    raise ValueError("unexpected preview")
+committed = await call("invoke_extension_tool", {"tool_name": "apply_settings", "arguments": {"preview_id": details["preview_id"]}})
+{"target": target_result["status"], "draft_revision": revision, "committed": committed["result"]["state"]}
 `;
   const parentArguments = JSON.stringify({ code: program });
+  const workerLoss = process.env.BACKYARD_PTC_VICTIM === 'worker';
   const planned = await planChatCalls(sessionId, threadId, [
     { label: 'crash-parent', calls: [{ id: 'crash-parent-call', name: 'run_code',
       argumentChunks: [parentArguments.slice(0, Math.ceil(parentArguments.length / 2)),
         parentArguments.slice(Math.ceil(parentArguments.length / 2))] }] },
+    ...(workerLoss ? [{ label: 'worker-finish', text: '编排已结清。' }] : []),
   ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
   evidence.planned = planned;
   evidence.phase = 'submit';
@@ -109,6 +111,7 @@ return {"target": target_result["status"], "draft_revision": revision, "committe
     if (Date.now() > restartDeadline) throw new Error('未观察到真实 Backend 重启');
     await new Promise(resolve => setTimeout(resolve, 50));
   }
+  if (workerLoss) await expect(thread.getByText('编排已结清。', { exact: true })).toBeVisible({ timeout: 60000 });
   evidence.phase = 'reopen';
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });

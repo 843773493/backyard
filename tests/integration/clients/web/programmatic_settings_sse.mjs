@@ -146,20 +146,20 @@ try {
     scope: 'workspace', source_key: 'workspace_root_mutable_override' };
   const program = `
 settings_target = ${JSON.stringify(settingsTarget)}
-target = call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "model_plan", "identity": "default", "target": settings_target}})
+target = await call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "model_plan", "identity": "default", "target": settings_target}})
 if target["result"]["items"][0]["id"] != "default":
-    return "unexpected target read"
-first = call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_change": {"model_plans": {"default": {"name": "编排方案"}}}}})
+    raise ValueError("unexpected target read")
+first = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_change": {"model_plans": {"default": {"name": "编排方案"}}}}})
 draft_id = first["result"]["draft_id"]
 revision = first["result"]["revision"]
-second = call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_id": draft_id, "draft_revision": revision,
+second = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_id": draft_id, "draft_revision": revision,
     "draft_change": {"model_plans": {"naming": {"name": "SSE 编排验收"}}}}})
 revision = second["result"]["revision"]
-page_one = call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "draft", "identity": draft_id, "draft_revision": revision, "offset": 0, "limit": 1}})
-page_two = call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "draft", "identity": draft_id, "draft_revision": revision, "offset": page_one["result"]["next_offset"], "limit": 1}})
+page_one = await call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "draft", "identity": draft_id, "draft_revision": revision, "offset": 0, "limit": 1}})
+page_two = await call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "draft", "identity": draft_id, "draft_revision": revision, "offset": page_one["result"]["next_offset"], "limit": 1}})
 if page_two["result"]["next_offset"] != None or page_two["result"]["total"] != 2:
-    return "unexpected draft"
-preview = call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "finalize", "draft_id": draft_id, "draft_revision": revision}})
+    raise ValueError("unexpected draft")
+preview = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "finalize", "draft_id": draft_id, "draft_revision": revision}})
 expected = {"llm/model_plans/default/name": "编排方案", "llm/model_plans/naming/name": "SSE 编排验收"}
 details = preview["result"]
 if (details["source_changes"]["after"] != expected or details["effective_changes"]["after"] != expected
@@ -176,9 +176,9 @@ if (details["source_changes"]["after"] != expected or details["effective_changes
     or details["source_info"]["layer_digest"] == None
     or details["activation_conditions"]["when"] != "after_save_and_apply"
     or details["activation_conditions"]["current_execution_unchanged"] != True):
-    return "unexpected preview"
-committed = call("invoke_extension_tool", {"tool_name": "apply_settings", "arguments": {"preview_id": details["preview_id"]}})
-return {"target": target["status"], "draft_revision": revision, "committed": committed["result"]["state"],
+    raise ValueError("unexpected preview")
+committed = await call("invoke_extension_tool", {"tool_name": "apply_settings", "arguments": {"preview_id": details["preview_id"]}})
+{"target": target["status"], "draft_revision": revision, "committed": committed["result"]["state"],
     "target_info": details["target_info"], "source_info": details["source_info"],
     "activation_conditions": details["activation_conditions"]}
 `;

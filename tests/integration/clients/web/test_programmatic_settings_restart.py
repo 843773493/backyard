@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
@@ -13,6 +14,7 @@ import psutil
 import pytest
 from backyard_process_runtime import bounded_command_args
 
+from app.core.process_exit import wait_process_exit
 from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
 from tests.harness.python.run_context import TestRunContext
@@ -39,6 +41,7 @@ PHASES = {
 
 @pytest.mark.parametrize("chat_backend", [{"assisted_settings": True, "tool_continuation": True}],
                          indirect=True, scope="function")
+@pytest.mark.parametrize("victim", ["backend", "worker"])
 @pytest.mark.parametrize("window", tuple(PHASES), ids=tuple(PHASES))
 def test_programmatic_settings_crash_reconciles_without_replay(
     request: pytest.FixtureRequest,
@@ -46,6 +49,7 @@ def test_programmatic_settings_crash_reconciles_without_replay(
     chat_backend_backyard_home: Path,
     chat_loop_web_assets: Path,
     window: str,
+    victim: str,
 ) -> None:
     backend_url, workspace, replay = chat_backend
     run = TestRunContext.from_test_file(Path(request.node.path)).prepare()
@@ -84,6 +88,7 @@ def test_programmatic_settings_crash_reconciles_without_replay(
                 "BACKYARD_BROWSER_CDP_PORT": str(ports.port(22)),
                 "BACKYARD_BROWSER_ARTIFACT_ROOT": str(artifact_root),
                 "BACKYARD_PTC_CRASH_WINDOW": window,
+                "BACKYARD_PTC_VICTIM": victim,
                 "BACKYARD_PTC_READY_FILE": str(ready_path),
                 "BACKYARD_PTC_GO_FILE": str(go_path),
                 "BACKYARD_PTC_RESTART_FILE": str(restart_path),
@@ -107,23 +112,34 @@ def test_programmatic_settings_crash_reconciles_without_replay(
                 assert backend_pid == control_request(address, {
                     "action": "process", "name": "chat_backend", "operation": "status",
                 })["pid"]
-                psutil.Process(backend_pid).kill()
+                backend = psutil.Process(backend_pid)
+                worker, = (child for child in backend.children() if child.name() in {"monty", "monty.exe"})
+                killed = worker if victim == "worker" else backend
+                killed.kill()
+                # 等待系统退出通知。空闲 Worker 的父池可在下一次领取或关闭时回收退出码。
+                asyncio.run(asyncio.wait_for(wait_process_exit(killed.pid), 10))
                 control_request(address, {"action": "release_match", "barrier_id": barrier_id})
-                stopped = control_request(address, {
-                    "action": "process", "name": "chat_backend", "operation": "stop",
-                })
-                assert stopped["pid"] == backend_pid
-                status = control_request(address, {
-                    "action": "process", "name": "chat_backend", "operation": "start",
-                })
-                assert status["port"] == int(backend_url.rsplit(":", 1)[1])
+                if victim == "backend":
+                    stopped = control_request(address, {
+                        "action": "process", "name": "chat_backend", "operation": "stop",
+                    })
+                    assert stopped["pid"] == backend_pid
+                    status = control_request(address, {
+                        "action": "process", "name": "chat_backend", "operation": "start",
+                    })
+                    assert status["port"] == int(backend_url.rsplit(":", 1)[1])
+                else:
+                    status = control_request(address, {
+                        "action": "process", "name": "chat_backend", "operation": "status",
+                    })
+                    assert status["pid"] == backend_pid and backend.is_running()
                 restart_path.write_text(json.dumps(status), encoding="utf-8")
                 stdout, stderr = process.communicate(timeout=220)
                 (artifact_root / "browser.stdout.raw").write_bytes(stdout)
                 (artifact_root / "browser.stderr.raw").write_bytes(stderr)
                 (artifact_root / "browser-process.json").write_text(
                     json.dumps({"command": command, "exit_code": process.returncode,
-                                "killed_backend_pid": backend_pid, "restarted_backend_pid": status["pid"]}, indent=2),
+                                "victim": victim, "killed_pid": killed.pid, "backend_pid": status["pid"]}, indent=2),
                     encoding="utf-8",
                 )
                 assert process.returncode == 0, stderr.decode(errors="replace")
@@ -146,11 +162,32 @@ def test_programmatic_settings_crash_reconciles_without_replay(
                 parent_results = [item for item in items
                                   if item.semantic_kind == "tool_result"
                                   and provider_tool_call_id(item.projection_identity, item.tool_call_id) == provider_id]
-                assert len(parent_results) == 1
-                parent_result = parent_results[0]
-                assert parent_result.payload["tool_outcome"] == "unknown"
+                (artifact_root / "parent-results.json").write_text(json.dumps([
+                    item.to_dict() for item in parent_results
+                ], ensure_ascii=False, indent=2), encoding="utf-8")
+                # 真实 attempt 与下一轮的 Provider 投影各有独立载体，正文和调用身份必须相同。
+                # Backend 被杀后本轮终止，没有下一轮投影。
+                parent_result, = (item for item in parent_results if item.producer_ref["producer_kind"] == "tool")
+                assert len(parent_results) == (2 if victim == "worker" else 1)
+                if victim == "worker":
+                    projection, = (item for item in parent_results if item.producer_ref["producer_kind"] == "provider")
+                    assert projection.projection_identity.model_call_id == parent_result.projection_identity.model_call_id
+                    assert projection.payload["content"] == parent_result.payload["content"]
                 parent_payload = json.loads(parent_result.payload["content"])
-                assert parent_payload["status"] == "unknown"
+                if victim == "backend":
+                    assert parent_result.payload["tool_outcome"] == "unknown"
+                    assert parent_payload["status"] == "unknown"
+                else:
+                    # 返回值已交给宿主后销毁空闲 Worker 不改变已完成的结果。
+                    assert parent_payload["status"] == ("completed" if window == "before_parent_result" else "unknown")
+                    records = [json.loads(path.read_text(encoding="utf-8")) for path in replay.artifacts.glob("*.json")]
+                    captured = {item["identity"]["model_call_id"]: item["request"] for item in records
+                                if item["identity"]["session_id"] == identity["session_id"]}
+                    assert set(captured) == set(result["planned"]) and len(captured) == 2
+                    message, = (message for message in captured[result["planned"][-1]]["messages"]
+                                if message.get("role") == "tool")
+                    assert message["tool_call_id"] == "crash-parent-call"
+                    assert json.loads(message["content"]) == parent_payload
                 assert len(parent_payload["calls"]) == 7
                 settings_calls = [call for call in parent_payload["calls"]
                                   if call["target"] == "apply_settings"]

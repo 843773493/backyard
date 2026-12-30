@@ -25,6 +25,7 @@ from app.abstractions.session_context import (
 from app.abstractions.session_subagent import SessionSubagentProtocol
 from app.abstractions.team import TeamCoordinationProtocol
 from app.abstractions.tool_selection import ToolSelectionReader
+from app.agents.tools.programmatic_runtime import ProgramPool
 from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
@@ -252,6 +253,8 @@ class AgentRuntimeDependencyProvider(Protocol):
     def get_user_question_service(self) -> UserQuestionService: ...
     def get_message_service(self) -> MessageService: ...
 
+    def get_program_pool(self) -> ProgramPool: ...
+
     def get_plugin_hooks(self) -> WorkspacePluginHooks: ...
 
     def get_session_service(self) -> SessionService: ...
@@ -405,6 +408,7 @@ def assemble_agent(
         user_question_service=dependency_provider.get_user_question_service(),
         message_service=message_service,
         session_service=session_service,
+        program_pool=dependency_provider.get_program_pool(),
         plugin_hooks=dependency_provider.get_plugin_hooks(),
         runtime_source_dispatcher=runtime_source_dispatcher,
         session_subagent_service=session_subagent_service,

@@ -9,6 +9,7 @@ import httpx
 import psutil
 import pytest
 
+from app.core.process_exit import wait_process_exit
 from app.gateway.runtime import local_workspace, process_lifecycle
 from app.gateway.runtime.managed_backend import (
     ManagedBackendContract,
@@ -19,7 +20,6 @@ from app.gateway.runtime.process_lifecycle import (
     ManagedProcess,
     ProcessCloseDeadline,
     _capture_windows_process_tree,
-    wait_process_exit,
 )
 
 

@@ -37,6 +37,7 @@ from app.core.config_sources import config_revision
 from app.core.env import get_project_root
 from app.core.failures import report_failure
 from app.core.filesystem import atomic_write_private, open_private_file
+from app.core.process_exit import wait_process_exit
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.workspace_identity import plugin_workspace_paths
 from app.gateway.plugins.dependencies import validate_gateway_runtime_target
@@ -48,7 +49,6 @@ from app.gateway.runtime.process_lifecycle import (
     ManagedProcess,
     ProcessCloseDeadline,
     _spawn_logged_process,
-    wait_process_exit,
 )
 from app.gateway.runtime.process_logs import ProcessLogStore, runtime_log_id
 from app.gateway.runtime.process_ports import allocate_local_port

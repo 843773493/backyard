@@ -32,6 +32,7 @@ from app.agents.skill_catalog import (
     start_workspace_skill_catalog_publication,
 )
 from app.agents.tool_identity import WORKSPACE_TOOL_REGISTRATION_PREFIX
+from app.agents.tools.programmatic_runtime import ProgramPool
 from app.core.env import get_project_root
 from app.core.exceptions import NotFoundError
 from app.core.execution_identity import (
@@ -323,6 +324,7 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
     def __init__(
         self,
         *,
+        program_pool: ProgramPool,
         plugin_hooks: WorkspacePluginHooks,
         message_service: MessageService,
         session_service: SessionService,
@@ -341,6 +343,7 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
         file_sender: WorkspaceServerFileSender,
         gateway_channel_client: GatewayChannelClient,
     ) -> None:
+        self._program_pool = program_pool
         self._plugin_hooks = plugin_hooks
         self._message_service = message_service
         self._session_service = session_service
@@ -379,6 +382,9 @@ class _AgentRuntimeDependencyProvider(AgentRuntimeDependencyProvider):
 
     def get_user_question_service(self) -> UserQuestionService:
         return self._user_question_service
+
+    def get_program_pool(self) -> ProgramPool:
+        return self._program_pool
 
     def get_plugin_hooks(self) -> WorkspacePluginHooks:
         return self._plugin_hooks
@@ -713,6 +719,7 @@ class WorkspaceContainerRegistry:
         self._project_root = project_root
         self._clock_ports = clock_ports
         self._containers: dict[str, AppContainer] = {}
+        self.program_pool = ProgramPool()
         self._personal_memory = PersonalSources(MemoryEvent)
         self._user_instructions = PersonalSources(InstructionEvent)
         self._catalog_components: dict[str, SessionCatalogComponents] = {}
@@ -776,6 +783,7 @@ class WorkspaceContainerRegistry:
                             workspace_root=mount.workspace_root,
                             startup_mount=mount,
                             clock_ports=self._clock_ports,
+                            program_pool=self.program_pool,
                             personal_memory=self._personal_memory,
                             user_instructions=self._user_instructions,
                         )
@@ -863,6 +871,7 @@ class WorkspaceContainerRegistry:
 
 def _build_app_container(
     *,
+    program_pool: ProgramPool,
     personal_memory: PersonalSources[MemoryView],
     user_instructions: PersonalSources[InstructionView],
     project_root: str | Path | None = None,
@@ -1275,6 +1284,7 @@ def _build_app_container(
         compaction_failure=summarization_compactor.notice_is_failed,
     )
     dependency_provider = _AgentRuntimeDependencyProvider(
+        program_pool=program_pool,
         plugin_hooks=plugin_hooks,
         message_service=message_service,
         session_service=session_service,
@@ -1985,6 +1995,7 @@ def _build_app_container(
 
 def build_app_container(
     *,
+    program_pool: ProgramPool | None = None,
     personal_memory: PersonalSources[MemoryView] | None = None,
     user_instructions: PersonalSources[InstructionView] | None = None,
     project_root: str | Path | None = None,
@@ -2001,6 +2012,7 @@ def build_app_container(
         workspace_id = load_or_create_workspace_id(resolved_root)
         with workspace_context(workspace_id, resolved_root):
             container = _build_app_container(
+                program_pool=program_pool or ProgramPool(),
                 personal_memory=personal_memory or PersonalSources(MemoryEvent),
                 user_instructions=user_instructions or PersonalSources(InstructionEvent),
                 project_root=project_root,

@@ -18,13 +18,14 @@ description: 查找当前工作区与插件设置和来源、恢复继承，Sear
 大变更可在当前 Thread 分批起草。每批至多 12 个模型。检查每次返回的 `missing_references`，补齐引用后再完整预检。普通工具和 `run_code` 选择一种即可。下例仅演示如何在编排中传递真实修订，运行前将方案和修改值换成已核实的目标。
 
 ```python
-stage = call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {
+stage = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {
     "draft_action": "stage", "draft_change": {"model_plans": {"default": {"name": "日常"}}}}})
-if stage["status"] != "succeeded":
-    return stage
-draft = stage["result"]
-return call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {
-    "domain": "draft", "identity": draft["draft_id"], "draft_revision": draft["revision"]}})
+result = stage
+if stage["status"] == "succeeded":
+    draft = stage["result"]
+    result = await call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {
+        "domain": "draft", "identity": draft["draft_id"], "draft_revision": draft["revision"]}})
+result
 ```
 
 后续 `stage`、`replace`、`undo`、`discard` 和 `finalize` 都携带最新 `draft_id` 和 `draft_revision`。分页沿同一修订的 `next_offset` 读取。核对完整预览的目标、来源、来源与生效差异、外发范围及生效条件后，将本次执行返回的 `preview_id` 交给 `apply_settings`。Fork、重启或运行时释放后需重新起草。独立插件动作、凭据和模型探测不能暂存。

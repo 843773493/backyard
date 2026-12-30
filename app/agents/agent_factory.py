@@ -94,6 +94,7 @@ from app.agents.tools.extension_invocation import (
     create_extension_catalog_resolver_from_tools,
     create_extension_tool_invoker_tool,
 )
+from app.agents.tools.programmatic_runtime import ProgramPool
 from app.agents.tools.settings import SettingsSession
 from app.agents.tools.skill_loading import create_skill_load_tool
 from app.agents.tools.terminal import apply_terminal_tool_ui
@@ -230,6 +231,7 @@ def assemble_deep_agent(
     user_question_service: UserQuestionService | None = None,
     message_service: MessageService | None = None,
     session_service: SessionService | None = None,
+    program_pool: ProgramPool | None = None,
     plugin_hooks: WorkspacePluginHooks | None = None,
     runtime_source_dispatcher: RuntimeSourceDispatcher | None = None,
     session_subagent_service: SessionSubagentProtocol | None = None,
@@ -277,6 +279,7 @@ def assemble_deep_agent(
     capability_resolver = config_service.get_tool_policy_resolver(agent_id)
     thread_binding = ThreadRuntimeBinding(session_id=session_id, thread_id=thread_id)
     tool_invocation_context = ToolInvocationContext(
+        program_pool=program_pool,
         tool_timeout_seconds=tool_timeout_seconds,
         thread_binding=thread_binding,
     )

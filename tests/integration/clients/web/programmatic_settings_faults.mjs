@@ -75,38 +75,40 @@ try {
     const crossPreviewId = kind === 'cross-execution'
       ? await testControl({ action: 'next_uuid', namespace: 'settings_preview' }) : null;
     const code = kind === 'diff-abandoned' ? `
-target = call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "model_plan", "identity": "default", "target": ${JSON.stringify(target)}}})
-draft = call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_change": {"model_plans": {"default": {"name": "${changeName}"}}}}})
-preview = call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "finalize", "draft_id": draft["result"]["draft_id"], "draft_revision": draft["result"]["revision"]}})
+target = await call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "model_plan", "identity": "default", "target": ${JSON.stringify(target)}}})
+draft = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_change": {"model_plans": {"default": {"name": "${changeName}"}}}}})
+preview = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "finalize", "draft_id": draft["result"]["draft_id"], "draft_revision": draft["result"]["revision"]}})
 if preview["result"]["source_changes"]["after"]["llm/model_plans/default/name"] != "故意不匹配":
-    return {"state": "abandoned", "reason": "diff-mismatch"}
-return call("invoke_extension_tool", {"tool_name": "apply_settings", "arguments": {"preview_id": preview["result"]["preview_id"]}})
+    result = {"state": "abandoned", "reason": "diff-mismatch"}
+else:
+    result = await call("invoke_extension_tool", {"tool_name": "apply_settings", "arguments": {"preview_id": preview["result"]["preview_id"]}})
+result
 ` : kind === 'stale-revision' ? `
-target = call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "model_plan", "identity": "default", "target": ${JSON.stringify(target)}}})
-draft = call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_change": {"model_plans": {"default": {"name": "${changeName}"}}}}})
-stale = call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_id": draft["result"]["draft_id"], "draft_revision": draft["result"]["revision"] + 1, "draft_change": {"model_plans": {"naming": {"name": "不应暂存"}}}}})
-return stale
+target = await call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "model_plan", "identity": "default", "target": ${JSON.stringify(target)}}})
+draft = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_change": {"model_plans": {"default": {"name": "${changeName}"}}}}})
+stale = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_id": draft["result"]["draft_id"], "draft_revision": draft["result"]["revision"] + 1, "draft_change": {"model_plans": {"naming": {"name": "不应暂存"}}}}})
+stale
 ` : kind === 'expired-preview' ? `
-target = call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "model_plan", "identity": "default", "target": ${JSON.stringify(target)}}})
-draft = call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_change": {"model_plans": {"default": {"name": "${changeName}"}}}}})
-preview = call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "finalize", "draft_id": draft["result"]["draft_id"], "draft_revision": draft["result"]["revision"]}})
-replacement = call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "replace", "draft_id": draft["result"]["draft_id"], "draft_revision": draft["result"]["revision"], "draft_change": {"model_plans": {"default": {"name": "已替换"}}}}})
-return call("invoke_extension_tool", {"tool_name": "apply_settings", "arguments": {"preview_id": preview["result"]["preview_id"]}})
+target = await call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "model_plan", "identity": "default", "target": ${JSON.stringify(target)}}})
+draft = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_change": {"model_plans": {"default": {"name": "${changeName}"}}}}})
+preview = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "finalize", "draft_id": draft["result"]["draft_id"], "draft_revision": draft["result"]["revision"]}})
+replacement = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "replace", "draft_id": draft["result"]["draft_id"], "draft_revision": draft["result"]["revision"], "draft_change": {"model_plans": {"default": {"name": "已替换"}}}}})
+await call("invoke_extension_tool", {"tool_name": "apply_settings", "arguments": {"preview_id": preview["result"]["preview_id"]}})
 ` : kind === 'cross-execution' ? `
-target = call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "model_plan", "identity": "default", "target": ${JSON.stringify(target)}}})
-preview = call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"model_plans": {"default": {"name": "跨执行应拒绝"}}}})
-return preview["result"]["preview_id"]
+target = await call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "model_plan", "identity": "default", "target": ${JSON.stringify(target)}}})
+preview = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"model_plans": {"default": {"name": "跨执行应拒绝"}}}})
+preview["result"]["preview_id"]
 ` : kind === 'delayed-next-job' ? `
-model = call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {
+model = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {
     "models": [{"provider_id": "primary", "model_id": "ptc-next-job", "name": "下一 job 专用", "model": "browser-chat-next-job"}],
     "model_plans": {"default": {"primary": {"provider_id": "primary", "model_id": "ptc-next-job"}}}}})
-committed = call("invoke_extension_tool", {"tool_name": "apply_settings", "arguments": {"preview_id": model["result"]["preview_id"]}})
-return {"commit": committed["result"], "activation_conditions": model["result"]["activation_conditions"]}
+committed = await call("invoke_extension_tool", {"tool_name": "apply_settings", "arguments": {"preview_id": model["result"]["preview_id"]}})
+{"commit": committed["result"], "activation_conditions": model["result"]["activation_conditions"]}
 ` : `
-target = call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "model_plan", "identity": "default", "target": ${JSON.stringify(target)}}})
-draft = call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_change": {"model_plans": {"default": {"name": "${changeName}"}}}}})
-preview = call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "finalize", "draft_id": draft["result"]["draft_id"], "draft_revision": draft["result"]["revision"]}})
-return call("invoke_extension_tool", {"tool_name": "apply_settings", "arguments": {"preview_id": preview["result"]["preview_id"]}})
+target = await call("invoke_extension_tool", {"tool_name": "read_settings", "arguments": {"domain": "model_plan", "identity": "default", "target": ${JSON.stringify(target)}}})
+draft = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "stage", "draft_change": {"model_plans": {"default": {"name": "${changeName}"}}}}})
+preview = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {"draft_action": "finalize", "draft_id": draft["result"]["draft_id"], "draft_revision": draft["result"]["revision"]}})
+await call("invoke_extension_tool", {"tool_name": "apply_settings", "arguments": {"preview_id": preview["result"]["preview_id"]}})
 `;
     const question = `运行设置故障场景 ${kind}。`;
     const prepared = await open(question);
@@ -158,7 +160,7 @@ return call("invoke_extension_tool", {"tool_name": "apply_settings", "arguments"
     if (kind === 'cross-execution') {
       const running = await source();
       expect(running.jsonc).toBe(before.jsonc);
-      const applyCode = `return call("invoke_extension_tool", {"tool_name": "apply_settings", "arguments": {"preview_id": "${crossPreviewId}"}})`;
+      const applyCode = `await call("invoke_extension_tool", {"tool_name": "apply_settings", "arguments": {"preview_id": "${crossPreviewId}"}})`;
       const reused = await send('在后续执行中提交先前执行的预览。', [
         { label: 'cross-execution-parent', calls: [{ id: 'parent-cross-execution', name: 'run_code', arguments: { code: applyCode } }] },
         { label: 'cross-execution-finish', text: '跨执行预览已拒绝。' },

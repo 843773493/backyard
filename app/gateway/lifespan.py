@@ -39,6 +39,7 @@ from app.core.path_utils import (
     get_user_gateway_config_path,
     get_user_gateway_local_config_path,
 )
+from app.core.process_exit import wait_process_exit
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.channels.configuration import ChannelAccountConfigurationOwner
 from app.gateway.channels.runtime import ChannelPluginRuntimeBridge
@@ -100,7 +101,6 @@ from app.gateway.runtime.logging_consumer import (
     logging_progress_recorder,
 )
 from app.gateway.runtime.port_forwarding import PortForwardManager
-from app.gateway.runtime.process_lifecycle import wait_process_exit
 from app.gateway.runtime.process_logs import ProcessLogStore
 from app.gateway.runtime.service_plugins.runtime import plugin_runtime_lifespan
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner

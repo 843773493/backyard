@@ -12,7 +12,7 @@ from langchain.agents import create_agent
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
-from langgraph.prebuilt.tool_node import ToolCallRequest
+from langgraph.prebuilt.tool_node import ToolCallRequest, ToolRuntime
 
 from app.agents.tool_invocation_context import (
     ThreadRuntimeBinding,
@@ -654,3 +654,87 @@ def test_agent_injects_call_id_without_exposing_runtime_parameter(
     assert observed_call_ids == ["call_context"]
     assert result["messages"][-1].content == "完成"
     assert context_aware_tool.args == {"value": {"title": "Value", "type": "string"}}
+
+
+@pytest.mark.parametrize("outcome", ["ok", "cancel_first", "failed", "cancel_parent"])
+async def test_programmatic_first_flush_orders_all_callbacks(monkeypatch, outcome):
+    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+        "session", "thr_00000000400070008000000000000002",
+    ))
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls, flushes = [], []
+
+    @tool("lookup")
+    async def lookup() -> str:
+        """检查派发屏障。"""
+        return "ok"
+
+    lookup.metadata = {"backyard_read_only": True, "backyard_parallel_safe": True}
+
+    async def flush():
+        flushes.append(True)
+        entered.set()
+        await release.wait()
+        if outcome == "failed":
+            raise ValueError("屏障写入失败")
+
+    monkeypatch.setattr("app.agents.tool_invocation_context.flush_execution_writes", flush)
+    parent = {"name": "run_code", "type": "tool_call", "id": "parent", "args": {}}
+    state = {"messages": [AIMessage(
+        content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"}, tool_calls=[parent],
+    )]}
+    runtime = ToolRuntime(state=state, context=None, config={}, stream_writer=lambda _: None,
+                          tool_call_id=None, store=None, tools=[lookup])
+    request = ToolCallRequest(tool_call=parent, tool=None, state=state, runtime=runtime)
+
+    async def call():
+        return await context.dispatch_programmatic_call("lookup", {})
+
+    async def handler(child):
+        if child.tool_call["name"] == "lookup":
+            calls.append(child.tool_call["id"])
+            return ToolMessage(content="ok", tool_call_id=child.tool_call["id"])
+        first = asyncio.create_task(call())
+        await entered.wait()
+        second = asyncio.create_task(call())
+        try:
+            await asyncio.sleep(0)
+            assert not calls
+            if outcome == "cancel_first":
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await first
+            if outcome == "cancel_parent":
+                raise asyncio.CancelledError
+            release.set()
+            if outcome == "failed":
+                for task in (first, second, call()):
+                    with pytest.raises(ValueError, match="屏障写入失败"):
+                        await task
+            else:
+                results = [await second] if first.cancelled() else [await first, await second]
+                assert [item["sequence"] for item in results] == ([1] if first.cancelled() else [0, 1])
+                assert len(set(calls)) == len(results)
+                if outcome == "ok":
+                    rest = await asyncio.gather(*(call() for _ in range(98)))
+                    assert [item["sequence"] for item in rest] == list(range(2, 100))
+                    for _ in range(2):
+                        with pytest.raises(ValueError, match="最多派发 100"):
+                            await call()
+                    assert len(set(calls)) == len(calls) == 100
+            return ToolMessage(content="done", tool_call_id="parent")
+        finally:
+            for future in (first, second):
+                if not future.done():
+                    future.cancel()
+            await asyncio.gather(first, second, return_exceptions=True)
+
+    task = ToolInvocationContextMiddleware(context).awrap_tool_call(request, handler)
+    if outcome == "cancel_parent":
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        await task
+    assert len(flushes) == 1
+    if outcome in ("failed", "cancel_parent"):
+        assert not calls

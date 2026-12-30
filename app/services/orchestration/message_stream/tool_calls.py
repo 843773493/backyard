@@ -157,6 +157,11 @@ class MessageStreamToolCallsMixin:
                 f"expected={expected_attempt} actual={actual_attempt}"
             )
 
+    async def interrupted_program(self, model_call_id: str, parent_call_id: str) -> str | None:
+        if self.writer is None:
+            return None
+        return await self.writer.interrupted_program(await self._program_attempt(model_call_id, parent_call_id))
+
     async def record_tool_subcall(
         self, model_call_id: str, parent_call_id: str, sequence: int, operation_id: str,
         tool_name: str, target: str | None, status: str,
@@ -164,13 +169,17 @@ class MessageStreamToolCallsMixin:
     ) -> None:
         if self.writer is None:
             return
+        attempt = await self._program_attempt(model_call_id, parent_call_id)
+        await self.writer.record_subcall(attempt, sequence, operation_id, tool_name, target, status,
+                                         settings_key, settings_ack)
+
+    async def _program_attempt(self, model_call_id: str, parent_call_id: str) -> str:
         raw = provider_tool_call_id(ItemProjectionIdentity(model_call_id=model_call_id), parent_call_id)
         call_id = self._tool_call_ids_by_provider_key[(model_call_id, raw)]
         attempt, name = await self._require_tool_attempt(call_id)
         if name != "run_code":
             raise RuntimeError("子操作必须归属真实的 run_code attempt")
-        await self.writer.record_subcall(attempt, sequence, operation_id, tool_name, target, status,
-                                         settings_key, settings_ack)
+        return attempt
 
     async def start_tool(
         self,

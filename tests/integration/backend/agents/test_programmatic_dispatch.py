@@ -18,7 +18,7 @@ from app.agents.tool_invocation_context import (
 from app.agents.tool_node_adapter import adapt_agent_tool_node
 from app.agents.tools.extension_invocation import create_extension_tool_invoker_tool
 from app.agents.tools.programmatic import create_run_code_tool
-from app.agents.tools.programmatic_runtime import execute_program
+from app.agents.tools.programmatic_runtime import ProgramPool, execute_program
 from app.core.execution_pause import ExecutionPause, bind_execution_pause
 from app.core.model_delta_context import (
     reset_current_model_delta_sink,
@@ -35,6 +35,15 @@ from app.services.infrastructure.mcp.extension_catalog import (
 from app.services.infrastructure.workspace_service import WorkspaceService
 
 
+@pytest.fixture
+async def program_pool():
+    pool = ProgramPool()
+    try:
+        yield pool
+    finally:
+        await pool.close()
+
+
 def _runtime(state, tools):
     return ToolRuntime(
         state=state, context=None, config={}, stream_writer=lambda _: None,
@@ -42,7 +51,7 @@ def _runtime(state, tools):
     )
 
 
-async def test_run_code_dispatches_through_the_registered_tool_node():
+async def test_run_code_dispatches_through_the_registered_tool_node(program_pool):
     calls = []
 
     @tool("lookup")
@@ -51,7 +60,7 @@ async def test_run_code_dispatches_through_the_registered_tool_node():
         calls.append(value)
         return {"value": value}
 
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     run_code = create_run_code_tool(invocation_context=context)
@@ -59,7 +68,7 @@ async def test_run_code_dispatches_through_the_registered_tool_node():
     node = adapt_agent_tool_node(ToolNode(tools))
     state = {"messages": [AIMessage(
         content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
-        tool_calls=[{"name": "run_code", "args": {"code": 'x = call("lookup", {"value": 7})\nreturn x["result"]'}, "id": "parent", "type": "tool_call"}],
+        tool_calls=[{"name": "run_code", "args": {"code": 'x = await call("lookup", {"value": 7})\nx["result"]'}, "id": "parent", "type": "tool_call"}],
     )]}
     request = ToolCallRequest(
         tool_call=state["messages"][0].tool_calls[0], tool=run_code,
@@ -76,20 +85,20 @@ async def test_run_code_dispatches_through_the_registered_tool_node():
     assert '"return_value": {"value": 7}' in result.content
 
 
-async def test_run_code_marks_confirmation_required_calls_not_started():
+async def test_run_code_marks_confirmation_required_calls_not_started(program_pool):
     @tool("write_value")
     async def write_value(value: int) -> int:
         """写入一个值。"""
         raise AssertionError("确认未完成时不得执行")
 
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     context.confirmation_required_tool_names = frozenset({"write_value"})
     run_code = create_run_code_tool(invocation_context=context)
     state = {"messages": [AIMessage(
         content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
-        tool_calls=[{"name": "run_code", "args": {"code": 'return call("write_value", {"value": 1})'}, "id": "parent", "type": "tool_call"}],
+        tool_calls=[{"name": "run_code", "args": {"code": 'await call("write_value", {"value": 1})'}, "id": "parent", "type": "tool_call"}],
     )]}
     request = ToolCallRequest(
         tool_call=state["messages"][0].tool_calls[0], tool=run_code,
@@ -105,7 +114,7 @@ async def test_run_code_marks_confirmation_required_calls_not_started():
     assert '"status": "not_started"' in result.content
 
 
-async def test_run_code_applies_confirmation_policy_to_dynamic_mcp_target():
+async def test_run_code_applies_confirmation_policy_to_dynamic_mcp_target(program_pool):
     calls = []
 
     @tool(EXTENSION_TOOL_INVOKER_NAME)
@@ -114,7 +123,7 @@ async def test_run_code_applies_confirmation_policy_to_dynamic_mcp_target():
         calls.append((tool_name, arguments))
         return "unexpected execution"
 
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     context.confirmation_required_tool_names = frozenset({"mcp__mini__write"})
@@ -124,7 +133,7 @@ async def test_run_code_applies_confirmation_policy_to_dynamic_mcp_target():
         content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
         tool_calls=[{
             "name": "run_code",
-            "args": {"code": 'return call("invoke_extension_tool", {"tool_name": "mcp__mini__write", "arguments": {}})'},
+            "args": {"code": 'await call("invoke_extension_tool", {"tool_name": "mcp__mini__write", "arguments": {}})'},
             "id": "parent", "type": "tool_call",
         }],
     )]}
@@ -142,7 +151,7 @@ async def test_run_code_applies_confirmation_policy_to_dynamic_mcp_target():
     assert calls == []
 
 
-async def test_parallel_dispatch_is_limited_to_explicit_safe_reads():
+async def test_parallel_dispatch_is_limited_to_explicit_safe_reads(program_pool):
     import asyncio
 
     active = 0
@@ -162,13 +171,13 @@ async def test_parallel_dispatch_is_limited_to_explicit_safe_reads():
         "metadata": {"backyard_read_only": True, "backyard_parallel_safe": True},
     })
 
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     run_code = create_run_code_tool(invocation_context=context)
     state = {"messages": [AIMessage(
         content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
-        tool_calls=[{"name": "run_code", "args": {"code": 'return parallel([("lookup", {"value": 1}), ("lookup", {"value": 2})])'}, "id": "parent", "type": "tool_call"}],
+        tool_calls=[{"name": "run_code", "args": {"code": 'import asyncio\nawait asyncio.gather(*[call(name, args) for name, args in [("lookup", {"value": 1}), ("lookup", {"value": 2})]])'}, "id": "parent", "type": "tool_call"}],
     )]}
     request = ToolCallRequest(
         tool_call=state["messages"][0].tool_calls[0], tool=run_code,
@@ -184,7 +193,7 @@ async def test_parallel_dispatch_is_limited_to_explicit_safe_reads():
     assert '"sequence": 1' in result.content
 
 
-async def test_parallel_read_results_keep_input_order_when_completion_is_reversed():
+async def test_parallel_read_results_keep_input_order_when_completion_is_reversed(program_pool):
     import asyncio
 
     completions = []
@@ -199,7 +208,7 @@ async def test_parallel_read_results_keep_input_order_when_completion_is_reverse
     lookup = lookup.model_copy(update={
         "metadata": {"backyard_read_only": True, "backyard_parallel_safe": True},
     })
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     run_code = create_run_code_tool(invocation_context=context)
@@ -208,7 +217,7 @@ async def test_parallel_read_results_keep_input_order_when_completion_is_reverse
         content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
         tool_calls=[{
             "name": "run_code",
-            "args": {"code": 'return parallel([("lookup", {"value": 1}), ("lookup", {"value": 2})])'},
+            "args": {"code": 'import asyncio\nawait asyncio.gather(*[call(name, args) for name, args in [("lookup", {"value": 1}), ("lookup", {"value": 2})]])'},
             "id": "parent-order", "type": "tool_call",
         }],
     )]}
@@ -226,7 +235,7 @@ async def test_parallel_read_results_keep_input_order_when_completion_is_reverse
     assert result.content.index('"sequence": 0') < result.content.index('"sequence": 1')
 
 
-async def test_programmatic_reads_wait_for_an_in_flight_parent_write():
+async def test_programmatic_reads_wait_for_an_in_flight_parent_write(program_pool):
     import asyncio
 
     active_writes = 0
@@ -253,7 +262,7 @@ async def test_programmatic_reads_wait_for_an_in_flight_parent_write():
         return active_writes
 
     read_value = read_value.model_copy(update={"metadata": {"backyard_read_only": True}})
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     run_code = create_run_code_tool(invocation_context=context)
@@ -278,7 +287,7 @@ async def test_programmatic_reads_wait_for_an_in_flight_parent_write():
     }, "019bca51-0199-7381-8b63-e9d44c0e94f5"))
     await asyncio.wait_for(write_started.wait(), timeout=1)
     reader = asyncio.create_task(invoke({
-        "name": "run_code", "args": {"code": 'return call("read_value", {})'},
+        "name": "run_code", "args": {"code": 'await call("read_value", {})'},
         "id": "reader", "type": "tool_call",
     }, "019bca51-0199-7381-8b63-e9d44c0e94f6"))
     await asyncio.sleep(0)
@@ -289,7 +298,7 @@ async def test_programmatic_reads_wait_for_an_in_flight_parent_write():
     assert not read_overlapped_write
 
 
-async def test_repeated_same_argument_subcalls_get_distinct_stable_operation_ids():
+async def test_repeated_same_argument_subcalls_get_distinct_stable_operation_ids(program_pool):
     events = []
 
     class Sink:
@@ -304,7 +313,7 @@ async def test_repeated_same_argument_subcalls_get_distinct_stable_operation_ids
         """返回传入的整数。"""
         return value
 
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     run_code = create_run_code_tool(invocation_context=context)
@@ -313,7 +322,7 @@ async def test_repeated_same_argument_subcalls_get_distinct_stable_operation_ids
         content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
         tool_calls=[{
             "name": "run_code",
-            "args": {"code": 'first = call("lookup", {"value": 7})\nsecond = call("lookup", {"value": 7})\nreturn [first, second]'},
+            "args": {"code": 'first = await call("lookup", {"value": 7})\nsecond = await call("lookup", {"value": 7})\n[first, second]'},
             "id": "parent-repeat", "type": "tool_call",
         }],
     )]}
@@ -338,7 +347,7 @@ async def test_repeated_same_argument_subcalls_get_distinct_stable_operation_ids
     assert '"status": "completed"' in result.content
 
 
-async def test_same_parent_tool_call_id_in_later_model_call_gets_new_subcall_identity():
+async def test_same_parent_tool_call_id_in_later_model_call_gets_new_subcall_identity(program_pool):
     events = []
 
     class Sink:
@@ -353,7 +362,7 @@ async def test_same_parent_tool_call_id_in_later_model_call_gets_new_subcall_ide
         """返回传入的整数。"""
         return value
 
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     run_code = create_run_code_tool(invocation_context=context)
@@ -370,7 +379,7 @@ async def test_same_parent_tool_call_id_in_later_model_call_gets_new_subcall_ide
                 content="", response_metadata={"model_call_id": model_call_id},
                 tool_calls=[{
                     "name": "run_code",
-                    "args": {"code": f'return call("lookup", {{"value": {index}}})'},
+                    "args": {"code": f'await call("lookup", {{"value": {index}}})'},
                     "id": "reused-parent-id", "type": "tool_call",
                 }],
             )]}
@@ -391,7 +400,7 @@ async def test_same_parent_tool_call_id_in_later_model_call_gets_new_subcall_ide
     assert len({event[3] for event in started}) == 2
 
 
-async def test_parallel_writes_use_one_execution_slot():
+async def test_parallel_writes_use_one_execution_slot(program_pool):
     import asyncio
 
     active = 0
@@ -409,7 +418,7 @@ async def test_parallel_writes_use_one_execution_slot():
         active -= 1
         return value
 
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     run_code = create_run_code_tool(invocation_context=context)
@@ -418,7 +427,7 @@ async def test_parallel_writes_use_one_execution_slot():
         content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
         tool_calls=[{
             "name": "run_code",
-            "args": {"code": 'return parallel([("write_value", {"value": 1}), ("write_value", {"value": 2})])'},
+            "args": {"code": 'import asyncio\nawait asyncio.gather(*[call(name, args) for name, args in [("write_value", {"value": 1}), ("write_value", {"value": 2})]])'},
             "id": "parent", "type": "tool_call",
         }],
     )]}
@@ -436,7 +445,7 @@ async def test_parallel_writes_use_one_execution_slot():
     assert writes == [1, 2]
 
 
-async def test_ordinary_and_programmatic_writes_share_one_slot():
+async def test_ordinary_and_programmatic_writes_share_one_slot(program_pool):
     import asyncio
 
     active = 0
@@ -454,7 +463,7 @@ async def test_ordinary_and_programmatic_writes_share_one_slot():
         active -= 1
         return value
 
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     run_code = create_run_code_tool(invocation_context=context)
@@ -477,7 +486,7 @@ async def test_ordinary_and_programmatic_writes_share_one_slot():
 
     await asyncio.gather(
         execute({
-            "name": "run_code", "args": {"code": 'return call("write_value", {"value": 1})'},
+            "name": "run_code", "args": {"code": 'await call("write_value", {"value": 1})'},
             "id": "script-parent", "type": "tool_call",
         }),
         execute({
@@ -490,11 +499,12 @@ async def test_ordinary_and_programmatic_writes_share_one_slot():
     assert sorted(writes) == [1, 2]
 
 
-async def test_read_slot_limit_is_shared_by_two_parent_calls():
+async def test_read_slot_limit_is_shared_by_nested_parents_and_ordinary_call(program_pool):
     import asyncio
 
     active = 0
     peak = 0
+    full = asyncio.Event()
 
     @tool("lookup")
     async def lookup(value: int) -> int:
@@ -502,14 +512,16 @@ async def test_read_slot_limit_is_shared_by_two_parent_calls():
         nonlocal active, peak
         active += 1
         peak = max(peak, active)
-        await asyncio.sleep(0.01)
+        if active == 10:
+            full.set()
+        await asyncio.wait_for(full.wait(), 5)
         active -= 1
         return value
 
     lookup = lookup.model_copy(update={
         "metadata": {"backyard_read_only": True, "backyard_parallel_safe": True},
     })
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     run_code = create_run_code_tool(invocation_context=context)
@@ -521,26 +533,34 @@ async def test_read_slot_limit_is_shared_by_two_parent_calls():
         state = {"messages": [AIMessage(
             content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
             tool_calls=[{
-                "name": "run_code",
-                "args": {"code": 'return parallel([("lookup", {"value": 1}), ("lookup", {"value": 2}), ("lookup", {"value": 3}), ("lookup", {"value": 4}), ("lookup", {"value": 5}), ("lookup", {"value": 6})])'},
+                "name": "lookup" if parent_id == "ordinary" else "run_code",
+                "args": {"value": 99} if parent_id == "ordinary" else {"code": (
+                    "import asyncio\n"
+                    "async def group(i):\n"
+                    "    return await asyncio.gather(*[call('lookup', {'value': j}) for j in range(i,i+3)])\n"
+                    "await asyncio.gather(group(0), group(3))"
+                )},
                 "id": parent_id, "type": "tool_call",
             }],
         )]}
         request = ToolCallRequest(
-            tool_call=state["messages"][0].tool_calls[0], tool=run_code,
+            tool_call=state["messages"][0].tool_calls[0], tool=lookup if parent_id == "ordinary" else run_code,
             state=state, runtime=_runtime(state, tools),
         )
         return await middleware.awrap_tool_call(
             request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
         )
 
-    results = await asyncio.gather(execute_parent("parent-a"), execute_parent("parent-b"))
+    ordinary, *results = await asyncio.gather(
+        execute_parent("ordinary"), execute_parent("parent-a"), execute_parent("parent-b"),
+    )
+    assert ordinary.content == "99"
 
     assert all('"status": "completed"' in result.content for result in results)
     assert peak == 10
 
 
-async def test_disabled_tool_is_not_started_and_parallel_child_cancellation_is_partial():
+async def test_disabled_tool_is_not_started_and_parallel_child_cancellation_is_partial(program_pool):
     import asyncio
 
     calls = []
@@ -562,7 +582,7 @@ async def test_disabled_tool_is_not_started_and_parallel_child_cancellation_is_p
     cancel_once = cancel_once.model_copy(update={
         "metadata": {"backyard_read_only": True, "backyard_parallel_safe": True},
     })
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     run_code = create_run_code_tool(invocation_context=context)
@@ -571,7 +591,7 @@ async def test_disabled_tool_is_not_started_and_parallel_child_cancellation_is_p
         content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
         tool_calls=[{
             "name": "run_code",
-            "args": {"code": 'return parallel([("lookup", {"value": 1}), ("cancel_once", {})])'},
+            "args": {"code": 'import asyncio\nawait asyncio.gather(*[call(name, args) for name, args in [("lookup", {"value": 1}), ("cancel_once", {})]])'},
             "id": "parent", "type": "tool_call",
         }],
     )]}
@@ -589,7 +609,7 @@ async def test_disabled_tool_is_not_started_and_parallel_child_cancellation_is_p
     assert calls == [1]
 
 
-async def test_parent_cancellation_records_every_started_parallel_child_terminally():
+async def test_parent_cancellation_records_every_started_parallel_child_terminally(program_pool):
     import asyncio
 
     started = 0
@@ -617,7 +637,7 @@ async def test_parent_cancellation_records_every_started_parallel_child_terminal
     lookup = lookup.model_copy(update={
         "metadata": {"backyard_read_only": True, "backyard_parallel_safe": True},
     })
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     run_code = create_run_code_tool(invocation_context=context)
@@ -626,7 +646,7 @@ async def test_parent_cancellation_records_every_started_parallel_child_terminal
         content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
         tool_calls=[{
             "name": "run_code",
-            "args": {"code": 'return parallel([("lookup", {"value": 1}), ("lookup", {"value": 2})])'},
+            "args": {"code": 'import asyncio\nawait asyncio.gather(*[call(name, args) for name, args in [("lookup", {"value": 1}), ("lookup", {"value": 2})]])'},
             "id": "parent-cancel", "type": "tool_call",
         }],
     )]}
@@ -651,7 +671,7 @@ async def test_parent_cancellation_records_every_started_parallel_child_terminal
     assert sorted(event[2] for event in terminal) == [0, 1]
 
 
-async def test_pause_between_programmatic_calls_blocks_the_next_child_until_resume():
+async def test_pause_between_programmatic_calls_blocks_the_next_child_until_resume(program_pool):
     import asyncio
 
     pause = ExecutionPause()
@@ -667,7 +687,7 @@ async def test_pause_between_programmatic_calls_blocks_the_next_child_until_resu
             first_finished.set()
         return value
 
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     run_code = create_run_code_tool(invocation_context=context)
@@ -676,7 +696,7 @@ async def test_pause_between_programmatic_calls_blocks_the_next_child_until_resu
         content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
         tool_calls=[{
             "name": "run_code",
-            "args": {"code": 'first = call("lookup", {"value": 1})\nsecond = call("lookup", {"value": 2})\nreturn second'},
+            "args": {"code": 'first = await call("lookup", {"value": 1})\nsecond = await call("lookup", {"value": 2})\nsecond'},
             "id": "parent-pause", "type": "tool_call",
         }],
     )]}
@@ -702,7 +722,7 @@ async def test_pause_between_programmatic_calls_blocks_the_next_child_until_resu
     assert calls == [1, 2]
 
 
-async def test_policy_disabled_registered_tool_is_not_executed():
+async def test_policy_disabled_registered_tool_is_not_executed(program_pool):
     calls = []
 
     @tool("read_context")
@@ -711,14 +731,14 @@ async def test_policy_disabled_registered_tool_is_not_executed():
         calls.append(query)
         return query
 
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     run_code = create_run_code_tool(invocation_context=context)
     state = {"messages": [AIMessage(
         content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
         tool_calls=[{
-            "name": "run_code", "args": {"code": 'return call("read_context", {"query": "x"})'},
+            "name": "run_code", "args": {"code": 'await call("read_context", {"query": "x"})'},
             "id": "parent", "type": "tool_call",
         }],
     )]}
@@ -737,7 +757,7 @@ async def test_policy_disabled_registered_tool_is_not_executed():
     assert calls == []
 
 
-async def test_subcall_events_and_settings_receipt_keep_only_public_fields():
+async def test_subcall_events_and_settings_receipt_keep_only_public_fields(program_pool):
     events = []
 
     class Sink:
@@ -759,7 +779,7 @@ async def test_subcall_events_and_settings_receipt_keep_only_public_fields():
             "credential": "private-secret",
         }
 
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     run_code = create_run_code_tool(invocation_context=context)
@@ -768,7 +788,7 @@ async def test_subcall_events_and_settings_receipt_keep_only_public_fields():
         content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
         tool_calls=[{
             "name": "run_code",
-            "args": {"code": 'x = call("apply_settings", {"operation_id": "settings-op-1"})\nreturn x["receipt"]'},
+            "args": {"code": 'x = await call("apply_settings", {"operation_id": "settings-op-1"})\nx["receipt"]'},
             "id": "parent", "type": "tool_call",
         }],
     )]}
@@ -798,7 +818,7 @@ async def test_subcall_events_and_settings_receipt_keep_only_public_fields():
     assert "settings-op-1" in events[2][8] and "private-secret" not in events[2][8]
 
 
-async def test_invalid_child_arguments_do_not_enter_tool_body():
+async def test_invalid_child_arguments_do_not_enter_tool_body(program_pool):
     calls = []
 
     @tool("lookup")
@@ -807,7 +827,7 @@ async def test_invalid_child_arguments_do_not_enter_tool_body():
         calls.append(value)
         return value
 
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     run_code = create_run_code_tool(invocation_context=context)
@@ -815,7 +835,7 @@ async def test_invalid_child_arguments_do_not_enter_tool_body():
     state = {"messages": [AIMessage(
         content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
         tool_calls=[{
-            "name": "run_code", "args": {"code": 'return call("lookup", {})'},
+            "name": "run_code", "args": {"code": 'await call("lookup", {})'},
             "id": "parent", "type": "tool_call",
         }],
     )]}
@@ -833,7 +853,7 @@ async def test_invalid_child_arguments_do_not_enter_tool_body():
     assert calls == []
 
 
-async def test_mixed_media_child_result_does_not_copy_image_payload_into_program():
+async def test_mixed_media_child_result_does_not_copy_image_payload_into_program(program_pool):
     secret_image = "encoded-private-image"
 
     @tool("read_media", response_format="content_and_artifact")
@@ -844,7 +864,7 @@ async def test_mixed_media_child_result_does_not_copy_image_payload_into_program
             {"type": "image", "data": secret_image},
         ], {})
 
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     run_code = create_run_code_tool(invocation_context=context)
@@ -852,7 +872,7 @@ async def test_mixed_media_child_result_does_not_copy_image_payload_into_program
     state = {"messages": [AIMessage(
         content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
         tool_calls=[{
-            "name": "run_code", "args": {"code": 'x = call("read_media", {})\nreturn x["result"]'},
+            "name": "run_code", "args": {"code": 'x = await call("read_media", {})\nx["result"]'},
             "id": "parent", "type": "tool_call",
         }],
     )]}
@@ -870,7 +890,7 @@ async def test_mixed_media_child_result_does_not_copy_image_payload_into_program
     assert secret_image not in result.content
 
 
-async def test_programmatic_mcp_same_tool_name_routes_to_each_frozen_gateway_target():
+async def test_programmatic_mcp_same_tool_name_routes_to_each_frozen_gateway_target(program_pool):
     calls = []
 
     def make_target(name: str, gateway: str):
@@ -894,7 +914,7 @@ async def test_programmatic_mcp_same_tool_name_routes_to_each_frozen_gateway_tar
             input_schema=export_model_tool_json_schema(target),
         ) for target in targets],
     )
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     invoker = create_extension_tool_invoker_tool(
@@ -907,9 +927,9 @@ async def test_programmatic_mcp_same_tool_name_routes_to_each_frozen_gateway_tar
         tool_calls=[{
             "name": "run_code", "id": "parent-mcp-routing", "type": "tool_call",
             "args": {"code": (
-                'a = call("invoke_extension_tool", {"tool_name": "mcp__alpha__search", "arguments": {"query": "x"}})\n'
-                'b = call("invoke_extension_tool", {"tool_name": "mcp__beta__search", "arguments": {"query": "x"}})\n'
-                'return [a["result"], b["result"]]'
+                'a = await call("invoke_extension_tool", {"tool_name": "mcp__alpha__search", "arguments": {"query": "x"}})\n'
+                'b = await call("invoke_extension_tool", {"tool_name": "mcp__beta__search", "arguments": {"query": "x"}})\n'
+                '[a["result"], b["result"]]'
             )},
         }],
     )]}
@@ -926,7 +946,7 @@ async def test_programmatic_mcp_same_tool_name_routes_to_each_frozen_gateway_tar
     assert calls == [("alpha", "x"), ("beta", "x")]
 
 
-async def test_programmatic_mcp_replacement_does_not_fall_back_and_invalid_parameters_never_enter_target():
+async def test_programmatic_mcp_replacement_does_not_fall_back_and_invalid_parameters_never_enter_target(program_pool):
     calls = []
 
     @tool("mcp__mini__write")
@@ -949,7 +969,7 @@ async def test_programmatic_mcp_replacement_does_not_fall_back_and_invalid_param
         "mcp_server_id": "mini", "mcp_connection_ref": connection(2),
     }})
     # sealed target 与当前同名注册属于不同连接代次；执行点必须拒绝且不改投。
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     invoker = create_extension_tool_invoker_tool(
@@ -961,7 +981,7 @@ async def test_programmatic_mcp_replacement_does_not_fall_back_and_invalid_param
         content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
         tool_calls=[{
             "name": "run_code", "id": "parent-mcp-stale", "type": "tool_call",
-            "args": {"code": 'return call("invoke_extension_tool", {"tool_name": "mcp__mini__write", "arguments": {"value": 3}})'},
+            "args": {"code": 'await call("invoke_extension_tool", {"tool_name": "mcp__mini__write", "arguments": {"value": 3}})'},
         }],
     )]}
     request = ToolCallRequest(
@@ -992,7 +1012,7 @@ async def test_programmatic_mcp_replacement_does_not_fall_back_and_invalid_param
         content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
         tool_calls=[{
             "name": "run_code", "id": "parent-mcp-invalid-args", "type": "tool_call",
-            "args": {"code": 'return call("invoke_extension_tool", {"tool_name": "mcp__mini__write", "arguments": {}})'},
+            "args": {"code": 'await call("invoke_extension_tool", {"tool_name": "mcp__mini__write", "arguments": {}})'},
         }],
     )]}
     valid_request = ToolCallRequest(
@@ -1009,7 +1029,7 @@ async def test_programmatic_mcp_replacement_does_not_fall_back_and_invalid_param
     assert calls == []
 
 
-async def test_two_programmatic_parents_serialize_writes_and_unknown_effects():
+async def test_two_programmatic_parents_serialize_writes_and_unknown_effects(program_pool):
     import asyncio
 
     active = 0
@@ -1027,7 +1047,7 @@ async def test_two_programmatic_parents_serialize_writes_and_unknown_effects():
         active -= 1
         return path
 
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     run_code = create_run_code_tool(invocation_context=context)
@@ -1041,7 +1061,7 @@ async def test_two_programmatic_parents_serialize_writes_and_unknown_effects():
             content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
             tool_calls=[{
                 "name": "run_code", "id": parent_id, "type": "tool_call",
-                "args": {"code": f"return parallel([{path_args}])"},
+                "args": {"code": f"import asyncio\nawait asyncio.gather(*[call(name, args) for name, args in [{path_args}]])"},
             }],
         )]}
         request = ToolCallRequest(
@@ -1062,7 +1082,7 @@ async def test_two_programmatic_parents_serialize_writes_and_unknown_effects():
     assert sorted(writes) == ["workspace/alias.txt", "workspace/real.txt", "workspace/real.txt"]
 
 
-async def test_two_programs_serialize_file_path_and_uri_alias_writes(empty_workspace_scope):
+async def test_two_programs_serialize_file_path_and_uri_alias_writes(program_pool, empty_workspace_scope):
     import asyncio
 
     from app.core.resource_uri import file_uri_child
@@ -1096,7 +1116,7 @@ async def test_two_programs_serialize_file_path_and_uri_alias_writes(empty_works
         finally:
             active -= 1
 
-    context = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     run_code = create_run_code_tool(invocation_context=context)
@@ -1113,7 +1133,7 @@ async def test_two_programs_serialize_file_path_and_uri_alias_writes(empty_works
             content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
             tool_calls=[{
                 "name": "run_code", "id": parent_id, "type": "tool_call",
-                "args": {"code": f"return parallel([{calls}])"},
+                "args": {"code": f"import asyncio\nawait asyncio.gather(*[call(name, args) for name, args in [{calls}]])"},
             }],
         )]}
         request = ToolCallRequest(
@@ -1137,9 +1157,9 @@ async def test_two_programs_serialize_file_path_and_uri_alias_writes(empty_works
         service.close()
 
 
-async def test_runtime_rejects_recursive_run_code():
-    async def dispatch(_calls):
+async def test_runtime_rejects_recursive_run_code(program_pool):
+    async def dispatch(_name, _args):
         raise AssertionError("解释器不应派发递归调用")
 
     with pytest.raises(ValueError, match="不能递归"):
-        await execute_program('return call("run_code", {"code": "pass"})', dispatch=dispatch)
+        await execute_program('await call("run_code", {"code": "pass"})', pool=program_pool, dispatch=dispatch)

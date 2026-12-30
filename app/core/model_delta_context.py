@@ -38,6 +38,8 @@ class ModelDeltaSink(Protocol):
         self, model_call_id: str, tool_call_id: str, callback_run_id: str,
     ) -> None: ...
 
+    async def interrupted_program(self, model_call_id: str, parent_call_id: str) -> str | None: ...
+
     async def record_tool_subcall(
         self, model_call_id: str, parent_call_id: str, sequence: int, operation_id: str,
         tool_name: str, target: str | None, status: str,

@@ -16,6 +16,12 @@ export default function ModalDialog({ className, labelledBy, initialFocus, dismi
   const [dialog, setDialog] = useState<HTMLDialogElement | null>(null);
   useLayoutEffect(() => {
     if (!dialog) return;
+    // Chromium 的 showModal 会把焦点移入 inert 内嵌文档。该文档独占业务表面，
+    // 只需展示对话框，不能改变外层编辑器的焦点和选区。
+    if (dialog.ownerDocument.defaultView?.frameElement?.hasAttribute("inert")) {
+      dialog.open = true;
+      return () => { dialog.open = false; };
+    }
     let prior = dialog.ownerDocument.activeElement;
     while (prior?.shadowRoot?.activeElement) prior = prior.shadowRoot.activeElement;
     dialog.showModal();

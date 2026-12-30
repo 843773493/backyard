@@ -11,6 +11,7 @@ components/
 ├── structured_user_message_attachments_harness.* 相邻 HTML/TSX 入口
 ├── tsconfig.structured_user_message_attachments.json  附件装具及真实组件的类型检查
 ├── test_structured_user_message_attachments.py  Python 场景入口
+├── ui_controls.mjs                            真实 Chromium 控件引用、撤权、遮挡和快照边界
 ├── react_surface.mjs / react_surface_harness.*  真实 ReactSurface 双根错误、浮层、样式及释放隔离
 ├── tsconfig_react_surface.jsonc                 ReactSurface 装具及真实依赖的类型检查
 └── test_component_fixture_lifetime.py           准备失败时真实句柄的释放检查

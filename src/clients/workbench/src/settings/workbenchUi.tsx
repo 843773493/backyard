@@ -16,6 +16,7 @@ import { productStyles } from '../react/productStyles.js';
 import { updateBridge } from '../host/code-oss/installedUpdateBridge.js';
 import { mountInstallationUpdate } from '../shell/installationUpdateView.js';
 import styles from './management/management.css?text';
+import { updateViewHost } from './clientUpdate.js';
 import { newRef, UiControls } from './uiControls.js';
 
 type Receipt = Record<string, unknown>;
@@ -115,17 +116,8 @@ export function registerWorkbenchUi(configuration: IConfigurationService, notifi
         const theme = getComputedStyle(document.querySelector('.monaco-workbench')!);
         for (const key of theme) if (key.startsWith('--vscode-') || key.startsWith('--bkyd-')) root.style.setProperty(key, theme.getPropertyValue(key));
         if (page === 'updates' && bridge) {
-          const update = mountInstallationUpdate(root, {
-            read: () => bridge.installation(),
-            async act(command) {
-              if (!valid() || command !== 'start') throw new Error(t('gateway.connections.accessChanged'));
-              const state = await bridge.state();
-              if (!valid()) throw new Error(t('gateway.connections.accessChanged'));
-              if (state.phase === 'available') await bridge.download();
-              else if (state.phase === 'idle') await bridge.check();
-              return bridge.installation();
-            },
-          }, { desktop: true, stream: true });
+          const host = updateViewHost(bridge, valid, receipt => { view.receipt = receipt; });
+          const update = mountInstallationUpdate(root, host, { desktop: true, stream: true });
           disposers.push(() => update.dispose(), bridge.observe(() => { void update.refresh(); }));
           view.controls = new UiControls(root);
           await update.ready;

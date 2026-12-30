@@ -1,43 +1,46 @@
-import { afterAll, expect, spyOn, test } from 'bun:test';
-import * as installed from '../../src/host/code-oss/installedUpdateBridge.js';
-import { requestClientUpdate } from '../../src/settings/clientUpdate.js';
-import type { InstalledUpdateState } from '../../../electron/main/installed-updates.mjs';
+import { afterAll, expect, test } from 'bun:test';
+import { getLocale, setLocaleResources } from '../../../shared/core/i18n/index.js';
+import messages from '../../../shared/core/i18n/messages/zh-cn.json';
+import english from '../../../shared/core/i18n/messages/en.json';
+import { updateViewHost } from '../../src/settings/clientUpdate.js';
+import type { InstallationUpdateSnapshot } from '../../src/shell/installationUpdateView.js';
 
-const release = { version: '1.2.3', commit: 'build', bytes: 123 };
-const context = { signal: new AbortController().signal, begin: async () => {} };
-const bridge = spyOn(installed, 'updateBridge');
-afterAll(() => { bridge.mockRestore(); });
+const original = getLocale();
+setLocaleResources('zh-cn', messages);
+afterAll(() => setLocaleResources(original, original === 'zh-cn' ? messages : english));
 
-test('不支持更新的宿主不请求确认', async () => {
-  bridge.mockReturnValue(undefined);
-  expect(await requestClientUpdate('check_update', context)).toEqual({ state: 'unsupported' });
-});
-
-test('更新按原候选核验，复用已有下载，校验失败不报就绪，就绪不重启', async () => {
+test('更新面只操作所见候选，切换、失联和本人动作均不重试', async () => {
+  let snapshot: InstallationUpdateSnapshot = { status: 'idle', version: '1', operation: null };
+  let active = true;
   const calls: string[] = [];
-  let state: InstalledUpdateState = { phase: 'idle' };
-  let generation = '1';
-  bridge.mockReturnValue({
-    state: async () => state,
-    installation: async () => ({ status: state.phase, operation: generation, version: release.version, source_url: 'https://example.org/path' }),
-    check: async () => { calls.push('check'); state = { phase: 'available', release }; return false; },
+  const receipts: Record<string, unknown>[] = [];
+  const host = updateViewHost({
+    installation: async () => ({ ...snapshot }),
+    check: async () => {
+      calls.push('check');
+      snapshot = { status: 'available', version: '2', operation: 'a' };
+      return false;
+    },
     download: async () => {
       calls.push('download');
-      state = generation === '2' ? { phase: 'idle', error: '校验失败，包含私有路径' } : { phase: 'ready', release };
+      snapshot = { ...snapshot, status: 'ready' };
     },
-    restart: async () => { calls.push('restart'); },
-    observe: () => () => {}, retry: async () => false, rollback: async () => {}, cancel: async () => {},
-    source: async () => ({ sourceUrl: null, defaultUrl: null }), setSource: async () => {},
-  });
-  expect(await requestClientUpdate('update_status', context)).toEqual({ state: 'idle' });
-  expect(await requestClientUpdate('check_update', context)).toMatchObject({ state: 'available' });
-  expect(await requestClientUpdate('prepare_update', { ...context, begin: async () => { generation = '2'; } })).toEqual({ state: 'conflict' });
-  expect(await requestClientUpdate('prepare_update', context)).toEqual({ state: 'failed' });
-  generation = '3';
-  state = { phase: 'downloading', release, started: 1, progress: { planned: 123, received: 41, reused: 0 } };
-  expect(await requestClientUpdate('prepare_update', context)).toMatchObject({ state: 'downloading', progress: { received: 41 } });
-  state = { phase: 'available', release };
-  expect(await requestClientUpdate('prepare_update', context)).toMatchObject({ state: 'ready' });
-  expect(await requestClientUpdate('prepare_update', context)).toMatchObject({ state: 'ready' });
-  expect(calls).toEqual(['check', 'download', 'download']);
+  }, () => active, receipt => receipts.push(receipt));
+  const first = await host.read();
+  const offered = await host.act('start', first);
+  expect(offered.status).toBe('available');
+  snapshot.operation = 'b';
+  await expect(host.act('start', offered)).rejects.toThrow();
+  expect(receipts.at(-1)).toEqual({ state: 'conflict' });
+  const prepared = await host.act('start', await host.read());
+  expect(receipts.at(-1)).toEqual({ state: 'ready', operation: 'b', version: '2' });
+  for (const action of ['restart', 'source', 'rollback', 'retry', 'cancel'] as const) {
+    await expect(host.act(action, prepared)).rejects.toThrow();
+  }
+  snapshot = { status: 'idle', operation: 'b', version: '2', error: '私有路径' };
+  await host.read();
+  expect(receipts.at(-1)).toEqual({ state: 'failed', operation: 'b', version: '2' });
+  active = false;
+  await expect(host.act('start', first)).rejects.toThrow();
+  expect(calls).toEqual(['check', 'download']);
 });

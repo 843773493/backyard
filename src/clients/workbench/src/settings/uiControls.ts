@@ -4,9 +4,28 @@ const restricted = '[data-user-only],iframe,webview,[contenteditable],a,[inert],
 const text = (value?: string | null) => value?.replace(/\s+/g, ' ').trim().slice(0, 128);
 export const newRef = () => crypto.randomUUID().replaceAll('-', '');
 
+function publicText(element: HTMLElement | null) {
+  if (!element) return;
+  // 标签也可能包住本人操作提示。只取当前可见且允许公开的文本节点。
+  const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  let result = '';
+  for (let node = walker.nextNode(); node && result.length < 128; node = walker.nextNode()) {
+    const parent = node.parentElement!;
+    if (!parent.closest(restricted) && parent.checkVisibility({ visibilityProperty: true, opacityProperty: true })) {
+      result += node.textContent;
+    }
+  }
+  return text(result);
+}
+
+function publicOptions(node: HTMLElement) {
+  return [...(node as HTMLSelectElement).options].filter(option =>
+    !option.closest(restricted) && !option.matches(':disabled')).slice(0, 24);
+}
+
 function nameOf(element: HTMLElement) {
-  return text(element.getAttribute('aria-label') || element.closest('label')?.textContent ||
-    element.getAttribute('placeholder') || element.textContent);
+  return text(element.getAttribute('aria-label') || publicText(element.closest('label')) ||
+    element.getAttribute('placeholder') || publicText(element));
 }
 
 function visible(element: HTMLElement) {
@@ -37,7 +56,8 @@ export class UiControls {
     const modal = this.root.querySelector('dialog[open]:last-of-type');
     const scope = modal ?? this.root;
     const items = [];
-    let bytes = 0, truncated = false;
+    // 计入快照本身的结构开销。
+    let bytes = JSON.stringify({ state: 'snapshot', items: [], truncated: false }).length, truncated = false;
     const encoder = new TextEncoder();
     for (const node of scope.querySelectorAll<HTMLElement>(controls + ',[role="status"],h2,h3,dt,dd,.gateway-connection-status,section,div')) {
       if (node.closest(restricted) || node.querySelector('[data-user-only],input[type=password]') || node.matches('input[type]:not([type="checkbox"],[type="text"],[type="number"],[type="radio"],[type="search"])')) continue;
@@ -50,7 +70,7 @@ export class UiControls {
         value: node.matches('input[type=text][data-public-value]') ? (node as HTMLInputElement).value.slice(0, 2048) : undefined,
         control_ref: ref, disabled: disabled(node), checked: node.matches('input[type=checkbox],input[type=radio]')
           ? (node as HTMLInputElement).checked : undefined, selected: node.getAttribute('aria-pressed') ?? undefined,
-        choices: node.localName === 'select' ? [...(node as HTMLSelectElement).options].slice(0, 24)
+        choices: node.localName === 'select' ? publicOptions(node)
           .map(option => ({ label: text(option.label), value: text(option.value) })) : undefined };
       bytes += encoder.encode(JSON.stringify(item)).length + 1;
       if (bytes > 12288 || items.length >= 64) { truncated = true; break; }
@@ -63,7 +83,10 @@ export class UiControls {
   async act(request: Record<string, unknown>, begin: () => Promise<void>, valid: () => boolean) {
     const ref = String(request.control_ref), node = this.refs.get(ref);
     const stale = { state: 'expired_control' };
-    const usable = () => node && this.refs.get(ref) === node && valid() && visible(node) && !disabled(node);
+    const usable = () => {
+      if (this.changes.takeRecords().length) this.refs.clear();
+      return node && this.refs.get(ref) === node && valid() && visible(node) && !disabled(node);
+    };
     if (!node || !usable()) return stale;
     const { action, key, value, delta } = request;
     const win = node.ownerDocument.defaultView!;
@@ -77,7 +100,7 @@ export class UiControls {
         node.dispatchEvent(new win.Event('input', { bubbles: true }));
       };
     } else if (action === 'select' && typeof value === 'string' && node.localName === 'select' &&
-        [...(node as HTMLSelectElement).options].some(option => !option.disabled && option.value === value)) {
+        publicOptions(node).some(option => option.value === value)) {
       perform = () => {
         (node as HTMLSelectElement).value = value;
         node.dispatchEvent(new win.Event('change', { bubbles: true }));

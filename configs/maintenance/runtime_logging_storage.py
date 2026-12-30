@@ -79,6 +79,7 @@ from configs.migrations.workspace.v6_sqlite_to_v7_sqlite import (
 )
 from configs.migrations.workspace.v7_jsonc_to_v7_jsonc import without_legacy_team
 from configs.migrations.workspace.v7_sqlite_to_v7_sqlite import (
+    INSIDERS_134_CONFIG_SOURCE,  # noqa: F401 迁移来源由版本声明检查器读取
     has_dev_request_log_snapshot,
     has_insiders_134_tool_defaults,
     has_insiders_memory_default,
@@ -205,6 +206,7 @@ def prepare_workspace_v7_snapshot(
 # backyard.migrations:workspace.config:7:7
 # backyard.plan:runtime-config
 # backyard.artifact:sqlite-snapshot
+# backyard.source:INSIDERS_134_CONFIG_SOURCE
 def prepare_workspace_v7_maintenance_snapshot(
     plan: RuntimeLoggingMigrationPlan, source_path: Path,
     payload: dict[str, object], baseline: dict[str, object], expected_digest: str | None, *, project_root: Path | None,

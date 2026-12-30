@@ -174,10 +174,6 @@ def _migration_service(*, user: Path, workspace_root: Path, inline: Path, projec
     return service
 
 
-# backyard.migrations:workspace.config:7:7
-# backyard.plan:runtime-config
-# backyard.artifact:sqlite-snapshot
-# backyard.source:INSIDERS_134_CONFIG_SOURCE
 def migrate_v7_workspace_snapshot(
     payload: dict[str, object], baseline: dict[str, object], *,
     workspace_root: Path, user: Path, project_root: Path | None,

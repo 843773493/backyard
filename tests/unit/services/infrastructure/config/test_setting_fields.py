@@ -178,3 +178,42 @@ def test_plugin_versions_do_not_share_visible_values(version, schema):
     assert result["fields"]["mode"]["writable"] is (version == "1")
     assert result["effective"] == ({"mode": "1"} if version == "1" else {})
     assert result["saved"] == ({"mode": "2"} if version == "2" else {})
+
+
+@pytest.mark.asyncio
+async def test_partial_search_keeps_original_page_and_rechecks_authority():
+    import asyncio
+
+    import httpx
+
+    from app.services.infrastructure.config.assisted_search import search_pages
+    from app.services.infrastructure.config.state import ConfigConflictError
+
+    target = {"gateway_id": "A", "scope": "gateway", "gateway_connection_id": "selected"}
+
+    async def page(offset, revision="1"):
+        return {"state": "listed", "target": target, "revision": revision,
+                "items": [{"id": f"/{offset}", "rank": 1}], "next_offset": 1 if not offset else None}
+
+    async def broken():
+        raise httpx.DecodingError("private-source")
+
+    async def revoked():
+        request = httpx.Request("GET", "https://example.invalid")
+        raise httpx.HTTPStatusError("private-source", request=request, response=httpx.Response(403))
+
+    async def query(reads, offset=0, cursor=None):
+        return await search_pages(reads, query="test", offset=offset, limit=1, deadline=asyncio.get_running_loop().time() + 2,
+                                  cursor=cursor, can_read=True)
+
+    first = await query({"gateway": page(0), "workspace": broken()})
+    assert first["state"] == "partial" and not first["complete"] and "private-source" not in str(first)
+    assert first["sources"]["workspace"]["state"] == "unavailable"
+    more = first["sources"]["gateway"]["next_action"]["arguments"]
+    assert more["target"] == target and more["offset"] == 1
+    denied = await query({"gateway": revoked()}, 1, more["cursor"])
+    assert denied["state"] == "failed" and denied["sources"]["gateway"] == {"state": "denied", "http_status": 403}
+    with pytest.raises(ConfigConflictError):
+        await query({"gateway": page(1, "2")}, 1, more["cursor"])
+    last = await query({"gateway": page(1)}, 1, more["cursor"])
+    assert last["complete"] and [item["id"] for item in first["items"] + last["items"]] == ["/0", "/1"]

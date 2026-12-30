@@ -291,14 +291,37 @@ try {
   expect(called.map(item => item.body.workspace_id ?? 'gateway').sort()).toEqual([ownerA.workspace_id, 'gateway'].sort());
   expect(called.every(item => item.body.gateway_id === ownerA.gateway_id)).toBe(true);
 
+  await checkpoint('partial-settings');
+  const broken = [];
+  await page.route(pluginRoute, async route => {
+    const body = route.request().postDataJSON();
+    if (body.query !== '/default_agent') return route.continue();
+    broken.push(body.workspace_id ?? 'gateway');
+    // 只中断真实响应的交付，字段来源和插件来源各自结算。
+    await route.fetch();
+    await route.abort('connectionreset');
+  });
+  await command('workbench.action.quickOpen', 'settings /default_agent');
+  await expect(quick).toContainText('default_agent');
+  await expect.poll(() => broken.length).toBe(2);
+  await expect(quick).toContainText(/Failed to fetch|NetworkError|网络请求失败/);
+  expect(broken.sort()).toEqual([ownerA.workspace_id, 'gateway'].sort());
+  await page.keyboard.press('Escape');
+  await page.unroute(pluginRoute);
+  await expect(form).toBeVisible();
+  expect(phaseWrites('partial-settings')).toEqual([]);
+
   await checkpoint('find-settings');
   await command('backyard.quickAccess.settings');
   const search = quick.locator('input').first();
   await expect(search).toHaveValue('settings ');
+  const fullStart = performance.now();
   await search.fill('settings 模型看图');
   await expect(quick).toContainText('supports_vision', { timeout: 15_000 });
   await expect(quick).toContainText('模型看图');
-  await expect(quick.locator('[aria-busy=true]')).toHaveCount(0);
+  await expect.poll(() => result.pluginQueries.filter(item => item.phase === 'find-settings' && item.body.query === '模型看图').length).toBe(2);
+  await expect(quick.locator('.monaco-progress-container.active')).toHaveCount(0);
+  result.fullMatchMs = performance.now() - fullStart;
   await page.keyboard.press('Escape');
   await expect(form).toBeVisible();
   await command('workbench.action.quickOpen', '?');

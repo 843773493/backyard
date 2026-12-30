@@ -90,7 +90,7 @@ async def _branch(name: str, read: Awaitable[dict], deadline: float) -> dict:
     except httpx.HTTPStatusError as error:
         status = error.response.status_code
         return {"state": "denied" if status in {401, 403} else "unavailable", "http_status": status}
-    except (ValueError, ConfigConflictError, OSError, httpx.TransportError) as error:
+    except (ValueError, ConfigConflictError, OSError, httpx.RequestError) as error:
         return {"state": "unavailable", "reason": type(error).__name__}
 
 

@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import sys
 import traceback
 from contextlib import closing
+from dataclasses import asdict
 from functools import partial
 from threading import Event
 
@@ -17,6 +19,7 @@ from app.agents import agent_factory
 from app.agents.model_call_execution import ModelCallExecution
 from app.agents.providers.chat_history_projection import finalize_chat_messages
 from app.agents.tools.testing import LARGE_TEST_OUTPUT, LARGE_TEST_TARGET_VALUE
+from app.core.identifier import create_prefixed_id
 from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     _manifest_end,
@@ -30,6 +33,9 @@ from app.services.infrastructure.rollout_context.fork.prefix_artifact import (
 from app.services.infrastructure.rollout_context.fork.source_capture import (
     capture_directory,
     read_captured_snapshot,
+)
+from app.services.infrastructure.rollout_context.operations.history_schedule import (
+    history_schedule_path,
 )
 from app.services.mapping.itemized.carrier_dedup import normalized_tool_call_ids
 from tests.integration.backend.sessions.fork.test_task_context import (
@@ -715,6 +721,61 @@ async def test_detached_copies_keep_full_tool_output_after_source_deletion(
     assert "tool_output" in result.payload["artifact"]
     calls = result.payload["artifact"]["calls"]
     assert "key" in calls and len(calls["outputs"]) == 2
+    runtime = case.container.rollout_checkpoint_runtime
+    tasks = case.container.background_task_registry
+    session_node = case.container.session_service.path_resolver.resolve_session_node(session)
+    outputs = session_node / "tool-results"
+    before = set(outputs.iterdir())
+    assert len(before) == 4, before
+    legacy = outputs / ("tool_" + "0" * 24 + ".txt")
+    legacy.write_bytes(b"unregistered")
+    admission = runtime.saver.execution_admission_for_job(session, thread_id=thread, job_id=accepted["job_id"])
+    # 复用真实执行身份，在独立进程分别模拟暂存后、原子发布后退出，以及发布失败和并发重入。
+    publisher = """
+import hashlib, json, os, sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from app.domain.itemized.execution_admission import ExecutionAdmission
+from app.services.infrastructure.tool_output_store import _publish_output
+
+admission = ExecutionAdmission(**json.loads(sys.argv[1]))
+stage = sys.argv[4]
+output = Path(sys.argv[2]) / ("tool_" + stage * 24 + ".txt")
+data = b"x" * 65536
+link = os.link
+def publish():
+    _publish_output(output, data, output.name, hashlib.sha256(data).hexdigest(), "result", (Path(sys.argv[3]), admission))
+def stop(source, target):
+    if stage == "c":
+        raise OSError("write failed")
+    if stage == "b":
+        link(source, target)
+    os._exit(73)
+if stage == "d":
+    with ThreadPoolExecutor(4) as pool:
+        for future in [pool.submit(publish) for _ in range(4)]:
+            future.result()
+else:
+    os.link = stop
+    try:
+        publish()
+    except OSError as error:
+        assert str(error) == "write failed"
+        sys.exit(74)
+"""
+    for stage, expected in zip("abcd", (73, 73, 74, 0), strict=True):
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", publisher, json.dumps(asdict(admission)), str(outputs), str(runtime.sessions_dir), stage,
+        )
+        assert await asyncio.wait_for(process.wait(), timeout=30) == expected
+    extra = set(outputs.iterdir()) - before - {legacy}
+    assert len(extra) == 4 and sum(path.name.endswith(".tmp") for path in extra) == 2
+    unique = {path.stat().st_ino: path.stat().st_size for path in extra}
+    assert sum(unique.values()) == 3 * 65536
+    case.write_actual("program-output-usage", {"written": 4 * 65536, "peak_unique": sum(unique.values())})
+    await runtime.prune_rollout_history_storage(background_tasks=tasks)
+    assert set(outputs.iterdir()) == before | {legacy}
+    await check_program(source_path)
     for detached in (False, True):
         for anchor in (call, result):
             target_thread = await _fork_exact_tool(
@@ -724,6 +785,32 @@ async def test_detached_copies_keep_full_tool_output_after_source_deletion(
             target_path = f"/api/v1/sessions/{session}/threads/{target_thread}"
             if anchor is result:
                 await check_program(target_path, result_uri.replace(thread, target_thread))
+                if not detached:
+                    await case.plan(session, [
+                        _tool_reply("invoke_extension_tool", {"tool_name": "large_test_output", "arguments": {}}, "large-output"),
+                        {"content": "分支工具结束"},
+                    ], thread_id=target_thread)
+                    child_job = await _send_thread(case, session, target_thread, "分支重复相同工具 ID")
+                    await _job(case, child_job["job_id"])
+                    child_output, = set(outputs.iterdir()) - before - {legacy}
+                    assert child_output.read_text() == LARGE_TEST_OUTPUT
+                    await runtime.prune_rollout_history_storage(background_tasks=tasks)
+                    assert child_output.exists()
+                    selection = await case.container.session_service.thread_selection(session, target_thread)
+                    child = case.container.session_service.path_resolver.resolve_thread_node(session, target_thread)
+                    deletion = await case.client.put(f"{target_path}/deletion", headers={
+                        "X-Backyard-Navigation-Actor": "user:fork-test",
+                    }, json={
+                        "operation_id": create_prefixed_id("op"),
+                        "expected_session_node_revision": selection.session_node_revision,
+                        "expected_thread_catalog_revision": selection.thread_catalog_revision,
+                    })
+                    assert deletion.raise_for_status().json()["data"]["state"] == "deleting", deletion.text
+                    await _wait_until(lambda directory=child: not directory.exists())
+                    await runtime.prune_rollout_history_storage(background_tasks=tasks)
+                    await runtime.prune_rollout_history_storage(background_tasks=tasks)
+                    assert set(outputs.iterdir()) == before | {legacy}
+                    await check_program(source_path)
             else:
                 blocked = await case.client.post(f"{target_path}/history/evidence", json={
                     "mode": "program_calls", "item_uri": result_uri.replace(thread, target_thread),
@@ -770,6 +857,8 @@ async def test_detached_copies_keep_full_tool_output_after_source_deletion(
                                                  wait_for_settlement=True)
     assert deletion["state"] == "committed" and deletion["settlement"] == "settled", deletion
     assert not source_node.exists()
+    with closing(sqlite3.connect(history_schedule_path(runtime.sessions_dir))) as registry:
+        assert not registry.execute("SELECT 1 FROM output_publications WHERE session_id=?", (session,)).fetchone()
     parent, parent_thread = targets[0]
     targets.append(await copy(parent, parent_thread, "last_completed_turn_fork", "recopy-large-tool"))
     for target, target_thread in targets:

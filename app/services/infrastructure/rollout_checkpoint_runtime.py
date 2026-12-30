@@ -112,6 +112,9 @@ class RolloutCheckpointRuntime:
     def close(self) -> None:
         self._history_schedule.close()
 
+    async def drain_deleted_session(self, session_id: str) -> None:
+        await run_sync_shielded(self._history_schedule.forget_session, session_id)
+
     async def prune_rollout_history_storage(self, *, background_tasks: BackgroundTaskRegistryProtocol) -> int:
         """尝试一批到期 Thread，单条故障不会妨碍其他候选。"""
         now = datetime.now(UTC)
@@ -209,6 +212,9 @@ class RolloutCheckpointRuntime:
                 node = self._path_resolver.get_node(session_id)
                 if node.state != "active":
                     return 0, None
+                collected, pending = self.storage.pruning.collect_output_publications(self._history_schedule, item, released=True)
+                if collected or pending:
+                    return collected, now + HISTORY_PRUNE_INTERVAL if pending else None
                 self._path_resolver.resolve_readable_thread_node(session_id, thread_id)
             except KeyError:
                 return 0, None
@@ -221,6 +227,8 @@ class RolloutCheckpointRuntime:
                 return 0, None
             tasks = [task.task_id for task in background_tasks.list_handles(session_id) if task.thread_id == thread_id]
             removed, waiting_for_compaction = self.storage.compactions.retire_settled(session_id, thread_id, active_task_ids=tasks)
+            collected, pending = self.storage.pruning.collect_output_publications(self._history_schedule, item, released=False)
+            removed += collected
             removed += self.storage.checkpoints.retire_settled_checkpoint_runtime(session_id, thread_id)
             removed += self.saver.retire_settled_request_replays(session_id, thread_id, now=now)
             removed += self.saver.retire_settled_resource_activations(session_id, thread_id)
@@ -229,7 +237,7 @@ class RolloutCheckpointRuntime:
             ))
             more_pages = self.storage.pruning.reclaim_free_pages(session_id, thread_id)
             expiry = self.storage.assemblies.next_context_detail_expiration(session_id, thread_id, after=now)
-            if removed or more_pages or waiting_for_compaction:
+            if removed or more_pages or waiting_for_compaction or pending:
                 retry_at = now + HISTORY_PRUNE_INTERVAL
                 return removed, min(expiry, retry_at) if expiry is not None else retry_at
             return removed, expiry

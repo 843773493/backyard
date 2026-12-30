@@ -6,12 +6,19 @@ import errno
 import json
 import os
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from langchain_core.messages import ToolMessage
 
+from app.services.infrastructure.rollout_context.operations.history_schedule import (
+    HISTORY_PRUNE_BATCH,
+    OutputPublication,
+    RolloutHistorySchedule,
+)
 from app.services.infrastructure.tool_output_store import (
     DEFAULT_MAX_OUTPUT_BYTES,
     DEFAULT_MAX_OUTPUT_LINES,
@@ -151,3 +158,22 @@ def test_program_detail_byte_and_line_limits_are_independent(tmp_path):
     assert store_program_calls(tmp_path, "lines", [entry])["items"] == [entry]
     entry["result"] += "\u2028"
     assert "key" in store_program_calls(tmp_path, "extra-line", [entry])
+
+
+def test_unsettled_publications_do_not_block_next_batch(tmp_path: Path) -> None:
+    database = tmp_path / "prune.sqlite"
+    with closing(RolloutHistorySchedule(database)) as owner:
+        for index in range(HISTORY_PRUNE_BATCH + 1):
+            record = OutputPublication(str(index), f"{index:04}", "a" * 64, "ref", "result")
+            with owner.publication("session", "thread", record, tmp_path / record.filename):
+                pass
+        item, = owner.claim_due(datetime.now(UTC))
+        assert owner.collect_outputs(item, released=False, decide=lambda *_: None) == (0, True)
+    with closing(RolloutHistorySchedule(database)) as reopened:
+        def decide(record: OutputPublication, _staging: str) -> bool | None:
+            return False if record.execution_id == str(HISTORY_PRUNE_BATCH) else None
+
+        assert reopened.collect_outputs(item, released=False, decide=decide) == (1, True)
+        reopened.release_outputs("session", "thread")
+        assert reopened.collect_outputs(item, released=True, decide=lambda *_: False) == (HISTORY_PRUNE_BATCH, True)
+        assert reopened.collect_outputs(item, released=True, decide=lambda *_: False) == (0, False)

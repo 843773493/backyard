@@ -1840,6 +1840,7 @@ def _build_app_container(
                 "released_attachment_ids": list(released),
             })
             await trace_event_store.close_session(session_id)
+            await rollout_checkpoint_runtime.drain_deleted_session(session_id)
 
         session_path_resolver.bind_fork_retention_release_callback(checkpointer.release_fork_retentions)
         session_path_resolver.bind_fork_child_abort_callback(checkpointer.forks.abort_prepared_child_fork)

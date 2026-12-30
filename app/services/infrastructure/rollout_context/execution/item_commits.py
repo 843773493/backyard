@@ -266,7 +266,7 @@ class CanonicalItemCommitMixin:
                     raise RuntimeError("编排明细不属于普通工具")
                 calls = store_program_calls(
                     self._storage.root(session_id, checkpoint_ns, thread_id=thread_id),
-                    completion.tool_attempt_id, completion.program_calls,
+                    completion.tool_attempt_id, completion.program_calls, publication=(self._storage.sessions_dir, admission),
                 )
                 completion = replace(completion, artifact={**(completion.artifact or {}), "calls": calls})
             result_item = freeze_tool_result(

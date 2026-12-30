@@ -745,8 +745,12 @@ async def process_agent_event_stream(
                     isinstance(raw_output, ToolMessage)
                     and effective_tool_status == "success"
                 ):
+                    binding = await message_stream_runtime.tool_binding_for_callback(run_id) if (
+                        message_stream_runtime is not None and run_id in message_stream_tool_call_ids_by_run_id
+                    ) else None
                     output = await asyncio.to_thread(
                         tool_output_store.limit_message,
+                        model_call_id=binding.model_call_id if binding else None,
                         session_id=session_id,
                         tool_name=display_context.tool_name,
                         tool_call_id=raw_output.tool_call_id,

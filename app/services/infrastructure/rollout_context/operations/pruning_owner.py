@@ -11,12 +11,18 @@ from typing import TYPE_CHECKING
 
 from app.core.identifier import create_uuid_hex
 from app.core.sqlite_state import utc_now_text as _now
+from app.services.infrastructure.rollout_context.operations.history_schedule import (
+    HistoryPruneDue,
+    OutputPublication,
+    RolloutHistorySchedule,
+)
 from app.services.infrastructure.rollout_context.storage.checkpoint_lineage import (
     update_pruned_checkpoint_rewind_bases,
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
 )
+from app.services.infrastructure.tool_output_store import clean_output
 
 if TYPE_CHECKING:
     from app.services.infrastructure.rollout_context.storage.primitives import (
@@ -52,6 +58,48 @@ class RolloutPruningOwner:
 
     def __init__(self, host: RolloutStorage) -> None:
         self._host = host
+
+    def collect_output_publications(
+        self, schedule: RolloutHistorySchedule, item: HistoryPruneDue, *, released: bool,
+    ) -> tuple[int, bool]:
+        if not schedule.has_outputs(item, released=released):
+            return 0, False
+        session_id, thread_id = item.session_id, item.thread_id
+        session = self._host._path_resolver.resolve_session_node(session_id)
+        if released:
+            def remove(output: OutputPublication, staging: str) -> bool:
+                clean_output(output, staging, session, None, keep=False)
+                return False
+
+            return schedule.collect_outputs(item, released=True, decide=remove)
+
+        # 同一锁序下先核实真实执行及关联。未结执行不能以当前视图不可见为由清理。
+        with self._host.write_connection(session_id, thread_id) as connection:
+            root = self._host.root(session_id, thread_id=thread_id)
+
+            def decide(output: OutputPublication, staging: str) -> bool | None:
+                execution = connection.execute(
+                    "SELECT outcome FROM executions WHERE execution_id=? AND session_id=? AND thread_id=?",
+                    (output.execution_id, session_id, thread_id),
+                ).fetchone()
+                if execution is None or execution[0] == "unknown":
+                    return None
+                if output.kind == "resource":
+                    # 具名工具生成的独立资源可在正文中被多次引用，随原 Thread 释放。
+                    clean_output(output, staging, session, root, keep=True)
+                    return True
+                referenced = connection.execute(
+                    "SELECT 1 FROM item_catalog item INDEXED BY item_catalog_execution_index "
+                    "WHERE execution_id=? AND semantic_kind='tool_result' AND ("
+                    "EXISTS(SELECT 1 FROM item_tool_output_refs WHERE item_id=item.item_id AND uri=?) OR "
+                    "EXISTS(SELECT 1 FROM item_resource_references WHERE item_id=item.item_id "
+                    "AND resource_kind='program_output' AND substr(resource_uri,1,length(?)+1)=?||'#')) LIMIT 1",
+                    (output.execution_id, output.locator, output.locator, output.locator),
+                ).fetchone()
+                clean_output(output, staging, session, root, keep=bool(referenced))
+                return bool(referenced)
+
+            return schedule.collect_outputs(item, released=False, decide=decide)
 
     def reclaim_free_pages(self, session_id: str, thread_id: str) -> bool:
         """每轮限量回收空闲页，保留隐式 rowid 和已发出的历史游标。"""

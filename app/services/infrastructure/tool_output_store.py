@@ -6,6 +6,7 @@ import json
 import os
 import uuid
 from collections.abc import Iterator, Mapping
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from itertools import islice
 from pathlib import Path
@@ -14,12 +15,20 @@ import regex
 from langchain_core.messages import ToolMessage
 
 from app.abstractions.resource_file_content import ResourceFileContent
+from app.core.execution_admission_context import current_execution_admission
 from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import mark_public_failure
 from app.core.filesystem import native_io_path
+from app.core.model_delta_context import current_model_tool_invocation
 from app.core.path_utils import get_session_path_resolver
 from app.core.resource_uri import parse_session_artifact_uri, session_artifact_uri
 from app.core.workspace_identity import read_workspace_id
+from app.domain.itemized.execution_admission import ExecutionAdmission
+from app.services.infrastructure.rollout_context.operations.history_schedule import (
+    OutputPublication,
+    RolloutHistorySchedule,
+    history_schedule_path,
+)
 
 DEFAULT_MAX_OUTPUT_LINES = 2_000
 DEFAULT_MAX_OUTPUT_BYTES = 50 * 1024
@@ -104,7 +113,10 @@ def _valid_sequences(calls: list[dict]) -> bool:
     return True
 
 
-def store_program_calls(root: Path, attempt: str, calls: list[dict]) -> dict:
+def store_program_calls(
+    root: Path, attempt: str, calls: list[dict], *,
+    publication: tuple[Path, ExecutionAdmission] | None = None,
+) -> dict:
     """在父 Item 的写锁内发布整份明细，独立于可直接打开的工具正文目录。"""
     ordered = sorted(calls, key=lambda call: call["sequence"])
     if not _valid_sequences(ordered):
@@ -124,10 +136,9 @@ def store_program_calls(root: Path, attempt: str, calls: list[dict]) -> dict:
         return {**summary, "items": ordered}
     key = hashlib.sha256(attempt.encode()).hexdigest()
     path = native_io_path(root / "program-details" / key)
-    if path.parent.is_symlink() or path.is_symlink():
-        raise PermissionError("编排明细不能使用符号链接")
-    _write_exact_output(path, data, f"program-details:{key}")
-    return {**summary, "key": key, "byte_count": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    digest = hashlib.sha256(data).hexdigest()
+    _publish_output(path, data, f"program-details:{key}", digest, "detail", publication)
+    return {**summary, "key": key, "byte_count": len(data), "sha256": digest}
 
 
 def program_dependencies(payload: Mapping) -> Iterator[HistoricalToolOutput]:
@@ -205,6 +216,7 @@ class ToolOutputStore:
         tool_name: str,
         tool_call_id: str,
         message: ToolMessage,
+        model_call_id: str | None = None,
     ) -> ToolMessage:
         """消息超过行数或字节上限时保存完整正文，并返回有界预览。"""
         text = _text_content(message.content)
@@ -219,7 +231,7 @@ class ToolOutputStore:
         reference = self._materialize(
             session_id=session_id, tool_name=tool_name, tool_call_id=tool_call_id,
             encoded=encoded, line_count=line_count, output_key=tool_call_id,
-            truncated=True,
+            truncated=True, model_call_id=model_call_id,
         )
         resource_uri = reference.read_path
         marker = (
@@ -260,8 +272,15 @@ class ToolOutputStore:
 
     def _materialize(
         self, *, session_id: str, tool_name: str, tool_call_id: str,
-        encoded: bytes, line_count: int, output_key: str, truncated: bool,
+        encoded: bytes, line_count: int, output_key: str, truncated: bool, model_call_id: str | None = None,
     ) -> ToolOutputReference:
+        admission = current_execution_admission()
+        if admission is not None:
+            if session_id != admission.session_id:
+                raise ValueError("工具产物与执行 Session 不一致")
+            invocation = current_model_tool_invocation()
+            model_call_id = model_call_id or (invocation.model_call_id if invocation else None)
+            output_key = json.dumps([admission.thread_id, admission.execution_id, model_call_id, output_key])
         output_path = self._output_path(
             session_id=session_id,
             output_key=output_key,
@@ -270,8 +289,12 @@ class ToolOutputStore:
             read_workspace_id(self._workspace_root), session_id, "tool-results", output_path.name,
             gateway_authority=get_current_gateway_id(),
         )
+        digest = hashlib.sha256(encoded).hexdigest()
         try:
-            _write_exact_output(output_path, encoded, resource_uri)
+            _publish_output(
+                output_path, encoded, resource_uri, digest, "result" if truncated else "resource",
+                (self._workspace_root / ".bkyd/sessions", admission) if admission else None,
+            )
         except OSError as error:
             raise type(error)(
                 error.errno,
@@ -285,7 +308,7 @@ class ToolOutputStore:
             tool_call_id=tool_call_id,
             byte_count=len(encoded),
             line_count=line_count,
-            content_sha256=hashlib.sha256(encoded).hexdigest(),
+            content_sha256=digest,
             truncated=truncated,
         )
 
@@ -374,16 +397,69 @@ def _line_count(text: str) -> int:
     return sum(1 for _ in _LINE_BREAK_PATTERN.finditer(text)) + 1
 
 
-def _write_exact_output(path: Path, content: bytes, resource_uri: str) -> None:
+def _staging_path(path: Path, token: str) -> Path:
+    if not regex.fullmatch("[a-f0-9]{32}", token):
+        raise ValueError("工具输出暂存标识无效")
+    return path.with_name(f".{path.name}.{token}.tmp")
+
+
+def clean_output(output: OutputPublication, staging: str, session: Path, rollout: Path | None, *, keep: bool) -> None:
+    """仅释放此发布身份登记过的同一份字节。Thread 私有副本随原删除事务移除。"""
+    if output.kind == "detail":
+        if rollout is None:
+            return
+        if not regex.fullmatch("[a-f0-9]{64}", output.filename):
+            raise ValueError("编排明细发布键无效")
+        path = rollout / "program-details" / output.filename
+    else:
+        if not regex.fullmatch(r"tool_[a-f0-9]{24}\.txt", output.filename):
+            raise ValueError("工具输出发布键无效")
+        path = session / "tool-results" / output.filename
+    path = native_io_path(path)
+    if path.parent.is_symlink() or path.is_symlink():
+        raise PermissionError("工具输出回收拒绝符号链接")
+    _staging_path(path, staging).unlink(missing_ok=True)
+    if not keep and path.exists():
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != output.sha256:
+                raise ValueError("工具输出已变化，保留原件")
+        path.unlink()
+
+
+def _publish_output(
+    path: Path, data: bytes, uri: str, digest: str, kind: str, publication: tuple[Path, ExecutionAdmission] | None,
+) -> None:
+    if path.is_symlink() or path.parent.is_symlink():
+        raise PermissionError("工具输出发布拒绝符号链接")
+    if publication is None:
+        _write_exact_output(path, data, uri)
+        return
+    sessions, admission = publication
+    output = OutputPublication(admission.execution_id, path.name, digest, uri, kind)
+    with (
+        closing(RolloutHistorySchedule(history_schedule_path(sessions))) as schedule,
+        schedule.publication(admission.session_id, admission.thread_id, output, path) as staging,
+    ):
+        if staging is None:
+            if not _file_matches_bytes(path, data):
+                raise RuntimeError(f"未登记的工具输出与发布内容不一致: {uri}")
+            return
+        _write_exact_output(path, data, uri, staging=staging)
+
+
+def _write_exact_output(path: Path, content: bytes, resource_uri: str, *, staging: str | None = None) -> None:
+    temporary_path = _staging_path(path, staging or uuid.uuid4().hex)
+    if staging is not None:
+        temporary_path.unlink(missing_ok=True)
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         if not _file_matches_bytes(path, content):
             raise RuntimeError(f"同一 tool_call_id 对应的工具输出发生变化: {resource_uri}")
         return
 
-    temporary_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    handle = temporary_path.open("xb")
     try:
-        with temporary_path.open("xb") as handle:
+        with handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())

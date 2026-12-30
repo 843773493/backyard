@@ -83,7 +83,11 @@ test("隔离候选检出旧 Skill 和权限问题，修正后只认可同一候�
   workspace.tooling.restrictions.execution_disabled.push("read_context");
   put(workspaceConfig, JSON.stringify(config));
   const modelSkill = "resources/skills/model-management/SKILL.md";
-  put(modelSkill, readFileSync(modelSkill, "utf8").replace('"maxLength":128', '"maxLength":127'));
+  const original = readFileSync(modelSkill, "utf8");
+  const stale = original.replace('/llm/model_plans/default/name', '/llm/model_plans/default/retired_property')
+    .replace('"domain":"model_plan"', '"domain":"retired_domain"');
+  expect(stale).not.toEqual(original);
+  put(modelSkill, stale);
   const broken = commit("未同步的发行说明");
   const context = repositoryContext(root);
   const evidence = path.join(artifacts, "review.json");
@@ -95,7 +99,9 @@ test("隔离候选检出旧 Skill 和权限问题，修正后只认可同一候�
   const bad = check("broken");
   expect(bad.findings.find(item => item.id === skill)?.message).toContain("search_context");
   expect(bad.findings.find(item => item.id === skill)?.message).toContain("read_context");
-  expect(bad.findings.find(item => item.id === modelSkill)?.message).toContain("参数约束");
+  const invalid = bad.findings.filter(item => item.id === modelSkill).map(item => item.message).join(" ");
+  expect(invalid).toContain("read_settings 参数约束");
+  expect(invalid).toContain("preview_settings 字段");
   const approve = report => writeFileSync(evidence, JSON.stringify({ reviews: { [target]: {
     fingerprint: report.fingerprint, decisions: Object.fromEntries(report.findings.map(item =>
       [item.id, { status: "verified", reason: "隔离回归，核对工具、说明及校验结果" }])),

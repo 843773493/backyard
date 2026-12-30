@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import commentjson
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError
 
 
 def read_jsonc(path: Path):
@@ -111,15 +111,22 @@ def inspect_sources():
                         parts,
                     )
 
-                    arguments = item["arguments"]
+                    arguments = item.get("arguments")
                     model = tool_inputs[name]
-                    Draft202012Validator(model.model_json_schema()).validate(arguments)
-                    request = model.model_validate(arguments)
+                    try:
+                        Draft202012Validator(model.model_json_schema()).validate(arguments)
+                        request = model.model_validate(arguments)
+                    except (ValidationError, ValueError):
+                        errors.append({"source": source, "message": f"{name} 参数约束与当前调用示例不一致"})
+                        continue
                     scope = request.target.scope if getattr(request, "target", None) else "workspace"
-                    if name == "preview_settings" and (request.fields or request.remove):
-                        field_edits(request, schemas[scope], scope)
-                    if name == "read_settings" and request.domain == "field":
-                        field_schema(field_root(schemas[scope], scope), parts(request.identity))
+                    try:
+                        if name == "preview_settings" and (request.fields or request.remove):
+                            field_edits(request, schemas[scope], scope)
+                        if name == "read_settings" and request.domain == "field":
+                            field_schema(field_root(schemas[scope], scope), parts(request.identity))
+                    except (ValueError, KeyError):
+                        errors.append({"source": source, "message": f"{name} 字段已失效或需要使用专用入口"})
                 continue
             documented = item["arguments_schema"]
             Draft202012Validator.check_schema(documented)

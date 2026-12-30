@@ -279,7 +279,7 @@ async def test_upstream_authorization_uses_published_remote_manager_without_reco
             assert found[3]["error"]["code"] == "tool-not-found" and "input_schema" not in found[3]
             for index, expected in ((1, "authorization_required"), (3, "waiting_user")):
                 envelope, content = results[index]["content"]
-                assert json.loads(envelope["text"])["status"] == "success"
+                assert json.loads(envelope["text"])["status"] == ("error" if index == 1 else "success")
                 state = json.loads(content["text"])
                 assert state["authorization_layer"] == "upstream_app" and state["status"] == expected
                 assert state["application"] == "code_host"
@@ -349,7 +349,7 @@ async def test_invalid_extension_arguments_keep_diagnostics_out_of_canonical_res
                 ("invoke_extension_tool", f"debug-e2e-call-{index}") for index in range(4)
             ]
             for message in results[:3]:
-                assert all(value in message["content"] for value in (
+                assert all(value in json.loads(message["content"])["result"] for value in (
                     "mcp__schema__probe", "参数校验失败", "stage=extension-tool-arguments", '"count"', '"type"',
                 ))
                 assert "private" not in message["content"] and "input.json" not in message["content"]

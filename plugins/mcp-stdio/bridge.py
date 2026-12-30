@@ -579,8 +579,12 @@ def create_app() -> FastAPI:
         if bridge is None:
             yield
         else:
-            async with bridge.run(_stdio_parameters(parameters)):
-                yield
+            # stdio 提前 EOF 会使 lifespan 任务退出，Uvicorn 主循环仍需显式停止。
+            try:
+                async with bridge.run(_stdio_parameters(parameters)):
+                    yield
+            finally:
+                await shutdown()
 
     async def shutdown() -> None:
         if app.state.server is not None:
@@ -607,7 +611,7 @@ def main() -> None:
     server = uvicorn.Server(config)
     app.state.server = server
     server.run()
-    if not server.started or server.lifespan.shutdown_failed:
+    if not server.started or server.lifespan.shutdown_failed or server.lifespan.error_occurred:
         raise SystemExit(3)
 
 

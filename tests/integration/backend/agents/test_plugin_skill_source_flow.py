@@ -277,7 +277,7 @@ async def test_plugin_skill_install_binding_navigation_frozen_call_and_uninstall
                 and get_trace_payload(item).get("tool_name") == "test_tool_2"]
             assert [item["type"] for item in tool_events] == ["tool_call_start", "tool_call_end"]
             assert all(item["skill_names"] == [NAME] for item in tool_events)
-            assert get_trace_payload(tool_events[-1])["result"] == "4568"
+            assert json.loads(get_trace_payload(tool_events[-1])["result"]) == {"status": "success", "result": "4568"}
             # 原调用缺少工具时，由原信封返回错误，归因读取不能抢先中止执行流。
             unknown_session, unknown_thread = await _session(client, workspace_id)
             plugin_model.plan(unknown_session, unknown_thread, load=False, tool_id="unknown_plugin_tool")
@@ -525,6 +525,10 @@ async def test_setup_skill_and_plugin_check_follow_original_approval_policy(
             receipt = await install_plugin_async(lambda path, payload: client.post(path, json=payload),
                                                  gateway_id=gateway_id, path=str(archive.resolve()))
             await _bind(client, gateway_id, workspace_id, version)
+            # 配置绑定不唤醒休眠中的工作区进程。先经真实 Thread 准入取得插件服务。
+            wake_session, wake_thread = await _session(client, workspace_id)
+            plugin_model.plan(wake_session, wake_thread, load=False)
+            await _completed(client, workspace_id, await _send(client, workspace_id, wake_session))
             await _published(client, gateway_id, workspace_id, version)
             identity = {"package_id": PACKAGE, "plugin_id": PLUGIN, "package_version": version,
                         "package_digest": receipt.artifact.digest.removeprefix("sha256:")}

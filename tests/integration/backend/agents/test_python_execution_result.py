@@ -46,22 +46,20 @@ async def test_python_tool_result_preserves_streams_without_interpreter_locator(
     await _completed(case.client, job_id)
     assert "python_exec" in {entry["function"]["name"] for entry in case.request(calls[0])["tools"]}
     tool_results = [message for message in case.request(calls[-1])["messages"] if message["role"] == "tool"]
-    result, = [json.loads(message["content"])["result"] for message in tool_results]
+    receipt, = [json.loads(message["content"]) for message in tool_results]
+    assert receipt["status"] == "success"
+    result = receipt["result"]
     assert result == {"returncode": 0, "stdout": "python stdout Ω\n", "stderr": "python stderr Ω\n"}
     assert str(case.workspace) not in json.dumps(result, ensure_ascii=False)
     assert len(tool_results) == 1
     assert (case.workspace / "python-result-proof.txt").read_text() == "target workspace\n"
 
-    async def events():
-        response = await case.client.get(
-            f"/api/v1/sessions/{session}/turns/{turn_id}/message-stream/events",
-        )
+    async def snapshot():
+        response = await case.client.get(f"/api/v1/sessions/{session}/turns/{turn_id}/message-stream/snapshot")
         assert response.status_code == 200, response.text
-        payload = response.json()["data"]
-        wire = json.dumps(payload, ensure_ascii=False)
-        assert "python stdout Ω" in wire and "python stderr Ω" in wire
-        assert "python_executable" not in wire
-        return payload
+        stream = response.json()["data"]
+        assert stream["stream_status"] == "completed" and not stream.get("failure")
+        return stream
 
     async def history():
         response = await case.client.post(f"/api/v1/sessions/{session}/history", json={
@@ -76,20 +74,21 @@ async def test_python_tool_result_preserves_streams_without_interpreter_locator(
         assert source["item_id"] and source["model_call_id"] == calls[0]
         assert provider_tool_call_id(ItemProjectionIdentity(model_call_id=source["model_call_id"]),
                                      result["tool_call_id"]) == tool_results[0]["tool_call_id"]
-        assert json.loads(result["result"]) == json.loads(tool_results[0]["content"])
+        assert json.loads(result["result"]) == receipt
         assert "python_executable" not in json.dumps(payload)
         return payload
 
-    before = await events()
-    completed, = [event["payload"] for event in before if event["type"] == "tool.completed"]
-    assert completed["tool_name"] == "python_exec"
-    canonical_tool_call_id = completed["tool_call_id"]
+    before = await snapshot()
+    execution, = before["tool_executions"]
+    assert execution["tool_name"] == "python_exec" and execution["status"] == "completed"
+    canonical_tool_call_id = execution["tool_call_id"]
     before_history = await history()
     await case.hard_restart()
-    assert await events() == before
+    # 终态事件可以退休，冷读仍由持久历史提供原调用和结果。
+    assert (await snapshot())["turn_stream_id"] == before["turn_stream_id"]
     assert await history() == before_history
     case.record("python-tool-result", {
-        "provider_tool_results": tool_results, "events": before, "history": before_history,
+        "provider_tool_results": tool_results, "execution": before, "history": before_history,
     })
 
 
@@ -143,13 +142,13 @@ async def test_python_script_failures_return_to_model_without_ending_turn(
     assert success == {"returncode": 0, "stdout": "789135509\n", "stderr": ""}
 
     turn_id = data["turn_id"]
-    response = await case.client.get(f"/api/v1/sessions/{session}/turns/{turn_id}/message-stream/events")
-    assert response.status_code == 200, response.text
-    events = response.json()["data"]
-    assert not any(event["type"] == "stream.failed" for event in events)
-    completed = [event["payload"] for event in events if event["type"] == "tool.completed"]
+    snapshot = await case.client.get(f"/api/v1/sessions/{session}/turns/{turn_id}/message-stream/snapshot")
+    assert snapshot.status_code == 200, snapshot.text
+    stream = snapshot.json()["data"]
+    assert stream["stream_status"] == "completed" and not stream.get("failure")
+    completed = stream["tool_executions"]
     assert [entry["status"] for entry in completed] == ["failed", "failed", "completed"]
-    assert [json.loads(entry["result"])["result"] for entry in completed] == provider_results
+    assert all(entry.get("completed_seq") for entry in completed)
     history = await case.client.post(f"/api/v1/sessions/{session}/history", json={
         "turn_ids": [turn_id], "tool_call_ids": [entry["tool_call_id"] for entry in completed],
         "include": ["tool_call", "tool_result", "final_response"],
@@ -160,4 +159,4 @@ async def test_python_script_failures_return_to_model_without_ending_turn(
     assert [item["tool_outcome"] for item in results] == ["failure", "failure", "success"]
     assert [json.loads(item["result"])["result"] for item in results] == provider_results
     assert "789135509" in detail["final_response"]
-    case.record("python-script-failure-recovery", {"provider_results": provider_results, "events": events})
+    case.record("python-script-failure-recovery", {"provider_results": provider_results, "snapshot": stream})

@@ -3,7 +3,7 @@
 from app.abstractions.turn_terminal_status import ToolResultCompletion
 from app.core.phase_observer import observe_phase
 from app.domain.itemized.records import CanonicalItemRecord
-from app.services.orchestration.execution_step.stream_bindings import CanonicalItemSink
+from app.services.orchestration.execution.stream_bindings import CanonicalItemSink
 
 
 class ObservedCanonicalItemSink(CanonicalItemSink):

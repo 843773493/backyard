@@ -2,7 +2,7 @@
 
 `components/workspace/gateway/` 存放 Gateway 控制面的专用组件：原生设置内容 GatewaySettingsContent、连接列表 GatewayConnectionsPanel、内嵌 SSH 编辑器 GatewayConnectionEditor、设备授权对话框 GatewayDeviceAuthorizationDialog、入站访问面板 GatewayInboundAccessPanel、诊断面板 GatewayDiagnosticsPanel、背景资源 GatewayBackgroundAssets，以及工作区分组纯逻辑 gatewayWorkspacePresentation。
 
-`channels/` 中的 GatewayChannelsPanel 展示同一目标 Gateway 的通道声明、注册、账号、发现和绑定；ChannelBindingDialog 固定会话树节点目标。useChannelSnapshot 仅维护实时快照镜像，修改交原 Gateway API，绑定 CAS 固定用户选择时的修订，冲突不覆盖输入。
+`channels/` 中的 ChannelMonitorPanel 监看聊天与投递，ChannelSettingsPage 管理插件贡献、注册和账号；ChannelBindingDialog 固定会话树节点目标。useChannelSnapshot 仅维护实时快照镜像，修改交原 Gateway API，绑定 CAS 固定用户选择时的修订，冲突不覆盖输入。
 
 日志查看与原记录定位统一交给 `backyard.output.openLog`，设置页只展示日志与遥测配置，进程概览和诊断入口归底部面板，不读取或保存日志正文。
 

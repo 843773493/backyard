@@ -60,7 +60,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
 )
-from app.services.orchestration.execution_step.stream_bindings import CanonicalItemSink
+from app.services.orchestration.execution.stream_bindings import CanonicalItemSink
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 from app.services.orchestration.workspace_runtime_lifecycle import (
     WorkspaceRuntimeLifecycleService,
@@ -90,7 +90,7 @@ async def test_job_cancel_waits_for_execution_input_and_admission_reads(
     session_id, thread_id = await _session(runner_case)
     entered, release = threading.Event(), threading.Event()
     if window == "input_consumption":
-        from app.services.orchestration.execution_step import runner
+        from app.services.orchestration.execution import runner
 
         original = runner.checkpoint_accepted_execution_input
 
@@ -103,7 +103,7 @@ async def test_job_cancel_waits_for_execution_input_and_admission_reads(
 
         monkeypatch.setattr(runner, "checkpoint_accepted_execution_input", blocked_write)
     else:
-        from app.services.orchestration.execution_step import runner
+        from app.services.orchestration.execution import runner
 
         input_consumption = threading.local()
         original_write = runner.checkpoint_accepted_execution_input
@@ -435,7 +435,7 @@ async def test_cancelled_runtime_input_failure_preserves_only_accepted_facts(
             raise TimeoutError("测试拒绝准入屏障未释放")
         raise RuntimeError("真实准入事务未提交")
 
-    from app.services.orchestration.execution_step import runner
+    from app.services.orchestration.execution import runner
 
     monkeypatch.setattr(runner, "checkpoint_accepted_execution_input", rejected_write)
     job = await _start_job(runner_case, origin, session_id, thread_id)
@@ -851,9 +851,14 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
     assert await runtime.reconcile_stale_executions(session_id, thread_id) == 2
     terminals = [item for item in restarted._storage.storage.read_items(session_id, thread_id)
                  if item.semantic_kind == "tool_result"]
+    assert jsonl_path.read_bytes().startswith(original_bytes)
+    appended = [json.loads(line) for line in jsonl_path.read_bytes()[len(original_bytes):].splitlines()]
+    assert [row["semantic_kind"] for row in appended] == (
+        ["runtime_notice"] if not_started or committed is not None else ["tool_result", "runtime_notice"]
+    )
+    assert appended[-1]["item_id"] == f"item-checkpoint:execution_lost:{admission.execution_id}"
     if not_started:
         assert terminals == []
-        assert jsonl_path.read_bytes() == original_bytes
         with restarted._storage.storage.read_connection(session_id, thread_id) as connection:
             assert connection.execute(
                 "SELECT outcome FROM model_calls WHERE model_call_id=?", (completion.model_call_id,),
@@ -890,9 +895,6 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
         assert terminal.payload == expected_payload
         if committed is not None:
             assert terminal.to_dict() == committed.to_dict()
-            assert jsonl_path.read_bytes() == original_bytes
-        else:
-            assert jsonl_path.read_bytes().startswith(original_bytes)
         with restarted._storage.storage.read_connection(session_id, thread_id) as connection:
             assert connection.execute(
                 "SELECT execution_id,turn_id FROM item_catalog WHERE item_id=?", (terminal.item_id,),
@@ -997,6 +999,7 @@ async def test_restart_closes_original_tool_attempt_before_internal_prepare(
             assert prepared["tools"] == list(selected.tools)
             prepared_results = [message for message in prepared["messages"] if isinstance(message, ToolMessage)]
             assert len(prepared_results) == 1
+            assert str(prepared["messages"]).count("上一次执行异常中止") == 1
             if not_started:
                 assert prepared_results[0].tool_call_id == "recovery-original-call"
                 assert json.loads(prepared_results[0].content)["error"]["code"] == "tool_not_started"

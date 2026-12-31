@@ -20,6 +20,7 @@ from app.domain.itemized.execution_admission import InternalExecutionIntent
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import user_input_payload
 from app.prompting import PromptSection, internal_message_factory
+from app.schemas.gateway.service_plugin import PluginToolBinding
 from app.schemas.gateway.skill_sources import PluginSkillSourceDTO, PublishedPluginDTO
 from app.schemas.internal_v2.message import (
     AttachmentRef,
@@ -89,7 +90,11 @@ async def test_plugin_setup_resolves_only_current_artifact_not_same_name(tmp_pat
     messages = build_message_service(tmp_path, workspace_root=workspace, skill_catalog=catalog)
     with pytest.raises(ClientStateConflictError, match="同名来源"):
         await messages.resolve_setup_skill(target)
-    current = replace(current, entries=(replace(entry, entry_identity=identity, description="Plugin setup"),))
+    published = target.model_copy(update={"tool_bindings": [PluginToolBinding(tool_id="probe", contract_version=1)]})
+    current = replace(current, entries=(replace(entry, entry_identity=identity, description="Plugin setup"),),
+                      sources=(replace(local.sources[0], entry_identity=identity, plugin=published),))
+    with pytest.raises(ClientStateConflictError):
+        await messages.resolve_setup_skill(published)
     selected = await messages.resolve_setup_skill(target)
     assert (selected.id, selected.description) == (identity, "Plugin setup")
     for changed in ({"package_digest": "b" * 64}, {"plugin_id": "other"}, {"package_version": "1.0.1"}):

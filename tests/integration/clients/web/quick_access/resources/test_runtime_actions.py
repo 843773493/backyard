@@ -96,11 +96,10 @@ async def test_manage_runtime_resources_without_opening_details(
     assert completed.returncode == 0, completed.stdout + completed.stderr
     result = json.loads(result_path.read_text())
     assert result["phase"] == "complete" and result["pageErrors"] == []
-    assert all(result[key] for key in ("browseOnly", "cancelOnly", "directStop", "detachedWithoutDelete",
+    assert all(result[key] for key in ("browseOnly", "cancelOnly", "directStop",
                                       "deletedSeparately", "originalReact", "revisionConflict", "ownerB",
-                                      "focusOtherWorkspace", "focusExactTerminal", "terminalAppearance", "focusBrowserWithoutAttach",
-                                      "attachSelectionCancelled", "attachUnopenedThread", "detachSelectedThreadOnly",
-                                      "sessionOwnerConflict", "sessionDetach", "sessionStopConflict",
+                                      "focusOtherWorkspace", "focusExactTerminal", "terminalAppearance", "focusBrowserWithoutMutation",
+                                      "sessionOwnerConflict", "sessionStopConflict",
                                       "sessionStopTerminal", "sessionStopBrowser", "sessionStopUnknown"))
     assert result["forbiddenWrites"] == []
     with provider.control._condition:

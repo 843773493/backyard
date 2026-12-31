@@ -109,7 +109,7 @@ async def _recover_worker(workspace: Path, barrier: Path, output: Path, kind: Re
             assert restored["source_thread"] == {
                 "session_id": identity["session_id"], "thread_id": identity["thread_id"],
             }
-            assert restored["thread_associations"] == [restored["source_thread"]]
+            assert "thread_associations" not in restored
             assert restored["reconciliation_status"] == expected_status
             lease = owner._leases.get_lease(original_lease["lease_id"])
             assert lease is not None and lease.status == "reconcile_required"
@@ -169,7 +169,7 @@ async def _recover_worker(workspace: Path, barrier: Path, output: Path, kind: Re
                 cancelled = await owner.command(rid, action="stop", expected_revision=revision,
                     holder_id="request:missing-creation-proof", operation_id="missing-creation-proof")
                 assert cancelled["status"] == "deleted" and cancelled["reconciliation_status"] == "verified"
-                assert cancelled["thread_associations"] == [] and cancelled["source_thread"] == restored["source_thread"]
+                assert cancelled["source_thread"] == restored["source_thread"]
                 assert calls == ["cancel_creation"] and not owner._leases.leases_for_resource(rid)
                 settled = ExternalResourceLeaseLedger(state_path=workspace / ".bkyd/resources.sqlite").get_lease(lease.lease_id)
                 assert settled is not None and settled.status == "settled"

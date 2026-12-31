@@ -78,6 +78,8 @@ def message_stream_to_proto(
             if not isinstance(field_value, str) or not field_value:
                 raise TypeError(f"消息流 {field_name} 必须是非空字符串")
             setattr(event, field_name, field_value)
+    if (handoff := value.get("history_handoff")) is not None:
+        json_format.ParseDict(handoff, event.history_handoff)
     payload = value.get("payload")
     if not isinstance(payload, Mapping):
         raise TypeError(f"消息流 payload 必须是对象: type={event.type}")
@@ -141,6 +143,9 @@ def message_stream_to_json(
     result: dict[str, Any] = {field.name: getattr(value, field.name)
                               for field in _required_envelope_fields(cast(Descriptor, value.DESCRIPTOR))}
     result["payload"] = payload
+    if value.HasField("history_handoff"):
+        result["history_handoff"] = {field.name: getattr(value.history_handoff, field.name)
+                                     for field in value.history_handoff.DESCRIPTOR.fields}
     if value.HasField("emitted_at"):
         result["emitted_at"] = value.emitted_at.ToDatetime().isoformat().replace(
             "+00:00", "Z"
@@ -274,6 +279,9 @@ def _normalize_tool_status(payload: dict[str, Any]) -> None:
 
 
 def _denormalize_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(handoff := payload.get("history_handoff"), dict):
+        for field in ("view_revision", "tool_count", "reasoning_count", "subcall_count", "item_count"):
+            handoff.setdefault(field, 0)
     interrupt_request_id = payload.pop("interrupt_request_id", None)
     interrupt_status = payload.pop("interrupt_status", None)
     if interrupt_request_id is not None or interrupt_status is not None:

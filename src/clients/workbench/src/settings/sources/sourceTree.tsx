@@ -1,3 +1,4 @@
+import type { IInstantiationService } from '../../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { useState, type ReactNode } from 'react';
 import type { ConfigDefinitionSourcesDTO } from '@backyard/protocol/json/workspace/v2/public';
 import type { IQuickInputService } from '../../../upstream/src/vs/platform/quickinput/common/quickInput.js';
@@ -133,7 +134,7 @@ function SourcePicker({ doc, available, destination, accept, cancel }: {
   </div>;
 }
 
-export async function pickSyncSource(quick: IQuickInputService, token: CancellationToken, doc: ConfigDefinitionSourcesDTO,
+export async function pickSyncSource(instantiation: IInstantiationService, quick: IQuickInputService, token: CancellationToken, doc: ConfigDefinitionSourcesDTO,
   available: Set<string>, origin: string, destination: string): Promise<File | undefined> {
   if (token.isCancellationRequested) return;
   const widget = quick.createQuickWidget();
@@ -141,7 +142,7 @@ export async function pickSyncSource(quick: IQuickInputService, token: Cancellat
   widget.widget = host;
   widget.title = t('configuration.sync.pickSource') + ' · ' + origin;
   widget.ignoreFocusOut = true;
-  const surface = new ReactSurface(host, [styles]);
+  const surface = instantiation.createInstance(ReactSurface, host, [styles], undefined);
   const cancellation = token.onCancellationRequested(() => widget.hide());
   try {
     return await new Promise<File | undefined>(resolve => {

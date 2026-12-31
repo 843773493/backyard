@@ -21,14 +21,14 @@ import { installSessionApiFetchMock, unwrapSessionApiFetch } from '../../../../.
 const owners = ['a', 'b'].map(letter => ({ gatewayId: `gateway_${letter.repeat(32)}`, workspaceId: '019a0000-0000-7000-8000-000000000001' }));
 const thread = { session_id: 'ses_source', thread_id: 'thr_child' };
 const record = (kind, index) => ({ resource_id: `${kind}_same`, workspace_id: owners[index].workspaceId, kind,
-  retention_scope: 'workspace', source_thread: { session_id: 'ses_old', thread_id: 'thr_old' }, thread_associations: [thread],
-  owner_revision: 7, status: 'running', reconciliation_status: 'verified', available_actions: ['promote', 'attach', 'detach', 'stop', 'delete'],
+  retention_scope: 'workspace', source_thread: { session_id: 'ses_old', thread_id: 'thr_old' },
+  owner_revision: 7, status: 'running', reconciliation_status: 'verified', available_actions: ['promote', 'stop', 'delete'],
   metadata: { title: 'Needle 同名资源' }, created_at: '2026-11-06T00:00:00Z', updated_at: '2026-11-06T00:00:00Z' });
 
 /** 真实 Provider／Action／HTTP 客户端；仅宿主服务与后端回执为显式装具。 */
 export async function runtimeActionContract(mode) {
   const previous = workspaceContext.getSnapshot(), changes = new Emitter(), accepts = new Emitter(), buttons = new Emitter(), cancellation = new CancellationTokenSource();
-  const requests = [], errors = [], shows = [], choices = [], notices = [], confirmations = [], sourceCalls = [], focuses = [], threadSelections = [];
+  const requests = [], errors = [], shows = [], choices = [], notices = [], confirmations = [], sourceCalls = [], focuses = [];
   const blockedSourceReads = [], abortedSourceReads = [];
   const mcpOpened = [], mcpOptions = [];
   const ownerSelection = mode.startsWith('command-owner-');
@@ -107,14 +107,13 @@ export async function runtimeActionContract(mode) {
       if (mode === 'reference-identity') return new Promise(resolve => { releaseRead = () => resolve(response()); });
       return response();
     }
-    const match = path.match(/^\/api\/v1\/resources\/(terminal_same|browser_same)\/(promote|attach|detach|stop|delete)$/);
+    const match = path.match(/^\/api\/v1\/resources\/(terminal_same|browser_same)\/(promote|stop|delete)$/);
     if (match && method === 'POST') {
       if (mode === 'conflict') return Response.json({ detail: '资源 revision 冲突', request_id: 'runtime-conflict' }, { status: 409, headers: { 'X-Request-ID': 'runtime-conflict' } });
       const resource = records[index].find(item => item.resource_id === match[1]);
       const response = () => {
         const updated = { ...resource, owner_revision: body.expected_revision + 1,
-          status: match[2] === 'stop' ? resource.kind === 'terminal' ? 'terminated' : 'closed' : match[2] === 'delete' ? 'deleted' : resource.status,
-          thread_associations: match[2] === 'detach' ? [] : resource.thread_associations };
+          status: match[2] === 'stop' ? resource.kind === 'terminal' ? 'terminated' : 'closed' : match[2] === 'delete' ? 'deleted' : resource.status };
         records[index] = records[index].map(item => item.resource_id === updated.resource_id ? updated : item);
         if (mode === 'unknown' || mode === 'reference-stop-unknown') throw new TypeError('连接在写入后断开');
         return ok(updated);
@@ -127,19 +126,8 @@ export async function runtimeActionContract(mode) {
     }
     throw new Error(`非预期资源请求：${method} ${path}`);
   });
-  const quick = { onShow: Event.None, quickAccess: { show: (value, options) => shows.push({ value, options }), async pick(value, options) {
-    threadSelections.push({ value, options });
-    if (mode === 'attach-selection-cancel') return undefined;
-    if (mode === 'attach-selection-identity') {
-      workspaceContext.publish({ ...initial, gatewayId: owners[0].gatewayId });
-      workspaceContext.publish(initial);
-    }
-    const selected = new ThreadInput({ ...(mode === 'attach-selection-owner' ? owners[0] : owners[1]),
-      workspaceKey: '', sessionId: 'ses_unopened', threadId: 'thr_unopened_child', title: '未打开的 child' });
-    const resource = selected.resource; selected.dispose();
-    return [{ resource }];
-  } }, async pick(items, options) {
-    choices.push({ title: options.title, items: items.map(item => ({ label: item.label, action: item.action, thread: item.thread })) });
+  const quick = { onShow: Event.None, quickAccess: { show: (value, options) => shows.push({ value, options }) }, async pick(items, options) {
+    choices.push({ title: options.title, items: items.map(item => ({ label: item.label, action: item.action })) });
     if (ownerSelection && items[0]?.owner) {
       if (mode === 'command-owner-identity') invalidateGatewayToken(0);
       else {
@@ -156,14 +144,14 @@ export async function runtimeActionContract(mode) {
       return items.find(item => item.action === 'stop');
     }
     if (mode === 'identity') return new Promise(resolve => { releaseChoice = () => resolve(items.find(item => item.action === 'stop')); });
-    if (items[0]?.action) return items.find(item => item.action === (mode === 'picker-attach' ? 'attach' : 'stop'));
+    if (items[0]?.action) return items.find(item => item.action === 'stop');
     return items[0];
   } };
   const origin = new ThreadInput({ ...owners[1], workspaceKey: gatewayWorkspaceKey(owners[1]), sessionId: thread.session_id, threadId: thread.thread_id, title: '精确 child' });
   const editors = { activeEditor: origin, editors: [origin], async openEditor(input) {
     mcpOpened.push({ name: input.mcpServer.name, target: input.mcpServer.catalog.target });
   } };
-  if (mode === 'attach-unopened' || mode.startsWith('attach-selection-') || ownerSelection) { editors.activeEditor = undefined; editors.editors = []; }
+  if (ownerSelection) { editors.activeEditor = undefined; editors.editors = []; }
   const notifications = { error: cause => errors.push(String(cause)), info: value => notices.push(value),
     status: value => { notices.push(value); return { close() { notices.push('pending-closed'); } }; } };
   const commands = { executeCommand(id, ...args) {
@@ -247,26 +235,20 @@ export async function runtimeActionContract(mode) {
       } };
       await handler({ get: service => service === IViewsService ? views : service === IEditorService ? { findEditors: () => [] } : {} },
         { owner: owners[1], resource: records[1][0] }).catch(cause => errors.push(String(cause)));
-    } else if (['action-cancel', 'action-gateway-returned', 'identity', 'picker-attach', 'accepted-close'].includes(mode)) {
+    } else if (['action-cancel', 'action-gateway-returned', 'identity', 'accepted-close'].includes(mode)) {
       picker.items[2].trigger(0, picker.keyMods);
       if (mode === 'identity') { await until(() => releaseChoice); invalidateGatewayToken(0); releaseChoice(); }
       if (mode === 'accepted-close') { await until(() => releaseWrite); lifetime.dispose(); cancellation.cancel(); releaseWrite(); }
       await until(() => errors.length || shows.length || notices.includes('pending-closed'));
     } else {
-      const action = mode === 'attach-unopened' || mode === 'attach-explicit' || mode.startsWith('attach-selection-') ? 'attach'
-        : ['promote', 'attach', 'detach', 'delete'].includes(mode) ? mode : mode === 'delete-cancel' ? 'delete' : 'stop';
+      const action = ['promote', 'delete'].includes(mode) ? mode : mode === 'delete-cancel' ? 'delete' : 'stop';
       const target = { owner: { ...owners[1] }, resource: structuredClone(records[1][mode === 'reference-stop-browser' ? 1 : 0]) };
       if (mode.startsWith('reference')) target.resource = { resource_id: target.resource.resource_id,
         owner_revision: mode === 'reference-stale' ? 6 : target.resource.owner_revision };
-      if (mode.startsWith('reference-stop-')) target.thread = mode === 'reference-stop-unassociated'
-        ? { session_id: 'ses_other', thread_id: 'thr_other' } : { ...thread };
-      if (mode === 'illegal-attach') { target.resource.retention_scope = 'thread'; target.thread = { session_id: 'ses_wrong', thread_id: 'thr_wrong' }; }
-      if (mode === 'attach-explicit') target.thread = { session_id: 'ses_explicit', thread_id: 'thr_explicit_child' };
-      if (mode === 'attach-selection-temporary') target.resource.retention_scope = 'thread';
       if (mode === 'source' || mode === 'source-mismatch') target.source = { workspaceKey: gatewayWorkspaceKey(owners[1]), resource: { ...target.resource, owner_revision: mode === 'source' ? 7 : 8 },
         async run(action, ref) { sourceCalls.push({ action, ref }); return { ...target.resource, owner_revision: 8 }; } };
       requests.push({ phase: 'command' });
-      const operation = commands.executeCommand(resourceActionCommand(mode === 'illegal-attach' ? 'attach' : action), ownerSelection ? undefined : target).catch(cause => errors.push(String(cause)));
+      const operation = commands.executeCommand(resourceActionCommand(action), ownerSelection ? undefined : target).catch(cause => errors.push(String(cause)));
       if (mode === 'freeze') {
         // 工作区镜像已有目录，直接在命令第一次 await 返回前改动调用者参数。
         if (requests.some(item => item.method === 'POST')) throw new Error('尚未核对路由就已写入');
@@ -276,7 +258,7 @@ export async function runtimeActionContract(mode) {
       if (mode === 'reference-identity') { await until(() => releaseRead); invalidateGatewayToken(0); releaseRead(); }
       result = await operation;
     }
-    return { requests, rows, choices, shows, errors, notices, confirmations, sourceCalls, focuses, mcpOpened, mcpOptions, threadSelections, result, discoveryCount, aborted, records, maximum };
+    return { requests, rows, choices, shows, errors, notices, confirmations, sourceCalls, focuses, mcpOpened, mcpOptions, result, discoveryCount, aborted, records, maximum };
   } finally {
     lifetime.dispose(); cancellation.dispose(true); provider.dispose(); mcpService.dispose(); changes.dispose(); accepts.dispose(); buttons.dispose();
     unwrapSessionApiFetch(); workspaceContext.publish(previous);

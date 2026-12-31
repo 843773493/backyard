@@ -51,7 +51,7 @@ from tests.support.sealed_request_audit import (
 )
 
 
-async def _restart_backend(case, client, replay, backends):
+async def _restart_backend(case, client, replay, backends, session, thread, job):
     restarted = await asyncio.to_thread(
         start_backend_process, workspace_root=str(case.mount.workspace_root), port=backends[0].port,
         log_name="mcp-approval-restarted", asgi_app="tests.support.e2e_control.backend_app:app",
@@ -61,6 +61,18 @@ async def _restart_backend(case, client, replay, backends):
             "BACKYARD_GATEWAY_URL": str(client.base_url).rstrip("/")},
     )
     backends.append(restarted)
+    # Backend 可用早于各 Thread 恢复。按原 Job 的终态事件等待，不以服务 health 代替业务收尾。
+    async with asyncio.timeout(25):
+        while True:
+            response = await client.get(f"/api/v1/sessions/{session}/traces", params={"thread_id": thread})
+            events = response.raise_for_status().json()["data"]["items"]
+            losses = [event for event in events if event["job_id"] == job and event["type"] == "session_interrupted"]
+            if losses:
+                loss, = losses
+                assert loss["thread_id"] == thread and loss["raw"]["payload"]["code"] == "execution_lost"
+                assert loss["raw"]["payload"]["phase"] == "process_exit"
+                return loss
+            await asyncio.sleep(0.1)
 
 
 @pytest.mark.parametrize("mode", ["disable-policy", "uncommitted-tail"])
@@ -114,12 +126,7 @@ async def test_process_exit_during_approval_rejects_old_decision_and_allows_new_
             duplicate = committed.splitlines(keepends=True)[-1]
             with path.open("ab") as stream:
                 stream.write(duplicate + b'{"uncommitted":')
-        await _restart_backend(case, client, replay, backends)
-        response = await client.get(f"/api/v1/sessions/{session}/traces", params={"thread_id": thread})
-        assert response.status_code == 200, response.text
-        loss, = [event for event in response.json()["data"]["items"] if event["job_id"] == job and event["type"] == "session_interrupted"]
-        assert loss["thread_id"] == thread and loss["raw"]["payload"]["code"] == "execution_lost"
-        assert loss["raw"]["payload"]["phase"] == "process_exit"
+        loss = await _restart_backend(case, client, replay, backends, session, thread, job)
         assert "工具未执行" in loss["raw"]["payload"]["message"]
         if mode == "uncommitted-tail":
             recovered = path.read_bytes()
@@ -194,8 +201,10 @@ async def test_process_exit_during_approval_rejects_old_decision_and_allows_new_
             received = json.loads((replay.artifacts / f"{next_call}.json").read_text())["request"]["messages"]
             assert received[-1] == {"role": "user", "content": "重新发起独立 probe，按当前策略处理。"}
             paired = [message for message in received if message.get("tool_call_id") in ids]
-            assert paired == received[-3:-1] and [message["tool_call_id"] for message in paired] == ids
-            assert [call["id"] for call in received[-4]["tool_calls"]] == ids
+            declaration = next(i for i, entry in enumerate(received)
+                               if [call["id"] for call in entry.get("tool_calls", [])] == ids)
+            assert paired == received[declaration + 1:declaration + 3] and [message["tool_call_id"] for message in paired] == ids
+            assert str(received[declaration + 3:-1]).count("上一次执行异常中止") == 1
             assert all(message["role"] == "tool" and "工具未执行" in message["content"]
                        and "禁止自动重试" in message["content"] for message in paired)
             for identity in [*planned, *new_plan]:
@@ -279,7 +288,7 @@ async def test_mcp_invocation_process_exit(
                         while not any(item.semantic_kind == "tool_call" for item in saver._storage.storage.read_items(session, thread)):
                             await asyncio.sleep(0.05)
             await asyncio.to_thread(terminate_process, backends[0].process, force=True)
-        await _restart_backend(case, client, replay, backends)
+        await _restart_backend(case, client, replay, backends, session, thread, job)
         states[execution] = "released"
         if window == "received":
             states[invocation] = "reconcile_required"
@@ -290,6 +299,16 @@ async def test_mcp_invocation_process_exit(
                 execution_row, = connection.execute("SELECT job_id,outcome FROM executions").fetchall()
                 assert tuple(execution_row) == (job, "execution_lost")
             items = storage.read_items(session, thread)
-            assert [item.semantic_kind for item in items if item.semantic_kind in {"tool_call", "tool_result"}] == ["tool_call"]
+            declared, = [item for item in items if item.semantic_kind == "tool_call"]
+            results = [item for item in items if item.semantic_kind == "tool_result"]
+            if window == "before":
+                assert not results
+                with storage.read_connection(session, thread) as connection:
+                    assert interrupted_tool_receipt(connection, declared.item_id)["outcome"] == "not_started"
+            else:
+                result, = results
+                assert result.tool_call_id == scoped and result.payload["tool_outcome"] == "unknown"
+                assert result.tool_execution.outcome == "outcome_unknown"
+            assert len([item for item in items if item.item_id.startswith("item-checkpoint:execution_lost:")]) == 1
         assert receipts() == expected
         assert not (replay.artifacts / f"{following}.json").exists()

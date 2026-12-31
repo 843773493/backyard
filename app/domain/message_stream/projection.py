@@ -75,15 +75,17 @@ def _append_text(value: str | _DisplayText, delta: str, limit: int) -> str | _Di
 def uncommitted_projection(snapshot: Mapping[str, Any]) -> dict[str, Any]:
     """已完成历史交接的内容只保留定位。运行中或没有精确定位的实体继续保留。"""
     calls = snapshot.get("tool_calls", ())
-    result_ids = {call["tool_call_id"] for call in calls if call.get("result_anchor")}
+    result_ids = {(call["tool_call_id"], anchor["tool_attempt_id"]) for call in calls
+                  if (anchor := call.get("result_anchor")) and anchor.get("tool_attempt_id")}
     return {
         **snapshot,
         "blocks": [{key: value for key, value in block.items() if key not in {"text", "items"}}
-                   if block.get("history_anchor") else block for block in snapshot.get("blocks", ())],
+                   if block.get("history_anchor") and block.get("completed_seq") else block for block in snapshot.get("blocks", ())],
         "tool_calls": [{key: value for key, value in call.items() if key != "arguments"}
-                       if call.get("arguments_anchor") else call for call in calls],
+                       if call.get("arguments_anchor") and call.get("completed_seq") else call for call in calls],
         "tool_executions": [{key: value for key, value in execution.items() if key not in {"result", "error"}}
-                            if execution["tool_call_id"] in result_ids and execution["status"] != "running" else execution
+                            if (execution["tool_call_id"], execution.get("tool_attempt_id")) in result_ids
+                            and execution.get("completed_seq") else execution
                             for execution in snapshot.get("tool_executions", ())],
     }
 
@@ -94,7 +96,7 @@ def has_reply(block: Mapping[str, Any]) -> bool:
         not block.get("redacted")
         and block.get("projection") not in {"intermediate", "superseded"}
         and block.get("carrier_type") not in {
-            "redacted_thinking", "reasoning", "reasoning_content", "thinking", "reasoning_items",
+            "redacted_thinking", "reasoning", "reasoning_content", "thinking", "reasoning_items", "reasoning_summary",
         }
         and bool(block.get("items") or _has_body(block))
     )
@@ -113,7 +115,7 @@ def compact_projection(
     """按历史定位交接。仍超限时缩短展示正文，不改写已发布版本或业务输入。"""
     result = uncommitted_projection(state)
     for index, block in enumerate(state["blocks"]):
-        if block.get("history_anchor"):
+        if block.get("history_anchor") and block.get("completed_seq"):
             result["blocks"][index]["_had_reply"] = bool(block.get("items") or _has_body(block))
         elif text_limit is not None:
             text = str(block.get("text") or "")
@@ -163,6 +165,7 @@ def snapshot_projection(
 ) -> dict[str, Any]:
     """普通读取合并展示片段。分段交付只向编码器提供正文位置，允许随时撤销旧正文。"""
     snapshot = _clone_json_tree(state)
+    snapshot.pop("_had_committed_reply", None)
     for block in snapshot["blocks"]:
         block.pop("_had_reply", None)
         if text_positions is None and isinstance(text := block.get("text"), _DisplayText):
@@ -340,7 +343,7 @@ def apply_event(
                    for item in payload["items"]}
         next_state["blocks"] = [
             {**block, "history_anchor": {**view, "item_id": item_id}}
-            if block["status"] == "completed" and not block.get("partial") and (item_id := anchors.get((
+            if (item_id := anchors.get((
                 block["block_id"], block.get("model_call_id"), block.get("block_index"),
             ))) else block for block in state.get("blocks", ())
         ]
@@ -502,6 +505,7 @@ def apply_event(
                 "tool_invocation_id": payload.get("tool_invocation_id"),
                 "tool_attempt_id": payload.get("tool_attempt_id"),
                 "status": tool_status,
+                "outcome": payload.get("outcome"),
             },
         )
     elif event_type.startswith("activity."):
@@ -589,7 +593,93 @@ def apply_event(
             if key in payload:
                 next_state[key] = payload[key]
     _mark_event_lifecycle(next_state, event)
+    if event_type in {"block.completed", "block.items_committed", "tool_call.completed", "tool.completed",
+                      "tool.items_committed", "model.completed", "model.failed", "model.started",
+                      "activity.completed", "activity.failed", "stream.failed", "stream.interrupted", "stream.completed"}:
+        _release_committed(next_state, event)
     return next_state
+
+
+def _release_committed(state: dict[str, Any], event: Mapping[str, Any]) -> None:
+    """仅检查未结集合。闭合和可见历史证据不分先后，已发布的旧版本不改写。"""
+    event_type = event["type"]
+    terminal = event_type.startswith("stream.")
+    handoff = dict(state.get("history_handoff") or {})
+
+    def transfer(anchor: Mapping[str, Any], *, tools: int = 0, reasoning: int = 0, children: int = 0) -> None:
+        # 追加历史会发布新的不可变视图。迟到的旧项可以结清，但不能把水位倒退到原声明视图。
+        if not handoff:
+            handoff.update(tool_count=0, reasoning_count=0, subcall_count=0, item_count=0)
+        if anchor["view_revision"] >= handoff.get("view_revision", -1):
+            handoff.update(view_id=anchor["view_id"], view_revision=anchor["view_revision"])
+        handoff["snapshot_seq"] = event["event_seq"]
+        handoff["item_count"] += 1
+        handoff["tool_count"] += tools
+        handoff["reasoning_count"] += reasoning
+        handoff["subcall_count"] += children
+
+    if terminal or event_type.startswith("block."):
+        remaining = []
+        for block in state.get("blocks", ()):
+            if not block.get("completed_seq") or not (anchor := block.get("history_anchor")):
+                remaining.append(block)
+                continue
+            if has_reply(block):
+                state["_had_committed_reply"] = True
+            if not block.get("redacted") and block.get("carrier_type") != "redacted_thinking":
+                transfer(anchor, reasoning=int(block.get("carrier_type") in {
+                    "reasoning", "reasoning_content", "reasoning_items", "thinking", "reasoning_summary",
+                }))
+        state["blocks"] = remaining
+
+    if terminal or event_type.startswith(("tool.", "tool_call.", "activity.")):
+        attempts = {tool.get("tool_attempt_id") or tool["tool_execution_id"]: tool
+                    for tool in state.get("tool_executions", ())}
+        children: dict[str, list[dict]] = {}
+        for activity in state.get("activities", ()):
+            if activity["kind"] == "program.call":
+                children.setdefault(activity["scope_ref"], []).append(activity)
+        released: set[str] = set()
+        calls = []
+        for call in state.get("tool_calls", ()):
+            declaration = call.get("arguments_anchor")
+            if not declaration or not call.get("completed_seq"):
+                calls.append(call)
+                continue
+            result = call.get("result_anchor")
+            attempt = result.get("tool_attempt_id") if result else None
+            execution = attempts.get(attempt)
+            if (execution and execution["tool_call_id"] == call["tool_call_id"] and execution.get("completed_seq")
+                    and all(entry.get("completed_seq") for entry in children.get(attempt, ()))):
+                released.add(attempt)
+                transfer(declaration)
+                transfer(result, tools=1, children=len(children.get(attempt, ())))
+            elif terminal and not result and not any(
+                tool["tool_call_id"] == call["tool_call_id"] for tool in attempts.values()
+            ):
+                transfer(declaration, tools=1)
+            else:
+                calls.append({k: v for k, v in call.items() if k != "arguments"} if "arguments" in call else call)
+        state["tool_calls"] = calls
+        if released:
+            state["tool_executions"] = [tool for key, tool in attempts.items() if key not in released]
+        state["activities"] = [
+            value for value in state.get("activities", ())
+            if (value.get("scope_ref") not in released if value["kind"] == "program.call"
+                else value["status"] != "completed" or value["kind"] == "context.compaction"
+                or value.get("outcome") not in (None, "success")
+                or value.get("activity_id") == (state.get("active_state") or {}).get("activity_id"))
+        ]
+    if handoff:
+        state["history_handoff"] = handoff
+    # 首次和当前请求的使用量供工作台比较，未结实体保留其原请求，不为每次历史请求保留副本。
+    if state.get("model_calls"):
+        referenced = {item.get("model_call_id") for key in ("blocks", "tool_calls") for item in state.get(key, ())}
+        referenced.add(state.get("current_model_call_id"))
+        state["model_calls"] = [
+            model for model in state["model_calls"]
+            if model["status"] == "running" or model.get("attempt") == 1 or model["model_call_id"] in referenced
+        ]
 
 
 def _tool_item_anchors(payload: Mapping[str, Any]) -> dict[str, dict[str, object]]:
@@ -600,6 +690,7 @@ def _tool_item_anchors(payload: Mapping[str, Any]) -> dict[str, dict[str, object
         anchors.setdefault(item["tool_call_id"], {})[field] = {
             **view, "item_id": item["item_id"],
             **({"carrier_type": item["carrier_type"]} if "carrier_type" in item else {}),
+            **({"tool_attempt_id": item["tool_attempt_id"]} if item.get("tool_attempt_id") else {}),
         }
     return anchors
 

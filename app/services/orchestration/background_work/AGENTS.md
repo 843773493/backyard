@@ -19,7 +19,7 @@ background_work/
 
 ## 不可修改内容
 
-- 工作区持久任务的触发编排归 `persistent_tasks/`，Job 和 Agent step 执行分别归 JobService 与 `execution_step/`。
+- 工作区持久任务的触发编排归 `persistent_tasks/`，Job 和 Agent 执行分别归 JobService 与 `execution/`。
 - 不另存任务或消息；持久事实由 BackgroundWorkStore 定位原 SessionControlStore，纯数据合同归 app/domain/background_work.py。
 - 不在外部等待期间持有写事务或 Session gate，不盲重放未知外部效果。
 

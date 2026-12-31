@@ -1,6 +1,6 @@
 # Codex 兼容的终端工具与持续执行管理
 
-> **决策状态**：拟定  
+> **决策状态**：历史方案。现行[终端工具入口](../../app/agents/tools/AGENTS.md)按 `uri` 交接，本文旧 `session_id` 参数与关联流程已退役。
 > **适用范围**：Agent 终端工具、持久 PTY、Workspace Terminal Manager、后台命令通知、Session 终端资源  
 > **核心约束**：`exec_command` 与 `write_stdin` 保持 Codex 的模型可见契约；增强能力通过可选扩展字段或新增工具提供
 

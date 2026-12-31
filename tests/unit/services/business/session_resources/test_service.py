@@ -57,9 +57,9 @@ from tests.unit.services.business.test_session_service_catalog import (
 def _owner_snapshot(record: dict[str, object]) -> dict[str, object]:
     ref = {"session_id": record["session_id"], "thread_id": "thr_018f0000000070008000000000000001"}
     return {
-        "retention_scope": "thread", "source_thread": ref, "thread_associations": [ref],
-        "owner_revision": 1, "reconciliation_status": "verified", "reclaim_at": None,
-        "error": None, **record,
+        "retention_scope": "thread", "source_thread": ref,
+        "owner_revision": 1, "reconciliation_status": "verified",
+        "creator_kind": "agent", "available_actions": [], "error": None, **record,
     }
 
 
@@ -85,9 +85,7 @@ class FakeTerminalResourceOwner:
             terminal
             for terminal in self.terminals
             if (resource_ids is None or terminal["terminal_id"] in resource_ids)
-            and (session_id is None or any(
-                ref["session_id"] == session_id for ref in terminal["thread_associations"]
-            ))
+            and (session_id is None or terminal["source_thread"]["session_id"] == session_id)
         ]
 
     async def get_resource(self, terminal_id: str) -> dict[str, object]:
@@ -119,7 +117,7 @@ class FakeBrowserResourceOwner:
     ) -> list[dict[str, object]]:
         return [browser for browser in self.browsers if browser["status"] != "deleted"
                 and (resource_ids is None or browser["browser_id"] in resource_ids)
-                and any(ref["session_id"] == session_id for ref in browser["thread_associations"])]
+                and browser["source_thread"]["session_id"] == session_id]
 
     async def get_resource(self, resource_id: str) -> dict[str, object]:
         return next(browser for browser in self.browsers if browser["browser_id"] == resource_id)
@@ -427,7 +425,8 @@ def test_running_browser_resource_maps_identity_and_actions():
 
     assert resource.kind == "browser"
     assert resource.status == "running"
-    assert resource.metadata["page_id"] == "browser_123"
+    assert resource.resource_id == "browser_123"
+    assert resource.metadata["active_page_id"] is None
     assert "attach_url" not in resource.metadata
     assert resource.available_actions == ["cancel"]
 

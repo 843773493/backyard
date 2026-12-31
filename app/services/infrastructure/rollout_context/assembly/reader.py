@@ -133,6 +133,8 @@ class AppliedSourceVersion(NamedTuple):
     content_hash: str
     after_item_id: str | None
     root_placement: str
+    ordinal: int
+    rendered_revision: str | None
 
 
 class ContextAssemblyReaderMixin:
@@ -429,7 +431,8 @@ class ContextAssemblyReaderMixin:
             "source.source_revision,source.source_kind,json_extract(source.binding_manifest_json,'$.source_tracking_at_seal'),"
             "selected.ref_id,source.contribution_id,source.contribution_kind,source.content_hash,selected.content_hash,"
             "selected.source_cut_position_kind,selected.source_cut_item_id,"
-            "json_extract(source.binding_manifest_json,'$.root_placement') "
+            "json_extract(source.binding_manifest_json,'$.root_placement'),selected.plan_ordinal,"
+            "json_extract(source.binding_manifest_json,'$.source_binding.rendered_revision') "
             "FROM context_assemblies assembly JOIN context_assembly_explicit_selections selected USING(assembly_id) "
             "JOIN context_assembly_contributions source USING(assembly_id,contribution_id) "
             "WHERE assembly.assembly_id=? AND assembly.status IN ('sealed','terminal') "
@@ -454,7 +457,7 @@ class ContextAssemblyReaderMixin:
                 raise RuntimeError("source-cut-frontier-conflict: 来源锚点不一致")
             versions.append(AppliedSourceVersion(
                 *owner, required_text(row[3], field="source-cut.source_revision"), row[8], row[9], row[10], anchor,
-                required_text(row[14], field="source-cut.root_placement"),
+                required_text(row[14], field="source-cut.root_placement"), row[15], row[16],
             ))
         return tuple(versions)
 

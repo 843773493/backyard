@@ -25,8 +25,8 @@
 
 ### 工作区运行资源的交接
 
-**当前实现**中，[终端和浏览器工具](../../app/services/business/workspace_resources/operations.py#L158)要求调用 Thread 已关联资源，[终端模型续读](../../plugins/developer-tools/src/terminal/server/terminalSession.js#L356)共用一个输出位置。[MCP 连接管理](../../app/agents/tools/connections.py#L62)已按工作区内的 `server_id` 连接或断开，授权完成后的继续执行才定位原 Thread。
+同一工作区的 Agent 通过[公开 URI](cross-end-routing.md)交接运行中的实例。默认列表只显示精确来源 Session 和 Thread 的资源，显式工作区查询也能发现其他来源及无来源实例。普通用户新建的工作区资源没有来源，临时资源和 Agent 创建的实例保留创建来源。浏览器自动复用只选择本 Thread 的 Agent 创建且允许操作的普通实例。
 
-**迁移目标**见[工作区资源协作合同](../../openspec/changes/coordinate-terminal-browser-lifecycles/specs/workspace-persistent-resources/spec.md)。同一工作区内，Agent 拿到公开资源 ID 就可以通过已有工具操作该实例。人类可通过对应面板操作同一实例。Thread 列表只决定默认展示哪些资源，资源能保留多久由来源和保留范围决定。无需为了交接先关联、提升或申请控制权。
+例如 A 启动临时终端，把 URI 发给 B。B 可直接续读、输入或停止。两者各自维护续读位置，B 读到退出结果不会接管 A 的通知。只有需要在 A 卸载后继续保留时才选择「保留到工作区」。提升不改变创建来源，也不会把受管进程改为跨应用重启的独立命令。
 
-例如 A 启动临时终端并把 ID 发给 B，B 可直接续读、输入或停止，双方各自续读同一份输出。只有需要在 A 卸载后继续保留时才选择「保留到工作区」。这不会把托管进程转换成可跨应用重启的独立命令。MCP、调试和插件服务沿各自的公开 ID 和原操作入口复用相同原则，工作区选路、工具策略、上游登录及实际运行状态仍由原模块核验。
+[运行资源合同](../../openspec/changes/retire-terminal-thread-associations/specs/workspace-persistent-resources/spec.md)规定了清理和查看授权。打开窗口或 Fork 只使用已有身份，不延长资源寿命。MCP 连接管理继续按工作区内的 `server_id` 操作，由原业务入口核验工具策略和登录状态。

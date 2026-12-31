@@ -16,7 +16,6 @@ import pytest
 from app.abstractions.terminal.resources import TerminalRequestError
 from app.core.resource_uri import file_uri_child, parse_resource_uri
 from app.schemas.internal_v2.message import MessageCreateRequest
-from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
@@ -172,13 +171,6 @@ async def test_unverified_startup_keeps_directory_until_original_management_stop
         assert json.loads(receipt)["pid"] == native["os_pid"]
         assert all(not is_executing(identity) for identity in observed.values())
         revision = stopped["owner_revision"]
-        assert type(revision) is int
-        detached = await owner.command(
-            rid, action="detach", expected_revision=revision,
-            thread=ThreadRef(session_id, message.thread_id),
-            holder_id="request:directory-detach", operation_id="directory-detach",
-        )
-        revision = detached["owner_revision"]
         assert type(revision) is int
         deleted = await owner.command(
             rid, action="delete", expected_revision=revision,

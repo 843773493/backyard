@@ -298,8 +298,6 @@ class CheckpointForkOwner:
         choices: list[SessionForkResourceChoice] = []
         canonical_uris: set[str] = set()
         for choice in request.resources:
-            if choice.owner_reference is not None:
-                continue
             canonical_uri = choice.resource_uri
             if canonical_uri is None:
                 raise ValueError("静态资源选择缺少 URI")

@@ -246,13 +246,14 @@ async def test_main_interrupt_never_selects_child_and_explicit_child_is_isolated
                     while True:
                         results = [item for item in case.runner.saver._storage.storage.read_items(session_id, thread)
                                    if item.semantic_kind == "tool_result"]
-                        if results:
+                        attempts = [item for item in results if "tool_attempt_id" in item.payload]
+                        if attempts:
                             break
                         await asyncio.sleep(0.02)
-                assert len(results) == 1
-                assert results[0].payload["tool_outcome"] == "success"
-                assert "中断前的真实工具结果" in results[0].payload["content"]
-                committed_results[thread] = results[0].to_dict()
+                attempt, = attempts
+                assert attempt.payload["tool_outcome"] == "success"
+                assert "中断前的真实工具结果" in attempt.payload["content"]
+                committed_results[thread] = attempt.to_dict()
 
             await start(child)
             child_state = SessionInterruptState.get(session_id, thread_id=child)
@@ -314,8 +315,9 @@ async def test_main_interrupt_never_selects_child_and_explicit_child_is_isolated
                 )
                 snapshot = await container.message_stream_store.get_state(writer.turn_stream_id)
                 assert snapshot["stream_status"] == "interrupted"
-                assert len(snapshot["tool_executions"]) == 1
-                assert snapshot["tool_executions"][0]["outcome"] == "success"
+                assert snapshot["tool_executions"] == []
+                assert snapshot["history_handoff"]["tool_count"] == 1
+                assert snapshot["history_handoff"]["item_count"] >= 2
                 results = [item for item in case.runner.saver._storage.storage.read_items(session_id, thread)
                            if item.semantic_kind == "tool_result"]
                 original = committed_results[thread]

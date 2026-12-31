@@ -1,3 +1,4 @@
+import { IInstantiationService } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { EditorPane } from '../../upstream/src/vs/workbench/browser/parts/editor/editorPane.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { EditorInput } from '../../upstream/src/vs/workbench/common/editor/editorInput.js';
@@ -32,6 +33,7 @@ export class PersistentTaskPane extends EditorPane {
   private action: TaskPresentationAction = 'details';
   private task?: PersistentTaskDTO;
   constructor(group: IEditorGroup,
+    @IInstantiationService private readonly instantiation: IInstantiationService,
     @ITelemetryService telemetry: ITelemetryService, @IThemeService themes: IThemeService,
     @IStorageService storage: IStorageService, @IEditorService private readonly editors: IEditorService,
     @ILogService private readonly log: ILogService,
@@ -48,7 +50,7 @@ export class PersistentTaskPane extends EditorPane {
     await gateway.resolveWorkspace(input.owner);
     if (token.isCancellationRequested || this.input !== input) return;
     this.current = input;
-    this.surface = new ReactSurface(this.container, productStyles, message => this.log.error(message));
+    this.surface = this.instantiation.createInstance(ReactSurface, this.container, productStyles, message => this.log.error(message));
     this.setOptions(options);
   }
   override setOptions(options: PersistentTaskEditorOptions | undefined): void {

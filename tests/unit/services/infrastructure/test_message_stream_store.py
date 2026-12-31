@@ -1746,6 +1746,7 @@ async def test_legacy_tool_message_completion_survives_interrupt_and_reopen(
     assert completion.tool_attempt_id == "execution_a"
     assert completion.content == "README 内容"
     assert completion.tool_outcome == "success"
+    assert (await writer.snapshot())["payload"]["active_state"]["outcome"] == completion.tool_outcome
 
     tool_events = [
         event for event in await store.list_events(

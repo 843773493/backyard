@@ -72,7 +72,6 @@ from app.domain.itemized.resource_activation import (
 from app.domain.itemized.selection import AdoptedSelection
 from app.domain.itemized.serde.registry import parse_frozen_context_ref
 from app.domain.itemized.serialization import normalize_wire_request
-from app.services.business.resource_derivations.agents import WORKSPACE_AGENTS_SOURCE_ID
 from app.services.infrastructure.mcp.extension_catalog import (
     MCP_TOOL_CATALOG_RESOURCE_ID,
 )
@@ -135,8 +134,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.agents_
     install_frozen_agents_md_chain,
     install_user_instructions,
     read_frozen_agents_md_chain,
-    reconcile_agents_cut,
-    recover_agents_history,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
     ContextSourceOwnerKey,
@@ -152,9 +149,14 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.models 
     ContextSourceSnapshot,
     PendingContextSourceBatch,
     SkillCatalogActivationSnapshot,
+    rendered_content,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.skill_catalog import (
     skill_catalog_from_activation,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.source_history import (
+    reconcile_source_cut,
+    recover_source_history,
 )
 from app.services.infrastructure.rollout_context.runtime.derived_compiler import (
     request_ref,
@@ -171,6 +173,13 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
 )
 from app.services.mapping.itemized.carrier_dedup import normalized_tool_call_ids
 from app.services.mapping.itemized.selection import committed_context_refs
+
+
+def _cut_sources(batch: PendingContextSourceBatch) -> tuple[ContextSourceDescriptor, ...]:
+    return tuple(source.descriptor for source in batch.sources
+                 if source.tracked and callable(source.descriptor.read_frozen)
+                 and source.descriptor.inherit_cut and source.descriptor.root_placement == "root_eligible"
+                 and not source.descriptor.replaces_retained_history)
 
 
 def _check_plugin_mentions(
@@ -639,7 +648,9 @@ def prepare_context_or_reuse_seal(
                     descriptor: ContextSourceDescriptor, revision: str | None,
                 ) -> tuple[str, object] | None:
                     try:
-                        include_history = revision is None and previous is None and descriptor.source_kind == "workspace_agents"
+                        include_history = (revision is None and previous is None
+                                           and descriptor.root_placement == "root_eligible"
+                                           and not descriptor.replaces_retained_history)
                         versions = owner.read_applied_resource_sources(
                             session_id, thread_id, checkpoint_ns=checkpoint_ns,
                             assembly_id=previous.assembly_id if previous is not None else None,
@@ -647,6 +658,8 @@ def prepare_context_or_reuse_seal(
                             inherited_only=revision is None, include_history=include_history,
                         )
                     except MissingActivationBody:
+                        if not descriptor.allow_missing_on_new_turn:
+                            raise
                         if (turn_id is None or previous is None or previous.turn_id == turn_id
                                 or (previous.session_id, previous.thread_id) != (session_id, thread_id)):
                             raise
@@ -654,9 +667,13 @@ def prepare_context_or_reuse_seal(
                         missing_baselines.add(descriptor.source_id)
                         return None
                     if not versions:
+                        if revision is not None:
+                            raise RuntimeError(f"source-cut-frontier-conflict: 缺少已采用的来源 {descriptor.source_id} {revision}")
                         return None
+                    if versions[-1][0].root_placement != descriptor.root_placement:
+                        raise RuntimeError(f"source-cut-frontier-conflict: 来源角色冲突 {descriptor.source_id}")
                     if include_history:
-                        source_histories[descriptor.source_id] = recover_agents_history(descriptor, versions)
+                        source_histories[descriptor.source_id] = recover_source_history(descriptor, versions)
                     prior = versions[-1][0].revision, versions[-1][1]
                     if revision is not None and prior[0] != revision:
                         raise RuntimeError("source-cut-frontier-conflict: 控制版本与可见来源不一致: "
@@ -666,30 +683,28 @@ def prepare_context_or_reuse_seal(
                 install_user_instructions(
                     context_source_manager, owner.read_user_instructions() if owner.read_user_instructions else None, rebuild,
                 )
-                inherited_baselines = install_frozen_agents_md_chain(
-                    context_source_manager, agents_chain, read_committed_source,
-                    rebuild=rebuild,
-                    inherit=rebuild is None and (previous is None or
-                        (previous.session_id, previous.thread_id) != (session_id, thread_id)),
-                )
-                inherited_baselines.update(install_frozen_resource_sources(
-                    context_source_manager, frozen_sources, read_committed_source, rebuild=rebuild,
+                inherit = rebuild is None and (previous is None or
+                    (previous.session_id, previous.thread_id) != (session_id, thread_id))
+                install_frozen_agents_md_chain(context_source_manager, agents_chain, rebuild=rebuild)
+                install_frozen_resource_sources(
+                    context_source_manager, frozen_sources, rebuild=rebuild,
                     fork_history=fork_history, families=owner.frozen_context_sources,
-                ))
+                )
+                inherited_baselines = context_source_manager.recover_baselines(
+                    read_committed_source, inherit=inherit, policy_keys=tool_set.policy_keys,
+                ) if rebuild is None else {}
                 frozen = context_source_manager.prepare_sources(rebuild, inherited_baselines=inherited_baselines)
                 if (rebuild is not None and rebuild.transition.reason == EpochReason.REWIND
                         and rebuild.source_assembly_id and rebuild.rewind_source_refs):
-                    for source in frozen.sources:
-                        if source.descriptor.source_id != WORKSPACE_AGENTS_SOURCE_ID or not source.tracked:
-                            continue
+                    for descriptor in _cut_sources(frozen):
                         versions = owner.read_applied_resource_sources(
                             session_id, thread_id, checkpoint_ns=checkpoint_ns, assembly_id=rebuild.source_assembly_id,
-                            source_id=WORKSPACE_AGENTS_SOURCE_ID, source_kind=source.descriptor.source_kind,
+                            source_id=descriptor.source_id, source_kind=descriptor.source_kind,
                             inherited_only=False, include_history=True, visible_refs=rebuild.rewind_source_refs,
                         )
                         if versions:
-                            history = recover_agents_history(source.descriptor, versions)
-                            frozen = reconcile_agents_cut(frozen, history, rebuild.transition.transition_id)
+                            history = recover_source_history(descriptor, versions)
+                            frozen = reconcile_source_cut(frozen, history, rebuild.transition.transition_id)
                 allowed = {
                     source.descriptor.source_id for source in frozen.sources
                     if source.descriptor.policy_key is None or source.descriptor.policy_key in tool_set.policy_keys
@@ -701,6 +716,12 @@ def prepare_context_or_reuse_seal(
                         for source in frozen.sources if source.descriptor.source_id in allowed
                     ),
                 )
+                if batch.deltas:
+                    changed = {delta.source_id for delta in batch.deltas}
+                    rendered = tuple(source.content for source in batch.sources
+                                     if source.descriptor.source_id in changed and source.descriptor.read_frozen is rendered_content)
+                    if rendered:
+                        owner.retain_rendered_sources(session_id, thread_id, checkpoint_ns=checkpoint_ns, contents=rendered)
                 seed_source = owner.internal_seed_source(session_id, thread_id, execution_id) if (
                     admission.execution_origin == "internal"
                 ) else None
@@ -773,17 +794,15 @@ def prepare_context_or_reuse_seal(
                                 if selected_tail is not None else None,
                             )
                         item_sequence = committed_sequence
-                    if rebuild is not None and rebuild.transition.reason == EpochReason.COMPACTION and any(
-                        source.descriptor.source_id == WORKSPACE_AGENTS_SOURCE_ID and source.tracked for source in batch.sources
-                    ):
+                    if rebuild is not None and rebuild.transition.reason == EpochReason.COMPACTION and (cuts := _cut_sources(batch)):
                         summary_end = max((i + 1 for i, item in enumerate(items)
                                            if item.semantic_kind == "compaction_summary"), default=len(items))
-                        history = owner._storage.compactions.retained_agents_history(
+                        histories = owner._storage.compactions.retained_source_histories(
                             read_snapshot.connection, (session_id, thread_id), checkpoint_ns,
-                            rebuild.source_assembly_id, tuple(item.item_id for item in items[summary_end:]),
+                            rebuild.source_assembly_id, tuple(item.item_id for item in items[summary_end:]), cuts,
                         )
-                        if history:
-                            batch = reconcile_agents_cut(batch, history, rebuild.transition.transition_id)
+                        for history in histories:
+                            batch = reconcile_source_cut(batch, history, rebuild.transition.transition_id)
                     csm_batch = batch
                     if seed_source is not None:
                         batch = replace(batch, sources=(*batch.sources, seed_source))
@@ -1101,16 +1120,15 @@ def prepare_context_or_reuse_seal(
                         replaced.append(ref)
                 candidate_batch, content = batch, bodies
                 contributions = compile_plan.contributions
-                if previous is not None and any(
-                    source.descriptor.source_id == WORKSPACE_AGENTS_SOURCE_ID and source.tracked for source in batch.sources
-                ):
+                if previous is not None and (cuts := _cut_sources(batch)):
                     tail = tuple(ref.ref_id for ref in canonical[start + len(coverage):])
                     with owner._storage.storage.read_connection(session_id, thread_id, checkpoint_ns) as connection:
-                        history = owner._storage.compactions.retained_agents_history(
-                            connection, (session_id, thread_id), checkpoint_ns, previous.assembly_id, tail,
+                        histories = owner._storage.compactions.retained_source_histories(
+                            connection, (session_id, thread_id), checkpoint_ns, previous.assembly_id, tail, cuts,
                         )
-                        if history:
-                            candidate_batch = reconcile_agents_cut(batch, history, f"preview-compaction:{identity}")
+                        for history in histories:
+                            candidate_batch = reconcile_source_cut(candidate_batch, history, f"preview-compaction:{identity}")
+                        if histories:
                             # 切点提升的基准与原尾部增量都属于试算选集，不能只替换正文。
                             known = {source.contribution_id for source in contributions}
                             extra = tuple(source for source in source_contributions(candidate_batch)

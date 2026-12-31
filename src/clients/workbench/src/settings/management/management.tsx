@@ -1,3 +1,4 @@
+import { IInstantiationService } from '../../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { UpdateSourceSettings } from './updateSourceSettings.js';
 import { IStorageService } from '../../../upstream/src/vs/platform/storage/common/storage.js';
 import { IQuickInputService } from '../../../upstream/src/vs/platform/quickinput/common/quickInput.js';
@@ -14,7 +15,6 @@ import { ICommandService } from '../../../upstream/src/vs/platform/commands/comm
 import { IConfigurationService } from '../../../upstream/src/vs/platform/configuration/common/configuration.js';
 import { INotificationService } from '../../../upstream/src/vs/platform/notification/common/notification.js';
 import { ILogService } from '../../../upstream/src/vs/platform/log/common/log.js';
-import { ILayoutService } from '../../../upstream/src/vs/platform/layout/browser/layoutService.js';
 import { IPreferencesService } from '../../../upstream/src/vs/workbench/services/preferences/common/preferences.js';
 import { ReactSurface } from '../../react/surface.js';
 import { productStyles } from '../../react/productStyles.js';
@@ -45,7 +45,7 @@ import { getGatewayMaintenanceStatus, retryGatewayMaintenanceUnit, setGatewayMai
 import { MaintenanceSettings } from '../../../../web/src/components/settings/MaintenanceSettings.js';
 import { installedPluginGroups } from '../../extensions/packages/pluginInventory.js';
 import { enableChannelPlugin } from '../sources/pluginConfiguration.js';
-import type { ChannelPluginActions } from '../../../../web/src/components/workspace/gateway/channels/GatewayChannelsPanel.js';
+import type { ChannelPluginActions } from '../../../../web/src/components/workspace/gateway/channels/ChannelSettingsPage.js';
 import appearanceStyles from './appearanceSettings.css?text';
 import catalogStyles from '../models/compactionPolicyCatalog.css?text';
 import styles from './management.css?text';
@@ -90,6 +90,7 @@ export class SettingsManagementView extends Disposable {
   private readonly ready: Promise<void>;
   private category: SettingsCategory = 'client';
   private source?: SourceSettings;
+  private pluginJump?: AbortController;
   private page?: keyof typeof pageCategory;
   private request: SettingsCategoryOptions = {};
   private restoreAppearance?: AppearanceReadingState;
@@ -115,7 +116,7 @@ export class SettingsManagementView extends Disposable {
     @IContextMenuService private readonly menus: IContextMenuService,
     @IPreferencesService private readonly preferences: IPreferencesService,
     @ILogService private readonly log: ILogService,
-    @ILayoutService workbenchLayout: ILayoutService) {
+    @IInstantiationService instantiation: IInstantiationService) {
     super();
     element.className = 'settings-management-view';
     this.header.className = 'settings-management-header';
@@ -129,7 +130,7 @@ export class SettingsManagementView extends Disposable {
       actionViewItemProvider: (action, options) => action.id.startsWith('settings.management.') || action.id.endsWith('.save')
         ? new ActionViewItem(undefined, action, { ...options, icon: false, label: true }) : undefined,
     }));
-    this.surface = this._register(new ReactSurface(this.body, [...productStyles, styles, appearanceStyles, catalogStyles], message => log.error(message), workbenchLayout));
+    this.surface = this._register(instantiation.createInstance(ReactSurface, this.body, [...productStyles, styles, appearanceStyles, catalogStyles], message => log.error(message)));
     let observedHeight = -1;
     const resize = new ResizeObserver(() => {
       const height = element.offsetHeight;
@@ -150,7 +151,7 @@ export class SettingsManagementView extends Disposable {
       this.updateActions(); this.render();
     });
     this.ready.catch(error => { if (!this._store.isDisposed) this.notifications.error(error); });
-    this._register({ dispose: () => { element.remove(); } });
+    this._register({ dispose: () => { this.pluginJump?.abort(); element.remove(); } });
   }
   get active(): boolean { return this.page !== undefined; }
   get viewState(): ManagementViewState {
@@ -166,6 +167,7 @@ export class SettingsManagementView extends Disposable {
     else if (this.category === category && this.source === source && request.managementPage === undefined && !searching) {
       request = { ...this.request, ...request, managementPage: undefined };
     } else this.dialog = undefined;
+    if (this.source !== source || this.category !== category || searching) this.pluginJump?.abort();
     this.category = category; this.source = source; this.request = request;
     const localConnections = category === 'connections' && source?.location.gateway_id === workspaceContext.getSnapshot().gatewayId;
     const defaultPage = preservePage ? previousPage : localConnections ? 'connections' : undefined;
@@ -179,7 +181,7 @@ export class SettingsManagementView extends Disposable {
     if (this.page === 'channels' && source?.location.workspace_id) this.page = undefined;
     this.updateActions(); this.render();
   }
-  hide(): void { this.page = undefined; this.restoreAppearance = undefined; this.dialog = undefined; this.surface.render(null); this.element.style.display = 'none'; this.visible(false); this.updateActions(); }
+  hide(): void { this.pluginJump?.abort(); this.page = undefined; this.restoreAppearance = undefined; this.dialog = undefined; this.surface.render(null); this.element.style.display = 'none'; this.visible(false); this.updateActions(); }
   setVisible(visible: boolean): void { this.paneVisible = visible; this.updateActions(); this.render(); }
   updateConfiguration(source: SourceSettings): void {
     if (!this.paneVisible || this.source !== source) return;
@@ -373,7 +375,15 @@ export class SettingsManagementView extends Disposable {
     }
     const snapshot = workspaceContext.getSnapshot();
     this.surface.render(<WarmConfirmProvider><GatewaySettingsContent key={JSON.stringify([this.page, location?.gateway_id, location?.workspace_id])}
-      page={this.page} entryGatewayId={this.lifetime.entryGatewayId} workspaces={snapshot.workspaces} revision={this.revision}
+      {...(this.page === 'channels' ? {
+        page: this.page, channelPlugins, revealChannelAccount: this.request.revealChannelAccount,
+        onInstallPlugins: () => {
+          this.pluginJump?.abort();
+          const jump = this.pluginJump = new AbortController();
+          this.run(() => this.commands.executeCommand('backyard.plugins.openGateway', location, jump.signal));
+        },
+      } : { page: this.page })}
+      entryGatewayId={this.lifetime.entryGatewayId} workspaces={snapshot.workspaces} revision={this.revision}
       target={location ?? { gateway_id: this.lifetime.entryGatewayId }}
       revealConnection={this.request.revealConnection}
       dialog={this.dialog} onCloseDialog={() => { this.dialog = undefined; this.render(); }}
@@ -389,9 +399,6 @@ export class SettingsManagementView extends Disposable {
         if (!target) throw new Error(t('gateway.connections.ownerUnavailable'));
         await this.commands.executeCommand('backyard.gateway.diagnostics', target);
       })}
-      channelPlugins={channelPlugins} revealChannelAccount={this.request.revealChannelAccount}
-      onInstallPlugins={() => this.run(() => this.commands.executeCommand('backyard.plugins.openGateway', location))}
-      onOpenChannelThread={target => this.commands.executeCommand<void>('backyard.channels.openThread', target, location?.gateway_connection_id)}
     /></WarmConfirmProvider>);
   }
 

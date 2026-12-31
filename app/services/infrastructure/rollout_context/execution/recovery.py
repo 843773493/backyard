@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Mapping
 from dataclasses import replace
 
@@ -21,6 +22,7 @@ from app.domain.itemized.execution_admission import (
 from app.domain.itemized.execution_queue import QueueOrderConflictError
 from app.domain.itemized.mutation_intents import ApplySourceLifecycleDecision
 from app.domain.itemized.validation import validate_turn_transition
+from app.services.business.runtime_reminder import execution_lost_reminder
 from app.services.infrastructure.rollout_context.checkpoint.mutation.saver_mutation_intents import (
     source_lifecycle_item,
 )
@@ -35,6 +37,20 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
 
 class RolloutExecutionRecoveryMixin:
     """只拥有 execution resume 与 execution-lost 的恢复状态机。"""
+
+    def _record_execution_loss(
+        self, connection: sqlite3.Connection, session_id: str, thread_id: str, execution_id: str,
+        failure: Mapping[str, object] | None,
+    ) -> None:
+        """与原终态同事务提交，失败时保留原未结义务，终态重入不重新生成正文。"""
+        if failure and failure.get("code") in {
+            "user_interrupt", "job_timeout", "job_startup_timeout", "scope_deadline_exceeded", "tool_dispatch_timeout",
+        }:
+            return
+        decision = execution_lost_reminder(session_id, thread_id, execution_id)
+        self._context.checkpoints._apply_source_lifecycle_decision_transaction(
+            connection, decision, source_lifecycle_item(decision),
+        )
 
     def resume_turn(
         self, session_id: str, *, thread_id: str, job_id: str, turn_id: str,

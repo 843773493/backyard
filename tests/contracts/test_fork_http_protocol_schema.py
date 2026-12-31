@@ -40,9 +40,9 @@ def test_fork_routes_register_their_actual_public_json_roots(http_openapi: JsonS
     ("SessionForkRequest", "anchor_item_id", {"type": "integer"}),
     ("SessionForkSourcePointDTO", "source_view_revision", {"type": "string"}),
     ("SessionForkResourceSourceDTO", "required_for_context", {"type": "string"}),
-    ("SessionForkOwnerReference", "expected_revision", {"type": "string"}),
+    ("SessionForkResourceChoice", "resource_uri", {"type": "integer"}),
     ("SessionForkResultDTO", "target_gateway_id", {"type": "integer"}),
-    ("SessionForkResourceResult", "committed_revision", {"type": "string"}),
+    ("SessionForkResourceResult", "resource_uri", {"type": "integer"}),
     ("ForkSourceCaptureDTO", "snapshot_sha256", {"type": "integer"}),
     ("ForkTransferFileDTO", "size_bytes", {"type": "string"}),
     ("SessionForkTransferRequest", "offset", {"type": "string"}),
@@ -65,8 +65,10 @@ def test_fork_structure_checks_preserve_pydantic_selection_and_chunk_constraints
     with pytest.raises(ValidationError, match="full_rollout_copy 不能携带截断锚点"):
         SessionForkRequest.model_validate({**request, "mode": "full_rollout_copy", "source_view_id": "view",
                                           "source_view_revision": 1, "anchor_item_id": "item"})
-    with pytest.raises(ValidationError, match="必须且只能提供静态 URI 或 typed owner reference"):
+    with pytest.raises(ValidationError, match="resource_uri"):
         SessionForkResourceChoice.model_validate({"action": "reuse_reference"})
+    with pytest.raises(ValidationError, match="owner_reference"):
+        SessionForkResourceChoice.model_validate({"action": "reuse_reference", "owner_reference": {"kind": "terminal"}})
     with pytest.raises(ValidationError, match="同一 fork resource 不能重复选择"):
         SessionForkRequest.model_validate({**request, "anchor_item_id": "item", "resources": [
             {"resource_uri": "same-resource", "action": "omit"},

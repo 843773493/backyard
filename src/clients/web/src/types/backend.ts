@@ -80,7 +80,6 @@ export type {
   SessionForkCreationKind,
   SessionForkResourceAction,
   SessionForkResourceChoice,
-  SessionForkOwnerReference,
   SessionInformationSnapshot,
   InternalExecutionHistory,
   InternalExecutionStatus,

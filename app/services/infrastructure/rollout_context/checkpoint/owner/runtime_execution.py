@@ -272,9 +272,11 @@ class RuntimeExecutionOwnerMixin:
 
     def pause_execution_queue(
         self, session_id: str, thread_id: str, *, execution_id: str | None, operation_id: str | None = None,
+        expected_head: str | None = None, completed_execution_id: str | None = None,
     ) -> ExecutionQueuePause | None:
         return self._storage.executions.pause_execution_queue(
             session_id, thread_id, execution_id=execution_id, operation_id=operation_id,
+            expected_head=expected_head, completed_execution_id=completed_execution_id,
         )
 
     def resume_execution_queue(self, session_id: str, thread_id: str, *, pause_id: str, continuation_job_id: str | None = None) -> None:
@@ -1102,7 +1104,7 @@ class RuntimeExecutionOwnerMixin:
         attempt: int,
         provider: str,
         provider_request_id: str | None = None,
-        retry_of_model_call_id: str | None = None,
+        previous_model_call_id: str | None = None,
         assembly_id: str | None = None,
         dispatch_state: str = "ready",
         checkpoint_ns: str = "",
@@ -1116,7 +1118,7 @@ class RuntimeExecutionOwnerMixin:
             attempt=attempt,
             provider=provider,
             provider_request_id=provider_request_id,
-            retry_of_model_call_id=retry_of_model_call_id,
+            previous_model_call_id=previous_model_call_id,
             assembly_id=assembly_id,
             dispatch_state=dispatch_state,
             checkpoint_ns=checkpoint_ns, writer_connection=writer_connection,

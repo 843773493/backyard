@@ -112,23 +112,9 @@ export type ThreadActivity = Omit<WorkspaceProtocol.ThreadActivityDTO, "status" 
 export type SessionForkMode = "view_prefix_fork" | "last_completed_turn_fork" | "full_rollout_copy";
 export type SessionForkCreationKind = "new_session_main" | "new_child_thread";
 export type SessionForkResourceAction = "reuse_reference" | "retain_reference" | "copy_snapshot" | "omit" | "unsupported";
-export type SessionForkOwnerReference = Omit<WorkspaceProtocol.SessionForkOwnerReference, "kind"> & {
-  kind: "terminal" | "browser";
-};
-type SessionForkLiveResource = Omit<WorkspaceProtocol.WorkspaceResourceDTO, "source_thread" | "unattached_since" | "reclaim_at" | "error"> & {
-  source_thread: WorkspaceProtocol.WorkspaceResourceDTO["source_thread"] | null;
-  unattached_since?: string | null;
-  reclaim_at?: string | null;
-  error?: string | null;
-};
 export type SessionForkResourceChoice = {
   resource_uri: string;
-  owner_reference?: null;
   action: SessionForkResourceAction;
-} | {
-  resource_uri?: null;
-  owner_reference: SessionForkOwnerReference;
-  action: "reuse_reference" | "omit";
 };
 export type SessionForkRequest = Omit<WorkspaceProtocol.SessionForkRequest,
   "mode" | "anchor_mode" | "creation_kind" | "relationship" | "resources" | "goal" | "anchor_item_id" | "title" | "persistent_task_ids" | "naming_intent"
@@ -146,12 +132,11 @@ export type SessionForkRequest = Omit<WorkspaceProtocol.SessionForkRequest,
 };
 export type SessionForkOrigin = WorkspaceProtocol.SessionForkOriginDTO;
 export type SessionForkSourcePoint = Omit<WorkspaceProtocol.SessionForkSourcePointDTO,
-  "resource_mode" | "resource_anchor_mode" | "anchor_item_id" | "live_resources"
+  "resource_mode" | "resource_anchor_mode" | "anchor_item_id"
 > & {
   anchor_item_id: string | null;
   resource_mode: SessionForkMode;
   resource_anchor_mode: "inclusive" | "before";
-  live_resources: SessionForkLiveResource[];
 };
 /** 顶层 thread_id/thread_uri 是本次 fork 的目标 Thread；session 是其所属 Session，session.thread_id 标识该 Session 的 main Thread。 */
 export type SessionForkResult = Omit<WorkspaceProtocol.SessionForkResultDTO,
@@ -164,18 +149,13 @@ export type SessionForkResult = Omit<WorkspaceProtocol.SessionForkResultDTO,
   goal_id: string | null;
   pending_persistent_tasks?: Record<string, string>;
   resources: Array<Omit<WorkspaceProtocol.SessionForkResourceResult,
-    "resource_uri" | "action" | "availability" | "target_uri" | "reason" | "owner_reference" | "owner_resource" | "operation_state" | "committed_revision"
+    "resource_uri" | "action" | "availability" | "target_uri" | "reason"
   > & {
-    resource_uri?: string | null;
+    resource_uri: string;
     action: SessionForkResourceAction;
     availability: "available" | "unavailable";
     target_uri: string | null;
     reason: string | null;
-    owner_reference?: SessionForkOwnerReference | null;
-    owner_resource?: SessionForkLiveResource | null;
-    operation_state?: "not_dispatched" | "dispatching" | "committed" | "rejected" | null;
-    /** 本次 attach 的历史提交 revision；尚未提交时省略，当前 owner 版本见 owner_resource.owner_revision。 */
-    committed_revision?: number | null;
   }>;
 };
 
@@ -598,7 +578,9 @@ export type TurnAttachment = Omit<WorkspaceProtocol.TurnAttachmentDTO, "name" | 
   availability?: "available" | "unavailable" | null;
 };
 export type TurnHistoryGap = Omit<WorkspaceProtocol.TurnHistoryGapDTO, "logical_item_ordinal"> & { logical_item_ordinal?: number | null };
-export type TurnActivityStats = WorkspaceProtocol.TurnActivityStatsDTO;
+export type TurnActivityStats = Omit<WorkspaceProtocol.TurnActivityStatsDTO, "groups"> & {
+  groups?: WorkspaceProtocol.TurnActivityStatsDTO["groups"];
+};
 export type TurnDetailBatch = Omit<WorkspaceProtocol.TurnDetailBatchDTO, "items" | "next_cursor"> & {
   items: TurnDetail[];
   next_cursor?: string | null;
@@ -655,6 +637,7 @@ export type InternalExecutionStatus =
 /** execution 的 session_id/thread_id 保留历史 scope，可不同于所在 history page 的请求容器；它们仅用于目标本地 binding 校验，不用于重新寻址来源。 */
 export type InternalExecutionHistory = Omit<
   WorkspaceProtocol.InternalExecutionHistoryDTO,
+  | "groups"
   | "created_at"
   | "updated_at"
   | "history_gaps"
@@ -664,6 +647,7 @@ export type InternalExecutionHistory = Omit<
 > & {
   created_at: string;
   updated_at: string;
+  groups?: WorkspaceProtocol.InternalExecutionHistoryDTO["groups"];
   status: InternalExecutionStatus;
   history_gaps?: TurnHistoryGap[];
   response_items: TurnResponseItem[];

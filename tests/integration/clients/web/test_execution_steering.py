@@ -40,14 +40,14 @@ def steering_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
 _SCENARIOS = [
     "transcript", "steering", "goal-control", "thread-pause", "thread-interrupt", "recoverable-steering", "mixed-queue", "queue-pagination",
     "waiting-attachments", "waiting-attachments-recovery", "task-mailbox", "task-model-edit", "queue-history-short", "queue-history-long",
-    "control-natural", "control-crash",
+    "control-natural", "control-crash", "control-pause-tools", "control-pause-overlap", "control-interrupt-overlap",
     *(f"control-{action}-{load}" for action in ("interrupt", "pause")
       for load in ("normal", "stream", "rollout", "diagnostics")),
 ]
 
 
 @pytest.mark.parametrize(("scenario", "metadata_case"), [
-    pytest.param(scenario, {"gateway_app": (
+    pytest.param(scenario, {"responses": scenario.endswith("-overlap"), "gateway_app": (
         "tests.integration.clients.web.control_timing_gateway:app" if scenario.startswith("control-") or scenario == "thread-interrupt"
         else "tests.support.e2e_control.gateway_app:app"
     )}, id=scenario) for scenario in _SCENARIOS

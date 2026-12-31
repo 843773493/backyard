@@ -74,7 +74,7 @@ function toolFieldLines(rows: Array<[label: string, value: string]>): string {
 function terminalReceiptStatus(result: Record<string, unknown>): string {
   if (Object.prototype.hasOwnProperty.call(result, "exit_code")) return t("chat.tool.commandCompleted");
   if (result.status === "interactive") return t("chat.tool.interactiveTerminal");
-  return fieldText(result, "session_id") ? t("chat.tool.commandRunning") : "";
+  return result.status === "running" ? t("chat.tool.commandRunning") : "";
 }
 
 export function terminalToolTarget(item: TimelineItem) {
@@ -89,9 +89,8 @@ function formatTerminalToolContent(
   status: string,
   failure: string,
 ): ToolDetails {
-  const runningSessionId = fieldText(resultRecord, "session_id");
-  const terminalId = fieldText(resultRecord, "terminal_id") || runningSessionId;
-  const inputTerminalId = fieldText(inputRecord, "session_id");
+  const terminalUri = fieldText(resultRecord, "uri");
+  const inputTerminalUri = fieldText(inputRecord, "uri");
   const exitCode = fieldText(resultRecord, "exit_code");
   const output = fieldText(resultRecord, "output");
 
@@ -99,7 +98,7 @@ function formatTerminalToolContent(
     t("chat.tool.inputHeading"),
     toolFieldLines([
       [t("chat.tool.command"), fieldText(inputRecord, "cmd")],
-      [t("chat.tool.terminalId"), inputTerminalId && inputTerminalId !== terminalId ? markdownCode(inputTerminalId) : ""],
+      [t("chat.tool.terminalUri"), inputTerminalUri && inputTerminalUri !== terminalUri ? markdownCode(inputTerminalUri) : ""],
       [t("chat.tool.characters"), fieldText(inputRecord, "chars")],
       [t("chat.tool.wait"), fieldText(inputRecord, "yield_time_ms")],
       [t("chat.tool.outputLimit"), fieldText(inputRecord, "max_output_tokens")],
@@ -113,7 +112,7 @@ function formatTerminalToolContent(
     t("chat.tool.resultHeading"),
     toolFieldLines([
       [t("chat.tool.commandStatus"), status],
-      [t("chat.tool.terminalId"), terminalId ? markdownCode(terminalId) : ""],
+      [t("chat.tool.terminalUri"), terminalUri ? markdownCode(terminalUri) : ""],
       [t("chat.tool.exitCode"), exitCode],
       [t("chat.tool.outputChunkId"), fieldText(resultRecord, "chunk_id")],
       [t("chat.tool.originalTokens"), fieldText(resultRecord, "original_token_count")],

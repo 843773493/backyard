@@ -131,7 +131,7 @@ CancellationSignal._broadcast = _cancel
 service.transition_job_status = _status
 
 _input = ResourceNavigation.input_uri
-_run = AgentToolNode._arun_one
+_run = AgentToolNode._invoke_one
 
 
 def _read(self, value):
@@ -149,7 +149,7 @@ async def _run_tool(self, call, *args, **kwargs):
 
 
 ResourceNavigation.input_uri = _read
-AgentToolNode._arun_one = _run_tool
+AgentToolNode._invoke_one = _run_tool
 
 if _scenario.endswith("-stream"):
     _commit = MessageStreamStore._commit_locked

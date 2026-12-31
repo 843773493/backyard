@@ -259,14 +259,8 @@ export function useSessionForkDialog({
         publishedTitle = forkResult.title;
         await publishFork(submittedDialog.sourceWorkspaceId, forkResult, selectionIntent);
       }
-      const unavailable = forkResult.resources.filter(resource =>
-        resource.owner_reference && resource.action !== "omit" && resource.availability === "unavailable");
       const pendingTasks = Object.values(forkResult.pending_persistent_tasks ?? {});
-      const warning = [
-        unavailable.length ? t('navigation.fork.createdResourcesUnavailable', forkResult.thread_id, unavailable.map(resource =>
-          `${resource.owner_reference!.resource_id}：${resource.reason ?? t('navigation.fork.ownerUnverified')}`).join(t('navigation.errorSeparator'))) : null,
-        pendingTasks.length ? t('navigation.fork.taskCopyFailed', pendingTasks.join(t('navigation.errorSeparator'))) : null,
-      ].filter(Boolean).join(t('navigation.errorSeparator'));
+      const warning =         pendingTasks.length ? t('navigation.fork.taskCopyFailed', pendingTasks.join(t('navigation.errorSeparator'))) : null;
       if (warning) {
         setForkDialog({ ...submittedDialog, frozenRequest, publishedTitle, submitting: false, error: warning });
         return;

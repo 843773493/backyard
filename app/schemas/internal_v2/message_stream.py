@@ -102,6 +102,17 @@ class MessageStreamItemAnchorDTO(_MessageStreamDTO):
     view_id: str = Field(min_length=1)
     view_revision: int = Field(ge=0)
     carrier_type: str | None = None
+    tool_attempt_id: str | None = Field(default=None, min_length=1)
+
+
+class StreamHistoryHandoffDTO(_MessageStreamDTO):
+    view_id: str = Field(min_length=1)
+    view_revision: int = Field(ge=0)
+    snapshot_seq: int = Field(ge=1)
+    tool_count: int = Field(ge=0)
+    reasoning_count: int = Field(ge=0)
+    subcall_count: int = Field(ge=0)
+    item_count: int = Field(ge=0)
 
 
 class MessageStreamBlockSnapshotDTO(_MessageStreamDTO):
@@ -160,6 +171,7 @@ class MessageStreamToolCallDTO(_MessageStreamDTO):
     arguments: MessageStreamJsonObject | None = None
     status: str | None = None
     arguments_complete: bool | None = None
+    adopted: bool | None = None
     completion_reason: str | None = None
     started_seq: int | None = Field(default=None, ge=0)
     last_event_seq: int | None = Field(default=None, ge=0)
@@ -238,6 +250,7 @@ class MessageStreamActiveStateDTO(_MessageStreamDTO):
     activity_id: str | None = None
     activity_kind: str | None = None
     status: str = Field(min_length=1)
+    outcome: ToolExecutionOutcome | None = None
     last_kind: str | None = None
     last_phase: str | None = None
     reason: str | None = None
@@ -273,6 +286,7 @@ class MessageStreamSnapshotDTO(_MessageStreamDTO):
     execution_id: str | None = None
     started_at: str | None = None
     snapshot_seq: int = Field(ge=0)
+    history_handoff: StreamHistoryHandoffDTO | None = None
     stream_epoch: str = Field(min_length=1, max_length=64)
     stream_status: StreamStatus
     agent_loop_status: str = Field(min_length=1)

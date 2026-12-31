@@ -15,7 +15,7 @@ from app.agents.agents_md_publication import (
     publish_agents_md_chain,
     register_workspace_agents_md_file,
 )
-from app.core.distribution_identity import load_distribution_id
+from app.core.distribution_identity import load_distribution_identity
 from app.core.env import get_project_root
 from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import failure_detail
@@ -92,6 +92,7 @@ class SkillCatalogSource:
     priority: int = 0
     plugin: PluginSkillSourceDTO | None = None
     codex_frontmatter: bool = False
+    distribution_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,15 +190,17 @@ def build_workspace_skill_catalog(
         "workspace": (resolved_workspace_root / ".bkyd" / "skills", workspace_id, None),
         "workspace-codex": (resolved_workspace_root / CODEX_WORKSPACE_SKILL_ROOT, workspace_id, None),
     }
-    if bundled_skill_groups:
+    distribution = load_distribution_identity() if bundled_skill_groups else None
+    if distribution is not None:
         roots["inline"] = (
             (project_root or get_project_root()) / "resources" / "skills",
-            load_distribution_id(), bundled_skill_groups,
+            distribution.distribution, bundled_skill_groups,
         )
     directory_ids = {
         layer: file_registry.register_skill_directory(
             root=root, scope="workspace" if layer == "workspace-codex" else layer,
             scope_id=scope_id, declared_entries=names,
+            distribution_id=distribution.distribution_id if layer == "inline" and distribution else None,
         ).directory_id
         for layer, (root, scope_id, names) in roots.items()
     }
@@ -290,7 +293,7 @@ def _accepted_skill_sources(
                 source = SkillCatalogSource(
                     "workspace" if codex else layer, entry.name, entry.path, entry.uri,
                     entry.entry_identity, entry.source_id, directory_id,
-                    priority=-1 if codex else 0, codex_frontmatter=codex,
+                    priority=-1 if codex else 0, codex_frontmatter=codex, distribution_id=entry.distribution_id,
                 )
                 sources.append(source)
                 raw = file_registry.snapshot(entry.uri)
@@ -323,6 +326,7 @@ def _publish_workspace_skill_catalog(
     derivations = tuple(SkillDerivationEntry(
         source.name, source.layer, source.entry_identity, source.source_id, source.display_uri,
         source.priority, source.plugin, codex_frontmatter=source.codex_frontmatter,
+        distribution_id=source.distribution_id,
     ) for source in batch.sources)
     catalog_id = "skill-entry:workspace:catalog:catalog"
     with registry.publication():

@@ -1,6 +1,4 @@
 export function bindBrowserToolbarEvents({
-  browserId,
-  ownerCommand,
   attachToggle,
   refreshStateButton,
   backButton,
@@ -8,9 +6,6 @@ export function bindBrowserToolbarEvents({
   reloadButton,
   addressInput,
   urlForm,
-  closeBrowserButton,
-  deleteBrowserButton,
-  confirmDelete,
   isAttached,
   attach,
   detach,
@@ -47,25 +42,5 @@ export function bindBrowserToolbarEvents({
       return;
     }
     navigate(targetUrl);
-  });
-
-  closeBrowserButton.addEventListener("click", async () => {
-    if (!browserId) {
-      setStatus("URL 缺少 browserId 参数", true);
-      return;
-    }
-    await ownerCommand("stop");
-  });
-
-  deleteBrowserButton.addEventListener("click", async () => {
-    if (!browserId) {
-      setStatus("URL 缺少 browserId 参数", true);
-      return;
-    }
-    if (!confirmDelete()) {
-      return;
-    }
-    detach();
-    await ownerCommand("delete");
   });
 }

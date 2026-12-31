@@ -800,7 +800,8 @@ class RolloutExecutionQueueMixin:
         )
 
     def pause_execution_queue(self, session_id: str, thread_id: str, *,
-                              execution_id: str | None, operation_id: str | None = None) -> ExecutionQueuePause | None:
+                              execution_id: str | None, operation_id: str | None = None,
+                              expected_head: str | None = None, completed_execution_id: str | None = None) -> ExecutionQueuePause | None:
         control_id = f"thread-pause:{thread_id}:{operation_id}" if operation_id is not None else None
         with self._storage.write_connection(session_id, thread_id) as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -808,6 +809,16 @@ class RolloutExecutionQueueMixin:
                 "SELECT 1 FROM control_events WHERE control_id=?", (control_id,),
             ).fetchone():
                 return None
+            if expected_head is not None:
+                head = self._queue_head(connection)
+                if head is None or head[0] != expected_head or head[8] is not None:
+                    return None
+                if self._read_queue_pause(connection, session_id, thread_id, "") is not None:
+                    return None
+                try:
+                    self._require_dispatch_boundary(connection, checkpoint_ns="", completed_execution_id=completed_execution_id)
+                except QueueOrderConflictError:
+                    return None
             # 用户重复暂停可以确认当前门；系统停止结算仍可解除原执行绑定。
             conflict = ("DO NOTHING" if control_id is not None else "DO UPDATE SET execution_id=excluded.execution_id")
             connection.execute(

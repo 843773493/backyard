@@ -20,7 +20,7 @@ from app.abstractions.terminal.resources import (
     TerminalRequestError,
 )
 from app.abstractions.workspace_resources import (
-    ResourceAssociationMissing,
+    ResourceAlreadyDeleted,
     ResourceChanges,
 )
 from app.core.exceptions import NotFoundError
@@ -93,20 +93,15 @@ class TerminalCompletionNotificationService:
 
     async def scan_once(self, resource_ids: ResourceChanges = None) -> None:
         errors: list[Exception] = []
-        if resource_ids is None:
-            try:
-                await self._terminal_client.sweep_orphans()
-            except ExceptionGroup as error:
-                errors.append(error)
-        terminal_resources = await self._terminal_client.list_resources(resource_ids=resource_ids)
+        terminal_resources = await self._terminal_client.list_resources(resource_ids=resource_ids, include_deleted=True)
         for terminal_resource in terminal_resources:
             if not self._is_candidate(terminal_resource):
                 continue
             try:
                 await self._dispatch_terminal(terminal_resource)
-            except (SessionDeletionPendingError, NotFoundError, ResourceAssociationMissing) as error:
-                logger.info("Terminal 来源 Session 或 Thread 关联已释放，跳过完成通知: %s", error)
-            except TerminalCompletionSuperseded as error:
+            except (SessionDeletionPendingError, NotFoundError) as error:
+                logger.info("Terminal 目标 Session 或 Thread 已释放，跳过完成通知: %s", error)
+            except (ResourceAlreadyDeleted, TerminalCompletionSuperseded) as error:
                 logger.info("Terminal 完成事件已失效，跳过原完成通知: %s", error)
             except (ConnectionError, TimeoutError, URLError, ResourceConflict) as error:
                 errors.append(error)
@@ -115,8 +110,9 @@ class TerminalCompletionNotificationService:
 
     async def _dispatch_terminal(self, terminal_resource: dict[str, object]) -> None:
         terminal_id = self._required_string(terminal_resource, "terminal_id")
-        owner_session_id = self._required_string(terminal_resource, "session_id")
-        thread_id = self._required_string(terminal_resource, "source_thread_id")
+        command = self._terminal_client.command_source(terminal_id)
+        owner_session_id, thread_id = command.session_id, command.thread_id
+        source_execution_id = command.execution_id
         completion_event_id = self._required_string(
             terminal_resource, "completion_event_id"
         )
@@ -129,7 +125,7 @@ class TerminalCompletionNotificationService:
             session_id=owner_session_id,
             thread_id=thread_id,
             holder_id=f"terminal-monitor:{terminal_id}",
-            operation_id=completion_event_id,
+            operation_id=completion_event_id, source_execution_id=source_execution_id,
         ) as operation:
             claim = await operation.claim_terminal_completion_notification(
                 terminal_id,
@@ -147,7 +143,7 @@ class TerminalCompletionNotificationService:
                 session_id=owner_session_id,
                 thread_id=thread_id,
                 holder_id=f"terminal-monitor:{terminal_id}",
-                operation_id=completion_event_id,
+                operation_id=completion_event_id, source_execution_id=source_execution_id,
             ) as completion:
                 await completion.finish_terminal_completion_notification(
                     terminal_id,
@@ -157,18 +153,36 @@ class TerminalCompletionNotificationService:
                 )
 
         try:
-            source_execution_id = (
-                None if claim.get("source_execution_id") is None
-                else self._required_string(claim, "source_execution_id")
-            )
-            source = None if source_execution_id is None else await asyncio.to_thread(
+            # 通知提交和 PTY 确认之间可能被中断。已有回执沿原队列恢复，不重新拼消息。
+            if await self._result_dispatcher.recover_background_result(
+                owner_session_id, thread_id, idempotency_key=completion_event_id,
+            ):
+                dispatched = True
+                return
+            source = await asyncio.to_thread(
                 self._saver.execution_queue_input, owner_session_id, thread_id, source_execution_id,
             )
-            gateway_token = set_current_gateway_id(source.gateway_id if source else None)
-            request_token = set_current_request_id(source.request_id if source else None)
+            if source is None:
+                raise ResourceConflict("终端完成通知缺少原执行的请求身份")
+            gateway_token = set_current_gateway_id(source.gateway_id)
+            request_token = set_current_request_id(source.request_id)
             try:
+                terminal = claim["terminal"]
+                if not isinstance(terminal, dict):
+                    raise TypeError("终端完成通知缺少领取时的命令事实")
+                if terminal["status"] == "deleted":
+                    code = terminal.get("last_command_exit_code")
+                    outcome = f"退出码为 {code}" if type(code) is int else "退出码未知"
+                    control = f"后台终端命令已经结束，{outcome}。终端已删除，无法再读取输出。不要自动重复执行原命令。"
+                else:
+                    control = (
+                        "后台终端命令已经结束。使用 write_stdin 读取 uri="
+                        f"{self._terminal_client.terminal_uri(terminal_id)} 的最终未消费输出，并根据结果继续完成当前任务。"
+                        "不要仅根据完成通知推断命令成功。"
+                    )
                 await self._submit_follow_up(
-                    owner_session_id, thread_id, terminal_id, completion_event_id, command_start_sequence, source_execution_id,
+                    owner_session_id, thread_id, terminal_id, completion_event_id, command_start_sequence,
+                    source_execution_id, control,
                 )
                 dispatched = True
             finally:
@@ -183,18 +197,14 @@ class TerminalCompletionNotificationService:
 
     async def _submit_follow_up(
         self, session_id: str, thread_id: str, terminal_id: str,
-        completion_event_id: str, command_start_sequence: int, source_execution_id: str | None,
+        completion_event_id: str, command_start_sequence: int, source_execution_id: str, control: str,
     ) -> None:
         await self._result_dispatcher.submit_background_result(
             session_id,
             thread_id,
             internal_message_factory.build(
                 kind="terminal_execution_completed",
-                control=(
-                    "后台终端命令已经结束。使用 write_stdin 读取 session_id="
-                    f"{terminal_id} 的最终未消费输出，并根据结果继续完成当前任务。"
-                    "不要仅根据完成通知推断命令成功。"
-                ),
+                control=control,
                 metadata={
                     "terminal_completion_event_id": completion_event_id,
                     "terminal_id": terminal_id,
@@ -204,7 +214,7 @@ class TerminalCompletionNotificationService:
             ),
             source_id=f"terminal:{terminal_id}:completion",
             idempotency_key=completion_event_id,
-            batch=f"terminal:{source_execution_id or completion_event_id}",
+            batch=f"terminal:{source_execution_id}",
             source_execution_id=source_execution_id,
         )
 
@@ -276,12 +286,9 @@ class TerminalCompletionNotificationService:
 
     @staticmethod
     def _is_candidate(terminal_resource: dict[str, object]) -> bool:
-        associations = terminal_resource.get("thread_associations")
         return (
-            terminal_resource.get("status") in {"running", "completed"}
+            terminal_resource.get("status") in {"running", "completed", "deleted"}
             and terminal_resource.get("reconciliation_status") == "verified"
-            and isinstance(associations, list)
-            and terminal_resource.get("source_thread") in associations
             and terminal_resource.get("model_backgrounded") is True
             and terminal_resource.get("last_command_status") == "completed"
             and (

@@ -52,6 +52,11 @@ def theme_preview_backend(request: pytest.FixtureRequest, integration_workspace_
         "custom_llm_provider": "openai",
     })
     settings = configuration["settings"]["workspace"]
+    if "bundled_workspace_team" in request.fixturenames:
+        request.getfixturevalue("bundled_workspace_team")(context.backyard_home_for_node(request.node.nodeid))
+        settings["plugins"] = {"runtime": {"entries": [
+            {"package_id": "backyard.team", "package_version": "@bundled", "plugin_id": "team", "enabled": True},
+        ]}}
     settings["llm"]["providers"]["primary"]["models"]["default"]["model"] = "theme-preview"
     settings["llm"]["model_plans"]["default"]["fallbacks"] = []
     for agent in settings["agents"].values():

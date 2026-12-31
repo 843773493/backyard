@@ -1,3 +1,4 @@
+import type { IInstantiationService } from '../../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { t } from '../../../../shared/core/i18n/index.js';
 import { HttpRequestError } from '../../../../web/src/api/http.js';
 import { errorSummary } from '../../../../web/src/utils/errorMessage.js';
@@ -10,7 +11,7 @@ import type { SourceSettings } from '../sources/editor.js';
 import { pickSyncSource, sourceCaption } from '../sources/sourceTree.js';
 import { ConfigurationSourceOwner, settingsSourceScope } from '../sources/sourceOwner.js';
 
-export async function syncDefinitions(source: SourceSettings, kind: 'providers' | 'model_plans' | 'agents' | undefined,
+export async function syncDefinitions(instantiation: IInstantiationService, source: SourceSettings, kind: 'providers' | 'model_plans' | 'agents' | undefined,
   quick: IQuickInputService, dialogs: IDialogService, lifetime: ReturnType<typeof createManagementTargetLifecycle>,
   checkView: () => void): Promise<boolean> {
   const document = source.document;
@@ -61,7 +62,7 @@ export async function syncDefinitions(source: SourceSettings, kind: 'providers' 
     const workspaceLabel = targetWorkspace ? workspaceLabels(targetWorkspaces)(targetWorkspace) : document.workspace_id;
     const destinationLabel = sourceCaption(document);
     const destination = [targetLabel, workspaceLabel, destinationLabel].join(' · ');
-    const origin = await pickSyncSource(quick, originLife.token, graph, keys,
+    const origin = await pickSyncSource(instantiation, quick, originLife.token, graph, keys,
       [target.label, workspace.label].join(' · '), destination);
     if (!origin) return false;
     checkOrigin();

@@ -187,7 +187,7 @@ async def test_cancelled_initial_intent_is_closed_without_dispatching_a_real_res
                     await asyncio.gather(creating, return_exceptions=True)
             record = owner._store.get(rid)
             assert record is not None and record.status == "deleted" and record.reconciliation_status == "verified"
-            assert record.owner_revision == 1 and not record.thread_associations
+            assert record.owner_revision == 1
             assert not owner._resource_lock(rid).locked() and not owner._leases.leases_for_resource(rid)
             listing = await client.get("/api/v1/resources", params={"kind": kind})
             assert listing.status_code == 200, listing.text

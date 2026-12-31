@@ -15,6 +15,7 @@ from app.agents.tool_invocation_context import (
 )
 from app.container import AppContainer, WorkspaceContainerRegistry
 from app.core.execution_admission_context import execution_admission_scope
+from app.core.execution_identity import get_current_gateway_id, reset_current_gateway_id, set_current_gateway_id
 from app.core.identifier import create_prefixed_id
 from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
 from app.core.path_utils import catalog_provider_scope
@@ -39,6 +40,7 @@ WorkspaceToolRuntime = tuple[AppContainer, str, ToolInvocationContext]
 async def workspace_tool_runtime(
     workspace_root: Path,
     *,
+    gateway_id: str | None = None,
     application: FastAPI | None = None,
     startup_mount: MountedWorkspace | None = None,
 ) -> AsyncIterator[WorkspaceToolRuntime]:
@@ -54,6 +56,8 @@ async def workspace_tool_runtime(
     ):
         container = registry.get(workspace_id)
         with ExitStack() as runtime_cleanup:
+            if gateway_id is not None:
+                runtime_cleanup.callback(reset_current_gateway_id, set_current_gateway_id(gateway_id))
             runtime_cleanup.callback(container.session_catalog.close)
             runtime_cleanup.callback(container.workspace_activity_service.store.close)
             if application is not None:
@@ -95,7 +99,7 @@ async def workspace_tool_session(
                 execution_binding=identity, message_id=message_id,
                 agent_id=session.initial_thread_selection.agent_id,
                 model_plan_id=session.initial_thread_selection.model_plan_id,
-                queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
+                queue_dispatch_policy="after_execution", gateway_id=get_current_gateway_id(), request_id=None,
                 created_at=now.isoformat(),
             ),
         )

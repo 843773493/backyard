@@ -496,12 +496,12 @@ async def test_model_outcome_and_following_registration_roll_back_together(
     storage, carrier_saver, registered_carrier_model_call, monkeypatch,
 ):
     from app.services.infrastructure.rollout_context.checkpoint import write_queue
-    from app.services.orchestration.execution_step.model_call import (
-        StepModelCallAdapter,
+    from app.services.orchestration.execution.model_call import (
+        ExecutionModelCallAdapter,
     )
 
     thread = registered_carrier_model_call
-    adapter = StepModelCallAdapter(
+    adapter = ExecutionModelCallAdapter(
         checkpointer=carrier_saver, session_id=SESSION_ID, thread_id=thread, job_id="job", checkpoint_ns="",
     )
     # 两项已经一起排队。后继登记失败不得提前提交前项，或向观察者发出登记回执。

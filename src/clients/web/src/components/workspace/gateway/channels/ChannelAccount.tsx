@@ -1,7 +1,7 @@
 import ChannelDelivery from './ChannelDelivery.js';
 import TooltipButton, { TooltipText } from '../../../overlays/TooltipButton.js';
 import PanelFeedback from '../../../feedback/PanelFeedback.js';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from '../../../../../../shared/core/i18n/index.js';
 import { changeChannelAccount, changeChannelBinding } from '../../../../api/gateway/channels.js';
 import type { ChannelAccountDTO, ChannelBindingTarget, ChannelConfigMutation, ChannelGatewayTarget, ChannelProviderDTO, ChannelSnapshotDTO } from '@backyard/protocol/json/gateway/v2/channels';
@@ -63,16 +63,16 @@ export function ChannelChat({ chat, target, workspaces, mutate, onOpenThread }: 
   </div>;
 }
 
-export default function ChannelAccount({ account, provider, chats, target, snapshot, workspaces, config, mutate, onRegister, onShowActions, onOpenThread, filtering, onOpenAccount, reveal }: {
-  onOpenAccount?: (id: string) => void; reveal?: { id: string };
-  filtering: boolean; account: ChannelAccountDTO; provider?: ChannelProviderDTO; chats: ChatRow[]; target: ChannelGatewayTarget; snapshot: ChannelSnapshotDTO;
-  workspaces: GatewayWorkspace[]; config: () => ChannelConfigMutation; mutate: ReturnType<typeof useChannelSnapshot>['mutate'];
+export default function ChannelAccount({ account, provider, target, snapshot, config, mutate, onRegister, onShowActions,
+  initiallyExpanded = false, subtitle, action, children, reveal }: {
+  initiallyExpanded?: boolean; subtitle?: string; action?: ReactNode; children: ReactNode; reveal?: { id: string };
+  account: ChannelAccountDTO; provider?: ChannelProviderDTO; target: ChannelGatewayTarget; snapshot: ChannelSnapshotDTO;
+  config: () => ChannelConfigMutation; mutate: ReturnType<typeof useChannelSnapshot>['mutate'];
   onRegister: (selection: ChannelRegistration) => void; onShowActions: (anchor: HTMLElement, actions: ConnectionMenuAction[]) => void;
-  onOpenThread: (target: ChannelBindingTarget) => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false), [error, setError] = useState<string>();
   const confirm = useWarmConfirm();
-  const [expanded, setExpanded] = useState(!!onOpenAccount);
+  const [expanded, setExpanded] = useState(initiallyExpanded);
   const heading = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!reveal) return;
@@ -97,15 +97,14 @@ export default function ChannelAccount({ account, provider, chats, target, snaps
         <span className={`codicon codicon-chevron-${expanded ? 'down' : 'right'}`} aria-hidden="true" />
         <span className="gateway-channel-avatar codicon codicon-account" aria-hidden="true" />
         <span className="gateway-channel-info"><strong>{account.display_name || account.platform_identity}</strong>
-          {onOpenAccount && <small>{provider?.name}</small>}</span>
+          {subtitle && <small>{subtitle}</small>}</span>
       </button>
       <span className={`gateway-status gateway-channel-status ${account.connection_state === 'connected' ? 'is-connected' : ''}`}>{channelState(account.connection_state)}</span>
       <div className="gateway-channel-actions">
         {(error || account.failure) && <PanelFeedback message={[error, account.failure?.message].filter(Boolean).join("\n")} />}
         <button type="button" disabled={busy || transitioning || !writable || !active && account.connection_state === 'unavailable'}
           onClick={() => void run(active ? 'stop' : 'start')}>{t(active ? 'channels.stop' : 'channels.start')}</button>
-        {onOpenAccount && <button type="button" className="gateway-channel-icon-button" aria-label={t('channels.accountSettings')}
-          onClick={() => onOpenAccount(account.account_id)}><span className="codicon codicon-settings-gear" aria-hidden="true" /></button>}
+        {action}
         <button type="button" className="gateway-channel-icon-button" aria-label={t('channels.accountActions')} disabled={busy}
           onClick={event => onShowActions(event.currentTarget, [
             { id: 'credentials', label: t('channels.replaceCredentials'), enabled: writable && provider?.runtime_state === 'ready' && provider.registration_methods.includes('credentials'),
@@ -114,12 +113,6 @@ export default function ChannelAccount({ account, provider, chats, target, snaps
           ])}><span className="codicon codicon-ellipsis" aria-hidden="true" /></button>
       </div>
     </div>
-    {expanded && (onOpenAccount ? chats.length ? <div className="gateway-channel-chat-list">{chats.map(chat => <ChannelChat key={chatKey(chat.identity)} chat={chat}
-      target={target} workspaces={workspaces} mutate={mutate} onOpenThread={onOpenThread} />)}</div>
-      : !filtering && <p className="gateway-channel-hint gateway-channel-discovery-hint">{t(active ? 'channels.discoverHint' : 'channels.startHint')}</p> :
-    <div className="gateway-channel-details gateway-channel-account-details" aria-label={t('channels.accountDetails')}>
-      <dl><dt>{t('channels.platformIdentity')}</dt><dd>{account.platform_identity}</dd><dt>{t('channels.accountIdentity')}</dt><dd>{account.account_id}</dd>
-        <dt>{t('channels.appSecret')}</dt><dd>{t(account.credentials_configured ? 'channels.secretConfigured' : 'channels.secretMissing')}</dd></dl>
-    </div>)}
+    {expanded && children}
   </article>;
 }

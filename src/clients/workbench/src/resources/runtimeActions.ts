@@ -5,6 +5,9 @@ import { IDialogService } from '../../upstream/src/vs/platform/dialogs/common/di
 import { IInstantiationService, type ServicesAccessor } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { ContextKeyExpr } from '../../upstream/src/vs/platform/contextkey/common/contextkey.js';
+import { IClipboardService } from '../../upstream/src/vs/platform/clipboard/common/clipboardService.js';
+import { getActiveWindow } from '../../upstream/src/vs/base/browser/dom.js';
+import { BrowserEditorInput, BrowserEditorPane } from './browserEditor.js';
 import { IListService } from '../../upstream/src/vs/platform/list/browser/listService.js';
 import { IEditorGroupsService } from '../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
 import { resolveCommandsContext } from '../../upstream/src/vs/workbench/browser/parts/editor/editorCommandsContext.js';
@@ -13,14 +16,13 @@ import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/co
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IViewsService } from '../../upstream/src/vs/workbench/services/views/common/viewsService.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import { controlWorkspaceResource, createWorkspaceTerminal, getWorkspaceResource, listWorkspaceResources, setTerminalAppearance, type ResourceAction, type ResourceThreadRef, type WorkspaceResourceDTO } from '../../../web/src/api/workspaceResources.js';
+import { controlWorkspaceResource, createWorkspaceTerminal, getWorkspaceResource, listWorkspaceResources, setTerminalAppearance, type ResourceAction, type WorkspaceResourceDTO } from '../../../web/src/api/workspaceResources.js';
 import { terminalActions } from '../../../web/src/components/panels/bottomPanel/terminalActions.js';
-import { gatewayWorkspaceKey, workspaceRequestKey, workspaceRequestTargetFromKey, requireGatewayWorkspaceRequestTarget, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { terminalName } from '../../../web/src/components/panels/bottomPanel/TerminalViewer.js';
+import { gatewayWorkspaceOwner, runtimeResourceUri, gatewayWorkspaceKey, workspaceRequestKey, requireGatewayWorkspaceRequestTarget, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { resourceActionLabels, resourceActionMessageKeys, settleWorkspaceResourceOperation, workspaceResourceName, type WorkspaceResourceActionSource } from '../../../web/src/hooks/workspace/resourceActions.js';
 import { gateway } from '../workspace/agentApi.js';
-import { captureSearchOwner, type SearchInvocationOptions } from '../search/target.js';
-import type { ResourcePick } from '../search/quickAccess/quickAccessPicks.js';
-import { ThreadInput } from '../sessions/threadInput.js';
+import { captureSearchOwner } from '../search/target.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { TerminalEditorInput, TerminalEditorPane, inputTerminalName, pickTerminalIcon, terminalScheme, terminalUri, workspaceTerminalViewId } from './terminalEditor.js';
 import { createManagementTargetLifecycle } from '../workspace/managementTarget.js';
@@ -31,20 +33,16 @@ export const resourceFocusCommand = 'backyard.resource.focus';
 export interface RuntimeResourceCommandTarget {
   owner: WorkspaceRouteOwner;
   resource: WorkspaceResourceDTO | Pick<WorkspaceResourceDTO, 'resource_id' | 'owner_revision'>;
-  thread?: ResourceThreadRef;
   source?: WorkspaceResourceActionSource;
 }
 
-/** 保留原 owner 的能力和 revision；Thread 关联与资源寿命分别执行，不相互替代。 */
+/** 保留原 owner 的能力和 revision，删除确认后再次核验来源和权限。 */
 async function runResourceAction(accessor: ServicesAccessor, action: ResourceAction,
   supplied?: RuntimeResourceCommandTarget): Promise<WorkspaceResourceDTO | undefined> {
   const editors = accessor.get(IEditorService), quick = accessor.get(IQuickInputService);
   const dialogs = accessor.get(IDialogService), notifications = accessor.get(INotificationService);
   const initial = workspaceContext.getSnapshot(), origin = editors.activeEditor;
-  const explicit = supplied ? { ...supplied, owner: { ...supplied.owner }, resource: structuredClone(supplied.resource),
-    thread: supplied.thread ? { ...supplied.thread } : undefined } : undefined;
-  const originThread = origin instanceof ThreadInput ? { owner: { ...origin.owner },
-    thread: { session_id: origin.owner.sessionId, thread_id: origin.owner.threadId } } : undefined;
+  const explicit = supplied ? { ...supplied, owner: { ...supplied.owner }, resource: structuredClone(supplied.resource) } : undefined;
   if (!initial.gatewayId) throw new Error(t('workbench.resource.gatewayNotLoaded'));
   let invalidated = false;
   const release = onGatewayTokenInvalidated(0, () => { invalidated = true; });
@@ -86,40 +84,10 @@ async function runResourceAction(accessor: ServicesAccessor, action: ResourceAct
     if (resource.workspace_id !== owner.workspaceId) throw new Error(t('workbench.resource.ownerMismatch'));
     if (resource.kind !== 'terminal' && resource.kind !== 'browser') throw new Error(t('workbench.resource.unsupportedKind'));
     if (!resource.available_actions.includes(action)) throw new Error(t('workbench.resource.actionUnavailable', resourceActionLabels[action]));
-    if (action === 'stop' && explicit?.thread && !resource.thread_associations.some(ref => ref.session_id === explicit.thread!.session_id && ref.thread_id === explicit.thread!.thread_id)) {
-      throw new Error(t('workbench.resource.threadNotAssociated'));
-    }
-    let thread = action === 'attach' || action === 'detach' ? explicit?.thread : undefined;
-    if (action === 'attach' && !thread && originThread?.owner.gatewayId === owner.gatewayId && originThread.owner.workspaceId === owner.workspaceId) thread = originThread.thread;
-    if (action === 'attach' && !thread) {
-      const providerOptions: SearchInvocationOptions = { searchOwners: [owner], searchRoute: workspaceRequestTargetFromKey(workspaceKey), resourceSelection: 'thread' };
-      const selected = await quick.quickAccess.pick('thread ', { preserveValue: true, enabledProviderPrefixes: ['thread '],
-        placeholder: t('workbench.resource.chooseAttachThread'), providerOptions });
-      assertAccess();
-      if (!selected?.length) return;
-      const selectedResource = (selected[0] as ResourcePick).resource;
-      if (!selectedResource || selectedResource.scheme !== 'backyard-thread') throw new Error(t('workbench.resource.ownerMismatch'));
-      const selectedOwner = ThreadInput.fromResource(selectedResource).owner;
-      if (selectedOwner.gatewayId !== owner.gatewayId || selectedOwner.workspaceId !== owner.workspaceId) throw new Error(t('workbench.resource.ownerMismatch'));
-      thread = { session_id: selectedOwner.sessionId, thread_id: selectedOwner.threadId };
-    }
-    if (action === 'detach' && !thread) {
-      const associations = [...new Map(resource.thread_associations.map(ref => [`${ref.session_id}/${ref.thread_id}`, ref])).values()];
-      if (!associations.length) throw new Error(t('workbench.resource.threadNotAssociated'));
-      thread = (await quick.pick(associations.map(ref => ({ label: ref.thread_id, description: ref.session_id, thread: ref })),
-        { title: t('workbench.resource.chooseDetachThread') }))?.thread;
-      if (!thread) return;
-    }
-    if (action === 'detach' && !resource.thread_associations.some(ref => ref.session_id === thread!.session_id && ref.thread_id === thread!.thread_id)) {
-      throw new Error(t('workbench.resource.threadNotAssociated'));
-    }
-    if (action === 'attach' && resource.retention_scope === 'thread'
-      && (resource.source_thread?.session_id !== thread!.session_id || resource.source_thread.thread_id !== thread!.thread_id)) {
-      throw new Error(t('workbench.resource.temporaryThreadOnly'));
-    }
-    if (action === 'delete' && !explicit?.source) {
+    if (action === 'delete') {
       const confirmed = await dialogs.confirm({ type: 'warning', message: t(resource.kind === 'terminal' ? 'workbench.resource.deleteTerminal' : 'workbench.resource.deleteBrowser'),
-        detail: workspaceResourceName(resource), primaryButton: t('resources.deleteResource') });
+        detail: t(resource.kind === 'browser' && resource.metadata?.persistent === true ? 'bottom.browser.deleteProfile'
+          : resource.status === 'running' ? 'workbench.resource.deleteRunning' : 'workbench.resource.deleteRecord', workspaceResourceName(resource)), primaryButton: t('resources.deleteResource') });
       if (!confirmed.confirmed) return;
     }
     assertAccess();
@@ -130,10 +98,10 @@ async function runResourceAction(accessor: ServicesAccessor, action: ResourceAct
       if (gatewayWorkspaceKey(source.route ?? owner) !== gatewayWorkspaceKey(owner)
         || source.workspaceKey !== gatewayWorkspaceKey(owner) || source.resource.resource_id !== resource.resource_id
         || source.resource.owner_revision !== resource.owner_revision) throw new Error(t('workbench.resource.sourceMismatch'));
-      result = await source.run(action, thread);
+      result = await source.run(action);
     } else {
       const settled = await settleWorkspaceResourceOperation(0, workspaceKey, resource.kind, () => {
-        assertAccess(); return controlWorkspaceResource(0, workspaceKey, resource, action, thread);
+        assertAccess(); return controlWorkspaceResource(0, workspaceKey, resource, action);
       }, () => !invalidated);
       if (!settled.succeeded) throw new Error(settled.error, { cause: settled.cause });
       result = settled.resource;
@@ -194,15 +162,62 @@ registerAction2(class extends Action2 {
     const snapshot = workspaceContext.getSnapshot();
     if (snapshot.loading || !snapshot.gatewayId) await workspaceContext.ensureReady();
     const owner = captureSearchOwner(editors, origin ?? null);
-    const thread = origin instanceof ThreadInput ? { session_id: origin.owner.sessionId, thread_id: origin.owner.threadId } : null;
     const lifetime = createManagementTargetLifecycle(t('workbench.resource.accessChanged'));
     try {
-      const resource = await createWorkspaceTerminal(0, workspaceRequestKey(owner), thread, 'workspace');
+      const resource = await createWorkspaceTerminal(0, workspaceRequestKey(owner), null, 'workspace');
       lifetime.check();
       await commands.executeCommand(resourceFocusCommand, { owner, resource });
     } finally { lifetime.dispose(); }
   }
 });
+
+// 右键命令使用被点击的编辑器。命令面板只使用当前窗口的活动组。
+for (const [kind, scheme, title, original] of [
+  ['terminal', terminalScheme, 'navigation.clipboard.copyUri', 'Copy URI'],
+  ['browser', 'backyard-browser', 'bottom.browser.copyInstance', 'Copy Browser URI'],
+] as const) {
+  const when = ContextKeyExpr.equals('resourceScheme', scheme);
+  registerAction2(class extends Action2 {
+    constructor() {
+      super({ id: `backyard.${kind}.copyUri`, title: { value: t(title), original },
+        menu: { id: MenuId.EditorTitleContext, group: '2_copy', when } });
+    }
+    async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
+      const { groupedEditors } = resolveCommandsContext(args, accessor.get(IEditorService),
+        accessor.get(IEditorGroupsService), accessor.get(IListService));
+      const editor = groupedEditors[0]?.editors[0];
+      if (groupedEditors.length !== 1 || groupedEditors[0].editors.length !== 1 || !editor || !groupedEditors[0].group.contains(editor)) {
+        throw new Error(t('workbench.resource.referenceTargetMissing'));
+      }
+      if (kind === 'terminal' && editor instanceof TerminalEditorInput) {
+        return accessor.get(IClipboardService).writeText(runtimeResourceUri(gatewayWorkspaceOwner(editor.route), 'terminal', editor.terminalId));
+      }
+      if (kind === 'browser' && editor instanceof BrowserEditorInput) {
+        return accessor.get(IClipboardService).writeText(runtimeResourceUri(editor.owner, 'browser', editor.browserId));
+      }
+      throw new Error(t('workbench.resource.referenceTargetMissing'));
+    }
+  });
+  registerAction2(class extends Action2 {
+    constructor() {
+      super({ id: `backyard.${kind}.copyCurrent`, f1: true, precondition: when,
+        title: kind === 'terminal' ? { value: t('bottom.terminal.copyCurrent'), original: 'Copy Current Terminal URI' }
+          : { value: t('bottom.browser.copyCurrent'), original: 'Copy Current Tab URI' } });
+    }
+    async run(accessor: ServicesAccessor): Promise<void> {
+      const group = accessor.get(IEditorGroupsService).getPart(getActiveWindow().document.body).activeGroup;
+      const editor = group.activeEditor;
+      if (kind === 'terminal' && editor instanceof TerminalEditorInput) {
+        return accessor.get(IClipboardService).writeText(runtimeResourceUri(gatewayWorkspaceOwner(editor.route), 'terminal', editor.terminalId));
+      }
+      if (kind === 'browser' && editor instanceof BrowserEditorInput && group.activeEditorPane instanceof BrowserEditorPane) {
+        const pageId = group.activeEditorPane.activePageId;
+        if (pageId) return accessor.get(IClipboardService).writeText(runtimeResourceUri(editor.owner, 'browser', editor.browserId, pageId));
+      }
+      throw new Error(t('workbench.resource.referenceTargetMissing'));
+    }
+  });
+}
 
 registerAction2(class extends Action2 {
   constructor() {
@@ -245,6 +260,7 @@ registerAction2(class extends Action2 {
       check();
       const pane = activePane();
       const actions = terminalActions(entry, {
+        workspace: route,
         viewer: pane?.viewer.current ?? null,
         runFrame: (id, action) => {
           check();
@@ -256,7 +272,7 @@ registerAction2(class extends Action2 {
         busy: editor.actionPending,
         runResource: async action => {
           const source: WorkspaceResourceActionSource = { route, workspaceKey: gatewayWorkspaceKey(route), resource: entry,
-            run: (action, thread) => write(() => controlWorkspaceResource(0, route, entry, action, thread)) };
+            run: action => write(() => controlWorkspaceResource(0, route, entry, action)) };
           const result = await commands.executeCommand<WorkspaceResourceDTO | undefined>(resourceActionCommand(action), { owner, resource: entry, source });
           if (result?.status === 'deleted') {
             editor.setDisconnected(false);
@@ -264,7 +280,11 @@ registerAction2(class extends Action2 {
           }
         },
         changeAppearance: async change => { await write(() => setTerminalAppearance(0, route, entry, change)); },
-        inputName: name => inputTerminalName(quick, name),
+        rename: async () => {
+          const name = terminalName(entry);
+          const title = (await inputTerminalName(quick, name))?.trim();
+          if (title && title !== name) await write(() => setTerminalAppearance(0, route, entry, { title }));
+        },
         pickIcon: () => pickTerminalIcon(instantiation),
       });
       const pick = await quick.pick(actions.filter(action => !action.disabled && (action.id !== 'refresh' || pane))

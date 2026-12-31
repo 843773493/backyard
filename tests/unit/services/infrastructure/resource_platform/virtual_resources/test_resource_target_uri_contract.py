@@ -1,7 +1,6 @@
 """fork 资源策略只传递逻辑引用，原生路径输入与 Browser 页面例外不适用于此。"""
 
 from dataclasses import replace
-from typing import Literal
 
 import pytest
 
@@ -13,7 +12,6 @@ from app.services.infrastructure.resource_platform.virtual_resources.values impo
     ResourceTargetContext,
     ResourceTargetDecision,
     ResourceTargetFacts,
-    RuntimeResourceTargetFacts,
 )
 
 _SOURCE_URI = "backyard://workspace/ws-source/resources/files/root/missing.txt"
@@ -100,19 +98,6 @@ def test_policy_preserves_distinct_source_and_existing_target(
     assert result.action == "reuse_reference"
 
 
-@pytest.mark.parametrize("kind", ["terminal", "browser"])
-def test_runtime_owner_without_resource_address_keeps_explicit_null(kind: Literal["terminal", "browser"]) -> None:
-    runtime = RuntimeResourceTargetFacts(
-        kind=kind, resource_id="runtime-1", workspace_id="ws-source",
-        retention_scope="workspace", source_thread=("session-1", "thread-1"),
-        thread_associations=(("session-1", "thread-1"),), owner_revision=2,
-        status="running", reconciliation_status="verified", available_actions=("attach",),
-    )
-    result = check_resource_target(ResourceTargetFacts(
-        resource_uri=None, storage_domain_id="ws-source", lifecycle="runtime",
-        available=True, runtime=runtime,
-    ), ResourceTargetContext(storage_domain_id="ws-source", workspace_id="ws-source"), choice="reuse_reference")
-    assert result.resource_uri is None
-    assert result.target_uri is None
-    assert result.runtime is runtime
-    assert result.action == "reuse_reference"
+def test_fork_resource_policy_rejects_live_attachment(source: ResourceTargetFacts) -> None:
+    with pytest.raises(ValueError, match="resource_target_action_mismatch"):
+        check_resource_target(source, ResourceTargetContext(storage_domain_id="other"), choice="attach")

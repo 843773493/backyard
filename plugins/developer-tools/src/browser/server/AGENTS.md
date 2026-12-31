@@ -43,9 +43,9 @@ Manager的`browsersById`以`browser_id`定位`BrowserSession`资源实例，包�
 
 Chromium 实例代际统一用 `chromiumInstanceGeneration`：由运行时池在每次成功启动后递增，同实例的 context 共用；Manager 和 Session 的 `handleChromiumDisconnect` 只处理匹配的实例。它不是资源稳定 ID、传输授权版本或操作序号，池重建也不接续历史计数。公开状态 `runtime_generation` 和池诊断 `generation` 表达同一观察事实，不能单独作为跨重启身份。
 
-Manager 的 `BrowserTransportGrant` 只保存一次连接所需的授权影子：稳定 `browserId`、冻结的 `transportOwnerRevision`、不透明领域关联和 `expiresAtUnixMs`。过期时刻统一使用 Unix 毫秒，与 Terminal 保持同一口径；公开 `expires_at` 仍为 ISO，30 秒有效期是持续时长，不能混作绝对时刻。内部标签页、运行时代际和业务会话 ID 不替代浏览器资源 ID。
+Manager 的 `BrowserTransportGrant` 只保存一次连接所需的授权影子：稳定 `browserId`、冻结的 `transportOwnerRevision` 和 `expiresAtUnixMs`。过期时刻统一使用 Unix 毫秒，与 Terminal 保持同一口径；公开 `expires_at` 仍为 ISO，30 秒有效期是持续时长，不能混作绝对时刻。内部标签页、运行时代际和业务会话 ID 不替代浏览器资源 ID。
 
-同步 owner 版本时废止旧版未消费 grant。全量撤权关闭所有连接并等待队列排空。`retained_associations` 指定保留关联时更新这些连接的授权，只关闭其余连接并等待被撤权连接的操作，保持原页面和录制。默认等待预算为 5 秒。超时返回 `browser_owner_revision_drain_timeout`（408），保留原操作和新版本，旧授权的迟到结果仍被拒绝。同版本核实沿用原操作，不重放动作。该预算不覆盖持久化阻塞、Python 首次恢复 gate 或整个操作期限。
+同步 owner 版本时废止旧票据和连接。标签页操作冻结目标页面与代次，派发前重新核实。重建页面重新分配身份，不按焦点或标题替换旧目标。
 
 管理stop/delete的版本推进必须显式传入`for_stop=true`：先撤销旧连接/grant、关闭新操作准入并持久化新版本，此准备步骤不等待原执行；随后由原close链释放context再排空同一队列并核实终态，避免原脚本等待context关闭时互相等待。准备写盘失败保持准入关闭并传播原错误，不发布停止成功。普通恢复、attach/detach及grant同步均显式传false并保留原排空语义；内部HTTP缺少boolean意图直接拒绝，不增加旧协议fallback。
 
@@ -101,7 +101,7 @@ StateStore的`checkpointOperationTail`串行管理检查点读取、写入、删
 
 检查点读取、写入的错误包装通过`cause`保留原始解析或文件系统异常。写入与临时文件清理都失败时，`cause`为按发生顺序保留两份原异常的`AggregateError`，对外错误码仍归写入阶段；清理错误不能覆盖主失败。失败不更新大小索引、不替换已发布正文，队列释放后仍接受下一次显式操作。`browserStateStoreErrors.test.js`分别验证真实文件读取错误与显式注入的发布/清理故障，不以这些故障注入代替产品恢复验收。
 
-StateStore的八个原生存储失败出口统一由本文件私有`recordStorageFailure`记录诊断；正常日志返回原cause，日志writer失败返回按顺序保留原cause与诊断次错的AggregateError。已有发布／清理双错作为内层cause整体保留，不扁平化、不覆盖主错误码；不增加日志回退、业务状态或存储重试链。真实截图HTTP验收覆盖操作记录与故障解除后的同入口重试，其它七个出口的日志次错由对应存储单测验证。
+StateStore 的原生存储失败出口统一由本文件私有`recordStorageFailure`记录诊断；正常日志返回原cause，日志writer失败返回按顺序保留原cause与诊断次错的AggregateError。已有发布／清理双错作为内层cause整体保留，不扁平化、不覆盖主错误码；不增加日志回退、业务状态或存储重试链。真实截图HTTP验收覆盖操作记录与故障解除后的同入口重试，其他出口的日志次错由对应存储单测验证。
 
 Manager启动先完整核验检查点目录和配额，并清理崩溃临时文件。普通读取、写入、删除只核本次检查点的实际大小与既有索引，成功写入或删除后更新同一索引；配额查询复用该索引。未访问的外部目录变更留到重启或显式`verifyCheckpointSizes()`报告；完整核验与普通操作共用原串行队列，失败不阻断后续显式操作。完整目录扫描每批最多处理64个目录项，批内并发读取大小或清理临时文件；`readdir`仍返回全部目录项，大小Map仍随检查点数增长，这不是整个扫描恒定内存的保证。
 

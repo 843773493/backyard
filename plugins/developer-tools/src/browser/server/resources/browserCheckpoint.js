@@ -201,9 +201,10 @@ export async function restoreBrowserCheckpoint(session, checkpoint, { replaceAct
   try {
     const activePageId = checkpoint.pages.some(page => page.page_id === checkpoint.active_page_id)
       ? checkpoint.active_page_id : checkpoint.pages[0].page_id;
+    let restoredActivePageId;
     for (const pageState of checkpoint.pages) {
       const restoreUrl = checkpointRestoreUrl(pageState);
-      const page = await session.createRuntimePage(pageState.page_id);
+      const page = await session.createRuntimePage();
       let stage = "restore_session_storage";
       try {
         const initScript = sessionStorageInitScript(pageState.session_storage);
@@ -214,12 +215,10 @@ export async function restoreBrowserCheckpoint(session, checkpoint, { replaceAct
           });
         }
         stage = "register_page";
-        const entry = await session.registerPage(page, {
-          pageId: pageState.page_id,
-          activate: false,
-        });
+        const entry = await session.registerPage(page, { activate: false });
+        if (pageState.page_id === activePageId) restoredActivePageId = entry.pageId;
         entry.createdAt = pageState.created_at;
-        // 目标页将由排队中的显式导航接管。只恢复浏览上下文和标签身份。
+        // 目标页将由排队中的显式导航接管。只恢复浏览上下文与标签顺序。
         if (replaceActivePage && pageState.page_id === activePageId) continue;
         entry.reopenHtml = pageState.reopen_html || null;
         entry.requestedUrl = pageState.requested_url;
@@ -239,7 +238,7 @@ export async function restoreBrowserCheckpoint(session, checkpoint, { replaceAct
       }
     }
     session.bindContextPageEvents();
-    await session.activatePage(activePageId);
+    await session.activatePage(restoredActivePageId);
   } catch (error) {
     try {
       await session.releaseRuntime();

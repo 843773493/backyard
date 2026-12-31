@@ -196,14 +196,7 @@ async function main() {
             error.statusCode = 400;
             throw error;
           }
-          const retained = payload.retained_associations ?? [];
-          if (!Array.isArray(retained) || retained.some(value => value !== null && typeof value !== "string")
-            || (payload.for_stop && retained.length)) {
-            const error = new Error("Terminal保留连接必须是owner确认的关联，停止时不得保留连接");
-            error.statusCode = 400;
-            throw error;
-          }
-          await manager.syncOwnerRevision(terminalId, payload.owner_revision, retained);
+          await manager.syncOwnerRevision(terminalId, payload.owner_revision);
           sendJson(response, 200, { data: manager.get(terminalId).snapshot() });
           return;
         }
@@ -217,7 +210,7 @@ async function main() {
         if (request.method === "POST" && action === "transport-grant") {
           const payload = await readJson(request);
           sendJson(response, 200, { data: manager.issueTransportGrant(terminalId, {
-            ownerRevision: payload.owner_revision, association: payload.association,
+            ownerRevision: payload.owner_revision,
           }) });
           return;
         }
@@ -245,8 +238,9 @@ async function main() {
 
         if (request.method === "POST" && action === "background") {
           const payload = await readJson(request);
+          if (Object.keys(payload).length) throw new Error("命令后台交接不接受外部来源");
           sendJson(response, 200, {
-            data: await manager.markModelBackgrounded(terminalId, payload.source_execution_id),
+            data: await manager.markModelBackgrounded(terminalId),
           });
           return;
         }

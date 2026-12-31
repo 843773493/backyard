@@ -5,7 +5,7 @@ import { awaitWithAbort } from '../../../web/src/utils/abortable.js';
 import { workspaceRequestKey, workspaceRequestTargetFromKey } from "../../../web/src/api/workspaceIdentity.js";
 import { createWorkspaceBrowser } from '../../../web/src/api/workspaceResources.js';
 import { ForkOriginActions } from "../../../web/src/components/chat/ForkOriginActions.js";
-import { OpenHistoricalNoticeContext, TranscriptProcessRetentionContext, TranscriptVisibilityContext } from "../../../web/src/components/chat/TranscriptViewContext.js";
+import { OpenHistoricalNoticeContext, TranscriptControlContext, TranscriptProcessRetentionContext, TranscriptVisibilityContext } from "../../../web/src/components/chat/TranscriptViewContext.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { t } from '../../../shared/core/i18n/index.js';
 import { useTraceNavigation } from '../../../web/src/hooks/runtime/useTraceNavigation.js';
@@ -112,6 +112,7 @@ function ThreadConversation({ input, onQuestionsRevealed, initialDisclosures, in
     return () => subscription.dispose();
   }, [groupId, input, onUpdate]);
   const [teamId, setTeamId] = useState<string>();
+  const [control, setControl] = useState<import('../../../web/src/types/backend.js').ThreadExecutionControlDTO | null>(null);
   const [resourceRatio, setResourceRatio] = useState(input.resourceRatio);
   const [browserRatio, setBrowserRatio] = useState(0.73);
   const [browserView, setBrowserView] = useState<'closed' | 'shown' | 'maximized'>('closed');
@@ -328,7 +329,7 @@ function ThreadConversation({ input, onQuestionsRevealed, initialDisclosures, in
     }} onOpenBrowser={async url => {
       const thread = { session_id: owner.sessionId, thread_id: owner.threadId };
       const browser = await createWorkspaceBrowser(0, requestKey, thread, 'thread', undefined, url);
-      await commands.executeCommand(OPEN_BROWSER_EDITOR, owner, browser.resource_id, thread, groupId, workspaceRequestTargetFromKey(requestKey));
+      await commands.executeCommand(OPEN_BROWSER_EDITOR, owner, browser.resource_id, groupId, workspaceRequestTargetFromKey(requestKey));
     }} onOpenInFiles={(file, reference) => {
       input.selectedAttachment = undefined;
       input.resourcesVisible = true; input.resourceTab = 'files';
@@ -352,6 +353,7 @@ function ThreadConversation({ input, onQuestionsRevealed, initialDisclosures, in
       {!accessDenied && (contentView === 'agent' || contentView === 'requests') ? <div className="native-inspection-scope" role="note">
         {t(contentView === 'agent' ? 'thread.host.mainContextScope' : 'thread.host.requestScope', state.currentSession?.title ?? owner.title)}
       </div> : null}
+      <TranscriptControlContext.Provider value={control}>
       <TranscriptVisibilityContext.Provider value={runtime.transcriptVisible}>
       <McpToolReferenceContext.Provider value={reference => <McpReference reference={reference}
         requestKey={requestKey} service={mcp} commands={commands} active={observeMcpAuthorization} />}>
@@ -400,7 +402,8 @@ function ThreadConversation({ input, onQuestionsRevealed, initialDisclosures, in
       </TranscriptProcessRetentionContext.Provider>
       </McpToolReferenceContext.Provider>
       </TranscriptVisibilityContext.Provider>
-      <Composer accessDenied={accessDenied} historyReadBlocked={availability.history !== null} threadId={owner.threadId} onDraftReady={onDraftReady}
+      </TranscriptControlContext.Provider>
+      <Composer onControlChange={setControl} accessDenied={accessDenied} historyReadBlocked={availability.history !== null} threadId={owner.threadId} onDraftReady={onDraftReady}
         predictionEvent={runtime.composerPredictionEvent} tabMovesFocus={() => TabFocus.getTabFocusMode()}
         onReplayTurn={availability.submit === null ? replayWithFeedback : undefined}
         status={{ onQuestionsRevealed, conversations: accessDenied ? [] : runtime.conversations, timeline: accessDenied ? null : timeline,

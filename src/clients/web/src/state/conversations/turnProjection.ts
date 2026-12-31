@@ -109,6 +109,8 @@ export function conversationFromTurn(turn: TurnRecord, threadId: string): Conver
     activityStats: turn.activity_stats
       ? {
           duration_ms: turn.activity_stats.duration_ms ?? null,
+          ...(turn.activity_stats.counts && { counts: turn.activity_stats.counts }),
+          ...(turn.activity_stats.groups && { groups: turn.activity_stats.groups }),
           item_count: turn.activity_stats.item_count ?? 0,
           ...(turn.activity_stats.first_item_sequence !== undefined
             ? {

@@ -106,7 +106,6 @@ from app.services.business.workspace_resources.owner import (
     ResourceConflict,
     WorkspaceResourceOwner,
 )
-from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.resource_platform.navigation_contract import (
     NAVIGATION_DEADLINE_HEADER,
     ResourceFileOperationError,
@@ -443,8 +442,6 @@ async def list_resources(
     retention_scope: Literal["thread", "workspace"] | None = None,
     session_id: CanonicalSessionId | None = None,
     thread_id: CanonicalThreadId | None = None,
-    source_session_id: CanonicalSessionId | None = None,
-    source_thread_id: CanonicalThreadId | None = None,
     resource_id: Annotated[list[str] | None, Query(max_length=128)] = None,
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
     terminal_owner: Annotated[TerminalResourceOwner, Depends(get_terminal_resource_owner)],
@@ -459,7 +456,6 @@ async def list_resources(
             for owner in owners:
                 items.extend(await owner.list_resources(
                     session_id=session_id, thread_id=thread_id, retention_scope=retention_scope,
-                    source_session_id=source_session_id, source_thread_id=source_thread_id,
                     resource_ids=None if resource_id is None else frozenset(resource_id),
                 ))
     return APIResponse(data=WorkspaceResourceListDTO(
@@ -532,7 +528,6 @@ async def browser_operation(
             result = await owner.perform(
                 resource_id, action=body.action, payload=body.payload,
                 expected_revision=body.expected_revision,
-                thread=None if body.thread is None else ThreadRef(**body.thread.model_dump()),
                 holder_id=f"request:{request_id}", operation_id=request_id,
                 prepare_html=prepare_html if body.action == "open-html" else None,
             )
@@ -580,7 +575,6 @@ async def resource_transport_grant(
     with _owner_errors():
         result = await owner.transport_grant(
             resource_id, expected_revision=body.expected_revision,
-            thread=None if body.thread is None else ThreadRef(**body.thread.model_dump()),
             holder_id=f"request:{request_id}", operation_id=request_id,
         )
     result["resource"] = WorkspaceResourceDTO.from_owner(result["resource"])
@@ -591,7 +585,7 @@ async def resource_transport_grant(
 @http_operation("workspace", "write")
 async def control_resource(
     *,
-    resource_id: str, action: Literal["promote", "attach", "detach", "stop", "delete"],
+    resource_id: str, action: Literal["promote", "stop", "delete"],
     body: WorkspaceResourceCommandRequest,
     _: str = Depends(verify_local_token), request_id: str = Depends(get_request_id),
     owner: Annotated[WorkspaceResourceOwner, Depends(get_workspace_resource_owner)],
@@ -599,7 +593,6 @@ async def control_resource(
     with _owner_errors():
         result = await owner.command(
             resource_id, action=action, expected_revision=body.expected_revision,
-            thread=None if body.thread is None else ThreadRef(**body.thread.model_dump()),
             holder_id=f"request:{request_id}", operation_id=request_id,
         )
     return APIResponse(data=WorkspaceResourceDTO.from_owner(result), request_id=request_id)

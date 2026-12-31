@@ -33,7 +33,7 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from app.services.orchestration.event_stream.contracts import AgentEventSource
-from app.services.orchestration.execution_step.approval import approval_actions
+from app.services.orchestration.execution.approval import approval_actions
 
 GRAPH_EXECUTION_METADATA = "backyard_graph_execution"
 GRAPH_RECOVERY_SHAPE_METADATA = "backyard_graph_recovery_shape"

@@ -468,6 +468,13 @@ async def test_paused_execution_survives_process_loss_and_continues_before_pendi
         assert resumed_wire["tools"] == initial_wire["tools"]
         wire = json.dumps(resumed_wire["messages"], ensure_ascii=False)
         assert original in wire and "保存上下文后等待继续" in wire
+        for request in (wire, json.dumps(case.request(queued_call)["messages"], ensure_ascii=False)):
+            assert request.count("用户要求继续进程退出前暂停的任务") == 1
+            assert "先核实实际状态" in request and "上一次执行异常中止" not in request
+        with sqlite3.connect(case.main_thread_node(session) / "rollout/index.sqlite") as connection:
+            assert connection.execute(
+                "SELECT execution_id FROM item_catalog WHERE item_id LIKE 'item-checkpoint:execution_lost:%'",
+            ).fetchall() == [(original,)]
         assert "之后处理的输入" not in wire and "不能注入后继执行" not in wire
         assert [event["operation_id"] for event in control.events if event["phase"] == "model.response_ready"] == [first_call, continued_call, queued_call]
         await case.hard_restart()

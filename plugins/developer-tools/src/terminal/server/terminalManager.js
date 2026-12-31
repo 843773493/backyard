@@ -38,7 +38,6 @@ export function matchesTerminalProcessIdentity(record, stat) {
  * @typedef {object} TerminalTransportGrant
  * @property {string} terminalId 被授权连接的稳定终端ID，不是PTY进程ID。
  * @property {number} transportOwnerRevision 票据发放时冻结的版本；已连接资格仅由owner显式续准入新版本。
- * @property {string | null} association 领域owner传入的不透明关联，Node不据此决定资源生命周期。
  * @property {number} expiresAtUnixMs 授权过期的Unix毫秒时刻，不是存活时长。
  */
 
@@ -82,10 +81,6 @@ export class TerminalManager {
 
     for (const record of records) {
       validateTerminalRecord(record, this.workspaceId);
-      if (record.completion_notification_dispatching) {
-        // 原完成通知领取尚未结算，重启沿同一完成身份重新对账。
-        record.completion_notification_dispatching = false;
-      }
       const restored = record.independent ? record : await this.restoreRecord(record);
       const session = new TerminalSession({ record: restored, manager: this });
       this.terminalsById.set(session.id, session);
@@ -274,7 +269,7 @@ export class TerminalManager {
     terminalId,
     ownerRevision,
     agentId,
-    title = "Persistent Terminal",
+    title,
     cwd = this.workspaceRoot,
     cols = 100,
     rows = 30,
@@ -462,8 +457,8 @@ export class TerminalManager {
     return { resource_id: id, workspace_id: this.workspaceId, owner_revision: ownerRevision, outcome: "not_created" };
   }
 
-  async syncOwnerRevision(id, transportOwnerRevision, retainedAssociations = []) {
-    this.get(id).syncOwnerRevision(transportOwnerRevision, retainedAssociations);
+  async syncOwnerRevision(id, transportOwnerRevision) {
+    this.get(id).syncOwnerRevision(transportOwnerRevision);
     for (const [token, grant] of this.transportGrants) {
       if (grant.terminalId === id && grant.transportOwnerRevision !== transportOwnerRevision) {
         this.transportGrants.delete(token);
@@ -472,7 +467,7 @@ export class TerminalManager {
     await this.persist();
   }
 
-  issueTransportGrant(id, { ownerRevision, association }) {
+  issueTransportGrant(id, { ownerRevision }) {
     const terminal = this.get(id);
     terminal.assertPtyConnected("transport-grant");
     if (terminal.status === "deleted" || terminal.transportOwnerRevision !== ownerRevision) {
@@ -486,7 +481,7 @@ export class TerminalManager {
     }
     terminal.transportGrantIssued = true;
     this.transportGrants.set(token, {
-      terminalId: id, transportOwnerRevision: ownerRevision, association, expiresAtUnixMs,
+      terminalId: id, transportOwnerRevision: ownerRevision, expiresAtUnixMs,
     });
     return {
       resource_id: id, owner_revision: ownerRevision,
@@ -508,9 +503,9 @@ export class TerminalManager {
     return await this.get(id).readModelOutput(request);
   }
 
-  async markModelBackgrounded(id, sourceExecutionId) {
+  async markModelBackgrounded(id) {
     const session = this.get(id);
-    session.markModelBackgrounded(sourceExecutionId);
+    session.markModelBackgrounded();
     await this.persist();
     return session.snapshot();
   }
@@ -521,7 +516,7 @@ export class TerminalManager {
     if (claimed) {
       await this.persist();
     }
-    return { claimed, source_execution_id: session.backgroundSourceExecutionId, terminal: session.snapshot() };
+    return { claimed, terminal: session.snapshot() };
   }
 
   async finishCompletionNotification(id, { completionEventId, commandStartSequence, dispatched }) {
@@ -540,7 +535,7 @@ export class TerminalManager {
       return;
     }
 
-    // PTY 进程上限只阻断创建；停止/删除由 Python owner 核对关联与 lease 后决定。
+    // PTY 进程上限只阻断创建；停止/删除由 Python owner 核对来源与 lease 后决定。
     throw Object.assign(new Error("当前工作区终端执行已满"), {
       code: "terminal_workspace_execution_limit_exceeded",
       statusCode: 409,
@@ -551,7 +546,7 @@ export class TerminalManager {
   async pruneTerminalHistory() {
     const historical = [...this.terminalsById.values()]
       .filter((session) => session.status === "deleted" && session.reconciliationStatus === "verified"
-        && session.releaseReason !== "creation_cancelled")
+        && !session.hasPendingCompletion && session.releaseReason !== "creation_cancelled")
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
     const removed = historical.slice(MAX_RETAINED_TERMINAL_HISTORY);
     for (const session of removed) {

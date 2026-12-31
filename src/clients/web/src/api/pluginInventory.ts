@@ -8,7 +8,7 @@ const observe = sharedRealtimeSnapshot<PluginInventoryResultDTO>();
 
 /** 安装 owner 发布完整库存，重连沿同一订阅取得最新快照。 */
 export function watchPluginInventory(target: PluginTarget, signal: AbortSignal,
-  onSnapshot: (inventory: PluginInventoryResultDTO) => void): Promise<void> {
+  onSnapshot: (inventory: PluginInventoryResultDTO) => void, disconnected?: () => void): Promise<void> {
   return observe(0, target, gatewayRequestKey(target), signal, onSnapshot, {
     path: '/api/gateway/service-plugins/inventory/events', method: 'POST', body: JSON.stringify(target),
   }, accept => ({
@@ -16,5 +16,5 @@ export function watchPluginInventory(target: PluginTarget, signal: AbortSignal,
       if (!validatePluginInventoryResultDTO(data)) throw new Error('插件库存事件不符合公开合同：' + JSON.stringify(validatePluginInventoryResultDTO.errors));
       return PluginInventoryResultDTO.fromJSON(data);
     }, accept),
-  }));
+  }), disconnected);
 }

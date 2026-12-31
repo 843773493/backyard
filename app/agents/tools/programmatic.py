@@ -57,7 +57,7 @@ def create_run_code_tool(*, invocation_context: ToolInvocationContext) -> BaseTo
     async def run_code(
         code: Annotated[str, Field(min_length=1, max_length=32_000, description="一次性受限编排程序")],
     ) -> tuple[str, ProgramReport]:
-        """受限 Python 编排。用 await call(name, args) 顺序调用，独立项用 import asyncio 和 await asyncio.gather(...)。仅 status == 'success' 为完整成功，读取 result 或 error.code，只返回末尾表达式选取的值，不自动附带子调用明细。扩展走 invoke_extension_tool。"""
+        """受限 Python 编排。用 await call(name, args) 顺序调用，独立项用 import asyncio 和 await asyncio.gather(...)。子调用业务失败不抛异常。仅 status == 'success' 表示完整成功，读取 result，否则检查 error.code。脚本末尾表达式的值作为结果，不自动附带子调用正文。扩展走 invoke_extension_tool。"""
         call_records: list[dict[str, object]] = []
 
         async def dispatch(name: str, arguments: dict[str, object]) -> dict[str, object]:

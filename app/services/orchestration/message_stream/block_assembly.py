@@ -12,6 +12,7 @@ from typing import Any
 from langchain_core.messages import AIMessageChunk
 
 from app.core.phase_observer import observe_phase
+from app.core.turn_execution_scope import get_current_turn_execution_scope
 from app.domain.itemized.identity.model_source import ModelSource
 from app.domain.itemized.identity.tool_call_identity import scoped_tool_call_id
 from app.services.infrastructure.rollout_context.runtime.stream_accumulator import (
@@ -22,11 +23,13 @@ from app.services.mapping.itemized.provider_history import public_message_record
 
 
 class MessageStreamBlockAssemblyMixin:
-    async def prepare_tool_execution(self, model_call_id: str) -> None:
+    async def prepare_tool_execution(self, model_call_id: str, tool_call_id: str | None = None) -> None:
         """工具只在原模型登记并提交 canonical 调用后执行，不另建注册链。"""
         if self._model_call_registrar is None:
             raise RuntimeError("工具执行前需要持久化 model-call registrar")
         if model_call_id not in self._model_execution_ids:
+            if self.current_model_call_id is not None and not self._is_expected_model(model_call_id):
+                raise RuntimeError(f"工具 emitting model-call 与当前执行不一致: {model_call_id}")
             pending = self._pending_model_starts.get(model_call_id)
             if pending is None:
                 pending = asyncio.get_running_loop().create_future()
@@ -38,7 +41,10 @@ class MessageStreamBlockAssemblyMixin:
                     f"工具 emitting model-call 与当前执行不一致: {model_call_id}"
                 )
             if model_call_id not in self._sealed_canonical_model_call_ids:
-                await self._finish_model()
+                if tool_call_id is None:
+                    await self._finish_model()
+                elif self._tool_call_ids_by_provider_key.get((model_call_id, tool_call_id)) not in self._adopted_calls:
+                    raise RuntimeError(f"工具尚未正式采用: {model_call_id}/{tool_call_id}")
 
     async def update_model_usage(self, model_call_id: str, usage: dict[str, int]) -> None:
         async with self._stream_state_lock:
@@ -89,17 +95,10 @@ class MessageStreamBlockAssemblyMixin:
         self._model_completed = False
         self._interruption_facts_finalized = False
         if previous_model_call_id is not None:
-            # 保留迟到回调所需的精确身份；已结清的参数与顺序不再参与每个片段的检查。
-            active_calls = []
-            for call_id in self._tool_call_order:
-                if call_id not in self._completed_tool_result_call_ids:
-                    active_calls.append(call_id)
-                    continue
-                source = self._tool_call_model_call_ids[call_id]
-                index = self._tool_call_indexes_by_id.pop(call_id)
-                self._tool_call_ids_by_index.pop((source, index))
-                self._tool_call_arguments.pop(call_id)
-            self._tool_call_order = active_calls
+            self._forget_closed_calls()
+            self._model_execution_ids.pop(previous_model_call_id, None)
+            self._sealed_canonical_model_call_ids.discard(previous_model_call_id)
+            self._completed_model_call_ids.intersection_update((previous_model_call_id,))
             for block_id, block_model_call_id in tuple(
                 self._normalized_block_model_call_ids.items()
             ):
@@ -170,6 +169,9 @@ class MessageStreamBlockAssemblyMixin:
         effective_model_call_id = self._resolve_model_call_id(model_call_id)
         if effective_model_call_id in self._completed_model_call_ids:
             return
+        if (effective_model_call_id != self.current_model_call_id
+                and self.current_model_call_id is not None and not self._is_expected_model(effective_model_call_id)):
+            return
         content = getattr(chunk, "content", None)
         if isinstance(content, list):
             source = chunk.response_metadata.get("model_source")
@@ -199,9 +201,22 @@ class MessageStreamBlockAssemblyMixin:
                     model_call_id=effective_model_call_id,
                 )
 
+    def _is_expected_model(self, model_call_id: str) -> bool:
+        # Provider 流可以先于 start 事件。只认循环已冻结的下一个请求，旧回调不重新开块。
+        scope = get_current_turn_execution_scope()
+        while scope is not None and scope.admission is None:
+            scope = scope.parent
+        if scope is None:
+            return model_call_id not in self._completed_model_call_ids
+        boundary = scope.loop_step.boundary
+        return boundary is not None and boundary.model_call_id == model_call_id
+
     def _resolve_model_call_id(self, model_call_id: str | None) -> str | None:
         """显式调用身份不改绑；闭合后的迟到输出不能污染后继调用。"""
         return self.current_model_call_id if model_call_id is None else model_call_id
+
+    def received_content(self, model_call_id: str) -> list[dict[str, object]]:
+        return self._canonical_block_accumulators[model_call_id].received_content()
 
     def visible_text_for_model_call(self, model_call_id: str | None = None) -> str:
         """返回消息流已经提交的当前模型调用可见正文。

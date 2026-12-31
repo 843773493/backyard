@@ -4612,6 +4612,28 @@ export declare type ThreadExecutionControlDTO = Message<"backyard.workspace.v2.T
    * @generated from field: optional string pause_id = 15;
    */
   pauseId?: string | undefined;
+
+  /**
+   * 仅由本次执行的暂停门提供。缺失表示当前观察无法确认。
+   *
+   * @generated from field: optional bool model_in_flight = 16;
+   */
+  modelInFlight?: boolean | undefined;
+
+  /**
+   * @generated from field: optional int32 tools_in_flight = 17;
+   */
+  toolsInFlight?: number | undefined;
+
+  /**
+   * @generated from field: optional int64 paused_duration_ms = 18;
+   */
+  pausedDurationMs?: bigint | undefined;
+
+  /**
+   * @generated from field: optional string paused_at = 19;
+   */
+  pausedAt?: string | undefined;
 };
 
 /**
@@ -12317,19 +12339,14 @@ export declare const SessionForkGoalSelectionSchema: GenMessage<SessionForkGoalS
  */
 export declare type SessionForkResourceChoice = Message<"backyard.workspace.v2.SessionForkResourceChoice"> & {
   /**
-   * @generated from field: optional string resource_uri = 1;
+   * @generated from field: string resource_uri = 1;
    */
-  resourceUri?: string | undefined;
+  resourceUri: string;
 
   /**
    * @generated from field: string action = 2;
    */
   action: string;
-
-  /**
-   * @generated from field: optional backyard.workspace.v2.SessionForkOwnerReference owner_reference = 3;
-   */
-  ownerReference?: SessionForkOwnerReference | undefined;
 };
 
 /**
@@ -12339,46 +12356,13 @@ export declare type SessionForkResourceChoice = Message<"backyard.workspace.v2.S
 export declare const SessionForkResourceChoiceSchema: GenMessage<SessionForkResourceChoice>;
 
 /**
- * @generated from message backyard.workspace.v2.SessionForkOwnerReference
- */
-export declare type SessionForkOwnerReference = Message<"backyard.workspace.v2.SessionForkOwnerReference"> & {
-  /**
-   * @generated from field: string kind = 1;
-   */
-  kind: string;
-
-  /**
-   * @generated from field: string resource_id = 2;
-   */
-  resourceId: string;
-
-  /**
-   * @generated from field: string workspace_id = 3;
-   */
-  workspaceId: string;
-
-  /**
-   * attach 的 CAS 预期版本，必须为正数并与当前 owner revision 匹配。
-   *
-   * @generated from field: int64 expected_revision = 4;
-   */
-  expectedRevision: bigint;
-};
-
-/**
- * Describes the message backyard.workspace.v2.SessionForkOwnerReference.
- * Use `create(SessionForkOwnerReferenceSchema)` to create a new message.
- */
-export declare const SessionForkOwnerReferenceSchema: GenMessage<SessionForkOwnerReference>;
-
-/**
  * @generated from message backyard.workspace.v2.SessionForkResourceResult
  */
 export declare type SessionForkResourceResult = Message<"backyard.workspace.v2.SessionForkResourceResult"> & {
   /**
-   * @generated from field: optional string resource_uri = 1;
+   * @generated from field: string resource_uri = 1;
    */
-  resourceUri?: string | undefined;
+  resourceUri: string;
 
   /**
    * @generated from field: string action = 2;
@@ -12399,30 +12383,6 @@ export declare type SessionForkResourceResult = Message<"backyard.workspace.v2.S
    * @generated from field: optional string reason = 5;
    */
   reason?: string | undefined;
-
-  /**
-   * @generated from field: optional backyard.workspace.v2.SessionForkOwnerReference owner_reference = 6;
-   */
-  ownerReference?: SessionForkOwnerReference | undefined;
-
-  /**
-   * @generated from field: optional backyard.workspace.v2.WorkspaceResourceDTO owner_resource = 7;
-   */
-  ownerResource?: WorkspaceResourceDTO | undefined;
-
-  /**
-   * 本次 attach 的历史提交事实；当前可用性仍由 owner_resource 核实。
-   *
-   * @generated from field: optional string operation_state = 8;
-   */
-  operationState?: string | undefined;
-
-  /**
-   * 本次 attach 的历史提交 revision；尚未提交时省略，当前 owner 版本见 owner_resource.owner_revision。
-   *
-   * @generated from field: optional int64 committed_revision = 9;
-   */
-  committedRevision?: bigint | undefined;
 };
 
 /**
@@ -12646,13 +12606,6 @@ export declare type SessionForkSourcePointDTO = Message<"backyard.workspace.v2.S
    * @generated from field: string resource_anchor_mode = 11;
    */
   resourceAnchorMode: string;
-
-  /**
-   * 当前工作区领域 owner 的实时投影，不属于冻结历史快照。
-   *
-   * @generated from field: repeated backyard.workspace.v2.WorkspaceResourceDTO live_resources = 12;
-   */
-  liveResources: WorkspaceResourceDTO[];
 
   /**
    * @generated from field: string source_agent_id = 13;
@@ -14552,11 +14505,16 @@ export declare type ResourceNavigationRequest = Message<"backyard.workspace.v2.R
   responseEnvelopeBytes: number;
 
   /**
-   * 来源端读取规则的 URI 基准；只保留匹配身份，不改变目标或授予能力。
-   *
    * @generated from field: uint32 response_uri_prefix_bytes = 19;
    */
   responseUriPrefixBytes: number;
+
+  /**
+   * 来源 owner 签出的确切版本，仅限支持版本绑定的资源。
+   *
+   * @generated from field: optional string binding_revision = 20;
+   */
+  bindingRevision?: string | undefined;
 };
 
 /**
@@ -14849,6 +14807,11 @@ export declare type ResourceNavigationResultDTO = Message<"backyard.workspace.v2
    * @generated from field: optional uint32 effective_depth = 19;
    */
   effectiveDepth?: number | undefined;
+
+  /**
+   * @generated from field: optional string binding_revision = 20;
+   */
+  bindingRevision?: string | undefined;
 };
 
 /**
@@ -15009,11 +14972,6 @@ export declare type WorkspaceResourceDTO = Message<"backyard.workspace.v2.Worksp
   sourceThread?: ResourceThreadRef | undefined;
 
   /**
-   * @generated from field: repeated backyard.workspace.v2.ResourceThreadRef thread_associations = 6;
-   */
-  threadAssociations: ResourceThreadRef[];
-
-  /**
    * owner 持久化的传输授权版本，用于版本校验，并与外部 transport_owner_revision 对账。
    *
    * @generated from field: uint64 owner_revision = 7;
@@ -15029,16 +14987,6 @@ export declare type WorkspaceResourceDTO = Message<"backyard.workspace.v2.Worksp
    * @generated from field: string reconciliation_status = 9;
    */
   reconciliationStatus: string;
-
-  /**
-   * @generated from field: optional string unattached_since = 10;
-   */
-  unattachedSince?: string | undefined;
-
-  /**
-   * @generated from field: optional string reclaim_at = 11;
-   */
-  reclaimAt?: string | undefined;
 
   /**
    * @generated from field: repeated string available_actions = 12;
@@ -15098,7 +15046,7 @@ export declare const WorkspaceResourceListDTOSchema: GenMessage<WorkspaceResourc
  */
 export declare type TerminalResourceCreateRequest = Message<"backyard.workspace.v2.TerminalResourceCreateRequest"> & {
   /**
-   * 工作区级创建可省略来源；临时资源须提供 Session。
+   * 工作区级创建省略来源；临时资源须提供 Session。
    *
    * @generated from field: optional string session_id = 1;
    */
@@ -15115,9 +15063,9 @@ export declare type TerminalResourceCreateRequest = Message<"backyard.workspace.
   retentionScope: string;
 
   /**
-   * @generated from field: string title = 4;
+   * @generated from field: optional string title = 4;
    */
-  title: string;
+  title?: string | undefined;
 
   /**
    * @generated from field: optional string cwd_relative = 5;
@@ -15177,11 +15125,6 @@ export declare type WorkspaceResourceCommandRequest = Message<"backyard.workspac
    * @generated from field: uint64 expected_revision = 1;
    */
   expectedRevision: bigint;
-
-  /**
-   * @generated from field: optional backyard.workspace.v2.ResourceThreadRef thread = 2;
-   */
-  thread?: ResourceThreadRef | undefined;
 };
 
 /**
@@ -15297,11 +15240,6 @@ export declare type BrowserResourceOperationRequest = Message<"backyard.workspac
    * @generated from field: uint64 expected_revision = 1;
    */
   expectedRevision: bigint;
-
-  /**
-   * @generated from field: optional backyard.workspace.v2.ResourceThreadRef thread = 2;
-   */
-  thread?: ResourceThreadRef | undefined;
 
   /**
    * @generated from field: string action = 3;
@@ -16763,6 +16701,32 @@ export declare type TraceEventDTO = Message<"backyard.workspace.v2.TraceEventDTO
 export declare const TraceEventDTOSchema: GenMessage<TraceEventDTO>;
 
 /**
+ * @generated from message backyard.workspace.v2.TurnActivityCountsDTO
+ */
+export declare type TurnActivityCountsDTO = Message<"backyard.workspace.v2.TurnActivityCountsDTO"> & {
+  /**
+   * @generated from field: int64 tool_count = 1;
+   */
+  toolCount: bigint;
+
+  /**
+   * @generated from field: int64 reasoning_count = 2;
+   */
+  reasoningCount: bigint;
+
+  /**
+   * @generated from field: int64 subcall_count = 3;
+   */
+  subcallCount: bigint;
+};
+
+/**
+ * Describes the message backyard.workspace.v2.TurnActivityCountsDTO.
+ * Use `create(TurnActivityCountsDTOSchema)` to create a new message.
+ */
+export declare const TurnActivityCountsDTOSchema: GenMessage<TurnActivityCountsDTO>;
+
+/**
  * @generated from message backyard.workspace.v2.TurnActivityStatsDTO
  */
 export declare type TurnActivityStatsDTO = Message<"backyard.workspace.v2.TurnActivityStatsDTO"> & {
@@ -16791,6 +16755,18 @@ export declare type TurnActivityStatsDTO = Message<"backyard.workspace.v2.TurnAc
    * @generated from field: optional int64 last_item_sequence = 4;
    */
   lastItemSequence?: bigint | undefined;
+
+  /**
+   * 同一历史读快照中的逻辑计数，未请求活动时可以缺省。分组仅返回本窗口涉及的组首。
+   *
+   * @generated from field: optional backyard.workspace.v2.TurnActivityCountsDTO counts = 5;
+   */
+  counts?: TurnActivityCountsDTO | undefined;
+
+  /**
+   * @generated from field: map<string, backyard.workspace.v2.TurnActivityCountsDTO> groups = 6;
+   */
+  groups: { [key: string]: TurnActivityCountsDTO };
 };
 
 /**
@@ -18024,6 +18000,11 @@ export declare const TurnHistoryPageDTOSchema: GenMessage<TurnHistoryPageDTO>;
  * @generated from message backyard.workspace.v2.InternalExecutionHistoryDTO
  */
 export declare type InternalExecutionHistoryDTO = Message<"backyard.workspace.v2.InternalExecutionHistoryDTO"> & {
+  /**
+   * @generated from field: map<string, backyard.workspace.v2.TurnActivityCountsDTO> groups = 16;
+   */
+  groups: { [key: string]: TurnActivityCountsDTO };
+
   /**
    * @generated from field: repeated backyard.workspace.v2.TurnHistoryGapDTO history_gaps = 15;
    */

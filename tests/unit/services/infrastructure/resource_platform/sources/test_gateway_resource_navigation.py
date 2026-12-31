@@ -97,6 +97,31 @@ async def routed_case(tmp_path: Path):
         reset_current_request_id(token)
 
 
+async def test_terminal_navigation_checks_read_policy_then_routes_only_to_exact_owner(routed_case):
+    owner, _, received, reply, _ = routed_case
+    uri = resource_display_uri(
+        scope="workspace", scope_id=TARGET_WORKSPACE, kind="terminal",
+        tail_segments=("term_" + "9" * 32,), gateway_authority=TARGET_GATEWAY,
+    )
+    request = ResourceNavigationRequest(uri=uri, operation="read")
+    deny = ResourceNavigationReadRule(mode="deny", paths=(uri,))
+    with pytest.raises(ResourceUriResolveError, match="拒绝"):
+        await owner.navigate(request.model_copy(update={"read_rules": (deny,)}), local_gateway_id=SOURCE_GATEWAY)
+    assert not received
+
+    def snapshot(envelope):
+        envelope["data"] = {
+            "node": {"uri": uri, "resource_shape": "file", "operations": ["describe", "read"]},
+            "content": "target terminal output",
+        }
+
+    reply["change"] = snapshot
+    result = await owner.navigate(request, local_gateway_id=SOURCE_GATEWAY)
+    assert result.node.uri == uri and result.content == "target terminal output"
+    outgoing, = received
+    assert json.loads(outgoing.content)["uri"] == uri
+
+
 @pytest.mark.parametrize("synchronous", [False, True])
 async def test_remote_uri_uses_configured_gateway_and_keeps_target(routed_case, navigation_clock, synchronous):
     owner, uri, received, _, workspace = routed_case

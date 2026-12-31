@@ -8,6 +8,7 @@ identity、capability、dedupe 或幂等 key。
 
 from __future__ import annotations
 
+import hashlib
 import re
 import string
 from collections.abc import Sequence
@@ -15,6 +16,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Final, Literal
 from urllib.parse import quote, unquote
+
+import orjson
 
 from app.core.identifier import validate_session_id
 
@@ -24,7 +27,7 @@ _SCOPE_KEYWORDS: Final = frozenset({"workspace", "user", "gateway", "inline"})
 # 独立闭集，不可混用。「config」承载配置来源文件本身，「session」承载会话上下文资源
 # （工作区集合根、Session 定位和 Thread 定位）。
 _RESOURCE_KINDS: Final = frozenset({
-    "agent-spec", "skills", "config", "session", "workspace", "folder", "files", "attachments", "browser-captures",
+    "agent-spec", "skills", "config", "session", "workspace", "folder", "files", "attachments", "browser-captures", "terminal", "browser", "plugins",
 })
 _NAME_CHARSET: Final = frozenset(string.ascii_letters + string.digits + "_-")
 _INVALID_PERCENT_ESCAPE: Final = re.compile(r"%(?![0-9A-Fa-f]{2})")
@@ -310,6 +313,25 @@ def _parse_resource_uri(uri: str, local_gateway_id: str | None) -> ParsedResourc
         _validate_dynamic_segment(tails[0], field="folder id")
         return _parsed(scope, body[0], kind, tails, tails[0], uri, authority)
 
+    if kind == "plugins":
+        if scope not in {"gateway", "workspace"} or len(tails) != 1:
+            raise ResourceUriGrammarError("malformed_path", "插件绑定必须指向 Gateway 或工作区的单个逻辑对象")
+        if re.fullmatch(r"[0-9a-f]{64}", tails[0]) is None:
+            raise ResourceUriGrammarError("invalid_character", "插件绑定键不是规范的 SHA-256 标识")
+        return _parsed(scope, body[0], kind, tails, tails[0], uri, authority)
+
+    if kind == "browser":
+        if (scope != "workspace" or len(tails) not in (1, 3)
+                or not re.fullmatch(r"browser_[a-f0-9]{32}", tails[0])
+                or (len(tails) == 3 and (tails[1] != "tabs" or not re.fullmatch(r"page_[a-f0-9]{32}", tails[2])))):
+            raise ResourceUriGrammarError("malformed_path", "浏览器 URI 必须指向工作区内的实例或精确标签页")
+        return _parsed(scope, body[0], kind, tails, tails[-1], uri, authority)
+
+    if kind == "terminal":
+        if scope != "workspace" or len(tails) != 1 or not re.fullmatch(r"term_[a-f0-9]{32}", tails[0]):
+            raise ResourceUriGrammarError("malformed_path", "终端 URI 必须指向工作区内一个精确的终端 ID")
+        return _parsed(scope, body[0], kind, tails, tails[0], uri, authority)
+
     if kind == "browser-captures":
         if scope != "workspace" or len(tails) != 1:
             raise ResourceUriGrammarError("malformed_path", "浏览器产物必须指向工作区内的单个已发布 ID")
@@ -541,6 +563,21 @@ def workspace_agent_spec_display_uri(workspace_id: str) -> str:
         kind="agent-spec",
         tail_segments=("root", "AGENTS.md"),
     )
+
+
+def plugin_resource_key(gateway_id: str, workspace_id: str | None, package_id: str, plugin_id: str,
+                contribution_id: str | None = None) -> str:
+    scope = "workspace" if workspace_id is not None else "gateway"
+    identity = [gateway_id, scope, workspace_id, package_id, plugin_id]
+    if contribution_id is not None:
+        identity.append(contribution_id)
+    return hashlib.sha256(orjson.dumps(identity)).hexdigest()
+
+
+def plugin_binding_uri(gateway_id: str, workspace_id: str | None, package_id: str, plugin_id: str) -> str:
+    return resource_display_uri(scope="workspace" if workspace_id is not None else "gateway",
+        scope_id=workspace_id if workspace_id is not None else gateway_id, kind="plugins", gateway_authority=gateway_id,
+        tail_segments=(plugin_resource_key(gateway_id, workspace_id, package_id, plugin_id),))
 
 
 def skill_display_uri(*, scope: str, scope_id: str, skill_name: str) -> str:

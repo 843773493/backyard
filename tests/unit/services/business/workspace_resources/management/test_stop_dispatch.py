@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from app.core.filesystem import native_io_path
-from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.external_resource_leases import ResourceLease
 from tests.support.resource_owners.lease_storage import observe_lease_commits
 from tests.support.resource_owners.sessions import SESSION_A, THREAD_A
@@ -33,9 +32,6 @@ async def test_stop_committed_externally_is_not_replayed_after_local_failure(
     owner, path = bundle.owner, bundle.leases._state_path
     assert owner is not None and path is not None
     revision = 1
-    if action == "delete":
-        await bundle.command(rid, action="detach", expected_revision=1, thread=ThreadRef(SESSION_A, THREAD_A))
-        revision = 2
     stop, delete = bundle.transport.stop_resource, bundle.transport.delete_resource
     publishing, finish = Path.replace, bundle.leases.finish_operation_dispatch
     native, lost = OSError(28, "原停止回执本地提交失败"), ConnectionError("原停止回执丢失")

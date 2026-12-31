@@ -990,7 +990,7 @@ test("重连读取原排队消息，迟到回执不能撤销本次连接的乐�
 test("停止请求只改变原停止按钮的忙碌状态，不增加菜单或提示块", () => {
   const callbacks = { onControl() {}, onRefreshControl() {}, onSend() {} };
   const controls = { ...callbacks, hasContent: false, sendBlocked: false, hasActiveJob: true, controlReady: true,
-    pausing: false, canResume: false, defaultStopAction: "pause" as const, defaultEnterAction: "queue" as const,
+    canResume: false, defaultStopAction: "pause" as const, defaultEnterAction: "queue" as const,
   };
   let renderer!: ReactTestRenderer;
   act(() => { renderer = create(<Actions {...controls} stopPending />); });
@@ -1013,7 +1013,7 @@ test("主按钮在发送、暂停和继续之间复用；默认选择和执行�
     onSetDefaultEnterAction(action: string) { calls.push(`enter:${action}`); },
   };
   const props = { ...callbacks, hasContent: true, sendBlocked: false, hasActiveJob: true, controlReady: true, stopPending: false,
-    pausing: false, canResume: false, defaultStopAction: "pause" as const, defaultEnterAction: "queue" as const,
+    canResume: false, defaultStopAction: "pause" as const, defaultEnterAction: "queue" as const,
   };
   let renderer!: ReactTestRenderer;
   let menu: ChatItemMenuRequest | undefined;
@@ -1036,8 +1036,11 @@ test("主按钮在发送、暂停和继续之间复用；默认选择和执行�
       "default.pause", "default.interrupt", "enter.queue", "enter.steer",
     ]);
   }
-  act(() => renderer.update(view({ pausing: true, canResume: true })));
+  act(() => renderer.update(view({ canResume: true })));
+  expect(primary().props["aria-label"]).toBe("继续");
+  expect(primary().props["aria-disabled"]).toBe(false);
   openMenu();
+  expect(menu?.actions.find(item => item.id === "resume")?.enabled).toBe(true);
   expect(menu?.actions.find(item => item.id === "interrupt")?.enabled).toBe(true);
   expect(menu?.actions.find(item => item.id === "stop")?.enabled).toBe(true);
   expect(menu?.actions.filter(item => item.id.startsWith("send")).map(item => item.label)).toEqual(["排队"]);

@@ -93,7 +93,7 @@ async def test_rejected_inputs_keep_connection_usable_without_creating_resources
             browser_id=browser_id, owner_revision=1, title="WebSocket 恢复", url=page.as_uri(),
         )
         assert created["browser_id"] == browser_id and created["url"] == page.as_uri()
-        grant = await client.issue_transport_grant(browser_id, owner_revision=1, association=None)
+        grant = await client.issue_transport_grant(browser_id, owner_revision=1)
         for message, expected in (
             ({"type": "attach", "browserId": browser_id, "grantToken": grant["grant_token"]}, "attached"),
             ({"type": "detach"}, "detached"),

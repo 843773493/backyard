@@ -38,7 +38,6 @@ from app.agents.checkpoint_recovery import (
 from app.agents.custom_tools import CustomToolFactoryContext, build_custom_tools
 from app.agents.default_tools import build_default_tools
 from app.agents.extension_dispatch_batch import current_extension_dispatch_batch
-from app.agents.file_read_ahead import FileReadAhead, WorkspaceReadTool
 from app.agents.instruction_producers import (
     InstructionProducerSpec,
     InstructionUpdateBinding,
@@ -558,6 +557,7 @@ def assemble_deep_agent(
     target_resolver = None
     extension_call_scope = None
     skill_snapshot_resolver = None
+    skill_revision_resolver = None
 
     def discovery_catalog_resolver() -> FrozenToolCatalog:
         raise ExtensionCatalogUnavailableError("search_tools 需要调用所属的冻结完整目录")
@@ -638,16 +638,25 @@ def assemble_deep_agent(
             unsubscribe_catalog()
             raise
 
-        def resolve_skill_snapshot(name: str):
+        def resolve_skill_snapshot(name: str | None = None, *, uri: str | None = None):
             catalog = checkpointer.load_tool_call_skill_catalog(
-                session_id, thread_id=thread_id, skill_name=name,
+                session_id, thread_id=thread_id, skill_name=name, skill_uri=uri,
                 tool_call_id=tool_invocation_context.require_catalog_call_id(),
                 model_call_id=tool_invocation_context.require_model_call_id(),
             )
             require_current_user_skill_access(catalog, registry=resource_registry)
             return catalog
 
+        def resolve_skill_revision(uri: str) -> str:
+            binding = resolve_skill_snapshot(uri=uri).sources[uri]
+            if binding.plugin is not None:
+                return binding.plugin.binding_revision
+            if not binding.distribution_id:
+                raise ValueError("冻结的 Skill 缺少发行版本证据")
+            return binding.distribution_id
+
         skill_snapshot_resolver = resolve_skill_snapshot
+        skill_revision_resolver = resolve_skill_revision
 
         def discovery_catalog_resolver() -> FrozenToolCatalog:
             return checkpointer.load_tool_call_extension_catalog(
@@ -688,10 +697,16 @@ def assemble_deep_agent(
             @contextmanager
             def execution_boundary():
                 with qualification as retain_qualification:
+                    issued: set[str] = set()
+
                     def retain(calls: Sequence[ToolCall]) -> None:
+                        # 终帧会重述已逐项登记的声明，不恢复已经结算的执行资格。
+                        calls = [call for call in calls if call["id"] not in issued]
+                        if not calls:
+                            return
+                        issued.update(call["id"] for call in calls)
                         retain_qualification(calls)
-                        if calls:
-                            settings_session.bind_issuing_model(model_call_id, current_candidate_identity())
+                        settings_session.bind_issuing_model(model_call_id, current_candidate_identity())
                         if batch := current_extension_dispatch_batch.get():
                             identity = ItemProjectionIdentity(model_call_id=model_call_id)
                             batch.retain(frozen, {
@@ -796,7 +811,7 @@ def assemble_deep_agent(
     tool_middleware = build_deep_agent_tool_middleware(
         backend=backend, workspace_root=workspace_root,
         resource_navigation=resource_navigation, text_mutations=text_mutations,
-        artifact_reader=read_artifact, permissions=permissions,
+        artifact_reader=read_artifact, permissions=permissions, skill_revision_resolver=skill_revision_resolver,
         response_byte_limit=tool_output_store.inline_byte_limit,
     )
     middleware_tools = [
@@ -864,22 +879,7 @@ def assemble_deep_agent(
     def direct_tool_enabled(name: str) -> bool:
         return current_execution_overrides.get(name, True)
 
-    reader = next((tool for tool in tool_middleware[1].tools if isinstance(tool, WorkspaceReadTool)), None)
-    read_ahead = None
-    if (reader is not None and reader.name not in resolved_tool_denylist
-            and not resolved_interrupt_on.get(reader.name) and reader.name not in custom_tool_confirmation_names
-            and all(type(item).awrap_tool_call is AgentMiddleware.awrap_tool_call
-                    and type(item).wrap_tool_call is AgentMiddleware.wrap_tool_call
-                    and type(item).after_model is AgentMiddleware.after_model
-                    and type(item).aafter_model is AgentMiddleware.aafter_model for item in runtime_middleware)):
-        read_ahead = FileReadAhead(
-            reader, lambda: direct_tool_enabled(reader.name)
-            and (plugin_hooks is None or not plugin_hooks.observes_tool(reader.name)),
-            tool_invocation_context.tool_timeout_seconds,
-        )
-    tool_invocation_context_middleware = ToolInvocationContextMiddleware(
-        tool_invocation_context, plugin_hooks, read_ahead=read_ahead,
-    )
+    tool_invocation_context_middleware = ToolInvocationContextMiddleware(tool_invocation_context, plugin_hooks)
 
     deepagent_middleware = build_deep_agent_middleware(
         instruction_producers=graph_instructions,
@@ -952,7 +952,6 @@ def assemble_deep_agent(
         context_source_manager=context_source_manager,
         source_message_grouping_supplier=config_service.get_source_message_grouping,
         tool_set_producer=tool_set_producer,
-        read_ahead=read_ahead,
         compaction_runtime=compaction_runtime,
         prepare_task_context=prepare_task_context,
         prepare_debug_context=prepare_debug_context if node_debug_service is not None else None,

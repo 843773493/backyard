@@ -19,7 +19,19 @@ export function formatItemDuration(elapsed: number): string {
 
 export type ItemElapsedBaseline = {id: string; elapsed: number; at: number};
 
-/** 只维护正在显示的一个 Item；折叠切换可沿用过程内的临时基线。 */
+export const RunningToolsContext = React.createContext<ReadonlyMap<string, LiveActivityItem> | undefined>(undefined);
+
+// 展开的工具行与过程标题共用页面时钟，最后一个可见读者退出即释放。
+const ticks = new Set<() => void>();
+let timer: ReturnType<typeof setInterval> | undefined;
+function tick() { for (const update of ticks) update(); }
+function visibilityChanged() {
+  if (timer !== undefined) clearInterval(timer);
+  timer = undefined;
+  if (document.visibilityState !== "hidden") { tick(); timer = setInterval(tick, 1000); }
+}
+
+/** 折叠切换可沿用过程内的临时基线。 */
 function useItemElapsed(item: LiveActivityItem | undefined, running: boolean,
   sharedBaseline?: React.MutableRefObject<ItemElapsedBaseline | undefined>): number | undefined {
   const [clock, setClock] = React.useState<{id: string; elapsed: number}>();
@@ -32,21 +44,31 @@ function useItemElapsed(item: LiveActivityItem | undefined, running: boolean,
       baseline.current = {id: item.id, elapsed: item.elapsed.elapsed_ms, at: item.receivedAt};
     }
     if (!baseline.current) return;
-    let timer: ReturnType<typeof setInterval> | undefined;
     const update = () => {
       const current = baseline.current;
       if (current) setClock({id: current.id, elapsed: current.elapsed + performance.now() - current.at});
     };
-    const visibility = () => {
+    ticks.add(update);
+    if (ticks.size === 1) {
+      document.addEventListener("visibilitychange", visibilityChanged);
+      visibilityChanged();
+    } else if (timer !== undefined) update();
+    return () => {
+      ticks.delete(update);
+      if (ticks.size) return;
       if (timer !== undefined) clearInterval(timer);
       timer = undefined;
-      if (document.visibilityState !== "hidden") { update(); timer = setInterval(update, 1000); }
+      document.removeEventListener("visibilitychange", visibilityChanged);
     };
-    visibility();
-    document.addEventListener("visibilitychange", visibility);
-    return () => { if (timer !== undefined) clearInterval(timer); document.removeEventListener("visibilitychange", visibility); };
   }, [baseline, item?.id, item?.elapsed, item?.receivedAt, item?.sampleCurrent, running]);
   return running && clock?.id === item?.id ? clock?.elapsed : undefined;
+}
+
+export function ToolDuration({ attempt }: { attempt: string }) {
+  const item = React.useContext(RunningToolsContext)?.get(attempt);
+  const visible = React.useContext(TranscriptVisibilityContext);
+  const elapsed = useItemElapsed(item, visible && !!item);
+  return elapsed === undefined ? null : <span className="chat-live-activity-duration">{formatItemDuration(elapsed)}</span>;
 }
 
 /** 秒级更新仅发生在标题的这个小区域，不重渲染详情或时间线。 */

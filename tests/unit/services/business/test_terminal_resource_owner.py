@@ -3,13 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
-from datetime import timedelta
 
 import pytest
 
 from app.core.resource_uri import parse_resource_uri
 from app.services.business.workspace_resources.owner import ResourceConflict
-from app.services.business.workspace_resources.records import ThreadRef
 from tests.support.resource_owners.sessions import (
     CHILD_THREAD_A,
     SESSION_A,
@@ -26,32 +24,6 @@ from tests.support.resource_owners.terminal import (
 from tests.support.resource_owners.terminal import (
     terminal_owner as terminal_owner,  # noqa: PLC0414
 )
-
-
-async def test_association_changes_preserve_only_previously_authorized_surviving_connections(
-    terminal_owner: TerminalOwnerFixture, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    resource = await terminal_owner.create()
-    rid = str(resource["resource_id"])
-    original = terminal_owner.transport.sync_owner_revision
-    retained: list[list[str | None] | None] = []
-
-    async def sync(resource_id: str, revision: int, *, for_stop: bool, retained_associations=None) -> None:
-        retained.append(retained_associations)
-        await original(resource_id, revision, for_stop=for_stop, retained_associations=retained_associations)
-
-    monkeypatch.setattr(terminal_owner.transport, "sync_owner_revision", sync)
-    await terminal_owner.command(rid, action="promote", expected_revision=1)
-    assert retained[-1] == [f"{SESSION_A}/{THREAD_A}"]
-    await terminal_owner.command(rid, action="attach", expected_revision=2, thread=ThreadRef(SESSION_B, THREAD_B))
-    assert retained[-1] == [f"{SESSION_A}/{THREAD_A}", None]
-    await terminal_owner.command(rid, action="detach", expected_revision=3, thread=ThreadRef(SESSION_A, THREAD_A))
-    assert retained[-1] == [f"{SESSION_B}/{THREAD_B}", None]
-    await terminal_owner.owner.cleanup_session(SESSION_B)
-    assert retained[-1] == [None]
-    current = await terminal_owner.owner.get_resource(rid)
-    await terminal_owner.command(rid, action="stop", expected_revision=current["owner_revision"])
-    assert retained[-1] is None
 
 
 async def test_list_has_command_summary_and_detail_has_selected_output(terminal_owner: TerminalOwnerFixture) -> None:
@@ -119,14 +91,12 @@ async def test_lost_terminal_stop_receipt_keeps_directory_lease_until_cold_verif
 
 
 @pytest.mark.asyncio
-async def test_thread_filters_find_exact_associations_and_source_orphans(terminal_owner: TerminalOwnerFixture) -> None:
+async def test_thread_filters_find_exact_source(terminal_owner: TerminalOwnerFixture) -> None:
     main = await terminal_owner.create()
     child = await terminal_owner.create(thread=CHILD_THREAD_A)
-    await terminal_owner.command(str(main["resource_id"]), action="detach", expected_revision=1, thread=ThreadRef(SESSION_A, THREAD_A))
     assert [item["resource_id"] for item in await terminal_owner.owner.list_resources(thread_id=THREAD_A)] == [main["resource_id"]]
     assert [item["resource_id"] for item in await terminal_owner.owner.list_resources(session_id=SESSION_A, thread_id=CHILD_THREAD_A)] == [child["resource_id"]]
     assert await terminal_owner.owner.list_resources(session_id=SESSION_B, thread_id=THREAD_A) == []
-    assert [item["resource_id"] for item in await terminal_owner.owner.list_resources(source_thread_id=THREAD_A)] == [main["resource_id"]]
 
 
 @pytest.mark.asyncio
@@ -145,36 +115,9 @@ async def test_creation_uses_catalog_main_or_real_child_and_one_owner(terminal_o
 
 
 @pytest.mark.asyncio
-async def test_workspace_resource_outlives_source_session_and_supports_cross_session_association(terminal_owner: TerminalOwnerFixture) -> None:
+async def test_thread_unload_immediately_deletes_temporary_resource(terminal_owner: TerminalOwnerFixture) -> None:
     resource = await terminal_owner.create()
     rid = str(resource["resource_id"])
-    resource = await terminal_owner.command(rid, action="promote", expected_revision=1)
-    ref_b = ThreadRef(SESSION_B, THREAD_B)
-    resource = await terminal_owner.command(rid, action="attach", expected_revision=2, thread=ref_b)
-    child = ThreadRef(SESSION_A, CHILD_THREAD_A)
-    resource = await terminal_owner.command(rid, action="attach", expected_revision=3, thread=child)
-    await terminal_owner.owner.cleanup_session(SESSION_A, thread_id=CHILD_THREAD_A)
-    current = await terminal_owner.owner.get_resource(rid)
-    assert current["status"] == "running"
-    assert current["thread_associations"] == [
-        {"session_id": SESSION_A, "thread_id": THREAD_A}, {"session_id": SESSION_B, "thread_id": THREAD_B},
-    ]
-    await terminal_owner.owner.cleanup_session(SESSION_A)
-    assert not terminal_owner.transport.deleted
-    result = await terminal_owner.owner.get_resource(rid)
-    assert result["source_thread"] == resource["source_thread"]
-    assert result["thread_associations"] == [{"session_id": SESSION_B, "thread_id": THREAD_B}]
-    await terminal_owner.owner.cleanup_session(SESSION_B)
-    assert (await terminal_owner.owner.list_resources())[0]["thread_associations"] == []
-    terminal_owner.now += timedelta(days=1)
-    assert await terminal_owner.owner.sweep_orphans() == []
-
-
-@pytest.mark.asyncio
-async def test_thread_unload_immediately_deletes_detached_temporary_resource(terminal_owner: TerminalOwnerFixture) -> None:
-    resource = await terminal_owner.create()
-    rid = str(resource["resource_id"])
-    await terminal_owner.command(rid, action="detach", expected_revision=1, thread=ThreadRef(SESSION_A, THREAD_A))
     await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     assert terminal_owner.transport.deleted == [rid]
@@ -182,78 +125,18 @@ async def test_thread_unload_immediately_deletes_detached_temporary_resource(ter
 
 
 @pytest.mark.asyncio
-async def test_delete_is_unavailable_until_thread_association_is_detached(terminal_owner: TerminalOwnerFixture) -> None:
-    resource = await terminal_owner.create()
-    rid = str(resource["resource_id"])
-    ref = ThreadRef(SESSION_A, THREAD_A)
-    assert "delete" not in resource["available_actions"]
-
-    with pytest.raises(ResourceConflict, match="仍有关联"):
-        await terminal_owner.command(rid, action="delete", expected_revision=1)
-
-    associated = await terminal_owner.owner.get_resource(rid)
-    assert associated["thread_associations"] == [{"session_id": SESSION_A, "thread_id": THREAD_A}]
-    assert associated["owner_revision"] == 1
-    assert associated["status"] == "running"
-    assert terminal_owner.transport.revisions[rid] == 1
-    assert terminal_owner.transport.deleted == []
-    assert terminal_owner.leases.leases_for_resource(rid) == []
-
-    detached = await terminal_owner.command(rid, action="detach", expected_revision=1, thread=ref)
-    assert detached["thread_associations"] == []
-    assert "delete" in detached["available_actions"]
-    deleted = await terminal_owner.command(rid, action="delete", expected_revision=2)
-    assert deleted["status"] == "deleted"
-    assert terminal_owner.transport.deleted == [rid]
-
-
-@pytest.mark.asyncio
-async def test_lease_blocks_own_detach_but_not_other_thread_and_is_released_on_failure(terminal_owner: TerminalOwnerFixture) -> None:
+async def test_lease_blocks_delete_and_stop_and_is_released_on_failure(terminal_owner: TerminalOwnerFixture) -> None:
     resource = await terminal_owner.create(scope="workspace")
     rid = str(resource["resource_id"])
-    await terminal_owner.command(rid, action="attach", expected_revision=1, thread=ThreadRef(SESSION_B, THREAD_B))
     with pytest.raises(RuntimeError, match="故意失败"):
         async with terminal_owner.owner.operation(session_id=SESSION_A, thread_id=THREAD_A, holder_id="turn-real", operation_id="call-real") as operation:
             await operation.get_resource(rid)
             with pytest.raises(ResourceConflict, match="lease"):
-                await terminal_owner.command(rid, action="detach", expected_revision=2, thread=ThreadRef(SESSION_A, THREAD_A))
-            await terminal_owner.command(rid, action="detach", expected_revision=2, thread=ThreadRef(SESSION_B, THREAD_B))
+                await terminal_owner.command(rid, action="delete", expected_revision=1)
             with pytest.raises(ResourceConflict, match="lease"):
-                await terminal_owner.command(rid, action="stop", expected_revision=3)
+                await terminal_owner.command(rid, action="stop", expected_revision=1)
             raise RuntimeError("故意失败")
     assert terminal_owner.leases.leases_for_resource(rid) == []
-
-
-@pytest.mark.asyncio
-async def test_orphan_reattach_at_2959_then_restart_and_reclaim_at_3000(terminal_owner: TerminalOwnerFixture) -> None:
-    resource = await terminal_owner.create()
-    rid = str(resource["resource_id"])
-    ref = ThreadRef(SESSION_A, THREAD_A)
-    await terminal_owner.command(rid, action="detach", expected_revision=1, thread=ref)
-    terminal_owner.now += timedelta(seconds=1799)
-    assert await terminal_owner.owner.sweep_orphans() == []
-    resource = await terminal_owner.command(rid, action="attach", expected_revision=2, thread=ref)
-    assert resource["unattached_since"] is None
-    await terminal_owner.command(rid, action="detach", expected_revision=3, thread=ref)
-    deadline = (await terminal_owner.owner.get_resource(rid))["reclaim_at"]
-    terminal_owner.restart()
-    assert (await terminal_owner.owner.get_resource(rid))["reclaim_at"] == deadline
-    terminal_owner.now += timedelta(seconds=1800)
-    assert (await terminal_owner.owner.sweep_orphans())[0]["status"] == "deleted"
-    assert terminal_owner.transport.creates == 1
-
-
-@pytest.mark.asyncio
-async def test_promotion_wins_against_due_reclaim_and_version_conflict_is_atomic(terminal_owner: TerminalOwnerFixture) -> None:
-    resource = await terminal_owner.create()
-    rid = str(resource["resource_id"])
-    await terminal_owner.command(rid, action="detach", expected_revision=1, thread=ThreadRef(SESSION_A, THREAD_A))
-    terminal_owner.now += timedelta(seconds=1800)
-    await terminal_owner.command(rid, action="promote", expected_revision=2)
-    assert await terminal_owner.owner.sweep_orphans() == []
-    with pytest.raises(ResourceConflict, match="版本冲突"):
-        await terminal_owner.command(rid, action="attach", expected_revision=2, thread=ThreadRef(SESSION_B, THREAD_B))
-    assert (await terminal_owner.owner.get_resource(rid))["thread_associations"] == []
 
 
 @pytest.mark.asyncio
@@ -262,10 +145,9 @@ async def test_unknown_delete_retains_discoverable_record_and_no_false_success(
 ) -> None:
     resource = await terminal_owner.create()
     rid = str(resource["resource_id"])
-    await terminal_owner.command(rid, action="detach", expected_revision=1, thread=ThreadRef(SESSION_A, THREAD_A))
     terminal_owner.transport.fail_delete = True
     with pytest.raises(ConnectionError, match="丢失回执"):
-        await terminal_owner.command(rid, action="delete", expected_revision=2)
+        await terminal_owner.command(rid, action="delete", expected_revision=1)
     result = (await terminal_owner.owner.list_resources())[0]
     assert result["reconciliation_status"] == "unknown"
     assert result["status"] != "deleted"
@@ -357,9 +239,12 @@ async def test_creation_read_and_final_receipt_share_one_continuous_lease(
     monkeypatch.setattr(terminal_owner.transport, "delete_resource", delete_checked)
     async with terminal_owner.owner.operation(
         session_id=SESSION_A, thread_id=THREAD_A,
-        holder_id="actual-holder", operation_id="actual-create",
+        holder_id="actual-holder", operation_id="actual-create", source_execution_id="actual-execution",
     ) as operation:
-        resource = await operation.create_terminal(retention_scope="thread", title="连续租约")
+        resource = await operation.create_terminal(
+            retention_scope="thread", title="连续租约",
+            managed={"command": "pwd", "shell": None, "login": False, "tty": False},
+        )
         rid = str(resource["resource_id"])
         await operation.read_terminal(rid)
         await operation.complete_terminal(rid)
@@ -370,7 +255,7 @@ async def test_creation_read_and_final_receipt_share_one_continuous_lease(
 
 
 @pytest.mark.asyncio
-async def test_management_and_grant_have_real_request_leases_and_do_not_add_associations(
+async def test_management_and_grant_have_real_request_leases_and_preserve_source(
     terminal_owner: TerminalOwnerFixture, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     resource = await terminal_owner.create()
@@ -404,7 +289,7 @@ async def test_management_and_grant_have_real_request_leases_and_do_not_add_asso
         rid, expected_revision=2, holder_id="request:connect", operation_id="req-connect",
     )
     assert observed == [("request:promote", "req-promote"), ("request:connect", "req-connect")]
-    assert result["resource"]["thread_associations"] == resource["thread_associations"]
+    assert result["resource"]["source_thread"] == resource["source_thread"]
     assert terminal_owner.leases.leases_for_resource(rid) == []
 
 
@@ -420,8 +305,7 @@ async def test_restart_advances_shadow_revision_revokes_grants_and_preserves_del
     recovered = await terminal_owner.owner.get_resource(rid)
     assert recovered["owner_revision"] == 11
     assert grant["grant_token"] not in terminal_owner.transport.grants
-    await terminal_owner.command(rid, action="detach", expected_revision=11, thread=ThreadRef(SESSION_A, THREAD_A))
-    await terminal_owner.command(rid, action="delete", expected_revision=12)
+    await terminal_owner.command(rid, action="delete", expected_revision=11)
     del terminal_owner.transport.records[rid]
     terminal_owner.restart()
     assert (await terminal_owner.owner.get_resource(rid))["status"] == "deleted"
@@ -436,15 +320,15 @@ async def test_stale_release_generation_is_rejected_without_touching_new_runtime
     with pytest.raises(ResourceConflict, match="generation"):
         await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
     assert not terminal_owner.transport.deleted
-    assert (await terminal_owner.owner.get_resource(rid))["thread_associations"] == resource["thread_associations"]
+    assert (await terminal_owner.owner.get_resource(rid))["source_thread"] == resource["source_thread"]
     await terminal_owner.owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 2)
     assert terminal_owner.transport.deleted == [rid]
 
 
 @pytest.mark.asyncio
-async def test_session_cleanup_checks_entire_lease_set_before_detaching_any_resource(terminal_owner: TerminalOwnerFixture) -> None:
-    first = await terminal_owner.create(scope="workspace")
-    second = await terminal_owner.create(scope="workspace")
+async def test_session_cleanup_checks_entire_lease_set_before_deleting_any_resource(terminal_owner: TerminalOwnerFixture) -> None:
+    first = await terminal_owner.create()
+    second = await terminal_owner.create()
     async with terminal_owner.owner.operation(
         session_id=SESSION_A, thread_id=THREAD_A,
         holder_id="actual-holder", operation_id="actual-read",
@@ -452,7 +336,7 @@ async def test_session_cleanup_checks_entire_lease_set_before_detaching_any_reso
         await operation.get_resource(str(second["resource_id"]))
         with pytest.raises(ResourceConflict, match="未结清"):
             await terminal_owner.owner.cleanup_session(SESSION_A)
-        assert (await terminal_owner.owner.get_resource(str(first["resource_id"])))["thread_associations"] == first["thread_associations"]
+        assert (await terminal_owner.owner.get_resource(str(first["resource_id"])))["source_thread"] == first["source_thread"]
 
 
 @pytest.mark.asyncio
@@ -475,14 +359,13 @@ async def test_unknown_error_preserves_record_without_persisting_absolute_error_
 ) -> None:
     resource = await terminal_owner.create()
     rid = str(resource["resource_id"])
-    await terminal_owner.command(rid, action="detach", expected_revision=1, thread=ThreadRef(SESSION_A, THREAD_A))
 
     async def lose_receipt(terminal_id: str) -> dict[str, object]:
         raise ConnectionError(f"缺失回执: {terminal_owner.root}/private/key")
 
     monkeypatch.setattr(terminal_owner.transport, "delete_resource", lose_receipt)
     with pytest.raises(ConnectionError):
-        await terminal_owner.command(rid, action="delete", expected_revision=2)
+        await terminal_owner.command(rid, action="delete", expected_revision=1)
     result = (await terminal_owner.owner.list_resources())[0]
     assert result["reconciliation_status"] == "unknown"
     assert str(terminal_owner.root) not in result["error"]
@@ -499,7 +382,7 @@ async def test_lost_transport_grant_receipt_is_discoverable_unknown(terminal_own
     monkeypatch.setattr(terminal_owner.transport, "issue_transport_grant", lose_receipt)
     with pytest.raises(ConnectionError):
         await terminal_owner.owner.transport_grant(
-            rid, expected_revision=1, thread=ThreadRef(SESSION_A, THREAD_A),
+            rid, expected_revision=1,
             holder_id="request:lost-grant", operation_id="lost-grant",
         )
     pending, = terminal_owner.leases.leases_for_resource(rid)
@@ -508,7 +391,7 @@ async def test_lost_transport_grant_receipt_is_discoverable_unknown(terminal_own
     discovered = await terminal_owner.owner.list_resources(thread_id=THREAD_A)
     assert discovered[0]["resource_id"] == rid
     assert discovered[0]["reconciliation_status"] == "unknown"
-    assert discovered[0]["available_actions"] == ["stop", "terminal-appearance"]
+    assert discovered[0]["available_actions"] == ["stop", "delete", "terminal-appearance"]
 
 
 @pytest.mark.asyncio
@@ -587,7 +470,7 @@ async def test_new_management_stop_settles_old_operation_only_with_current_verif
     terminal_owner.restart()
     current = await terminal_owner.owner.get_resource(rid)
     assert current["reconciliation_status"] == "reconcile_required"
-    assert current["available_actions"] == ["stop", "terminal-appearance"]
+    assert current["available_actions"] == ["stop", "delete", "terminal-appearance"]
     calls = []
 
     async def stop(resource_id: str, *, reason: str | None = None) -> dict[str, object]:
@@ -620,6 +503,7 @@ async def test_new_management_stop_settles_old_operation_only_with_current_verif
     if receipt == "verified":
         result = await command
         assert result["status"] == "terminated" and result["reconciliation_status"] == "verified"
+        assert "stop" not in result["available_actions"] and "delete" in result["available_actions"]
         assert terminal_owner.leases.get_lease(old.lease_id).status == "settled"
         assert terminal_owner.leases.leases_for_resource(rid) == []
     else:
@@ -771,12 +655,11 @@ async def test_promotion_and_unload_race_at_real_owner_revision_barrier(
     assert unloaded is None
     current = await owner.get_resource(rid)
     assert current["source_thread"] == resource["source_thread"]
-    assert current["thread_associations"] == []
     if first == "promote":
         assert isinstance(promoted, dict)
         assert current["retention_scope"] == "workspace"
         assert current["status"] == "running"
-        assert current["owner_revision"] == 3
+        assert current["owner_revision"] == 2
         assert terminal_owner.transport.deleted == []
         assert [item["resource_id"] for item in await owner.list_resources()] == [rid]
     else:
@@ -789,145 +672,6 @@ async def test_promotion_and_unload_race_at_real_owner_revision_barrier(
         assert await owner.list_resources() == []
     assert terminal_owner.transport.creates == 1
     assert terminal_owner.leases.leases_for_resource(rid) == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("first", ["attach", "reclaim"])
-async def test_reattach_and_due_orphan_reclaim_race_at_real_owner_revision_barrier(
-    terminal_owner: TerminalOwnerFixture,
-    revision_barrier: Callable[[], tuple[asyncio.Event, asyncio.Event]],
-    first: str,
-) -> None:
-    resource = await terminal_owner.create()
-    rid = str(resource["resource_id"])
-    ref = ThreadRef(SESSION_A, THREAD_A)
-    detached = await terminal_owner.command(rid, action="detach", expected_revision=1, thread=ref)
-    terminal_owner.now += timedelta(seconds=1800)
-    owner = terminal_owner.owner
-    assert owner is not None
-    entered, release = revision_barrier()
-    first_task = asyncio.create_task(
-        terminal_owner.command(rid, action="attach", expected_revision=detached["owner_revision"], thread=ref)
-        if first == "attach"
-        else owner.sweep_orphans()
-    )
-    await asyncio.wait_for(entered.wait(), 5)
-    second_task = asyncio.create_task(
-        owner.sweep_orphans()
-        if first == "attach"
-        else terminal_owner.command(rid, action="attach", expected_revision=detached["owner_revision"], thread=ref)
-    )
-    try:
-        await asyncio.sleep(0)
-        assert owner._resource_lock(rid).locked()
-        assert not second_task.done()
-    finally:
-        release.set()
-        outcomes = await asyncio.gather(first_task, second_task, return_exceptions=True)
-    attached = outcomes[0] if first == "attach" else outcomes[1]
-    reclaimed = outcomes[1] if first == "attach" else outcomes[0]
-    current = await owner.get_resource(rid)
-    assert current["source_thread"] == resource["source_thread"]
-    assert current["owner_revision"] == 3
-    assert current["reclaim_at"] is None
-    if first == "attach":
-        assert isinstance(attached, dict)
-        assert reclaimed == []
-        assert current["thread_associations"] == [{"session_id": SESSION_A, "thread_id": THREAD_A}]
-        assert current["status"] == "running"
-        assert terminal_owner.transport.deleted == []
-    else:
-        assert isinstance(attached, ResourceConflict)
-        assert "已删除" in str(attached)
-        assert isinstance(reclaimed, list) and len(reclaimed) == 1
-        assert reclaimed[0]["status"] == "deleted"
-        assert current["thread_associations"] == []
-        assert current["status"] == "deleted"
-        assert terminal_owner.transport.deleted == [rid]
-    assert terminal_owner.transport.creates == 1
-    assert terminal_owner.leases.leases_for_resource(rid) == []
-
-
-@pytest.mark.asyncio
-async def test_due_orphan_reclaim_waits_for_real_active_lease_then_converges(
-    terminal_owner: TerminalOwnerFixture,
-) -> None:
-    resource = await terminal_owner.create()
-    rid = str(resource["resource_id"])
-    detached = await terminal_owner.command(
-        rid, action="detach", expected_revision=1, thread=ThreadRef(SESSION_A, THREAD_A),
-    )
-    lease = terminal_owner.leases.acquire_operation(
-        resource_id=rid, holder_id="actual-orphan-holder", operation_id="actual-operation",
-        holder_session_id=SESSION_A, holder_thread_id=THREAD_A,
-    )
-    terminal_owner.now += timedelta(seconds=1800)
-    owner = terminal_owner.owner
-    assert owner is not None
-    assert await owner.sweep_orphans() == []
-    current = await owner.get_resource(rid)
-    assert current["reclaim_at"] == detached["reclaim_at"]
-    assert current["thread_associations"] == []
-    assert current["status"] == "running"
-    assert terminal_owner.leases.get_lease(lease.lease_id).status == "active"
-    assert terminal_owner.transport.deleted == []
-    terminal_owner.leases.release(lease.lease_id)
-    reclaimed = await owner.sweep_orphans()
-    assert len(reclaimed) == 1 and reclaimed[0]["status"] == "deleted"
-    assert await owner.sweep_orphans() == []
-    assert terminal_owner.transport.deleted == [rid]
-    assert terminal_owner.transport.creates == 1
-    assert terminal_owner.leases.leases_for_resource(rid) == []
-
-
-@pytest.mark.asyncio
-async def test_fork_commit_receipt_survives_recover_and_later_detach_without_second_attach(terminal_owner: TerminalOwnerFixture) -> None:
-    resource = await terminal_owner.create(scope="workspace")
-    rid = resource["resource_id"]
-    target = ThreadRef(SESSION_B, THREAD_B)
-    attached, receipt = await terminal_owner.owner.attach_for_fork(rid, creation_key="fork-cold-commit", expected_revision=1, thread=target)
-    assert attached["owner_revision"] == 2 and receipt.state == "committed" and receipt.committed_revision == 2
-    terminal_owner.restart()
-    cold, historical = await terminal_owner.owner.attach_for_fork(rid, creation_key="fork-cold-commit", expected_revision=1, thread=target)
-    assert cold["owner_revision"] == 3 and historical == receipt
-    assert terminal_owner.leases.get_lease(receipt.lease_id).status == "released"
-    detached = await terminal_owner.command(rid, action="detach", expected_revision=3, thread=target)
-    replayed, replay_receipt = await terminal_owner.owner.attach_for_fork(rid, creation_key="fork-cold-commit", expected_revision=1, thread=target)
-    assert replayed["owner_revision"] == detached["owner_revision"] == 4
-    assert target not in terminal_owner.owner._store.get(rid).thread_associations
-    assert replay_receipt == receipt and terminal_owner.transport.creates == 1
-
-
-@pytest.mark.asyncio
-async def test_fork_dispatching_marker_does_not_replay_after_lost_transport_receipt(
-    terminal_owner: TerminalOwnerFixture, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    resource = await terminal_owner.create(scope="workspace")
-    rid = resource["resource_id"]
-    target = ThreadRef(SESSION_B, THREAD_B)
-    original = terminal_owner.transport.sync_owner_revision
-    calls = 0
-
-    async def sync_then_lose(resource_id: str, revision: int, *, for_stop: bool, **revision_options: object) -> None:
-        nonlocal calls
-        calls += 1
-        await original(resource_id, revision, for_stop=for_stop, **revision_options)
-        raise ConnectionError("传输已更新但响应丢失")
-
-    monkeypatch.setattr(terminal_owner.transport, "sync_owner_revision", sync_then_lose)
-    current, receipt = await terminal_owner.owner.attach_for_fork(rid, creation_key="fork-lost-response", expected_revision=1, thread=target)
-    assert receipt.state == "dispatching" and receipt.committed_revision is None
-    assert current["owner_revision"] == 2 and current["reconciliation_status"] == "unknown"
-    assert target not in terminal_owner.owner._store.get(rid).thread_associations
-    replay, repeated = await terminal_owner.owner.attach_for_fork(rid, creation_key="fork-lost-response", expected_revision=1, thread=target)
-    assert calls == 1 and replay["owner_revision"] == 2 and repeated == receipt
-    monkeypatch.setattr(terminal_owner.transport, "sync_owner_revision", original)
-    terminal_owner.restart()
-    cold, repeated_cold = await terminal_owner.owner.attach_for_fork(rid, creation_key="fork-lost-response", expected_revision=1, thread=target)
-    assert cold["owner_revision"] == 3 and repeated_cold == receipt
-    assert cold["reconciliation_status"] == "unknown"
-    assert target not in terminal_owner.owner._store.get(rid).thread_associations
-    assert terminal_owner.transport.creates == 1
 
 
 async def test_resource_changes_follow_committed_owner_records_without_read_feedback(
@@ -954,8 +698,8 @@ async def test_resource_changes_follow_committed_owner_records_without_read_feed
 async def test_selected_reads_only_request_selected_summaries_and_keep_missing_resource_unknown(
     terminal_owner: TerminalOwnerFixture, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    first = await terminal_owner.create(scope="workspace")
-    second = await terminal_owner.create(scope="workspace")
+    first = await terminal_owner.create()
+    second = await terminal_owner.create()
     selected = frozenset({first["resource_id"]})
     calls: list[frozenset[str] | None] = []
     listing = terminal_owner.transport.list_resources

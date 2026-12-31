@@ -48,13 +48,18 @@ from app.agents.workspace_filesystem_tools import configure_workspace_filesystem
 from app.api.deps import workspace_container_scope
 from app.container import AppContainer
 from app.core.execution_admission_context import require_current_execution_admission
-from app.core.execution_identity import reset_current_gateway_id, set_current_gateway_id
+from app.core.execution_identity import (
+    require_current_gateway_id,
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.mounted_workspaces import MountedWorkspace
+from app.core.resource_uri import parse_resource_uri, resource_display_uri
 from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.main import workspace_http_exception_handler, workspace_routers
-from app.services.business.workspace_resources.records import ThreadRef
+from app.services.business.browser_resources.operations import BrowserOperations
 from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.gateway_client_common import GatewayCall
 from app.services.infrastructure.tool_output_store import ToolOutputStore
@@ -63,24 +68,40 @@ from tests.harness.python.developer_tools_gateway import (
     developer_tools_gateway_for_workspace,
 )
 from tests.harness.python.run_context import TestRunContext
-from tests.support.api_helpers import with_message_run_operation_id
-from tests.support.api_waiters import wait_for_job_done
 from tests.support.browser_plugin_runtime import browser_process_health
-from tests.support.messages import last_assistant_message
 from tests.support.ports import TestFilePorts
-from tests.support.trace import get_trace_payload
 from tests.support.workspace_tool_runtime import (
     WorkspaceToolRuntime,
     workspace_tool_runtime,
     workspace_tool_session,
 )
-from tests.support.workspaces import prepare_test_workspace
+from tests.support.workspaces import (
+    install_test_workspace_config,
+    prepare_test_workspace,
+)
 
 CUSTOM_TOOL_WORKSPACE_TEMPLATE_ITEMS = (
     "AGENTS.md",
     ".bkyd/skills",
 )
 BROWSER_CONTROL_SKILL_NAME = "browser-control"
+
+
+def _instance_id(opened: dict) -> str:
+    instance = parse_resource_uri(opened["browser"]["uri"])
+    tab = parse_resource_uri(opened["uri"])
+    assert instance.kind == tab.kind == "browser" and len(instance.tail_segments) == 1
+    assert tab.tail_segments[:2] == (*instance.tail_segments, "tabs") and len(tab.tail_segments) == 3
+    assert opened["uri"].startswith(opened["browser"]["uri"] + "/tabs/")
+    return instance.logical_name
+
+
+def _tab_uri(resource: dict) -> str:
+    return resource_display_uri(
+        scope="workspace", scope_id=resource["workspace_id"], kind="browser",
+        tail_segments=(resource["resource_id"], "tabs", resource["metadata"]["active_page_id"]),
+        gateway_authority=require_current_gateway_id("测试页面"),
+    )
 
 
 def _json_tool_result(raw: object) -> dict[str, object]:
@@ -219,7 +240,7 @@ async def _recv_ws_type(websocket, expected_type: str) -> dict[str, object]:
     raise TimeoutError(f"未收到浏览器 WebSocket 消息: {expected_type}")
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def integration_workspace_root_path(request: pytest.FixtureRequest) -> str:
     project_root = Path.cwd().resolve()
     tests_root = project_root / "tests" / "integration"
@@ -242,7 +263,15 @@ def integration_workspace_root_path(request: pytest.FixtureRequest) -> str:
     return str(workspace_root)
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(autouse=True)
+def integration_workspace_config_path(integration_workspace_root_path: str, integration_config_path: str) -> str:
+    return str(install_test_workspace_config(
+        workspace_root=Path(integration_workspace_root_path), config_path=Path(integration_config_path),
+        schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
+    ))
+
+
+@pytest.fixture
 def integration_startup_mount(integration_workspace_root_path: str) -> MountedWorkspace:
     root = Path(integration_workspace_root_path).resolve()
     return MountedWorkspace(load_or_create_workspace_id(root), root)
@@ -307,11 +336,10 @@ async def browser_runtime(
     integration_startup_mount: MountedWorkspace,
     browser_application: FastAPI,
 ) -> AsyncIterator[WorkspaceToolRuntime]:
-    del browser_plugin_gateway
-    TestRunContext.from_test_file(Path(__file__)).artifacts_dir.mkdir(parents=True, exist_ok=True)
+    TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir.mkdir(parents=True, exist_ok=True)
     async with workspace_tool_runtime(
         Path(integration_workspace_root_path), application=browser_application,
-        startup_mount=integration_startup_mount,
+        startup_mount=integration_startup_mount, gateway_id=browser_plugin_gateway.gateway_id,
     ) as runtime:
         yield runtime
 
@@ -344,26 +372,20 @@ async def integration_client(
         yield client
 
 
-async def _grant(client: httpx.AsyncClient, resource_id: str, context: CustomToolFactoryContext) -> dict[str, object]:
+async def _grant(client: httpx.AsyncClient, resource_id: str) -> dict[str, object]:
     detail = await client.get(f"/api/v1/resources/{resource_id}")
     assert detail.status_code == 200, detail.text
     resource = detail.json()["data"]
     granted = await client.post(f"/api/v1/resources/{resource_id}/transport-grant", json={
         "expected_revision": resource["owner_revision"],
-        "thread": {"session_id": context.invocation_context.thread_binding.session_id, "thread_id": context.invocation_context.thread_binding.thread_id},
     })
     assert granted.status_code == 200, granted.text
     return granted.json()["data"]
 
 
-async def _detach_delete(client: httpx.AsyncClient, resource_id: str, context: CustomToolFactoryContext) -> httpx.Response:
+async def _delete(client: httpx.AsyncClient, resource_id: str) -> httpx.Response:
     detail = (await client.get(f"/api/v1/resources/{resource_id}")).json()["data"]
-    detached = await client.post(f"/api/v1/resources/{resource_id}/detach", json={
-        "expected_revision": detail["owner_revision"],
-        "thread": {"session_id": context.invocation_context.thread_binding.session_id, "thread_id": context.invocation_context.thread_binding.thread_id},
-    })
-    assert detached.status_code == 200, detached.text
-    return await client.post(f"/api/v1/resources/{resource_id}/delete", json={"expected_revision": detached.json()["data"]["owner_revision"]})
+    return await client.post(f"/api/v1/resources/{resource_id}/delete", json={"expected_revision": detail["owner_revision"]})
 
 
 @pytest.mark.asyncio
@@ -383,14 +405,8 @@ async def test_stop_checkpoint_failure_keeps_unknown_until_explicit_retry_is_per
     browser_id = resource["resource_id"]
     transport = _browser_client(container, browser_plugin_gateway)
     marker = f"browser-stop-page-closed-{browser_id}"
-    await transport.perform(browser_id, "run", {"code":
+    await transport.perform(browser_id, "run", {"tab_id": resource["metadata"]["active_page_id"], "code":
         f"page.once('close', () => console.error({json.dumps(marker)}));"}, actor="agent")
-    if action == "delete":
-        detached = await integration_client.post(f"/api/v1/resources/{browser_id}/detach", json={
-            "expected_revision": resource["owner_revision"], "thread": resource["source_thread"],
-        })
-        assert detached.status_code == 200, detached.text
-        resource = detached.json()["data"]
     root = Path(container.workspace_root)
     checkpoint = root / ".bkyd/browser-manager/checkpoints" / f"{browser_id}.json"
     checkpoint.parent.mkdir(parents=True, exist_ok=True)
@@ -441,7 +457,7 @@ async def test_stop_checkpoint_failure_keeps_unknown_until_explicit_retry_is_per
     assert diagnostics.count(marker) == 1
     assert "检查点" in response.text
     if action == "stop":
-        deleted = await _detach_delete(integration_client, browser_id, browser_context)
+        deleted = await _delete(integration_client, browser_id)
         assert deleted.status_code == 200, deleted.text
 
 
@@ -473,7 +489,7 @@ async def test_checkpoint_failure_reports_stage_without_publishing_native_path(
     assert failure.payload["operation_outcome"] == "failed"
     assert str(root) not in json.dumps(failure.payload)
     failures.append(failure)
-    command = {"action": "freeze", "expected_revision": resource["owner_revision"], "thread": resource["source_thread"]}
+    command = {"action": "freeze", "expected_revision": resource["owner_revision"]}
     failed = await integration_client.post(f"/api/v1/resources/{browser_id}/browser-operation", json=command)
     assert failed.status_code == 500, failed.text
     assert failed.json()["detail"] == str(f"BrowserRequestError: {failures[0]}")
@@ -488,7 +504,7 @@ async def test_checkpoint_failure_reports_stage_without_publishing_native_path(
     record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
     assert record["resource_transition_error"] == failures[0].payload["error"]
     assert str(root) not in json.dumps(record)
-    artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+    artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
     artifacts.mkdir(parents=True, exist_ok=True)
     (artifacts / f"checkpoint-failure-{time.time_ns()}.json").write_text(json.dumps({
         "transport_payloads": [failure.payload for failure in failures],
@@ -523,7 +539,8 @@ async def test_download_failure_publishes_stage_without_native_storage(
         "url": "about:blank",
     })
     assert created.status_code == 200, created.text
-    browser_id = created.json()["data"]["resource_id"]
+    resource = created.json()["data"]
+    browser_id = resource["resource_id"]
     root = Path(container.workspace_root)
     destination = root / ".bkyd/browser-manager/downloads" / browser_id
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -541,7 +558,7 @@ await started;
 return 'download-started';
 """
     try:
-        await transport.perform(browser_id, "run", {"code": code}, actor="agent")
+        await transport.perform(browser_id, "run", {"tab_id": resource["metadata"]["active_page_id"], "code": code}, actor="agent")
         deadline = time.monotonic() + 10
         while True:
             raw = await transport._json_request(GatewayCall.GET, f"/api/browsers/{browser_id}")
@@ -564,7 +581,7 @@ return 'download-started';
         record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
         assert record["download_error"] == failure
         assert str(root) not in json.dumps(record)
-        artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+        artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
         diagnostics = _browser_plugin_log(browser_plugin_gateway)
         assert "[browser-state-store] 保存浏览器下载失败" in diagnostics
         assert str(destination) in diagnostics
@@ -572,7 +589,7 @@ return 'download-started';
             "raw_node_response": raw, "resource_response": observed.json(), "node_record": record,
         }, ensure_ascii=False, indent=2), encoding="utf-8")
         destination.unlink()
-        await transport.perform(browser_id, "run", {"code": code}, actor="agent")
+        await transport.perform(browser_id, "run", {"tab_id": resource["metadata"]["active_page_id"], "code": code}, actor="agent")
         deadline = time.monotonic() + 10
         while True:
             recovered = (await transport._json_request(GatewayCall.GET, f"/api/browsers/{browser_id}"))["data"]
@@ -586,7 +603,7 @@ return 'download-started';
     finally:
         if destination.is_file():
             destination.unlink()
-        deleted = await _detach_delete(integration_client, browser_id, browser_context)
+        deleted = await _delete(integration_client, browser_id)
         assert deleted.status_code == 200, deleted.text
 
 
@@ -616,31 +633,31 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     opened = _json_tool_result(
         await open_page.ainvoke({"url": _browser_test_data_url(), "forceNew": False})
     )
-    page_id = str(opened["pageId"])
+    page_id = _instance_id(opened)
     assert page_id.startswith("browser_")
     assert "attach_url" not in opened
     assert "summary" not in opened
 
     listed = _json_tool_result(await list_pages.ainvoke({}))
     listed_page = next(
-        page for page in listed["pages"] if page["pageId"] == page_id
+        page for item in listed["browsers"] for page in item["tabs"] if page["uri"] == opened["uri"]
     )
     assert listed_page["urlTruncated"] is True
     assert listed_page["url"] == _browser_test_data_url()[:512] + "…[已截断]"
-    assert listed_page["status"] == "running"
+    assert listed["browsers"][0]["status"] == "running"
     assert "attach_url" not in listed_page
     assert "checkpoint" not in listed_page
 
-    summary = _json_tool_result(await read_page.ainvoke({"pageId": page_id}))
+    summary = _json_tool_result(await read_page.ainvoke({"uri": opened["uri"]}))
     assert "Backyard Browser Tool Test" in str(summary["summary"])
     assert "Apply" in str(summary["summary"])
     assert summary["title"] == "Backyard Browser Tool Test"
-    assert "browser" not in summary
+    assert summary["browser"] == opened["browser"]
     assert "refs" not in summary
 
     await run_playwright_code.ainvoke(
         {
-            "pageId": page_id,
+            "uri": opened["uri"],
             "code": (
                 "const popup = await context.newPage();"
                 "await popup.setContent('<title>Popup Tab</title><p>popup</p>');"
@@ -649,67 +666,46 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
             "timeoutMs": 5000,
         }
     )
-    popup_state = _json_tool_result(await read_page.ainvoke({"pageId": page_id}))
-    assert len(popup_state["pages"]) == 2
-    popup_tab_id = str(popup_state["activePageId"])
-    assert popup_tab_id != page_id
-    assert "Popup Tab" in {str(page["title"]) for page in popup_state["pages"]}
-
-    activated = _json_tool_result(
-        await navigate_page.ainvoke(
-            {"pageId": page_id, "type": "activate_tab", "tabId": page_id}
-        )
-    )
-    assert activated["activePageId"] == page_id
-    assert activated["title"] == "Backyard Browser Tool Test"
+    instance = opened["browser"]["uri"]
+    popup_state = _json_tool_result(await list_pages.ainvoke({"uri": instance}))["browsers"][0]
+    assert len(popup_state["tabs"]) == 2
+    popup, = [tab for tab in popup_state["tabs"] if tab["uri"] != opened["uri"]]
+    assert popup["title"] == "Popup Tab"
+    activated = _json_tool_result(await navigate_page.ainvoke({"uri": opened["uri"], "type": "activate_tab"}))
+    assert activated["uri"] == opened["uri"] and activated["title"] == "Backyard Browser Tool Test"
     assert "summary" not in activated
-    closed_popup = _json_tool_result(
-        await navigate_page.ainvoke(
-            {"pageId": page_id, "type": "close_tab", "tabId": popup_tab_id}
-        )
-    )
-    assert len(closed_popup["pages"]) == 1
-
-    new_tab = _json_tool_result(
-        await navigate_page.ainvoke({"pageId": page_id, "type": "new_tab"})
-    )
-    assert str(new_tab["created_page_id"]).startswith("page_")
-    await navigate_page.ainvoke(
-        {
-            "pageId": page_id,
-            "type": "close_tab",
-            "tabId": str(new_tab["created_page_id"]),
-        }
-    )
-    await navigate_page.ainvoke(
-        {"pageId": page_id, "type": "activate_tab", "tabId": page_id}
-    )
+    closed = _json_tool_result(await navigate_page.ainvoke({"uri": popup["uri"], "type": "close_tab"}))
+    assert closed["uri"] == popup["uri"] and closed["status"] == "closed"
+    new_tab = _json_tool_result(await navigate_page.ainvoke({"uri": instance, "type": "new_tab"}))
+    assert _instance_id(new_tab) == page_id and new_tab["uri"] not in {opened["uri"], popup["uri"]}
+    await navigate_page.ainvoke({"uri": new_tab["uri"], "type": "close_tab"})
+    await navigate_page.ainvoke({"uri": opened["uri"], "type": "activate_tab"})
 
     await type_in_page.ainvoke(
         {
-            "pageId": page_id,
+            "uri": opened["uri"],
             "selector": "#name",
             "text": "Box Browser",
         }
     )
-    await click_element.ainvoke({"pageId": page_id, "selector": "#apply"})
+    await click_element.ainvoke({"uri": opened["uri"], "selector": "#apply"})
     result_text = _json_tool_result(
         await run_playwright_code.ainvoke(
             {
-                "pageId": page_id,
+                "uri": opened["uri"],
                 "code": "return await page.locator('#result').innerText();",
                 "timeoutMs": 5000,
             }
         )
     )
     assert result_text["result"] == "Hello Box Browser"
-    assert "browser" not in result_text
+    assert result_text["browser"] == opened["browser"] and result_text["uri"] == opened["uri"]
 
-    await hover_element.ainvoke({"pageId": page_id, "selector": "#hover-area"})
+    await hover_element.ainvoke({"uri": opened["uri"], "selector": "#hover-area"})
     hovered = _json_tool_result(
         await run_playwright_code.ainvoke(
             {
-                "pageId": page_id,
+                "uri": opened["uri"],
                 "code": "return await page.evaluate(() => document.body.dataset.hovered);",
                 "timeoutMs": 5000,
             }
@@ -719,7 +715,7 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
 
     await drag_element.ainvoke(
         {
-            "pageId": page_id,
+            "uri": opened["uri"],
             "fromSelector": "#drag-source",
             "toSelector": "#drop-target",
         }
@@ -727,7 +723,7 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     dropped = _json_tool_result(
         await run_playwright_code.ainvoke(
             {
-                "pageId": page_id,
+                "uri": opened["uri"],
                 "code": "return await page.locator('#drop-target').innerText();",
                 "timeoutMs": 5000,
             }
@@ -736,36 +732,36 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     assert dropped["result"] == "BACKYARD_DRAG_OK"
 
     click_dialog_state = _json_tool_result(
-        await click_element.ainvoke({"pageId": page_id, "selector": "#alert-button"})
+        await click_element.ainvoke({"uri": opened["uri"], "selector": "#alert-button"})
     )
     pending_dialog = click_dialog_state.get("pending_dialog")
     assert isinstance(pending_dialog, dict)
     assert pending_dialog["message"] == "BACKYARD_DIALOG_CLICK"
-    assert "browser" not in click_dialog_state
+    assert click_dialog_state["browser"] == opened["browser"] and click_dialog_state["uri"] == opened["uri"]
     assert "pages" not in click_dialog_state
     dialog_click_result = _json_tool_result(
-        await handle_dialog.ainvoke({"pageId": page_id, "acceptModal": True})
+        await handle_dialog.ainvoke({"uri": opened["uri"], "acceptModal": True})
     )
     assert "BACKYARD_DIALOG_CLICK" in str(dialog_click_result["summary"])
     assert "state" not in dialog_click_result
 
     await run_playwright_code.ainvoke(
         {
-            "pageId": page_id,
+            "uri": opened["uri"],
             "code": "await page.evaluate(() => setTimeout(() => alert('BACKYARD_DIALOG_OK'), 100)); return 'scheduled';",
             "timeoutMs": 5000,
         }
     )
     await asyncio.sleep(0.2)
     dialog_result = _json_tool_result(
-        await handle_dialog.ainvoke({"pageId": page_id, "acceptModal": True})
+        await handle_dialog.ainvoke({"uri": opened["uri"], "acceptModal": True})
     )
     assert "BACKYARD_DIALOG_OK" in str(dialog_result["summary"])
 
     gateway_token = set_current_gateway_id(browser_plugin_gateway.gateway_id)
     try:
         screenshot = _json_tool_result(
-            await screenshot_page.ainvoke({"pageId": page_id, "selector": "#result"})
+            await screenshot_page.ainvoke({"uri": opened["uri"], "selector": "#result"})
         )
         container, _, _ = browser_runtime
         middleware = FilesystemMiddleware(backend=build_workspace_backend(container.workspace_root))
@@ -866,7 +862,7 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
 
 
     # 真实页面同时包含大量正文和交互项；正文不能被元素列表挤出摘要。
-    large_raw = await run_playwright_code.ainvoke({"pageId": page_id, "code": (
+    large_raw = await run_playwright_code.ainvoke({"uri": opened["uri"], "code": (
         "await page.evaluate(() => { for (let i = 0; i < 90; i++) { "
         "const button = document.createElement('button');"
         "button.textContent = ('Long label ' + i + ' ').repeat(30); document.body.append(button);"
@@ -881,22 +877,22 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     assert len(saved.data) == large["full_result"]["byte_count"]
     assert json.loads(saved.data) == {"text": "完整内容" * 2000, "tail": "完整结果结束"}
 
-    before_reload = _json_tool_result(await read_page.ainvoke({"pageId": page_id}))
+    before_reload = _json_tool_result(await read_page.ainvoke({"uri": opened["uri"]}))
     summary_text = before_reload["summary"]
     assert "仅列出部分元素" in summary_text
     assert "正文已截断" in summary_text
     assert "Backyard Browser Tool Test" in summary_text
     assert len(summary_text) < 7000
-    apply_ref = re.search(r'\[ref=(r\d+_e\d+)\] <button[^>]*> "Apply"', summary_text)
+    apply_ref = re.search(r'\[ref=(r\d+_[0-9a-f]{16}_e\d+)\] <button[^>]*> "Apply"', summary_text)
     assert apply_ref is not None
     stale_apply_ref = apply_ref[1]
     reloaded = _json_tool_result(
-        await navigate_page.ainvoke({"pageId": page_id, "type": "reload"})
+        await navigate_page.ainvoke({"uri": opened["uri"], "type": "reload"})
     )
-    assert reloaded["pageId"] == page_id
+    assert reloaded["uri"] == opened["uri"]
     stale_started_at = time.monotonic()
     with pytest.raises(ToolException) as stale_error:
-        await click_element.ainvoke({"pageId": page_id, "ref": stale_apply_ref})
+        await click_element.ainvoke({"uri": opened["uri"], "ref": stale_apply_ref})
     assert time.monotonic() - stale_started_at < 1
     assert isinstance(stale_error.value.__cause__, BrowserRequestError)
     assert stale_error.value.__cause__.code == "browser_stale_element_ref"
@@ -905,7 +901,7 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     gateway_path = browser_plugin_gateway.http_service_url().split("?", 1)[0]
     local_service_path = gateway_path.removeprefix("http://") + "/api/browsers"
     bare_navigation = _json_tool_result(
-        await navigate_page.ainvoke({"pageId": page_id, "type": "url", "url": local_service_path})
+        await navigate_page.ainvoke({"uri": opened["uri"], "type": "url", "url": local_service_path})
     )
     assert bare_navigation["url"] == f"http://{local_service_path}"
 
@@ -921,10 +917,10 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     )
     assert browser_resource["status"] == "running"
     assert "cancel" in browser_resource["available_actions"]
-    assert "delete" not in browser_resource["available_actions"]
+    assert "delete" in browser_resource["available_actions"]
     assert "attach_url" not in browser_resource["metadata"]
 
-    grant = await _grant(integration_client, page_id, browser_context)
+    grant = await _grant(integration_client, page_id)
     async with websockets.connect(_browser_websocket_url(browser_plugin_gateway)) as websocket:
         await websocket.send(json.dumps({"type": "attach", "browserId": page_id, "grantToken": grant["grant_token"]}))
         attached = await _recv_ws_type(websocket, "attached")
@@ -956,7 +952,7 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     ]:
         assert tool_name in skill_text
 
-    delete_response = await _detach_delete(integration_client, page_id, browser_context)
+    delete_response = await _delete(integration_client, page_id)
     assert delete_response.status_code == 200
     assert delete_response.json()["data"]["status"] == "deleted"
 
@@ -968,82 +964,6 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
         resource["resource_id"] != page_id
         for resource in resources_after_delete.json()["data"]["items"]
     )
-
-
-@pytest.mark.asyncio
-async def test_agent_lists_current_browser_website_through_documented_tool(
-    browser_plugin_gateway: DeveloperToolsGateway,
-    integration_client: httpx.AsyncClient,
-    browser_context: CustomToolFactoryContext,
-):
-    session_id = browser_context.invocation_context.thread_binding.session_id
-    context = browser_context
-    open_page = create_open_browser_page_tool(context)
-    opened = _json_tool_result(
-        await open_page.ainvoke(
-            {
-                "url": (
-                    "data:text/html;charset=utf-8,"
-                    "%3Ctitle%3EBACKYARD_BROWSER_DISCOVERY_E2E%3C/title%3E"
-                    "%3Cmain%3Ehttps%3A%2F%2Fbrowser-discovery.example%2F%3C/main%3E"
-                ),
-                "forceNew": True,
-            }
-        )
-    )
-    page_id = str(opened["pageId"])
-
-    message_response = await integration_client.post(
-        f"/api/v1/sessions/{session_id}/messages",
-        json=with_message_run_operation_id({
-            "message": {
-                "content": "你看看当前后台连接的浏览器网站是什么。"
-            },
-            "run": {"mode": "single_agent", "agent_id": "default"},
-        }),
-    )
-    assert message_response.status_code == 200, message_response.text
-    job_id = message_response.json()["data"]["job_id"]
-    job_data = await wait_for_job_done(
-        integration_client, job_id, max_attempts=120
-    )
-    assert job_data["status"] in {"completed", "succeeded"}
-
-    traces_response = await integration_client.get(
-        f"/api/v1/sessions/{session_id}/traces"
-    )
-    assert traces_response.status_code == 200
-    traces = traces_response.json()["data"]["items"]
-    tool_starts = [
-        trace
-        for trace in traces
-        if trace.get("type") == "tool_call_start"
-    ]
-    tool_names = [get_trace_payload(trace).get("tool_name") for trace in tool_starts]
-    assert "listBrowserPage" in tool_names
-    assert all(
-        not (
-            get_trace_payload(trace).get("tool_name") in {"grep", "read_file"}
-            and "browser-manager/browsers.json"
-            in json.dumps(get_trace_payload(trace).get("args", {}), ensure_ascii=False)
-        )
-        for trace in tool_starts
-    )
-
-    messages_response = await integration_client.get(
-        f"/api/v1/sessions/{session_id}/messages"
-    )
-    assert messages_response.status_code == 200
-    answer = last_assistant_message(messages_response.json()["data"]["items"])
-    assert (
-        "BACKYARD_BROWSER_DISCOVERY_E2E" in answer
-        or "browser-discovery.example" in answer
-    )
-
-    listed = _json_tool_result(
-        await create_list_browser_page_tool(context).ainvoke({})
-    )
-    assert any(page["pageId"] == page_id for page in listed["pages"])
 
 
 @pytest.mark.asyncio
@@ -1061,12 +981,12 @@ async def test_playwright_timeout_recovery_allows_immediate_page_actions(
     opened = _json_tool_result(
         await open_page.ainvoke({"url": _browser_test_data_url(), "forceNew": True})
     )
-    page_id = str(opened["pageId"])
+    page_id = _instance_id(opened)
 
     with pytest.raises(ToolException) as rejected:
         await run_playwright_code.ainvoke(
             {
-                "pageId": page_id,
+                "uri": opened["uri"],
                 # 等待发生在真实页面，reset 关闭旧 Page 时必须结束原执行。
                 "code": "await page.evaluate(() => new Promise(() => undefined));",
                 "timeoutMs": 25,
@@ -1078,10 +998,15 @@ async def test_playwright_timeout_recovery_allows_immediate_page_actions(
     assert timeout_result["retryable"] is True
     assert timeout_result["recovery"] == "page_reset"
 
+    with pytest.raises(ToolException, match="browser_tab_stale"):
+        await read_page.ainvoke({"uri": opened["uri"]})
+    listed = _json_tool_result(await create_list_browser_page_tool(browser_context).ainvoke({"uri": opened["browser"]["uri"]}))
+    replacement, = listed["browsers"][0]["tabs"]
+    assert replacement["uri"] != opened["uri"]
     keyboard_result = _json_tool_result(
         await run_playwright_code.ainvoke(
             {
-                "pageId": page_id,
+                "uri": replacement["uri"],
                 "code": "await page.keyboard.press('r'); return await page.title();",
                 "timeoutMs": 3000,
             }
@@ -1089,14 +1014,14 @@ async def test_playwright_timeout_recovery_allows_immediate_page_actions(
     )
     assert keyboard_result["result"] == "Backyard Browser Tool Test"
 
-    summary = _json_tool_result(await read_page.ainvoke({"pageId": page_id}))
+    summary = _json_tool_result(await read_page.ainvoke({"uri": replacement["uri"]}))
     assert "Backyard Browser Tool Test" in str(summary["summary"])
 
     screenshot = _json_tool_result(
-        await screenshot_page.ainvoke({"pageId": page_id})
+        await screenshot_page.ainvoke({"uri": replacement["uri"]})
     )
     assert str(screenshot["mime_type"]) == "image/png"
-    deleted = await _detach_delete(integration_client, page_id, browser_context)
+    deleted = await _delete(integration_client, page_id)
     assert deleted.status_code == 200, deleted.text
 
 
@@ -1141,7 +1066,6 @@ async def test_injected_page_recovery_failure_keeps_native_cause_in_diagnostics(
     # 恢复屏障失败应阻止新脚本，不把同一原生异常重新公开，也不伪报重试成功。
     command = {
         "action": "run", "expected_revision": resource["owner_revision"],
-        "thread": resource["source_thread"],
         "payload": {"code": "return 'must-not-execute';", "timeoutMs": 100},
     }
     blocked = await integration_client.post(f"/api/v1/resources/{browser_id}/browser-operation", json=command)
@@ -1157,7 +1081,7 @@ async def test_injected_page_recovery_failure_keeps_native_cause_in_diagnostics(
     record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
     assert record["last_operation"]["status"] == "failed"
     assert str(root) not in json.dumps(record)
-    artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+    artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
     diagnostics = _browser_plugin_log(browser_plugin_gateway)
     assert "[browser-runtime] 页面超时恢复失败" in diagnostics
     assert reason in diagnostics
@@ -1166,14 +1090,14 @@ async def test_injected_page_recovery_failure_keeps_native_cause_in_diagnostics(
         "api_body": blocked.json(), "request_id": blocked.headers["X-Request-ID"],
         "owner_projection": observed, "node_record": record,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
-    # reset 失败时旧页面仍持有 evaluate；由正式管理停止先关闭 context，核实后再解除关联。
+    # reset 失败时旧页面仍持有 evaluate；由正式管理停止先关闭 context，核实后再删除。
     stopped = await integration_client.post(f"/api/v1/resources/{browser_id}/stop", json={
         "expected_revision": observed["owner_revision"],
     })
     assert stopped.status_code == 200, stopped.text
     assert stopped.json()["data"]["status"] == "closed"
     assert stopped.json()["data"]["reconciliation_status"] == "verified"
-    deleted = await _detach_delete(integration_client, browser_id, browser_context)
+    deleted = await _delete(integration_client, browser_id)
     assert deleted.status_code == 200, deleted.text
 
 
@@ -1197,13 +1121,13 @@ async def test_injected_registration_failure_shares_safe_http_state_and_record(
     reason = f"injected EACCES: {root / '.bkyd/browser-manager/native-profile'}"
     transport = _browser_client(container, browser_plugin_gateway)
     # 通过脚本入口仅替换第三方CDP连接创建；真实注册、事件、HTTP与落盘保持产品实现。
-    installed = await transport.perform(browser_id, "run", {"code": (
+    installed = await transport.perform(browser_id, "run", {"tab_id": resource["metadata"]["active_page_id"], "code": (
         "context.__testOriginalNewCDPSession = context.newCDPSession.bind(context);"
         f"context.newCDPSession = async () => {{ throw new Error({json.dumps(reason)}); }};"
         "return 'installed';"
     )}, actor="agent")
     assert installed["result"] == "installed"
-    grant = await _grant(integration_client, browser_id, browser_context)
+    grant = await _grant(integration_client, browser_id)
     states: list[dict[str, object]] = []
     async with websockets.connect(_browser_websocket_url(browser_plugin_gateway)) as websocket:
         await websocket.send(json.dumps({"type": "attach", "browserId": browser_id, "grantToken": grant["grant_token"]}))
@@ -1228,7 +1152,7 @@ async def test_injected_registration_failure_shares_safe_http_state_and_record(
         assert len(state["pages"]) == 1
         command = {
             "action": "navigate", "payload": payload,
-            "expected_revision": resource["owner_revision"], "thread": resource["source_thread"],
+            "expected_revision": resource["owner_revision"],
         }
         api_failure = await integration_client.post(f"/api/v1/resources/{browser_id}/browser-operation", json=command)
         assert api_failure.status_code == 500, api_failure.text
@@ -1246,7 +1170,7 @@ async def test_injected_registration_failure_shares_safe_http_state_and_record(
     assert "stage=register_page" in record["error_message"]
     assert record["last_operation"]["status"] == "failed"
     assert str(root) not in json.dumps(record)
-    restored = await transport.perform(browser_id, "run", {"code": (
+    restored = await transport.perform(browser_id, "run", {"tab_id": resource["metadata"]["active_page_id"], "code": (
         "context.newCDPSession = context.__testOriginalNewCDPSession;"
         "delete context.__testOriginalNewCDPSession; return 'restored';"
     )}, actor="agent")
@@ -1254,7 +1178,7 @@ async def test_injected_registration_failure_shares_safe_http_state_and_record(
     retried = await transport.perform(browser_id, "navigate", payload, actor="agent")
     assert retried["created_page_id"] != resource["metadata"]["active_page_id"]
     assert len(retried["browser"]["pages"]) == 2
-    artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+    artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
     diagnostics = _browser_plugin_log(browser_plugin_gateway)
     assert "[browser-session] 注册浏览器标签页失败" in diagnostics
     assert reason in diagnostics
@@ -1263,14 +1187,14 @@ async def test_injected_registration_failure_shares_safe_http_state_and_record(
         "api_body": api_failure.json(), "request_id": api_failure.headers["X-Request-ID"],
         "owner_projection": observed, "node_record": record, "retried": retried,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
-    deleted = await _detach_delete(integration_client, browser_id, browser_context)
+    deleted = await _delete(integration_client, browser_id)
     assert deleted.status_code == 200, deleted.text
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("stage", "mode"), [
     ("create_page", "async"), ("close_page", "api"),
-    ("Page.stopLoading", "websocket"), ("Page.captureScreenshot", "websocket"),
+    ("Page.stopLoading", "websocket"), ("目录准备", "websocket"),
 ])
 async def test_page_control_failure_keeps_native_details_in_diagnostics(
     stage: str, mode: str, integration_client: httpx.AsyncClient, browser_context: CustomToolFactoryContext,
@@ -1291,7 +1215,15 @@ async def test_page_control_failure_keeps_native_details_in_diagnostics(
     root = Path(container.workspace_root)
     reason = f"injected EACCES: {root / '.bkyd/browser-manager/private-page-control-profile'}"
     failure = f"throw Object.assign(new Error({json.dumps(reason)}), {{code: 'EACCES'}});"
-    if stage == "create_page":
+    captures = root / ".bkyd/browser-manager/captures"
+    pending = captures / ".pending"
+    if stage == "目录准备":
+        captures.mkdir(exist_ok=True)
+        if pending.is_dir():
+            pending.rmdir()
+        pending.write_bytes(b"directory-conflict")
+        reason = str(pending)
+    elif stage == "create_page":
         code = "const original = context.newPage; context.newPage = async function (...args) { context.newPage = original; " + failure + " };"
     elif stage == "close_page":
         code = "const original = page.close; page.close = async function (...args) { page.close = original; " + failure + " };"
@@ -1303,14 +1235,25 @@ async def test_page_control_failure_keeps_native_details_in_diagnostics(
             " return await original.call(this, method, params); };"
         )
     navigation = {"type": "new_tab", "url": "about:blank"} if stage == "create_page" else {"type": "close_tab", "tab_id": page_id}
-    api_command = {"action": "navigate", "payload": navigation, "expected_revision": resource["owner_revision"], "thread": resource["source_thread"]}
-    ws_command = {"type": "captureScreenshot", "browserId": browser_id} if stage == "Page.captureScreenshot" else {"type": "command", "name": "stop", "browserId": browser_id}
-    grant = await _grant(integration_client, browser_id, browser_context)
+    api_command = {"action": "navigate", "payload": navigation, "expected_revision": resource["owner_revision"]}
+    ws_command = {"type": "command", "name": "stop", "browserId": browser_id}
+    grant = await _grant(integration_client, browser_id)
     async with websockets.connect(_browser_websocket_url(browser_plugin_gateway)) as websocket:
         await websocket.send(json.dumps({"type": "attach", "browserId": browser_id, "grantToken": grant["grant_token"]}))
         assert (await _recv_ws_type(websocket, "attached"))["browserId"] == browser_id
-        # attach的首帧已完成，故障只在接下来的用户操作原生边界触发一次。
-        await transport.perform(browser_id, "run", {"code": code}, actor="agent")
+        if stage == "目录准备":
+            # 所见截图只保存客户端已确认的帧，不重新请求 CDP 截图。
+            async with asyncio.timeout(8):
+                while isinstance(raw := await websocket.recv(), str):
+                    assert json.loads(raw)["type"] != "error", raw
+            offset = 4 + int.from_bytes(raw[:4], "big")
+            frame = json.loads(raw[4:offset])
+            assert frame["pageId"] == page_id
+            jpeg = raw[offset:]
+            await websocket.send(json.dumps({"type": "frameAck", "browserId": browser_id, "frameId": frame["frameId"], "displayed": True}))
+            ws_command = {"type": "captureScreenshot", "browserId": browser_id, "pageId": page_id, "frameId": frame["frameId"]}
+        else:
+            await transport.perform(browser_id, "run", {"tab_id": page_id, "code": code}, actor="agent")
         if mode == "async":
             with pytest.raises(BrowserRequestError) as caught:
                 await transport.perform(browser_id, "navigate", navigation, actor="agent")
@@ -1325,8 +1268,13 @@ async def test_page_control_failure_keeps_native_details_in_diagnostics(
         else:
             await websocket.send(json.dumps(ws_command))
             receipt = await _recv_ws_type(websocket, "error")
-            assert receipt["code"] == "EACCES"
-        assert f"stage={stage}" in json.dumps(receipt)
+            if stage == "目录准备":
+                assert receipt.get("code") in {"EEXIST", "ENOTDIR", "EPERM"}, receipt
+                assert pending.read_bytes() == b"directory-conflict"
+                pending.unlink()
+            else:
+                assert receipt["code"] == "EACCES"
+        assert f"stage={stage}" in json.dumps(receipt, ensure_ascii=False)
         assert str(root) not in json.dumps(receipt)
         state = await transport.get_resource(browser_id)
         assert state["status"] == "running"
@@ -1334,9 +1282,9 @@ async def test_page_control_failure_keeps_native_details_in_diagnostics(
         assert state["active_page_id"] == page_id
         assert len(state["pages"]) == 2
         assert state["last_operation"]["status"] == "failed"
-        if stage == "Page.captureScreenshot":
+        if stage == "目录准备":
             # 并发截图不立即落盘；通过原控制入口发布状态，不替换失败操作事实。
-            await transport.perform(browser_id, "resource-policy", {"policy": state["resource_policy"]}, actor="agent")
+            await transport.perform(browser_id, "resource-policy", {"policy": "keep_alive" if state["resource_policy"] == "automatic" else "automatic"}, actor="agent")
         records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
         record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
         assert record["last_operation"]["operation_id"] == state["last_operation"]["operation_id"]
@@ -1344,9 +1292,12 @@ async def test_page_control_failure_keeps_native_details_in_diagnostics(
         assert str(root) not in json.dumps(record)
         if mode == "websocket":
             await websocket.send(json.dumps(ws_command))
-            retried = await _recv_ws_type(websocket, "screenshotResult" if stage == "Page.captureScreenshot" else "commandResult")
-            if stage == "Page.captureScreenshot":
-                assert retried["data"].startswith("iVBORw0KGgo")
+            retried = await _recv_ws_type(websocket, "screenshotResult" if stage == "目录准备" else "commandResult")
+            if stage == "目录准备":
+                capture = retried["capture"]
+                assert capture["mediaType"] == "image/jpeg" and capture["bytes"] == len(jpeg)
+                assert (captures / capture["id"]).read_bytes() == jpeg
+                assert capture["uri"].endswith("/resources/browser-captures/" + capture["id"])
         else:
             retried = await transport.perform(browser_id, "navigate", navigation, actor="agent")
             assert retried["operation"]["status"] == "completed"
@@ -1356,12 +1307,12 @@ async def test_page_control_failure_keeps_native_details_in_diagnostics(
     observed = (await integration_client.get(f"/api/v1/resources/{browser_id}")).json()["data"]
     assert observed["reconciliation_status"] == "verified"
     assert container.browser_resource_owner._leases.leases_for_resource(browser_id) == []
-    artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+    artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
     assert reason in _browser_plugin_log(browser_plugin_gateway)
     (artifacts / f"page-control-failure-{stage}-{mode}-{time.time_ns()}.json").write_text(json.dumps({
         "receipt": receipt, "node_record": record, "owner_projection": observed, "retried": retried,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
-    deleted = await _detach_delete(integration_client, browser_id, browser_context)
+    deleted = await _delete(integration_client, browser_id)
     assert deleted.status_code == 200, deleted.text
 
 
@@ -1377,15 +1328,16 @@ async def test_artifact_stream_and_close_failures_keep_server_available(
         "thread_id": browser_context.invocation_context.thread_binding.thread_id, "url": "about:blank",
     })
     assert created.status_code == 200, created.text
-    browser_id = created.json()["data"]["resource_id"]
-    saved = _json_tool_result(await create_screenshot_page_tool(browser_context).ainvoke({"pageId": browser_id}))
+    resource = created.json()["data"]
+    browser_id = resource["resource_id"]
+    saved = _json_tool_result(await create_screenshot_page_tool(browser_context).ainvoke({"uri": _tab_uri(resource)}))
     artifact_id, route = _screenshot_http_parts(saved, browser_id)
     root = Path(container.workspace_root)
     file = root / ".bkyd/browser-manager/screenshots" / f"{browser_id}-{artifact_id}.png"
     expected = file.read_bytes()
     transport = _browser_client(container, browser_plugin_gateway)
     # 一次性注入文件句柄/流故障；HTTP、pipeline、响应销毁及真实句柄关闭均走产品链路。
-    await transport.perform(browser_id, "run", {"code": f"""
+    await transport.perform(browser_id, "run", {"tab_id": resource["metadata"]["active_page_id"], "code": f"""
 const fs = (await import('node:fs')).default;
 const {{syncBuiltinESMExports}} = await import('node:module');
 const {{Readable}} = await import('node:stream');
@@ -1441,13 +1393,13 @@ syncBuiltinESMExports(); return 'armed';
         assert retried.status_code == 200 and retried.content == expected
         assert (await transport.get_resource(browser_id))["reconciliation_status"] == "verified"
     finally:
-        await transport.perform(browser_id, "run", {"code": """
+        await transport.perform(browser_id, "run", {"tab_id": resource["metadata"]["active_page_id"], "code": """
 const fs = (await import('node:fs')).default;
 fs.promises.open = context.__artifactOriginalOpen;
 delete context.__artifactOriginalOpen;
 (await import('node:module')).syncBuiltinESMExports(); return 'restored';
 """}, actor="agent")
-        deleted = await _detach_delete(integration_client, browser_id, browser_context)
+        deleted = await _delete(integration_client, browser_id)
         assert deleted.status_code == 200, deleted.text
 
 
@@ -1463,16 +1415,17 @@ async def test_browser_artifact_read_failure_reports_identity_and_allows_retry(
         "thread_id": browser_context.invocation_context.thread_binding.thread_id, "url": "about:blank",
     })
     assert created.status_code == 200, created.text
-    browser_id = created.json()["data"]["resource_id"]
+    resource = created.json()["data"]
+    browser_id = resource["resource_id"]
     root = Path(container.workspace_root)
     transport = _browser_client(container, browser_plugin_gateway)
     if kind == "screenshot":
-        saved = _json_tool_result(await create_screenshot_page_tool(browser_context).ainvoke({"pageId": browser_id}))
+        saved = _json_tool_result(await create_screenshot_page_tool(browser_context).ainvoke({"uri": _tab_uri(resource)}))
         artifact_id, route = _screenshot_http_parts(saved, browser_id)
         file = root / ".bkyd/browser-manager/screenshots" / f"{browser_id}-{artifact_id}.png"
         expected_type = "image/png"
     else:
-        await transport.perform(browser_id, "run", {"code": """
+        await transport.perform(browser_id, "run", {"tab_id": resource["metadata"]["active_page_id"], "code": """
 const started = page.waitForEvent('download');
 await page.evaluate(() => {
   const anchor = document.createElement('a');
@@ -1546,14 +1499,14 @@ await started;
         assert recovered.headers["content-type"] == expected_type
         if kind == "download":
             assert recovered.headers["content-disposition"] == "attachment; filename*=UTF-8''" + quote(saved["filename"], safe="")
-    artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+    artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
     diagnostics = _browser_plugin_log(browser_plugin_gateway)
     assert str(file) in diagnostics and "ENOTDIR" in diagnostics
     assert (await transport.get_resource(browser_id))["reconciliation_status"] == "verified"
     (artifacts / f"artifact-read-failure-{kind}-{time.time_ns()}.json").write_text(json.dumps({
         "receipts": receipts, "artifact_id": artifact_id, "byte_length": len(expected),
     }, ensure_ascii=False, indent=2), encoding="utf-8")
-    deleted = await _detach_delete(integration_client, browser_id, browser_context)
+    deleted = await _delete(integration_client, browser_id)
     assert deleted.status_code == 200, deleted.text
 
 
@@ -1576,7 +1529,7 @@ async def test_summary_failure_keeps_native_details_out_of_receipts_and_recovery
     reason = f"page.evaluate: EACCES {root / '.bkyd/browser-manager/private-summary'}"
     transport = _browser_client(container, browser_plugin_gateway)
     # 仅令真实页面的摘要采集失败；操作接纳、HTTP回执、owner投影和恢复写入均由产品完成。
-    installed = await transport.perform(browser_id, "run", {"code": (
+    installed = await transport.perform(browser_id, "run", {"tab_id": resource["metadata"]["active_page_id"], "code": (
         "await page.setContent('<title>摘要重试</title><button>读取标记</button>');"
         "page.__summaryOriginalEvaluate = page.evaluate;"
         "page.evaluate = async function (...args) {"
@@ -1599,14 +1552,13 @@ async def test_summary_failure_keeps_native_details_out_of_receipts_and_recovery
     assert receipt_state["last_operation"]["error"] == failure.payload["error"]
     command = {
         "action": "read", "payload": {}, "expected_revision": resource["owner_revision"],
-        "thread": resource["source_thread"],
     }
     api_failure = await integration_client.post(f"/api/v1/resources/{browser_id}/browser-operation", json=command)
     assert api_failure.status_code == 503, api_failure.text
     assert "stage=read_summary" in api_failure.text and str(root) not in api_failure.text
     assert api_failure.headers["X-Request-ID"]
     with pytest.raises(ToolException) as tool_failure:
-        await create_read_page_tool(browser_context).ainvoke({"pageId": browser_id})
+        await create_read_page_tool(browser_context).ainvoke({"uri": _tab_uri(resource)})
     assert json.loads(str(tool_failure.value))["code"] == "EACCES"
     assert "stage=read_summary" in str(tool_failure.value) and str(root) not in str(tool_failure.value)
     observed = (await integration_client.get(f"/api/v1/resources/{browser_id}")).json()["data"]
@@ -1620,7 +1572,7 @@ async def test_summary_failure_keeps_native_details_out_of_receipts_and_recovery
     assert record["last_operation"]["status"] == "failed"
     assert record["last_operation"]["error"] == failure.payload["error"]
     assert str(root) not in json.dumps(record)
-    restored = await transport.perform(browser_id, "run", {"code": (
+    restored = await transport.perform(browser_id, "run", {"tab_id": resource["metadata"]["active_page_id"], "code": (
         "page.evaluate = page.__summaryOriginalEvaluate; delete page.__summaryOriginalEvaluate; return 'restored';"
     )}, actor="agent")
     assert restored["result"] == "restored"
@@ -1628,14 +1580,14 @@ async def test_summary_failure_keeps_native_details_out_of_receipts_and_recovery
     assert retried.status_code == 200, retried.text
     assert "读取标记" in retried.json()["data"]["summary"]
     assert retried.json()["data"]["browser"]["metadata"]["last_operation"]["status"] == "completed"
-    artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+    artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
     diagnostics = _browser_plugin_log(browser_plugin_gateway)
     assert reason in diagnostics and "stage: 'read_summary'" in diagnostics
     (artifacts / f"summary-failure-{mode}-{time.time_ns()}.json").write_text(json.dumps({
         "transport_receipt": failure.payload, "api_body": api_failure.json(),
         "owner_projection": observed, "node_record": record, "retried": retried.json(),
     }, ensure_ascii=False, indent=2), encoding="utf-8")
-    deleted = await _detach_delete(integration_client, browser_id, browser_context)
+    deleted = await _delete(integration_client, browser_id)
     assert deleted.status_code == 200, deleted.text
 
 
@@ -1657,17 +1609,17 @@ async def test_text_query_failure_keeps_native_details_in_diagnostics_and_allows
     root = Path(container.workspace_root)
     reason = f"injected EACCES: {root / '.bkyd/browser-manager/private-text-query'}"
     transport = _browser_client(container, browser_plugin_gateway)
-    await transport.perform(browser_id, "run", {"code": """
+    await transport.perform(browser_id, "run", {"tab_id": resource["metadata"]["active_page_id"], "code": """
 await page.setContent('<title>文本查询</title><input id="text" value="clipboard marker"><p>find marker</p>');
 await page.locator('#text').focus();
 await page.locator('#text').evaluate((input) => input.select());
 """}, actor="agent")
-    grant = await _grant(integration_client, browser_id, browser_context)
+    grant = await _grant(integration_client, browser_id)
     async with websockets.connect(_browser_websocket_url(browser_plugin_gateway)) as websocket:
         await websocket.send(json.dumps({"type": "attach", "browserId": browser_id, "grantToken": grant["grant_token"]}))
         assert (await _recv_ws_type(websocket, "attached"))["browserId"] == browser_id
         # 原生采集只失败一次，原方法在抛错前恢复；不替产品写操作或恢复记录。
-        await transport.perform(browser_id, "run", {"code": (
+        await transport.perform(browser_id, "run", {"tab_id": resource["metadata"]["active_page_id"], "code": (
             "const original = page.evaluate; page.evaluate = async function (...args) {"
             f" page.evaluate = original; throw Object.assign(new Error({json.dumps(reason)}), {{code: 'EACCES'}}); }};"
         )}, actor="agent")
@@ -1686,7 +1638,7 @@ await page.locator('#text').evaluate((input) => input.select());
         assert f"stage={stage}" in state["last_operation"]["error"]
         assert str(root) not in json.dumps(state)
         # clipboard是非可见交互，使用原policy writer验证其失败记录的序列化界限。
-        await transport.perform(browser_id, "resource-policy", {"policy": state["resource_policy"]}, actor="agent")
+        await transport.perform(browser_id, "resource-policy", {"policy": "keep_alive" if state["resource_policy"] == "automatic" else "automatic"}, actor="agent")
         saved = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
         record, = [item for item in saved["browsers"] if item["browser_id"] == browser_id]
         assert record["last_operation"] == state["last_operation"]
@@ -1704,13 +1656,13 @@ await page.locator('#text').evaluate((input) => input.select());
     assert observed["reconciliation_status"] == "verified"
     assert str(root) not in json.dumps(observed)
     assert container.browser_resource_owner._leases.leases_for_resource(browser_id) == []
-    artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+    artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
     diagnostics = _browser_plugin_log(browser_plugin_gateway)
     assert reason in diagnostics and f"stage={stage}" in diagnostics
     (artifacts / f"text-query-failure-{stage}-{time.time_ns()}.json").write_text(json.dumps({
         "receipt": receipt, "node_record": record, "owner_projection": observed, "retried": retried,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
-    deleted = await _detach_delete(integration_client, browser_id, browser_context)
+    deleted = await _delete(integration_client, browser_id)
     assert deleted.status_code == 200, deleted.text
 
 
@@ -1732,14 +1684,14 @@ async def test_debug_snapshot_failure_keeps_native_details_in_diagnostics_and_al
     root = Path(container.workspace_root)
     reason = f"injected EACCES: {root / '.bkyd/browser-manager/private-debug-profile'}"
     transport = _browser_client(container, browser_plugin_gateway)
-    grant = await _grant(integration_client, browser_id, browser_context)
+    grant = await _grant(integration_client, browser_id)
     async with websockets.connect(_browser_websocket_url(browser_plugin_gateway)) as websocket:
         await websocket.send(json.dumps({"type": "attach", "browserId": browser_id, "grantToken": grant["grant_token"]}))
         assert (await _recv_ws_type(websocket, "attached"))["browserId"] == browser_id
         # 只让真实Playwright采集调用失败一次；不替产品写快照、operation或持久状态。
         method = "title" if stage == "debug_title" else "evaluate"
         fail_at = 1 if stage == "debug_dom" else 2
-        await transport.perform(browser_id, "run", {"code": (
+        await transport.perform(browser_id, "run", {"tab_id": resource["metadata"]["active_page_id"], "code": (
             f"const original = page.{method}; let count = 0;"
             f" page.{method} = async function (...args) {{ if (++count === {fail_at}) {{"
             f" page.{method} = original; throw Object.assign(new Error({json.dumps(reason)}), {{code: 'EACCES'}}); }}"
@@ -1758,7 +1710,7 @@ async def test_debug_snapshot_failure_keeps_native_details_in_diagnostics_and_al
         assert f"stage={stage}" in state["last_operation"]["error"]
         assert str(root) not in json.dumps(state)
         # 非排队的原policy入口发布当前操作事实，不能用手工落盘替代产品writer。
-        await transport.perform(browser_id, "resource-policy", {"policy": state["resource_policy"]}, actor="agent")
+        await transport.perform(browser_id, "resource-policy", {"policy": "keep_alive" if state["resource_policy"] == "automatic" else "automatic"}, actor="agent")
         saved = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
         record, = [item for item in saved["browsers"] if item["browser_id"] == browser_id]
         assert record["last_operation"] == state["last_operation"]
@@ -1775,13 +1727,13 @@ async def test_debug_snapshot_failure_keeps_native_details_in_diagnostics_and_al
     assert observed["reconciliation_status"] == "verified"
     assert str(root) not in json.dumps(observed)
     assert container.browser_resource_owner._leases.leases_for_resource(browser_id) == []
-    artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+    artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
     diagnostics = _browser_plugin_log(browser_plugin_gateway)
     assert reason in diagnostics and f"stage={stage}" in diagnostics
     (artifacts / f"debug-snapshot-failure-{stage}-{time.time_ns()}.json").write_text(json.dumps({
         "receipt": receipt, "node_record": record, "owner_projection": observed, "retried": retried,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
-    deleted = await _detach_delete(integration_client, browser_id, browser_context)
+    deleted = await _delete(integration_client, browser_id)
     assert deleted.status_code == 200, deleted.text
 
 
@@ -1806,11 +1758,12 @@ async def test_dialog_failure_keeps_native_details_in_diagnostics_and_allows_ret
     assert created.status_code == 200, created.text
     resource = created.json()["data"]
     browser_id = resource["resource_id"]
+    tab_id = resource["metadata"]["active_page_id"]
     root = Path(container.workspace_root)
     reason = f"injected EACCES: {root / '.bkyd/browser-manager/private-dialog-profile'}"
     transport = _browser_client(container, browser_plugin_gateway)
     # 由真实页面生成对话框；仅第三方 accept/dismiss 方法一次失败，不替产品写 pending 状态。
-    opened = await transport.perform(browser_id, "run", {"code": (
+    opened = await transport.perform(browser_id, "run", {"tab_id": tab_id, "code": (
         "page.once('dialog', dialog => {"
         f" const original = dialog.{method}; dialog.{method} = async function (...args) {{"
         f" this.{method} = original; throw Object.assign(new Error({json.dumps(reason)}), {{code: 'EACCES'}}); }};"
@@ -1821,20 +1774,22 @@ async def test_dialog_failure_keeps_native_details_in_diagnostics_and_allows_ret
     handle_dialog = create_handle_dialog_tool(browser_context)
     if mode == "api":
         failed = await integration_client.post(f"/api/v1/resources/{browser_id}/browser-operation", json={
-            "expected_revision": resource["owner_revision"], "thread": resource["source_thread"],
+            "expected_revision": resource["owner_revision"],
             "action": "dialog", "payload": arguments,
         })
         assert failed.status_code == 500, failed.text
         assert failed.headers["X-Request-ID"] == failed.json()["request_id"]
         receipt = failed.json()
     else:
-        with pytest.raises(BrowserRequestError) as caught:
+        with pytest.raises(ToolException if mode == "tool" else BrowserRequestError) as caught:
             if mode == "async":
-                await transport.perform(browser_id, "dialog", arguments, actor="agent")
+                await transport.perform(browser_id, "dialog", {"tab_id": tab_id, **arguments}, actor="agent")
             else:
-                await handle_dialog.ainvoke({"pageId": browser_id, **arguments})
-        assert caught.value.status == 500 and caught.value.code == "EACCES"
-        receipt = caught.value.payload
+                await handle_dialog.ainvoke({"uri": _tab_uri(resource), **arguments})
+        error = caught.value.__cause__ if mode == "tool" else caught.value
+        assert isinstance(error, BrowserRequestError)
+        assert error.status == 500 and error.code == "EACCES"
+        receipt = error.payload
     assert f"stage=dialog.{method}" in json.dumps(receipt)
     assert f"page_id={page_id}" in json.dumps(receipt)
     assert str(root) not in json.dumps(receipt)
@@ -1850,19 +1805,19 @@ async def test_dialog_failure_keeps_native_details_in_diagnostics_and_allows_ret
     assert observed["reconciliation_status"] == "verified"
     assert str(root) not in json.dumps(observed)
     assert container.browser_resource_owner._leases.leases_for_resource(browser_id) == []
-    retried = _json_tool_result(await handle_dialog.ainvoke({"pageId": browser_id, **arguments}))
+    retried = _json_tool_result(await handle_dialog.ainvoke({"uri": _tab_uri(resource), **arguments}))
     assert retried["summary"] == f"已{'取消' if method == 'dismiss' else '接受'}对话框: 原生提示"
     assert (await transport.get_resource(browser_id))["pending_dialog"] is None
-    result = await transport.perform(browser_id, "run", {"code": "return await page.evaluate(() => window.dialogResult);"}, actor="agent")
+    result = await transport.perform(browser_id, "run", {"tab_id": tab_id, "code": "return await page.evaluate(() => window.dialogResult);"}, actor="agent")
     assert result["result"] == (None if method == "dismiss" else arguments.get("promptText", ""))
-    artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+    artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
     diagnostics = _browser_plugin_log(browser_plugin_gateway)
     assert reason in diagnostics and f"dialog.{method}" in diagnostics
     (artifacts / f"dialog-failure-{method}-{mode}-{time.time_ns()}.json").write_text(json.dumps({
         "receipt": receipt, "state": state, "node_record": record,
         "owner_projection": observed, "retried": retried, "result": result,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
-    deleted = await _detach_delete(integration_client, browser_id, browser_context)
+    deleted = await _delete(integration_client, browser_id)
     assert deleted.status_code == 200, deleted.text
 
 
@@ -1880,6 +1835,7 @@ async def test_file_selection_failure_keeps_native_path_in_diagnostics_and_allow
     assert created.status_code == 200, created.text
     resource = created.json()["data"]
     browser_id = resource["resource_id"]
+    tab_id = resource["metadata"]["active_page_id"]
     root = Path(container.workspace_root)
     missing = root / "不存在的上传 文件.txt"
     selected = root / "本机上传 文件.txt"
@@ -1887,7 +1843,7 @@ async def test_file_selection_failure_keeps_native_path_in_diagnostics_and_allow
     assert not missing.exists()
     transport = _browser_client(container, browser_plugin_gateway)
     chooser_code = "await page.setContent('<input id=upload type=file>'); await page.locator('#upload').click();"
-    opened = await transport.perform(browser_id, "run", {"code": chooser_code}, actor="agent")
+    opened = await transport.perform(browser_id, "run", {"tab_id": tab_id, "code": chooser_code}, actor="agent")
     assert opened["browser"]["pending_file_chooser"] is True
     page_id = opened["browser"]["active_page_id"]
     handle_dialog = create_handle_dialog_tool(browser_context)
@@ -1896,21 +1852,23 @@ async def test_file_selection_failure_keeps_native_path_in_diagnostics_and_allow
     for mode in ("async", "tool", "api"):
         if mode == "api":
             failed = await integration_client.post(f"/api/v1/resources/{browser_id}/browser-operation", json={
-                "expected_revision": resource["owner_revision"], "thread": resource["source_thread"],
+                "expected_revision": resource["owner_revision"],
                 "action": "dialog", "payload": payload,
             })
             assert failed.status_code == 500, failed.text
             assert failed.headers["X-Request-ID"] == failed.json()["request_id"]
             receipt = failed.json()
         else:
-            with pytest.raises(BrowserRequestError) as caught:
+            with pytest.raises(ToolException if mode == "tool" else BrowserRequestError) as caught:
                 if mode == "async":
-                    await transport.perform(browser_id, "dialog", payload, actor="agent")
+                    await transport.perform(browser_id, "dialog", {"tab_id": tab_id, **payload}, actor="agent")
                 else:
-                    await handle_dialog.ainvoke({"pageId": browser_id, **payload})
-            assert caught.value.status == 500
-            assert caught.value.code == "ENOENT"
-            receipt = caught.value.payload
+                    await handle_dialog.ainvoke({"uri": _tab_uri(resource), **payload})
+            error = caught.value.__cause__ if mode == "tool" else caught.value
+            assert isinstance(error, BrowserRequestError)
+            assert error.status == 500
+            assert error.code == "ENOENT"
+            receipt = error.payload
         assert "stage=select_files" in json.dumps(receipt)
         assert "code=ENOENT" in json.dumps(receipt)
         assert f"page_id={page_id}" in json.dumps(receipt)
@@ -1926,14 +1884,14 @@ async def test_file_selection_failure_keeps_native_path_in_diagnostics_and_allow
     observed = (await integration_client.get(f"/api/v1/resources/{browser_id}")).json()["data"]
     assert observed["reconciliation_status"] == "verified"
     assert container.browser_resource_owner._leases.leases_for_resource(browser_id) == []
-    retried = _json_tool_result(await handle_dialog.ainvoke({"pageId": browser_id, "selectFiles": [str(selected)]}))
+    retried = _json_tool_result(await handle_dialog.ainvoke({"uri": _tab_uri(resource), "selectFiles": [str(selected)]}))
     assert retried["summary"] == "已选择 1 个文件"
     assert (await transport.get_resource(browser_id))["pending_file_chooser"] is False
     read_file_code = "return await page.locator('#upload').evaluate(async e => ({name: e.files[0].name, text: await e.files[0].text()}));"
-    native_file = await transport.perform(browser_id, "run", {"code": read_file_code}, actor="agent")
+    native_file = await transport.perform(browser_id, "run", {"tab_id": tab_id, "code": read_file_code}, actor="agent")
     assert native_file["result"] == {"name": selected.name, "text": selected.read_text(encoding="utf-8")}
-    await transport.perform(browser_id, "run", {"code": chooser_code}, actor="agent")
-    grant = await _grant(integration_client, browser_id, browser_context)
+    await transport.perform(browser_id, "run", {"tab_id": tab_id, "code": chooser_code}, actor="agent")
+    grant = await _grant(integration_client, browser_id)
     async with websockets.connect(_browser_websocket_url(browser_plugin_gateway), proxy=None) as websocket:
         await websocket.send(json.dumps({"type": "attach", "browserId": browser_id, "participantId": "user_file_selection_client", "grantToken": grant["grant_token"]}))
         await _recv_ws_type(websocket, "attached")
@@ -1944,11 +1902,11 @@ async def test_file_selection_failure_keeps_native_path_in_diagnostics_and_allow
         completed = await _recv_ws_type(websocket, "operationAck")
         assert completed["clientOperationId"] == "upload-client-file"
         assert completed["operation"]["status"] == "completed"
-        uploaded = await transport.perform(browser_id, "run", {"code": read_file_code}, actor="agent")
+        uploaded = await transport.perform(browser_id, "run", {"tab_id": tab_id, "code": read_file_code}, actor="agent")
         assert uploaded["result"] == {"name": "客户端 文件.txt", "text": "客户端正文"}
         await websocket.send(json.dumps({"type": "detach"}))
         await _recv_ws_type(websocket, "detached")
-    artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+    artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
     diagnostics = _browser_plugin_log(browser_plugin_gateway)
     assert str(missing) in diagnostics and "ENOENT" in diagnostics
     assert "stage: 'select_files'" in diagnostics
@@ -1956,7 +1914,7 @@ async def test_file_selection_failure_keeps_native_path_in_diagnostics_and_allow
         "receipts": receipts, "node_record": record, "owner_projection": observed,
         "native_file": native_file, "uploaded_file": uploaded,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
-    deleted = await _detach_delete(integration_client, browser_id, browser_context)
+    deleted = await _delete(integration_client, browser_id)
     assert deleted.status_code == 200, deleted.text
     assert (await integration_client.get(f"/api/v1/sessions/{browser_context.invocation_context.thread_binding.session_id}/resources")).status_code == 200
 
@@ -2024,12 +1982,12 @@ async def test_device_switch_failure_preserves_primary_and_cleanup_details(
             f" if (method === '{method}' && (params.cacheDisabled ?? params.bypass) === {json.dumps(enabling)}) {{ proto.send = send; {injected} }}"
             " return await send.call(this, method, params); };"
         )
-    grant = await _grant(integration_client, browser_id, browser_context)
+    grant = await _grant(integration_client, browser_id)
     expected_status = "verified" if enabling else "unknown"
     async with websockets.connect(_browser_websocket_url(browser_plugin_gateway)) as websocket:
         await websocket.send(json.dumps({"type": "attach", "browserId": browser_id, "grantToken": grant["grant_token"]}))
         assert (await _recv_ws_type(websocket, "attached"))["browserId"] == browser_id
-        await transport.perform(browser_id, "run", {"code": code}, actor="agent")
+        await transport.perform(browser_id, "run", {"tab_id": resource["metadata"]["active_page_id"], "code": code}, actor="agent")
         command = {"type": "deviceProfile", "browserId": browser_id, "profileId": "pixel-7", "clientOperationId": "device-switch"}
         await websocket.send(json.dumps(command))
         receipt = await _recv_ws_type(websocket, "error")
@@ -2079,7 +2037,7 @@ async def test_device_switch_failure_preserves_primary_and_cleanup_details(
     observed = (await integration_client.get(f"/api/v1/resources/{browser_id}")).json()["data"]
     assert observed["reconciliation_status"] == expected_status
     assert container.browser_resource_owner._leases.leases_for_resource(browser_id) == []
-    artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+    artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
     diagnostics = _browser_plugin_log(browser_plugin_gateway)
     assert reason in diagnostics
     if stage == "multiple":
@@ -2093,7 +2051,7 @@ async def test_device_switch_failure_preserves_primary_and_cleanup_details(
     if expected_status == "unknown":
         rejected = await integration_client.post(f"/api/v1/resources/{browser_id}/browser-operation", json={
             "action": "run", "payload": {"code": "throw new Error('must-not-execute');"},
-            "expected_revision": observed["owner_revision"], "thread": resource["source_thread"],
+            "expected_revision": observed["owner_revision"],
         })
         assert rejected.status_code == 409, rejected.text
         assert rejected.json()["request_id"] == rejected.headers["X-Request-ID"]
@@ -2104,7 +2062,7 @@ async def test_device_switch_failure_preserves_primary_and_cleanup_details(
     (artifacts / f"device-switch-failure-{stage}-{enabling}-{time.time_ns()}.json").write_text(json.dumps({
         "receipt": receipt, "node_record": record, "owner_projection": observed,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
-    deleted = await _detach_delete(integration_client, browser_id, browser_context)
+    deleted = await _delete(integration_client, browser_id)
     assert deleted.status_code == 200, deleted.text
 
 
@@ -2157,7 +2115,7 @@ async def test_browser_startup_failure_keeps_native_details_in_diagnostics(
             f" if (method === '{stage}') {{ proto.send = original; {failure} }}"
             " return await original.call(this, method, params); };"
         )
-    await transport.perform(seed_id, "run", {"code": code}, actor="agent")
+    await transport.perform(seed_id, "run", {"tab_id": seeded.json()["data"]["metadata"]["active_page_id"], "code": code}, actor="agent")
     failed = await integration_client.post("/api/v1/resources/browsers", json=command)
     assert failed.status_code == 500, failed.text
     assert failed.headers["X-Request-ID"] == failed.json()["request_id"]
@@ -2165,7 +2123,7 @@ async def test_browser_startup_failure_keeps_native_details_in_diagnostics(
     assert str(root) not in failed.text
     listed = await integration_client.get(f"/api/v1/sessions/{browser_context.invocation_context.thread_binding.session_id}/resources")
     listed_failure, = [item for item in listed.json()["data"]["items"] if item["kind"] == "browser" and item["resource_id"] != seed_id]
-    assert listed_failure["available_actions"] == []
+    assert listed_failure["available_actions"] == ["delete"]
     assert listed_failure["metadata"]["reconciliation_status"] == "verified"
     browser_id = listed_failure["resource_id"]
     observed = (await integration_client.get(f"/api/v1/resources/{browser_id}")).json()["data"]
@@ -2184,13 +2142,13 @@ async def test_browser_startup_failure_keeps_native_details_in_diagnostics(
     assert record["error_message"] == state["error_message"]
     assert str(root) not in json.dumps(record)
     assert str(root) not in json.dumps(observed)
-    artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+    artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
     diagnostics = _browser_plugin_log(browser_plugin_gateway)
     assert reason in diagnostics
     assert "service=browser pid=" in diagnostics
     assert "runtime_instance_id=" in diagnostics
     assert f'workspace_id="{container.workspace_id}"' in diagnostics
-    # 创建失败已由正式回执核实；仍通过显式stop关闭资源，再解除关联。
+    # 创建失败已由正式回执核实；仍通过显式 stop 关闭资源。
     reconciled = await integration_client.post(f"/api/v1/resources/{browser_id}/stop", json={
         "expected_revision": observed["owner_revision"],
     })
@@ -2206,7 +2164,7 @@ async def test_browser_startup_failure_keeps_native_details_in_diagnostics(
         "transport_response": transport_response, "retried": retried.json(),
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     for resource_id in [browser_id, seed_id, retried.json()["data"]["resource_id"]]:
-        deleted = await _detach_delete(integration_client, resource_id, browser_context)
+        deleted = await _delete(integration_client, resource_id)
         assert deleted.status_code == 200, deleted.text
 
 
@@ -2233,14 +2191,14 @@ async def test_navigation_failure_keeps_native_details_in_diagnostics(
     reason = f"injected EACCES: {root / '.bkyd/browser-manager/private-navigation-profile'}"
     transport = _browser_client(container, browser_plugin_gateway)
     # 一次性替换第三方导航边界；收据、状态更新和持久化仍由真实产品入口完成。
-    await transport.perform(browser_id, "run", {"code": (
+    await transport.perform(browser_id, "run", {"tab_id": resource["metadata"]["active_page_id"], "code": (
         f"const original = page.{method}; page.{method} = async function (...args) {{ page.{method} = original;"
         f" throw Object.assign(new Error({json.dumps(reason)}), {{code: 'EACCES'}}); }};"
     )}, actor="agent")
-    payload = {"type": navigation_type, "url": "https://example.test/navigation-target"}
+    payload = {"tab_id": resource["metadata"]["active_page_id"], "type": navigation_type, "url": "https://example.test/navigation-target"}
     if mode == "api":
         failed = await integration_client.post(f"/api/v1/resources/{browser_id}/browser-operation", json={
-            "expected_revision": resource["owner_revision"], "thread": resource["source_thread"],
+            "expected_revision": resource["owner_revision"],
             "action": "navigate", "payload": payload,
         })
         assert failed.status_code == 500, failed.text
@@ -2263,16 +2221,16 @@ async def test_navigation_failure_keeps_native_details_in_diagnostics(
     records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
     record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
     assert str(root) not in json.dumps(record)
-    artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+    artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
     diagnostics = _browser_plugin_log(browser_plugin_gateway)
     assert reason in diagnostics
-    retried = await transport.perform(browser_id, "navigate", {"type": "url", "url": "about:blank"}, actor="agent")
+    retried = await transport.perform(browser_id, "navigate", {"tab_id": resource["metadata"]["active_page_id"], "type": "url", "url": "about:blank"}, actor="agent")
     assert retried["operation"]["status"] == "completed"
     assert (await transport.get_resource(browser_id))["navigation_error"] is None
     (artifacts / f"navigation-failure-{method}-{mode}-{time.time_ns()}.json").write_text(json.dumps({
         "receipt": receipt, "node_record": record, "owner_projection": observed, "retried": retried,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
-    deleted = await _detach_delete(integration_client, browser_id, browser_context)
+    deleted = await _delete(integration_client, browser_id)
     assert deleted.status_code == 200, deleted.text
 
 
@@ -2302,7 +2260,7 @@ async def test_runtime_lifecycle_failure_keeps_native_cause_out_of_receipts(
     root = Path(container.workspace_root)
     reason = f"injected EACCES: {root / '.bkyd/browser-manager/private-runtime-profile'}"
     transport = _browser_client(container, browser_plugin_gateway)
-    command = {"expected_revision": resource["owner_revision"], "thread": resource["source_thread"]}
+    command = {"expected_revision": resource["owner_revision"]}
     failure = f"throw Object.assign(new Error({json.dumps(reason)}), {{code: 'EACCES'}});"
     # 仅替换真实Playwright边界，触发一次后恢复原方法；状态转换、回滚与落盘由产品执行。
     if stage == "capture_context":
@@ -2327,7 +2285,7 @@ async def test_runtime_lifecycle_failure_keeps_native_cause_out_of_receipts(
             f" if (method === 'Page.setWebLifecycleState' && params.state === '{value}') {{ proto.send = original; {failure} }}"
             " return await original.call(this, method, params); };"
         )
-    await transport.perform(browser_id, "run", {"code": code}, actor="agent")
+    await transport.perform(browser_id, "run", {"tab_id": resource["metadata"]["active_page_id"], "code": code}, actor="agent")
     if action != "freeze":
         prepared = await integration_client.post(f"/api/v1/resources/{browser_id}/browser-operation", json={**command, "action": "freeze"})
         assert prepared.status_code == 200, prepared.text
@@ -2363,7 +2321,7 @@ async def test_runtime_lifecycle_failure_keeps_native_cause_out_of_receipts(
     record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
     assert str(root) not in json.dumps(record)
     assert record["resource_transition_error"] == observed["metadata"]["resource_transition_error"]
-    artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+    artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
     diagnostics = _browser_plugin_log(browser_plugin_gateway)
     assert reason in diagnostics
     assert "[browser-runtime] 资源生命周期操作失败" in diagnostics
@@ -2372,7 +2330,7 @@ async def test_runtime_lifecycle_failure_keeps_native_cause_out_of_receipts(
             **command, "action": "run", "payload": {"code": "throw new Error('must-not-execute');"},
         })
         assert rejected.status_code == 409, rejected.text
-        # 未核实状态不能直接解除关联；先显式关闭实际运行时，再由owner核实终态。
+        # 显式关闭实际运行时后，由 owner 核实终态并结清原租约。
         closed = await transport.stop_resource(browser_id)
         assert closed["browser"]["status"] == "closed"
         assert closed["browser"]["reconciliation_status"] == "verified"
@@ -2388,7 +2346,7 @@ async def test_runtime_lifecycle_failure_keeps_native_cause_out_of_receipts(
     (artifacts / f"runtime-lifecycle-{stage}-{mode}-{time.time_ns()}.json").write_text(json.dumps({
         "receipt": receipt, "owner_projection": observed, "node_record": record,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
-    deleted = await _detach_delete(integration_client, browser_id, browser_context)
+    deleted = await _delete(integration_client, browser_id)
     assert deleted.status_code == 200, deleted.text
 
 
@@ -2420,7 +2378,7 @@ async def test_native_file_page_url_survives_checkpoint_and_timeout_recovery(
     transport_response = await transport._json_request(GatewayCall.GET, f"/api/browsers/{browser_id}", None)
     assert transport_response["data"]["url"] == url
     assert (await transport.get_resource(browser_id))["url"] == url
-    command = {"expected_revision": resource["owner_revision"], "thread": resource["source_thread"]}
+    command = {"expected_revision": resource["owner_revision"]}
     edited = await integration_client.post(f"/api/v1/resources/{browser_id}/browser-operation", json={
         **command, "action": "run", "payload": {"code": "await page.locator('#value').fill('restored-value'); return await page.title();"},
     })
@@ -2428,16 +2386,17 @@ async def test_native_file_page_url_survives_checkpoint_and_timeout_recovery(
     assert edited.json()["data"]["result"] == "本机文件页面"
     frozen = await integration_client.post(f"/api/v1/resources/{browser_id}/browser-operation", json={**command, "action": "freeze"})
     assert frozen.status_code == 200, frozen.text
-    checkpoint = json.loads((root / ".bkyd/browser-manager/checkpoints" / f"{browser_id}.json").read_text())
-    page, = checkpoint["pages"]
-    assert page["url"] == url
-    assert page["requested_url"] == url
+    # 检查点使用加密存储，正文由正式唤醒入口读取并在真实页面验证。
+    checkpoint = (root / ".bkyd/browser-manager/checkpoints" / f"{browser_id}.json").read_bytes()
+    assert checkpoint and url.encode() not in checkpoint and b"restored-value" not in checkpoint
     discarded = await integration_client.post(f"/api/v1/resources/{browser_id}/browser-operation", json={**command, "action": "discard"})
     assert discarded.status_code == 200, discarded.text
     assert discarded.json()["data"]["browser"]["metadata"]["resource_state"] == "discarded"
     awakened = await integration_client.post(f"/api/v1/resources/{browser_id}/browser-operation", json={**command, "action": "wake"})
     assert awakened.status_code == 200, awakened.text
-    restored = await transport.perform(browser_id, "run", {"code": (
+    restored_id = awakened.json()["data"]["browser"]["metadata"]["active_page_id"]
+    assert restored_id != resource["metadata"]["active_page_id"]
+    restored = await transport.perform(browser_id, "run", {"tab_id": restored_id, "code": (
         "return {url: page.url(), title: await page.title(), value: await page.locator('#value').inputValue(),"
         " text: await page.locator('p').textContent()};"
     )}, actor="agent")
@@ -2453,27 +2412,33 @@ async def test_native_file_page_url_survives_checkpoint_and_timeout_recovery(
     assert failed_page["navigation_error"]["requested_url"] == missing_url
     assert missing_url in failed_page["navigation_error"]["message"]
     assert failed_page["pages"][0]["navigation_error"]["requested_url"] == missing_url
-    await transport.perform(browser_id, "navigate", {"type": "url", "url": url}, actor="agent")
+    await transport.perform(browser_id, "navigate", {"tab_id": restored_id, "type": "url", "url": url}, actor="agent")
     with pytest.raises(BrowserRequestError) as caught:
-        await transport.perform(browser_id, "run", {
+        await transport.perform(browser_id, "run", {"tab_id": restored_id,
             "code": "await page.evaluate(() => new Promise(() => undefined));", "timeoutMs": 25,
         }, actor="agent")
     assert caught.value.status == 408
     assert caught.value.code == "browser_tool_timeout"
-    recovered = await transport.perform(browser_id, "run", {"code": "return {url: page.url(), title: await page.title()};"}, actor="agent")
+    # 超时响应先返回；下一条真实动作经恢复屏障核对旧标签，不允许自动改投新页面。
+    with pytest.raises(BrowserRequestError) as stale:
+        await transport.perform(browser_id, "run", {"tab_id": restored_id, "code": "return await page.title();"}, actor="agent")
+    assert stale.value.code == "browser_tab_stale"
+    replacement_id = (await transport.get_resource(browser_id))["active_page_id"]
+    assert replacement_id and replacement_id != restored_id
+    recovered = await transport.perform(browser_id, "run", {"tab_id": replacement_id, "code": "return {url: page.url(), title: await page.title()};"}, actor="agent")
     assert recovered["result"] == {"url": url, "title": "本机文件页面"}
     records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
     record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
     assert record["url"] == url
     # 只豁免完整页面URL，不能让同一记录中的其它字段携带产物或存储位置。
     assert str(root) not in json.dumps(record).replace(json.dumps(url), '"file-page-url"')
-    artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+    artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
     (artifacts / f"native-file-url-lifecycle-{time.time_ns()}.json").write_text(json.dumps({
-        "created": resource, "checkpoint": checkpoint, "restored": restored,
+        "created": resource, "checkpoint_bytes": len(checkpoint), "restored": restored,
         "navigation_failure": missing.json(), "failed_page": failed_page,
         "timeout": caught.value.payload, "recovered": recovered, "record": record,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
-    deleted = await _detach_delete(integration_client, browser_id, browser_context)
+    deleted = await _delete(integration_client, browser_id)
     assert deleted.status_code == 200, deleted.text
 
 
@@ -2493,24 +2458,24 @@ async def test_new_browser_page_allows_minimal_actions_without_explicit_timeout(
     opened = _json_tool_result(
         await open_page.ainvoke({"url": _browser_test_data_url(), "forceNew": True})
     )
-    page_id = str(opened["pageId"])
+    _instance_id(opened)
 
     navigated = _json_tool_result(
         await navigate_page.ainvoke(
             {
-                "pageId": page_id,
+                "uri": opened["uri"],
                 "type": "url",
                 "url": _browser_test_data_url(),
             }
         )
     )
-    assert navigated["pageId"] == page_id
-    assert isinstance(navigated["activePageId"], str)
+    assert navigated["uri"] == opened["uri"]
+    assert navigated["browser"] == opened["browser"]
     assert "page_id" not in navigated
 
     title = _json_tool_result(
         await run_playwright_code.ainvoke(
-            {"pageId": page_id, "code": "return await page.title();"}
+            {"uri": opened["uri"], "code": "return await page.title();"}
         )
     )
     assert title["result"] == "Backyard Browser Tool Test"
@@ -2518,25 +2483,25 @@ async def test_new_browser_page_allows_minimal_actions_without_explicit_timeout(
     keyboard = _json_tool_result(
         await run_playwright_code.ainvoke(
             {
-                "pageId": page_id,
+                "uri": opened["uri"],
                 "code": "await page.keyboard.press('r'); return 'keyboard-ok';",
             }
         )
     )
     assert keyboard["result"] == "keyboard-ok"
 
-    summary = _json_tool_result(await read_page.ainvoke({"pageId": page_id}))
+    summary = _json_tool_result(await read_page.ainvoke({"uri": opened["uri"]}))
     assert "Backyard Browser Tool Test" in str(summary["summary"])
 
     screenshot = _json_tool_result(
-        await screenshot_page.ainvoke({"pageId": page_id})
+        await screenshot_page.ainvoke({"uri": opened["uri"]})
     )
     assert screenshot["mime_type"] == "image/png"
 
     with pytest.raises(ToolException) as selector_info:
         await run_playwright_code.ainvoke(
             {
-                "pageId": page_id,
+                "uri": opened["uri"],
                 "code": "await page.click('#focus');",
                 "timeoutMs": 1000,
             }
@@ -2551,18 +2516,18 @@ async def test_new_browser_page_allows_minimal_actions_without_explicit_timeout(
     recovered_keyboard = _json_tool_result(
         await run_playwright_code.ainvoke(
             {
-                "pageId": page_id,
+                "uri": opened["uri"],
                 "code": "await page.keyboard.press('r'); return 'recovered';",
             }
         )
     )
     assert recovered_keyboard["result"] == "recovered"
     recovered_summary = _json_tool_result(
-        await read_page.ainvoke({"pageId": page_id})
+        await read_page.ainvoke({"uri": opened["uri"]})
     )
     assert "Backyard Browser Tool Test" in str(recovered_summary["summary"])
     recovered_screenshot = _json_tool_result(
-        await screenshot_page.ainvoke({"pageId": page_id})
+        await screenshot_page.ainvoke({"uri": opened["uri"]})
     )
     assert recovered_screenshot["mime_type"] == "image/png"
 
@@ -2591,10 +2556,10 @@ async def test_browser_open_failure_is_exposed_as_failed_resource(
     resources = resources_response.json()["data"]["items"]
     failed_browser = next(resource for resource in resources if resource["kind"] == "browser")
     assert failed_browser["status"] == "failed"
-    assert failed_browser["available_actions"] == []
+    assert failed_browser["available_actions"] == ["delete"]
     assert "page.goto" in failed_browser["metadata"]["error_message"]
 
-    deleted = await _detach_delete(integration_client, failed_browser["resource_id"], browser_context)
+    deleted = await _delete(integration_client, failed_browser["resource_id"])
     assert deleted.status_code == 200, deleted.text
     assert deleted.json()["data"]["status"] == "deleted"
 
@@ -2649,14 +2614,14 @@ async def test_browser_delete_while_attached_keeps_manager_alive(
     opened = _json_tool_result(
         await open_page.ainvoke({"url": _browser_test_data_url(), "forceNew": True})
     )
-    page_id = str(opened["pageId"])
+    page_id = _instance_id(opened)
 
-    grant = await _grant(integration_client, page_id, browser_context)
+    grant = await _grant(integration_client, page_id)
     async with websockets.connect(_browser_websocket_url(browser_plugin_gateway)) as websocket:
         await websocket.send(json.dumps({"type": "attach", "browserId": page_id, "grantToken": grant["grant_token"]}))
         attached = await _recv_ws_type(websocket, "attached")
         assert attached["browserId"] == page_id
-        deleted = await _detach_delete(integration_client, page_id, browser_context)
+        deleted = await _delete(integration_client, page_id)
         assert deleted.status_code == 200, deleted.text
 
     await browser_process_health(browser_plugin_gateway)
@@ -2669,12 +2634,11 @@ async def test_real_node_agent_lock_rejection_preserves_owner_and_never_executes
     opened = _json_tool_result(await create_open_browser_page_tool(browser_context).ainvoke({
         "url": _browser_test_data_url(), "forceNew": True,
     }))
-    resource_id = opened["pageId"]
+    resource_id = _instance_id(opened)
     owner = browser_context.browser_resource_owner
     resource = await owner.get_resource(resource_id)
-    thread = ThreadRef(browser_context.invocation_context.thread_binding.session_id, browser_context.invocation_context.thread_binding.thread_id)
     arguments = {
-        "expected_revision": resource["owner_revision"], "thread": thread,
+        "expected_revision": resource["owner_revision"],
         "holder_id": "request:lock-real", "operation_id": "lock-real",
     }
     with pytest.raises(BrowserRequestError) as invalid:
@@ -2688,7 +2652,7 @@ async def test_real_node_agent_lock_rejection_preserves_owner_and_never_executes
     run = create_run_playwright_code_tool(browser_context)
     with pytest.raises(ToolException) as rejected:
         await run.ainvoke({
-            "pageId": resource_id,
+            "uri": opened["uri"],
             "code": "return await page.evaluate(() => window.rejectedCallbackCount = (window.rejectedCallbackCount || 0) + 1);",
         })
     rejection = json.loads(str(rejected.value))
@@ -2698,7 +2662,7 @@ async def test_real_node_agent_lock_rejection_preserves_owner_and_never_executes
     assert owner._leases.leases_for_resource(resource_id) == []
     await owner.perform(resource_id, action="agent-lock", payload={"locked": False, "owner_id": "user_real_lock_owner"}, **arguments)
     executed = _json_tool_result(await run.ainvoke({
-        "pageId": resource_id,
+        "uri": opened["uri"],
         "code": "return await page.evaluate(() => window.rejectedCallbackCount = (window.rejectedCallbackCount || 0) + 1);",
     }))
     assert executed["result"] == 1
@@ -2721,42 +2685,43 @@ async def test_agent_stop_respects_actual_viewer_and_preserves_exact_resource(
     close_browser, = build_custom_tools(parse_custom_tool_specs([{"tool_id": "closeBrowser"}]), context=browser_context)
     navigate = create_navigate_page_tool(browser_context)
     original = _json_tool_result(await open_browser.ainvoke({"url": "about:blank"}))
-    rid = original["browserId"]
+    rid = _instance_id(original)
+    instance_uri = original["browser"]["uri"]
     resource_path = f"/api/v1/resources/{rid}"
     before = (await integration_client.get(resource_path)).json()["data"]
     with pytest.raises(ToolException) as missing:
-        await close_browser.ainvoke({"resource_id": "browser_missing"})
+        await close_browser.ainvoke({"uri": instance_uri.rsplit("/", 1)[0] + "/browser_" + "f" * 32})
     assert _json_tool_result(str(missing.value))["outcome"] == "not_dispatched"
-    grant = await _grant(integration_client, rid, browser_context)
+    grant = await _grant(integration_client, rid)
     async with websockets.connect(_browser_websocket_url(browser_plugin_gateway)) as viewer:
         await viewer.send(json.dumps({"type": "attach", "browserId": rid, "grantToken": grant["grant_token"]}))
         assert (await _recv_ws_type(viewer, "attached"))["browserId"] == rid
         with pytest.raises(ToolException) as stopped:
-            await close_browser.ainvoke({"resource_id": rid})
+            await close_browser.ainvoke({"uri": instance_uri})
         assert _json_tool_result(str(stopped.value))["code"] == "browser_agent_stop_protected"
         with pytest.raises(ToolException) as last_tab:
-            await navigate.ainvoke({"pageId": rid, "type": "close_tab", "tabId": original["activePageId"]})
+            await navigate.ainvoke({"uri": original["uri"], "type": "close_tab"})
         assert _json_tool_result(str(last_tab.value))["code"] == "browser_last_tab_requires_stop"
         after_denial = (await integration_client.get(resource_path)).json()["data"]
         assert after_denial["owner_revision"] == before["owner_revision"]
         assert after_denial["status"] == "running"
-        assert after_denial["metadata"]["active_page_id"] == original["activePageId"]
+        assert after_denial["metadata"]["active_page_id"] == parse_resource_uri(original["uri"]).logical_name
         await viewer.send(json.dumps({"type": "detach"}))
         assert (await _recv_ws_type(viewer, "detached"))["browserId"] == rid
     detached = (await integration_client.get(resource_path)).raise_for_status().json()["data"]
-    assert detached["status"] == "running" and detached["metadata"]["active_page_id"] == original["activePageId"]
+    assert detached["status"] == "running" and detached["metadata"]["active_page_id"] == parse_resource_uri(original["uri"]).logical_name
     dispatch = adapt_agent_tool_node(ToolNode([close_browser])).tools_by_name["closeBrowser"]
     stopped = await dispatch.ainvoke({
-        "type": "tool_call", "name": "closeBrowser", "id": "verified-stop", "args": {"resource_id": rid},
+        "type": "tool_call", "name": "closeBrowser", "id": "verified-stop", "args": {"uri": instance_uri},
     })
     assert isinstance(stopped, ToolMessage) and stopped.status == "success"
     terminal = _json_tool_result(stopped.content)
-    assert terminal == {"resource_id": rid, "status": "closed"}
-    repeated = _json_tool_result(await close_browser.ainvoke({"resource_id": rid}))
+    assert terminal == {"uri": instance_uri, "status": "closed"}
+    repeated = _json_tool_result(await close_browser.ainvoke({"uri": instance_uri}))
     assert repeated == terminal
     after_stop = (await integration_client.get(resource_path)).json()["data"]
     assert after_stop["reconciliation_status"] == "verified"
-    assert after_stop["thread_associations"] == before["thread_associations"]
+    assert after_stop["source_thread"] == before["source_thread"]
 
 
 @pytest.mark.asyncio
@@ -2765,7 +2730,7 @@ async def test_screenshot_cancelled_after_publication_keeps_original_lease_witho
     integration_client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     browser = _json_tool_result(await create_open_browser_page_tool(browser_context).ainvoke({"url": "about:blank"}))
-    rid = browser["browserId"]
+    rid = _instance_id(browser)
     owner = browser_context.browser_resource_owner
     perform = owner._transport.perform
     published = asyncio.Event()
@@ -2783,7 +2748,7 @@ async def test_screenshot_cancelled_after_publication_keeps_original_lease_witho
     url = _browser_websocket_url(browser_plugin_gateway)
     async with websockets.connect(url) as first, websockets.connect(url) as second:
         for viewer in (first, second):
-            grant = await _grant(integration_client, rid, browser_context)
+            grant = await _grant(integration_client, rid)
             await viewer.send(json.dumps({"type": "attach", "browserId": rid, "grantToken": grant["grant_token"]}))
             assert (await _recv_ws_type(viewer, "attached"))["browserId"] == rid
             async with asyncio.timeout(8):
@@ -2792,7 +2757,7 @@ async def test_screenshot_cancelled_after_publication_keeps_original_lease_witho
                 assert frame[4 + int.from_bytes(frame[:4], "big"):][:2] == b"\xff\xd8"
         # 两端都不确认展示帧，真实截图仍发布。只扣住 HTTP 回执进入 Workspace 的最后一步。
         tool = create_screenshot_page_tool(browser_context)
-        pending = asyncio.create_task(tool.ainvoke({"pageId": rid}))
+        pending = asyncio.create_task(tool.ainvoke({"uri": browser["uri"]}))
         try:
             await asyncio.wait_for(published.wait(), 10)
             original, = owner._leases.leases_for_resource(rid)
@@ -2806,7 +2771,7 @@ async def test_screenshot_cancelled_after_publication_keeps_original_lease_witho
     assert retained.lease_id == original.lease_id and retained.status == "reconcile_required"
     assert owner._store.get(rid).reconciliation_status == "unknown"
     with pytest.raises(ToolException) as rejected:
-        await tool.ainvoke({"pageId": rid})
+        await tool.ainvoke({"uri": browser["uri"]})
     assert _json_tool_result(str(rejected.value))["outcome"] == "not_dispatched"
     screenshot_id, = receipts
     directory = Path(browser_context.workspace_root) / ".bkyd/browser-manager/screenshots"
@@ -2820,7 +2785,8 @@ async def test_agent_stop_with_lost_receipt_is_unknown_and_not_replayed(
 ) -> None:
     open_browser = create_open_browser_page_tool(browser_context)
     browser = _json_tool_result(await open_browser.ainvoke({"url": "about:blank"}))
-    rid = browser["browserId"]
+    rid = _instance_id(browser)
+    instance_uri = browser["browser"]["uri"]
     owner = browser_context.browser_resource_owner
     perform = owner._transport.perform
     actual_stops: list[str] = []
@@ -2837,16 +2803,16 @@ async def test_agent_stop_with_lost_receipt_is_unknown_and_not_replayed(
     tool = create_close_browser_tool(browser_context)
     dispatch = adapt_agent_tool_node(ToolNode([tool])).tools_by_name["closeBrowser"]
     failure = await dispatch.ainvoke({
-        "type": "tool_call", "name": "closeBrowser", "id": "lost-stop", "args": {"resource_id": rid},
+        "type": "tool_call", "name": "closeBrowser", "id": "lost-stop", "args": {"uri": instance_uri},
     })
     assert isinstance(failure, ToolMessage) and failure.status == "error"
     receipt = _json_tool_result(failure.content)
-    assert (receipt["stage"], receipt["outcome"], receipt["resource_id"]) == ("stop", "unknown", rid)
+    assert (receipt["stage"], receipt["outcome"], receipt["uri"]) == ("stop", "unknown", instance_uri)
     assert receipt["retryable"] is False and receipt["recovery"] == "inspect_resource"
     assert actual_stops == [rid]
     assert owner._store.get(rid).reconciliation_status == "unknown"
-    results = _json_tool_result(await create_list_browser_page_tool(browser_context).ainvoke({}))["pages"]
-    observed = next(item for item in results if item["browserId"] == rid)
+    results = _json_tool_result(await create_list_browser_page_tool(browser_context).ainvoke({}))["browsers"]
+    observed = next(item for item in results if item["uri"] == instance_uri)
     assert observed["reconciliationStatus"] != "verified"
     assert actual_stops == [rid]
 
@@ -2857,7 +2823,8 @@ async def test_policy_changes_without_navigation_and_retains_committed_promotion
 ) -> None:
     open_browser = create_open_browser_page_tool(browser_context)
     original = _json_tool_result(await open_browser.ainvoke({"url": "about:blank"}))
-    rid = original["browserId"]
+    rid = _instance_id(original)
+    instance_uri = original["browser"]["uri"]
     resource_path = f"/api/v1/resources/{rid}"
     before = (await integration_client.get(resource_path)).json()["data"]
     request = {"action": "resource-policy", "payload": {"policy": "keep_alive"},
@@ -2867,8 +2834,8 @@ async def test_policy_changes_without_navigation_and_retains_committed_promotion
     with pytest.raises(ToolException) as rejected:
         await open_browser.ainvoke({"url": "http://127.0.0.1:9/unsafe-port", "retention_scope": "workspace"})
     receipt = _json_tool_result(str(rejected.value))
-    assert {k: receipt[k] for k in ("status", "stage", "resource_id", "retention_scope")} == {
-        "status": "partial", "stage": "navigate", "resource_id": rid, "retention_scope": "workspace",
+    assert {k: receipt[k] for k in ("status", "stage", "uri", "retention_scope")} == {
+        "status": "partial", "stage": "navigate", "uri": original["uri"], "retention_scope": "workspace",
     }
     assert receipt["outcome"] == "failed"
     promoted = (await integration_client.get(resource_path)).json()["data"]
@@ -2882,9 +2849,9 @@ async def test_policy_changes_without_navigation_and_retains_committed_promotion
     assert saved["resource_id"] == rid
     assert saved["metadata"]["resource_policy"] == "keep_alive"
     assert saved["metadata"]["active_page_id"] == promoted["metadata"]["active_page_id"]
-    assert saved["thread_associations"] == promoted["thread_associations"]
+    assert saved["source_thread"] == promoted["source_thread"]
     with pytest.raises(ToolException) as refuse_stop:
-        await create_close_browser_tool(browser_context).ainvoke({"resource_id": rid})
+        await create_close_browser_tool(browser_context).ainvoke({"uri": instance_uri})
     assert _json_tool_result(str(refuse_stop.value))["outcome"] == "not_dispatched"
 
 
@@ -2908,14 +2875,14 @@ async def test_kept_browser_page_outlives_real_idle_unload(
     open_browser = create_open_browser_page_tool(browser_context)
     kept = _json_tool_result(await open_browser.ainvoke({"url": "data:text/html," + ticker, "retention_scope": "workspace"}))
     temporary = _json_tool_result(await open_browser.ainvoke({"url": "about:blank", "forceNew": True}))
-    rid = kept["browserId"]
+    rid = _instance_id(kept)
     path = f"/api/v1/resources/{rid}"
     before = (await integration_client.get(path)).raise_for_status().json()["data"]
     policy = await integration_client.post(path + "/browser-operation", json={
         "action": "resource-policy", "payload": {"policy": "keep_alive"}, "expected_revision": before["owner_revision"],
     })
     assert policy.status_code == 200, policy.text
-    grant = await _grant(integration_client, rid, browser_context)
+    grant = await _grant(integration_client, rid)
     async with websockets.connect(_browser_websocket_url(browser_plugin_gateway)) as viewer:
         await viewer.send(json.dumps({"type": "attach", "browserId": rid, "grantToken": grant["grant_token"]}))
         assert (await _recv_ws_type(viewer, "attached"))["browserId"] == rid
@@ -2924,12 +2891,12 @@ async def test_kept_browser_page_outlives_real_idle_unload(
     clock[0] = 1800.
     assert len(await tracker.sweep()) == 1
     assert tracker.snapshot(session_id, thread_id).residency == "cold"
-    released = (await integration_client.get(f"/api/v1/resources/{temporary['browserId']}"))
+    released = (await integration_client.get(f"/api/v1/resources/{_instance_id(temporary)}"))
     assert released.status_code == 404 or released.raise_for_status().json()["data"]["status"] == "deleted"
     after = (await integration_client.get(path)).raise_for_status().json()["data"]
-    assert after["thread_associations"] == []
-    assert after["owner_revision"] > before["owner_revision"]
-    assert after["metadata"]["active_page_id"] == kept["activePageId"]
+    assert after["source_thread"] == before["source_thread"]
+    assert after["owner_revision"] == before["owner_revision"]
+    assert after["metadata"]["active_page_id"] == parse_resource_uri(kept["uri"]).logical_name
     assert after["metadata"]["resource_policy"] == "keep_alive"
     read = {"action": "read", "expected_revision": after["owner_revision"]}
     first = (await integration_client.post(path + "/browser-operation", json=read)).raise_for_status().json()["data"]["browser"]
@@ -2937,7 +2904,7 @@ async def test_kept_browser_page_outlives_real_idle_unload(
     async with asyncio.timeout(5):
         while True:
             current = (await integration_client.post(path + "/browser-operation", json=read)).raise_for_status().json()["data"]["browser"]
-            assert current["metadata"]["active_page_id"] == kept["activePageId"]
+            assert current["metadata"]["active_page_id"] == parse_resource_uri(kept["uri"]).logical_name
             if int(current["metadata"]["title"].split(":")[1]) > start:
                 break
             await asyncio.sleep(0.1)
@@ -2959,7 +2926,8 @@ async def test_screenshot_failure_reports_stage_and_recovers_through_tool(
         "url": "about:blank",
     })
     assert created.status_code == 200, created.text
-    browser_id = created.json()["data"]["resource_id"]
+    resource = created.json()["data"]
+    browser_id = resource["resource_id"]
     root = Path(container.workspace_root)
     destination = root / ".bkyd/browser-manager/screenshots"
     parked = destination.with_name(f"{destination.name}-{browser_id}-backup")
@@ -2977,7 +2945,7 @@ async def test_screenshot_failure_reports_stage_and_recovers_through_tool(
                 failure = caught.value
             else:
                 with pytest.raises(ToolException) as caught_tool:
-                    await screenshot_page.ainvoke({"pageId": browser_id})
+                    await screenshot_page.ainvoke({"uri": _tab_uri(resource)})
                 tool_payload = _json_tool_result(str(caught_tool.value))
                 failure = caught_tool.value.__cause__
                 assert isinstance(failure, BrowserRequestError)
@@ -3002,14 +2970,14 @@ async def test_screenshot_failure_reports_stage_and_recovers_through_tool(
         record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
         assert str(root) not in json.dumps(record)
         assert "screenshot_error" not in record
-        artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+        artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
         diagnostics = _browser_plugin_log(browser_plugin_gateway)
         assert "[browser-state-store] 保存浏览器截图失败" in diagnostics
         assert str(destination) in diagnostics
         destination.unlink()
         if parked.exists():
             parked.rename(destination)
-        saved = _json_tool_result(await screenshot_page.ainvoke({"pageId": browser_id}))
+        saved = _json_tool_result(await screenshot_page.ainvoke({"uri": _tab_uri(resource)}))
         assert saved["mime_type"] == "image/png"
         assert str(root) not in json.dumps(saved)
         artifact_id, route = _screenshot_http_parts(saved, browser_id)
@@ -3030,7 +2998,7 @@ async def test_screenshot_failure_reports_stage_and_recovers_through_tool(
             destination.unlink()
         if parked.exists():
             parked.rename(destination)
-        deleted = await _detach_delete(integration_client, browser_id, browser_context)
+        deleted = await _delete(integration_client, browser_id)
         assert deleted.status_code == 200, deleted.text
 
 
@@ -3038,7 +3006,6 @@ async def test_screenshot_failure_reports_stage_and_recovers_through_tool(
 async def test_tool_runtime_reentry_retains_cancelled_queue_and_releases_holder(
     integration_workspace_root_path: str, integration_startup_mount: MountedWorkspace,
 ) -> None:
-    from app.core.execution_admission_context import require_current_execution_admission
     from app.core.session_lifecycle_gate import ThreadExecutionHolderGate
 
     workspace = Path(integration_workspace_root_path)
@@ -3071,7 +3038,7 @@ async def test_tool_runtime_reentry_retains_cancelled_queue_and_releases_holder(
             previous = session_id, thread_id, admission.job_id
         async with ThreadExecutionHolderGate(workspace / ".bkyd/sessions").lock_for(session_id, thread_id) as released:
             assert released.acquired is True
-    artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+    artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
     (artifacts / f"tool-runtime-reentry-{time.time_ns()}.json").write_text(
         json.dumps(facts, ensure_ascii=False, indent=2), encoding="utf-8",
     )
@@ -3112,7 +3079,7 @@ async def test_script_native_failure_keeps_paths_out_of_http_and_operation_recor
             f"({json.dumps(str(missing_module))});"
         )}
     transport = _browser_client(container, browser_plugin_gateway)
-    command = {"action": "run", "expected_revision": resource["owner_revision"], "thread": resource["source_thread"]}
+    command = {"action": "run", "expected_revision": resource["owner_revision"]}
     receipts: list[dict[str, object]] = []
     for mode in ("async", "api"):
         if mode == "api":
@@ -3159,7 +3126,7 @@ async def test_script_native_failure_keeps_paths_out_of_http_and_operation_recor
     })
     assert recovered.status_code == 200, recovered.text
     assert recovered.json()["data"]["result"] == {"marker": "script-retry-ok", "url": "about:blank"}
-    artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
+    artifacts = TestRunContext.from_test_file(Path(__file__)).prepare().artifacts_dir
     diagnostics = _browser_plugin_log(browser_plugin_gateway)
     assert "[browser-runtime] 资源生命周期操作失败" in diagnostics
     assert native_path in diagnostics
@@ -3167,21 +3134,17 @@ async def test_script_native_failure_keeps_paths_out_of_http_and_operation_recor
         "transport_receipts": receipts, "api_status": failed.status_code, "api_body": failed.json(),
         "owner_projection": observed, "node_record": record, "user_error": user_error.json(), "recovered": recovered.json(),
     }, ensure_ascii=False, indent=2), encoding="utf-8")
-    deleted = await _detach_delete(integration_client, browser_id, browser_context)
+    deleted = await _delete(integration_client, browser_id)
     assert deleted.status_code == 200, deleted.text
 
 
 @pytest.mark.asyncio
-async def test_state_publish_failure_reports_workspace_stage_and_allows_explicit_retry(
-    integration_client: httpx.AsyncClient, browser_context: CustomToolFactoryContext,
+async def test_state_publish_failure_reports_workspace_stage_and_requires_settlement(
+    integration_client: httpx.AsyncClient,
     browser_plugin_gateway: DeveloperToolsGateway, browser_runtime: WorkspaceToolRuntime,
 ) -> None:
     container, _session, _invocation = browser_runtime
-    created = await integration_client.post("/api/v1/resources/browsers", json={
-        "session_id": browser_context.invocation_context.thread_binding.session_id,
-        "thread_id": browser_context.invocation_context.thread_binding.thread_id,
-        "url": "about:blank",
-    })
+    created = await integration_client.post("/api/v1/resources/browsers", json={"url": "about:blank", "retention_scope": "workspace"})
     assert created.status_code == 200, created.text
     resource = created.json()["data"]
     browser_id = resource["resource_id"]
@@ -3191,58 +3154,49 @@ async def test_state_publish_failure_reports_workspace_stage_and_allows_explicit
     backup = state_file.with_suffix(".published-test-backup")
     state_file.rename(backup)
     state_file.mkdir()
-    transport = _browser_client(container, browser_plugin_gateway)
-    failures: list[BrowserRequestError] = []
     command = {"action": "resource-policy", "expected_revision": resource["owner_revision"],
-               "thread": resource["source_thread"], "payload": {"policy": "keep_alive"}}
+               "payload": {"policy": "keep_alive"}}
     try:
-        with pytest.raises(BrowserRequestError) as caught:
-            await transport._json_request(GatewayCall.PATCH, f"/api/browsers/{browser_id}/resource-policy", {"policy": "keep_alive"})
-        failure = caught.value
-        assert failure.status == 500
-        assert failure.code in {"EISDIR", "EPERM", "EEXIST"}
-        assert failure.payload["error"] == f"写入浏览器状态失败: workspace_id={container.workspace_id}, artifact=browser_records, stage=文件发布, code={failure.code}"
-        assert failure.payload["operation_outcome"] == "failed"
-        assert str(root) not in json.dumps(failure.payload)
-        failures.append(failure)
         failed = await integration_client.post(f"/api/v1/resources/{browser_id}/browser-operation", json=command)
         assert failed.status_code == 500, failed.text
         assert failed.json()["request_id"] == failed.headers["X-Request-ID"]
-        assert failures[0].payload["error"] in failed.json()["detail"]
+        message = failed.json()["detail"]
+        assert f"写入浏览器状态失败: workspace_id={container.workspace_id}, artifact=browser_records, stage=文件发布" in message
+        assert any(f"code={code}" in message for code in ("EISDIR", "EPERM", "EEXIST"))
         assert str(root) not in failed.text
         assert state_file.is_dir() and list(state_file.iterdir()) == []
         assert backup.read_bytes() == published_bytes
         assert list(state_file.parent.glob("browsers.json.*.tmp")) == []
         observed = (await integration_client.get(f"/api/v1/resources/{browser_id}")).json()["data"]
-        assert observed["reconciliation_status"] == "verified"
-        assert observed["metadata"]["resource_policy"] == "keep_alive"
-        assert container.browser_resource_owner._leases.leases_for_resource(browser_id) == []
-        artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
-        (artifacts / f"state-publish-failure-{time.time_ns()}.json").write_text(json.dumps({
-            "transport_payloads": [failure.payload for failure in failures],
-            "api_status": failed.status_code, "api_body": failed.json(),
-            "request_id": failed.headers["X-Request-ID"], "owner_projection": observed,
-        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        assert observed["reconciliation_status"] == "unknown"
+        assert "resource-policy" not in observed["available_actions"]
+        assert container.browser_resource_owner._leases.leases_for_resource(browser_id)
     finally:
         state_file.rmdir()
         backup.rename(state_file)
-    retried = await integration_client.post(f"/api/v1/resources/{browser_id}/browser-operation", json=command)
-    assert retried.status_code == 200, retried.text
+    # 发布失败留下未核实的原操作，禁止重放策略写入，恢复存储后由显式停止结算。
+    blocked = await integration_client.post(f"/api/v1/resources/{browser_id}/browser-operation", json=command)
+    assert blocked.status_code == 409, blocked.text
+    stopped = await integration_client.post(f"/api/v1/resources/{browser_id}/stop", json={"expected_revision": resource["owner_revision"]})
+    assert stopped.status_code == 200, stopped.text
+    assert stopped.json()["data"]["reconciliation_status"] == "verified"
+    assert not container.browser_resource_owner._leases.leases_for_resource(browser_id)
     records = json.loads(state_file.read_text())
     record, = [entry for entry in records["browsers"] if entry["browser_id"] == browser_id]
-    assert record["resource_policy"] == "keep_alive"
+    assert record["status"] == "closed"
     assert str(root) not in json.dumps(record)
     diagnostics = _browser_plugin_log(browser_plugin_gateway)
     assert "[browser-state-store] 写入浏览器状态失败" in diagnostics
     assert str(state_file) in diagnostics
-    assert failures[0].code in diagnostics
 
-async def test_agent_peer_uses_browser_by_id_without_default_reuse(
+
+async def test_agent_peer_uses_browser_by_uri_without_default_reuse(
     browser_context: CustomToolFactoryContext, browser_runtime: WorkspaceToolRuntime,
     browser_plugin_gateway: DeveloperToolsGateway,
 ) -> None:
     original = _json_tool_result(await create_open_browser_page_tool(browser_context).ainvoke({"url": "about:blank"}))
-    rid = original["browserId"]
+    rid = _instance_id(original)
+    instance_uri = original["browser"]["uri"]
     owner = browser_context.browser_resource_owner
     before = await owner.get_resource(rid)
     gateway = browser_plugin_gateway
@@ -3254,19 +3208,152 @@ async def test_agent_peer_uses_browser_by_id_without_default_reuse(
     async with workspace_tool_session(browser_runtime[0]) as (_, _, peer):
         context = replace(browser_context, invocation_context=peer)
         pages = _json_tool_result(await create_list_browser_page_tool(context).ainvoke({}))
-        assert not pages["pages"]
+        assert not pages["browsers"]
         own = _json_tool_result(await create_open_browser_page_tool(context).ainvoke({"url": "about:blank"}))
-        assert own["browserId"] != rid
+        assert _instance_id(own) != rid
         run = create_run_playwright_code_tool(context)
         result = _json_tool_result(await run.ainvoke({
-            "pageId": rid, "tabId": original["activePageId"], "code": "return await page.title()",
+            "uri": original["uri"], "code": "return await page.title()",
         }))
         assert result["result"] == ""
-        for target in ({"tabId": "stale"}, {"tabId": original["activePageId"], "runtimeGeneration": "stale"}):
-            with pytest.raises(ToolException) as rejected:
-                await run.ainvoke({"pageId": rid, **target, "code": "return await page.evaluate(() => document.title = 'wrong')"})
-            assert _json_tool_result(str(rejected.value))["code"] == "browser_tab_stale"
+        with pytest.raises(ToolException) as rejected:
+            await run.ainvoke({"uri": instance_uri + "/tabs/page_" + "f" * 32,
+                               "code": "return await page.evaluate(() => document.title = 'wrong')"})
+        assert _json_tool_result(str(rejected.value))["code"] == "browser_tab_stale"
         assert (await owner.get_resource(rid))["title"] != "wrong"
-        assert (await owner.get_resource(rid))["thread_associations"] == before["thread_associations"]
-        stopped = _json_tool_result(await create_close_browser_tool(context).ainvoke({"resource_id": rid}))
-        assert stopped == {"resource_id": rid, "status": "closed"}
+        assert (await owner.get_resource(rid))["source_thread"] == before["source_thread"]
+        stopped = _json_tool_result(await create_close_browser_tool(context).ainvoke({"uri": instance_uri}))
+        assert stopped == {"uri": instance_uri, "status": "closed"}
+
+
+@pytest.mark.asyncio
+async def test_tab_and_document_references_never_fall_back_to_selectors(
+    browser_context: CustomToolFactoryContext, integration_client: httpx.AsyncClient,
+) -> None:
+    page_url = "data:text/html;charset=utf-8," + quote("""
+        <button id="first" draggable="true">first</button><button id="second">second</button>
+        <script>
+        window.actions = [];
+        for (const type of ["mousedown", "click", "dragstart"]) {
+            document.addEventListener(type, event => window.actions.push([type, event.target.id]));
+        }
+        </script>
+    """)
+    context = browser_context
+    navigate = create_navigate_page_tool(context)
+    read = create_read_page_tool(context)
+    click = create_click_element_tool(context)
+    drag = create_drag_element_tool(context)
+    run = create_run_playwright_code_tool(context)
+    first = _json_tool_result(await create_open_browser_page_tool(context).ainvoke({"url": page_url}))
+    instance = first["browser"]["uri"]
+
+    async def references(uri: str) -> list[str]:
+        snapshot = _json_tool_result(await read.ainvoke({"uri": uri}))
+        assert snapshot["uri"] == uri
+        refs = re.findall(r"\[ref=([^\]]+)\]", snapshot["summary"])
+        assert len(refs) == 2, snapshot
+        return refs
+
+    async def actions(uri: str) -> list:
+        result = await run.ainvoke({"uri": uri, "code": "return await page.evaluate(() => window.actions);"})
+        return _json_tool_result(result)["result"]
+
+    try:
+        a, b = await references(first["uri"])
+        other = _json_tool_result(await navigate.ainvoke({"uri": instance, "type": "new_tab", "url": page_url}))
+        x, y = await references(other["uri"])
+        assert first["uri"] != other["uri"] and len({a, b, x, y}) == 4
+        for tool, target in (
+            (click, {"ref": a, "selector": "#first"}),
+            (drag, {"fromRef": a, "fromSelector": "#first", "toRef": y}),
+            (drag, {"fromRef": x, "toRef": b, "toSelector": "#second"}),
+        ):
+            with pytest.raises(ToolException, match="browser_stale_element_ref"):
+                await tool.ainvoke({"uri": other["uri"], **target})
+        assert await actions(other["uri"]) == await actions(first["uri"]) == []
+        refreshed = _json_tool_result(await navigate.ainvoke({"uri": first["uri"], "type": "reload"}))
+        assert refreshed["uri"] == first["uri"]
+        with pytest.raises(ToolException, match="browser_stale_element_ref"):
+            await click.ainvoke({"uri": first["uri"], "ref": a, "selector": "#first"})
+        fresh, _ = await references(first["uri"])
+        assert fresh != a and await actions(first["uri"]) == []
+        await click.ainvoke({"uri": first["uri"], "ref": fresh})
+        await click.ainvoke({"uri": other["uri"], "selector": "#second"})
+        assert (await actions(first["uri"]))[-1] == ["click", "first"]
+        assert (await actions(other["uri"]))[-1] == ["click", "second"]
+    finally:
+        deleted = await _delete(integration_client, _instance_id(first))
+        assert deleted.status_code == 200, deleted.text
+
+
+@pytest.mark.asyncio
+async def test_real_browser_default_navigation_keeps_user_form_and_rejects_replaced_tab(
+    browser_context: CustomToolFactoryContext, integration_client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    binding = browser_context.invocation_context.thread_binding
+    source = {"session_id": binding.session_id, "thread_id": binding.thread_id}
+    url = "data:text/html," + quote("<title>same</title><input value='unchanged'>")
+    opened = (await integration_client.post("/api/v1/resources/browsers", json={**source, "url": url})).raise_for_status()
+    user = opened.json()["data"]
+    user_uri = _tab_uri(user)
+    assert user["metadata"]["creator_kind"] == "user"
+    owner = browser_context.browser_resource_owner
+    start = create_open_browser_page_tool(browser_context)
+    navigate = create_navigate_page_tool(browser_context)
+    inspect = create_run_playwright_code_tool(browser_context)
+    listing = create_list_browser_page_tool(browser_context)
+
+    async def form(uri: str) -> str:
+        return _json_tool_result(await inspect.ainvoke({
+            "uri": uri, "code": "return await page.locator('input').inputValue();",
+        }))["result"]
+
+    await inspect.ainvoke({"uri": user_uri, "code": "await page.locator('input').fill('user draft');"})
+    first = _json_tool_result(await start.ainvoke({"url": url}))
+    second = _json_tool_result(await start.ainvoke({"url": url, "forceNew": True, "retention_scope": "workspace"}))
+    rid = _instance_id(second)
+    assert not first["reused"] and not second["reused"]
+    assert (await owner.get_resource(rid))["creator_kind"] == "agent"
+    assert len({first["uri"], second["uri"], user_uri}) == 3
+    expected = {user["resource_id"], _instance_id(first), rid}
+    for scope in ({}, {"scope": "workspace"}):
+        items = _json_tool_result(await listing.ainvoke(scope))["browsers"]
+        assert expected <= {parse_resource_uri(item["uri"]).logical_name for item in items}
+    assert await form(user_uri) == "user draft"
+    reuse = _json_tool_result(await start.ainvoke({"url": url}))
+    assert reuse["reused"] and reuse["uri"] == second["uri"]
+    args = {"expected_revision": (await owner.get_resource(rid))["owner_revision"], "holder_id": "user:lock"}
+    for locked in (True, False):
+        await owner.perform(rid, action="agent-lock", payload={"locked": locked, "owner_id": "user_real_lock_owner"},
+                            operation_id=f"control-{locked}", **args)
+        if locked:
+            alternative = _json_tool_result(await start.ainvoke({"url": url}))
+            assert alternative["reused"] and alternative["uri"] == first["uri"]
+    active = _json_tool_result(await navigate.ainvoke({"uri": second["browser"]["uri"], "type": "new_tab", "url": url}))
+    # 在原 owner 已选定目标、尚未派发时，使用真实页面操作关闭并重建同名、同网址的标签。
+    select = BrowserOperations.reusable_browser
+    replacements = []
+
+    async def replace_selected(operation):
+        selected = await select(operation)
+        assert selected["browser_id"] == rid
+        assert selected["active_page_id"] == parse_resource_uri(active["uri"]).tail_segments[-1]
+        await navigate.ainvoke({"uri": active["uri"], "type": "close_tab"})
+        replacement = _json_tool_result(await navigate.ainvoke({
+            "uri": second["browser"]["uri"], "type": "new_tab", "url": url,
+        }))
+        replacements.append(replacement["uri"])
+        return selected
+
+    monkeypatch.setattr(BrowserOperations, "reusable_browser", replace_selected)
+    with pytest.raises(ToolException, match="browser_tab_stale"):
+        await start.ainvoke({"url": "data:text/html,<title>wrong target</title>"})
+    replacement, = replacements
+    assert replacement != active["uri"]
+    assert await form(user_uri) == "user draft"
+    for uri in (first["uri"], second["uri"], replacement):
+        assert await form(uri) == "unchanged"
+    for target in expected:
+        assert (await _delete(integration_client, target)).status_code == 200

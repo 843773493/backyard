@@ -156,9 +156,14 @@ export function draggedTerminalEditor(): { editor: TerminalEditorInput; groupId:
   if (editor instanceof TerminalEditorInput) return { editor, groupId };
 }
 
+export function terminalNameError(value: string): string | undefined {
+  const title = value.trim();
+  return !title || [...title].length > 120 ? t('bottom.terminal.invalidName') : undefined;
+}
+
 export function inputTerminalName(quick: IQuickInputService, name: string): Promise<string | undefined> {
   return quick.input({ title: t('bottom.terminal.rename'), value: name,
-    validateInput: async value => !value.trim() || [...value.trim()].length > 120 ? t('bottom.terminal.invalidName') : undefined,
+    validateInput: async value => terminalNameError(value),
   });
 }
 
@@ -272,7 +277,8 @@ export class TerminalEditorPane extends EditorPane {
   readonly viewer = createRef<TerminalViewerHandle>();
   private refreshVersion = 0;
 
-  constructor(group: IEditorGroup, @ITelemetryService telemetry: ITelemetryService,
+  constructor(group: IEditorGroup,
+    @IInstantiationService private readonly instantiation: IInstantiationService, @ITelemetryService telemetry: ITelemetryService,
     @IThemeService private readonly terminalThemes: IThemeService, @IStorageService storage: IStorageService,
     @ILogService private readonly log: ILogService) {
     super(TerminalEditorPane.ID, group, telemetry, terminalThemes, storage);
@@ -314,7 +320,7 @@ export class TerminalEditorPane extends EditorPane {
 
   private mount(): void {
     if (!this.isVisible() || this.surface || !(this.input instanceof TerminalEditorInput)) return;
-    this.surface = new ReactSurface(this.container, [...productStyles, panelStyle], message => this.log.error(message));
+    this.surface = this.instantiation.createInstance(ReactSurface, this.container, [...productStyles, panelStyle], message => this.log.error(message));
     this.renderTerminal();
   }
 

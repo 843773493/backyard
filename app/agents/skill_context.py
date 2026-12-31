@@ -43,6 +43,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
     PublishedContextSourceRevision,
 )
+from app.services.infrastructure.rollout_context.runtime.context_sources.skill_catalog import (
+    SKILL_CATALOG,
+)
 
 
 def _format_skills_list(entries: Iterable[tuple[str, str]]) -> str:
@@ -172,6 +175,7 @@ class WorkspaceSkillsMiddleware(AgentMiddleware[Any, Any, Any]):
                 activation_revision=entry.activation_revision,
                 body=self._catalog.activation_bodies[entry.name],
                 plugin=sources[entry.entry_identity].plugin,
+                distribution_id=sources[entry.entry_identity].distribution_id,
             )
             for entry in self._catalog.entries
         }
@@ -319,16 +323,13 @@ class WorkspaceSkillsMiddleware(AgentMiddleware[Any, Any, Any]):
         return await handler(request)
 
 
-_SKILL_CATALOG_SOURCE_ID = "instruction:skill-catalog"
-
-
 def _register_skill_catalog_prompt(
     manager: ContextSourceManager, *, content: str, catalog_revision: str, rebuild: ContextSourceRebuildState | None,
 ) -> None:
     # 冻结目录仍绑定精确的 Skill 正文；只有模型看见的目录文字决定提示版本。
     register_instruction_producer(manager, InstructionProducerSpec(
-        producer_id="R05", source_id=_SKILL_CATALOG_SOURCE_ID, source_kind="skill_catalog_metadata",
-        name="Skill catalog", root_placement="root_eligible", policy_key="skill_catalog", content=content,
+        producer_id="R05", source_id=SKILL_CATALOG.source_id, source_kind=SKILL_CATALOG.source_kind,
+        name=SKILL_CATALOG.name, root_placement=SKILL_CATALOG.root_placement, policy_key=SKILL_CATALOG.policy_key, content=content,
         revision=sha256_jcs({"content": content}),
         update_binding=InstructionUpdateBinding("skill_catalog", catalog_revision, "resource_activation"),
     ), rebuild=rebuild)
@@ -346,7 +347,7 @@ def install_frozen_skill_catalog(
     manager.restore_frozen_skill_selections(pending_catalog)
     manager.observe_frozen_tracked_skills(rebuild=rebuild)
     # 回退或换代后仍由原 owner 重绑已登记来源，当前 ToolSet 决定该提示是否进入请求。
-    if not manager.has_source(_SKILL_CATALOG_SOURCE_ID) and (not include_instructions or not snapshot.entries):
+    if not manager.has_source(SKILL_CATALOG.source_id) and (not include_instructions or not snapshot.entries):
         return
     lines = _format_skills_list((binding.name, binding.description) for binding in snapshot.entries.values())
     _register_skill_catalog_prompt(

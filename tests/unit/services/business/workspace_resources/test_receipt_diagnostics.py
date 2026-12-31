@@ -154,7 +154,7 @@ async def test_invalid_creation_receipt_keeps_original_error_and_recoverable_lea
         f"外部资源操作结果未核实: workspace_id={owner.workspace_id} kind={kind} resource_id={rid}: "
         "stage=resource_operation_unknown, error=ResourceRequestError"
     )
-    assert record.thread_associations == [record.source_thread]
+    assert record.source_thread is not None
     assert isinstance(record.error, str)
     pending, = bundle.leases.leases_for_resource(rid)
     assert pending.status == "reconcile_required" and pending.resource_id == rid

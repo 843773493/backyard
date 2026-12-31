@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from app.services.business.browser_resources import owner as owner_module
-from app.services.business.workspace_resources.records import ThreadRef
 from tests.support.resource_owners.browser import (
     BrowserOwnerFixture,
     build_browser_owner_fixture,
@@ -18,7 +16,6 @@ from tests.support.resource_owners.browser import (
 from tests.support.resource_owners.operation_fixtures import (
     advance_clock as advance_clock,  # noqa: PLC0414
 )
-from tests.support.resource_owners.sessions import SESSION_A, THREAD_A
 
 
 @pytest.fixture
@@ -42,20 +39,17 @@ def deadlines(monkeypatch: pytest.MonkeyPatch) -> list[asyncio.Timeout]:
     return captured
 
 
-@pytest.mark.parametrize(("stage", "with_thread"), [
-    ("recovery", True), ("recovery", False), ("admission", True),
-    ("lock", True), ("lock", False),
-])
+@pytest.mark.parametrize("stage", ["recovery", "lock"])
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_wait_drains_only_this_admission_without_dispatching_late(
     bundle: BrowserOwnerFixture, deadlines: list[asyncio.Timeout],
-    monkeypatch: pytest.MonkeyPatch, stage: str, with_thread: bool, cancel: bool,
+    monkeypatch: pytest.MonkeyPatch, stage: str, cancel: bool,
 ) -> None:
     rid, peer = [str((await bundle.create("workspace"))["resource_id"]) for _ in range(2)]
     owner = bundle.owner
     assert owner is not None
     entered, release, drained = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    recover, admit = owner.recover, owner.admit_thread
+    recover = owner.recover
     lock = owner._resource_lock(rid)
     ledger_path = bundle.leases._state_path
     assert ledger_path is not None
@@ -75,22 +69,11 @@ async def test_wait_drains_only_this_admission_without_dispatching_late(
             await lock.acquire()
             entered.set()
 
-    @asynccontextmanager
-    async def admitting(session_id: str, thread_id: str | None) -> AsyncIterator[ThreadRef]:
-        task = asyncio.current_task()
-        if task is not None and task.get_name() == "management-under-test":
-            await wait()
-        async with admit(session_id, thread_id) as ref:
-            yield ref
-
     with monkeypatch.context() as patch:
         patch.setattr(owner, "recover", recovering)
-        if stage == "admission":
-            patch.setattr(owner, "admit_thread", admitting)
         pending = asyncio.create_task(owner.perform(
             rid, action="navigate", payload={"url": "https://late.test"}, expected_revision=1,
             holder_id="request:management", operation_id="management",
-            thread=ThreadRef(SESSION_A, THREAD_A) if with_thread else None,
         ), name="management-under-test")
         try:
             await asyncio.wait_for(entered.wait(), 1)
@@ -202,7 +185,6 @@ async def test_admitted_run_keeps_its_own_deadline_lock_and_lease(
     payload = {"code": "return 'late';", "timeoutMs": 60000}
     pending = asyncio.create_task(owner.perform(
         rid, action="run", payload=payload, expected_revision=1,
-        thread=ThreadRef(SESSION_A, THREAD_A),
         holder_id="request:run", operation_id="run",
     ), name="management-under-test")
     try:

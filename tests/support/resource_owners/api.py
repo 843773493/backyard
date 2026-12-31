@@ -10,6 +10,7 @@ from app.api.deps import (
     get_browser_resource_owner,
     get_terminal_resource_owner,
     get_workspace_resource_owner,
+    get_workspace_service,
     verify_local_token,
 )
 from app.api.resources import router
@@ -25,6 +26,7 @@ def resource_api():
         app.exception_handler(HTTPException)(workspace_http_exception_handler)
         app.include_router(router, prefix="/api/v1")
         app.dependency_overrides[verify_local_token] = lambda: "authenticated-test"
+        app.dependency_overrides[get_workspace_service] = lambda: container.workspace_service
         app.dependency_overrides[get_terminal_resource_owner] = lambda: container.terminal_resource_owner
         app.dependency_overrides[get_browser_resource_owner] = lambda: container.browser_resource_owner
         app.dependency_overrides[get_workspace_resource_owner] = lambda: (

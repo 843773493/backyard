@@ -6,6 +6,7 @@ import { applyBackground } from '../../../../web/src/theme/backgroundImage.js';
 import { resolveColorOverlay } from './colors.js';
 import './appearance.css';
 import '../../theme/pluginTheme.css';
+import './paneAppearance.css';
 
 type BackgroundImageSettings = Parameters<typeof applyBackground>[0];
 

@@ -231,7 +231,7 @@ async def test_resource_creation_receipt_failure_preserves_origin_and_stop_recon
             record = owner._store.get(rid)
             assert record is not None
             assert (record.status, record.reconciliation_status, record.owner_revision) == ("creating", "unknown", 1)
-            assert record.thread_associations == [record.source_thread]
+            assert record.source_thread is not None
             pending, = owner._leases.leases_for_resource(rid)
             assert pending.status == "reconcile_required" and pending.operation_id == request_id
             assert pending.turn_stream_id == f"request:{request_id}" and pending.resource_id == rid

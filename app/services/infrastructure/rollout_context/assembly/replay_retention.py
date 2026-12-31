@@ -20,9 +20,11 @@ APPLIED_RESOURCE_BODIES = f"""
 SELECT assembly.assembly_id, selected.plan_ordinal, body.detail_ref, body.checkpoint_ns
 FROM context_assembly_explicit_selections selected
 JOIN context_assemblies assembly USING(assembly_id)
+JOIN context_assembly_contributions source USING(assembly_id,contribution_id)
 JOIN context_plan_details body
   ON body.session_id=assembly.session_id AND body.thread_id=selected.ref_thread_id
-  AND body.source_revision=selected.source_revision
+  AND body.source_revision=COALESCE(json_extract(source.binding_manifest_json,'$.source_binding.rendered_revision'),
+                                    selected.source_revision)
 WHERE selected.ref_type='request_only' AND selected.included=1 AND selected.availability='available'
   AND selected.ref_thread_id=assembly.thread_id AND selected.source_cut_position_kind IS NOT NULL
   AND assembly.snapshot_selection_policy<>'derived_request' AND assembly.status IN ('sealed','terminal')

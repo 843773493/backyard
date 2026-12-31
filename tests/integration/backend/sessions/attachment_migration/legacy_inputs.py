@@ -108,6 +108,9 @@ def legacy_schema3_inputs() -> Callable[[str], tuple[Path, dict[str, object]]]:
         output = Path.cwd() / "out/tests/integration/backend/sessions/attachment_migration/legacy_cases"
         environment = {**os.environ, "BACKYARD_LEGACY_INPUT_RECEIPT": str(receipt),
                        "BACKYARD_LEGACY_INPUT_OUTPUT": str(output)}
+        # 旧配置会在启动时解析所有 Provider。模型请求走装具，隔离开发者的真实密钥。
+        for key in ("CCTQ_API_KEY", "DEEPSEEK_V41_FLASH_API_KEY", "KILO_API_KEY", "OPENCODE_ZEN_API_KEY", "OPENROUTER_API_KEY"):
+            environment[key] = "legacy-replay-only"
         # 父套件的筛选条件不能筛掉独立旧产品进程中的输入生成节点。
         environment.pop("PYTEST_ADDOPTS", None)
         # 外层正式 runner 提供进程组硬超时与内存保护；此处限制单次旧产品生成。

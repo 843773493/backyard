@@ -90,7 +90,7 @@ function mount(name: string, children: ReactNode): void {
   const surface = new ReactSurface(container, productStyles, message => {
     if (sinkFailure) throw new Error('fixture-diagnostic-sink-unavailable');
     diagnostics.push(message);
-  });
+  }, { _serviceBrand: undefined, getContainer: win => win.document.body, onDidLayoutContainer: () => ({ dispose() {} }) });
   surfaces.set(name, surface);
   surface.render(children);
 }

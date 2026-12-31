@@ -20,6 +20,7 @@ from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.resource_activation import (
+    FrozenResourceBody,
     ResourceActivationSnapshotRef,
     ResourceProvenanceRef,
 )
@@ -120,6 +121,16 @@ class ResourceActivationOwnerMixin:
             read_snapshot=read_snapshot,
         )
 
+    def retain_rendered_sources(
+        self, session_id: str, thread_id: str, *, checkpoint_ns: str, contents: tuple[str, ...],
+    ) -> None:
+        """只保留不能从单个 activation facet 还原的已选正文，共用来源版本的引用与回收。"""
+        ResourceActivationBodyStore(self._storage, self._detail_store).write_resource_bodies(
+            owner_session_id=session_id, owner_thread_id=thread_id,
+            checkpoint_ns=self.context_owner_namespace(checkpoint_ns),
+            payloads=tuple(FrozenResourceBody({"content": content}) for content in contents),
+        )
+
     def read_applied_resource_sources(
         self, session_id: str, thread_id: str, *, checkpoint_ns: str, source_id: str, source_kind: str,
         assembly_id: str | None, inherited_only: bool, include_history: bool,
@@ -165,7 +176,8 @@ class ResourceActivationOwnerMixin:
             return snapshot, emitting_call_id
 
     def load_tool_call_skill_catalog(
-        self, session_id: str, *, thread_id: str, tool_call_id: str, skill_name: str,
+        self, session_id: str, *, thread_id: str, tool_call_id: str, skill_name: str | None = None,
+        skill_uri: str | None = None,
         model_call_id: str | None = None, checkpoint_ns: str = "",
     ) -> SkillCatalogActivationSnapshot:
         """按原调用的目录解析所选 Skill；catalog、metadata 和正文共用读取快照。"""
@@ -181,7 +193,7 @@ class ResourceActivationOwnerMixin:
                         frozen, binding, storage_owner=(session_id, thread_id),
                         checkpoint_ns=checkpoint_ns, read_snapshot=current,
                     ),
-                    skill_name=skill_name,
+                    skill_name=skill_name, skill_uri=skill_uri,
                 )
         except (ExtensionCatalogBindingError, ResourceActivationStoreError) as error:
             raise SkillCatalogSnapshotConflict(

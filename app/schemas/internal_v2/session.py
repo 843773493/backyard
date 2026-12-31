@@ -17,7 +17,6 @@ from .session_context import (
     SessionResourceIdentity,
 )
 from .session_resource import SessionResourceKind
-from .workspace_resource import WorkspaceResourceDTO
 
 TitleSource = Literal["default", "user", "auto"]
 SessionForkMode = Literal["last_completed_turn_fork", "view_prefix_fork", "full_rollout_copy"]
@@ -69,29 +68,11 @@ SessionTaskContext = Annotated[
 ]
 
 
-class SessionForkOwnerReference(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    kind: Literal["terminal", "browser"]
-    resource_id: str = Field(min_length=1)
-    workspace_id: str = Field(min_length=1)
-    expected_revision: int = Field(ge=1, description="attach 的 CAS 预期版本，必须为正数并与当前 owner revision 匹配。")
-
-
 class SessionForkResourceChoice(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    resource_uri: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    resource_uri: str = Field(min_length=1)
     action: SessionForkResourceAction
-    owner_reference: SessionForkOwnerReference | None = Field(default=None, exclude_if=lambda value: value is None)
-
-    @model_validator(mode="after")
-    def validate_identity(self) -> Self:
-        if (self.resource_uri is None) == (self.owner_reference is None):
-            raise ValueError("fork resource 必须且只能提供静态 URI 或 typed owner reference")
-        if self.owner_reference is not None and self.action not in {"reuse_reference", "omit"}:
-            raise ValueError("live resource 只能显式复用原实例或不继承")
-        return self
 
 
 class SessionForkGoalSelection(BaseModel):
@@ -101,19 +82,11 @@ class SessionForkGoalSelection(BaseModel):
 
 
 class SessionForkResourceResult(BaseModel):
-    resource_uri: SessionContextURI | None = Field(default=None, exclude_if=lambda value: value is None)
+    resource_uri: SessionContextURI
     action: SessionForkResourceAction
     availability: Literal["available", "unavailable"]
     target_uri: SessionContextURI | None = None
     reason: str | None = None
-    owner_reference: SessionForkOwnerReference | None = Field(default=None, exclude_if=lambda value: value is None)
-    owner_resource: WorkspaceResourceDTO | None = Field(default=None, exclude_if=lambda value: value is None)
-    operation_state: Literal["not_dispatched", "dispatching", "committed", "rejected"] | None = Field(default=None, exclude_if=lambda value: value is None)
-    committed_revision: int | None = Field(
-        default=None,
-        exclude_if=lambda value: value is None,
-        description="本次 attach 的历史提交 revision；尚未提交时省略，当前 owner 版本见 owner_resource.owner_revision。",
-    )
 
 
 class SessionForkBranchContext(BaseModel):
@@ -183,11 +156,7 @@ class SessionForkRequest(BaseModel):
             raise ValueError("Goal 只能在显式创建新 Session main 时继承")
         if self.creation_kind == "new_child_thread" and self.target_agent_id is not None:
             raise ValueError("只能为新会话指定目标 Agent")
-        identities = [
-            ("uri", choice.resource_uri) if choice.owner_reference is None else
-            (choice.owner_reference.kind, choice.owner_reference.workspace_id, choice.owner_reference.resource_id)
-            for choice in self.resources
-        ]
+        identities = [choice.resource_uri for choice in self.resources]
         if len(set(identities)) != len(identities):
             raise ValueError("同一 fork resource 不能重复选择")
         if len(set(self.persistent_task_ids)) != len(self.persistent_task_ids):
@@ -228,7 +197,6 @@ class SessionForkSourcePointDTO(BaseModel):
     resources: list[SessionForkResourceSourceDTO]
     resource_mode: SessionForkMode
     resource_anchor_mode: Literal["inclusive", "before"]
-    live_resources: list[WorkspaceResourceDTO] = Field(default_factory=list)
     anchor_kind: str | None = Field(default=None, exclude_if=lambda value: value is None)
     anchor_preview: str | None = Field(default=None, exclude_if=lambda value: value is None)
 

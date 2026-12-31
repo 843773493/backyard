@@ -510,6 +510,7 @@ export interface PluginSlotStatusDTO {
   workspace_config_revision?: string | undefined;
   attempt_id?: string | undefined;
   operation_id?: string | undefined;
+  binding_uri?: string | undefined;
 }
 
 export interface PluginRuntimeStatusDTO {
@@ -4088,6 +4089,7 @@ function createBasePluginSlotStatusDTO(): PluginSlotStatusDTO {
     workspace_config_revision: undefined,
     attempt_id: undefined,
     operation_id: undefined,
+    binding_uri: undefined,
   };
 }
 
@@ -4114,6 +4116,7 @@ export const PluginSlotStatusDTO: MessageFns<PluginSlotStatusDTO> = {
         : undefined,
       attempt_id: isSet(object.attempt_id) ? globalThis.String(object.attempt_id) : undefined,
       operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : undefined,
+      binding_uri: isSet(object.binding_uri) ? globalThis.String(object.binding_uri) : undefined,
     };
   },
 
@@ -4161,6 +4164,9 @@ export const PluginSlotStatusDTO: MessageFns<PluginSlotStatusDTO> = {
     if (message.operation_id !== undefined) {
       obj.operation_id = message.operation_id;
     }
+    if (message.binding_uri !== undefined) {
+      obj.binding_uri = message.binding_uri;
+    }
     return obj;
   },
 
@@ -4187,6 +4193,7 @@ export const PluginSlotStatusDTO: MessageFns<PluginSlotStatusDTO> = {
     message.workspace_config_revision = object.workspace_config_revision ?? undefined;
     message.attempt_id = object.attempt_id ?? undefined;
     message.operation_id = object.operation_id ?? undefined;
+    message.binding_uri = object.binding_uri ?? undefined;
     return message;
   },
 };

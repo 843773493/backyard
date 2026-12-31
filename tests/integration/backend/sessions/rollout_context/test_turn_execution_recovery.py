@@ -66,9 +66,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 )
 from app.services.mapping.itemized.canonical_langchain import project_canonical_items
 from app.services.mapping.itemized.history_turns.item_content import item_contents
-from app.services.orchestration.execution_step.failures import handle_step_failure
-from app.services.orchestration.execution_step.model_call import StepModelCallAdapter
-from app.services.orchestration.execution_step.stream_bindings import CanonicalItemSink
+from app.services.orchestration.execution.failures import handle_execution_failure
+from app.services.orchestration.execution.model_call import ExecutionModelCallAdapter
+from app.services.orchestration.execution.stream_bindings import CanonicalItemSink
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 from tests.harness.python.run_context import TestRunContext
 from tests.support.rollout.context_registry import mutate_seal_projection
@@ -548,7 +548,7 @@ def test_acceptance_and_provider_retry_keep_one_real_user_root(frozen_provider_a
         model_call_id=model_call_2,
         attempt=2,
         provider="test-provider",
-        retry_of_model_call_id=model_call_1,
+        previous_model_call_id=model_call_1,
         assembly_id=assembly_1,
     )
     saver.update_model_call_outcome(
@@ -951,14 +951,13 @@ def test_execution_lost_resume_creates_execution_without_a_new_user_root(
         lost_offset = connection.execute(
             "SELECT committed_jsonl_offset FROM database_meta WHERE singleton_id = 1"
         ).fetchone()[0]
-    assert metadata_only == (
-        "metadata_only",
-        accepted_offset,
-        accepted_offset,
-        0,
-        "execution_lost",
-    )
-    assert lost_offset == accepted_offset
+        notices = connection.execute(
+            "SELECT item_id,execution_id FROM item_catalog WHERE semantic_kind='runtime_notice'"
+        ).fetchall()
+    # 丢失提醒先于终态位置写入。续接只登记新 execution，不追加第二份输入或提醒。
+    assert notices == [(f"item-checkpoint:execution_lost:{accepted['initial_execution_id']}", accepted["initial_execution_id"])]
+    assert lost_offset > accepted_offset
+    assert metadata_only == ("metadata_only", lost_offset, lost_offset, 0, "execution_lost")
     assert resumed["execution_id"] != accepted["initial_execution_id"]
     assert resumed["attempt"] == 2
     saver.converge_execution(
@@ -1087,7 +1086,7 @@ async def test_partial_stream_item_and_provider_source_survive_runtime_restart(f
         thread_id=thread,
         checkpoint_ns="",
     )
-    model_calls = StepModelCallAdapter(
+    model_calls = ExecutionModelCallAdapter(
         checkpointer=saver, session_id=SESSION_ID, thread_id=thread,
         job_id=str(accepted["job_id"]), checkpoint_ns="",
     )
@@ -1165,6 +1164,9 @@ async def test_partial_stream_item_and_provider_source_survive_runtime_restart(f
         restarted_writer.turn_stream_id
     )
     assert stream_state["stream_status"] == "interrupted"
+    # 冷启动仅保留已提交的终态和原 Rollout，活动展示正文不跨代重建。
+    assert stream_state["model_calls"] == [] and stream_state["blocks"] == []
+    stream_state = await stream_store.get_state(writer.turn_stream_id)
     assert len(stream_state["model_calls"]) == 1
     model_call = stream_state["model_calls"][0]
     assert {
@@ -1295,7 +1297,7 @@ def test_acceptance_root_identity_survives_checkpoint_seal_and_restart(frozen_pr
             SESSION_ID, thread, turn_id=str(accepted["turn_id"]),
             execution_id=str(accepted["initial_execution_id"]),
             plan_creation_idempotency_key="root-roundtrip:create",
-            seal_idempotency_key="root-roundtrip:seal",
+            seal_idempotency_key="root-roundtrip:seal", exact_replay=True,
             context_source_manager=manager, tool_set_supplier=lambda: EMPTY_TOOL_SET,
             **wire,
             **frozen_provider_activation(saver, plan_creation_idempotency_key='root-roundtrip:create'),
@@ -1329,7 +1331,7 @@ def test_acceptance_root_identity_survives_checkpoint_seal_and_restart(frozen_pr
             SESSION_ID, thread, turn_id=str(accepted["turn_id"]),
             execution_id=str(accepted["initial_execution_id"]),
             plan_creation_idempotency_key="root-roundtrip:create",
-            seal_idempotency_key="root-roundtrip:seal",
+            seal_idempotency_key="root-roundtrip:seal", exact_replay=True,
             context_source_manager=manager, tool_set_supplier=refuse_live_supplier,
             **wire,
             **frozen_provider_activation(restarted, plan_creation_idempotency_key='root-roundtrip:create'),
@@ -2438,7 +2440,8 @@ def test_sealed_assembly_restore_rejects_coerced_sqlite_manifest_values(frozen_p
         )
         connection.commit()
 
-    with pytest.raises((RuntimeError, TypeError), match="assembly manifest|manifest"):
+    expected = ItemSchemaError if column == "content_length" else (RuntimeError, TypeError)
+    with pytest.raises(expected, match="ContextRef.content_length" if column == "content_length" else "manifest"):
         saver.get_context_assembly(SESSION_ID, saver._storage.storage.main_thread_id(SESSION_ID), assembly_id=assembly_id)
 
 
@@ -2612,7 +2615,7 @@ async def test_post_commit_tool_observer_failure_keeps_result_and_converges_exec
         checkpoint_ns="",
         committed_item_observer=observe_committed_items,
     )
-    model_calls = StepModelCallAdapter(
+    model_calls = ExecutionModelCallAdapter(
         checkpointer=saver,
         session_id=SESSION_ID,
         thread_id=thread,
@@ -2685,7 +2688,7 @@ async def test_post_commit_tool_observer_failure_keeps_result_and_converges_exec
         except RuntimeError as error:
             primary_error = error
             try:
-                await handle_step_failure(
+                await handle_execution_failure(
                     error=error,
                     interrupt_state=SimpleNamespace(tool_name="read_fixture"),
                     message_stream_runtime=runtime,
@@ -3029,7 +3032,12 @@ async def test_lost_mirror_accepts_only_new_committed_control_correction(
         outcome="cancelled", turn_status="cancelled")
     corrected = saver.execution_terminal_result(admission)
     assert corrected is not None and corrected.commit_id > lost.commit_id
+    # 原进程在修正提交后、展示交付前退出。新实例只能依靠持久登记发现这条义务。
+    store = MessageStreamStore(path_resolver=get_session_path_resolver(sessions_dir))
+    assert await store.has_unfinished_streams(SESSION_ID, thread)
     assert await store.reconcile_thread(SESSION_ID, thread, terminal_status_writer=saver) == 1
+    assert not await store.has_unfinished_streams(SESSION_ID, thread)
+    assert await store.reconcile_thread(SESSION_ID, thread, terminal_status_writer=saver) == 0
     await store.open_existing(session_id=SESSION_ID, thread_id=thread, turn_id="turn-user-1")
     second = await store.mirror_terminal_result(writer.turn_stream_id, admission, corrected)
     assert first["event_id"] != second["event_id"]

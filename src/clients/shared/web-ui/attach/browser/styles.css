@@ -1456,7 +1456,7 @@ button:focus-visible,
 .native-window-active > :is(#back-button, #forward-button, #reload-button, #address-input, #go-button,
   #browser-pages, #element-picker-toggle),
 .native-window-active .browser-tools-popover > :not(#status-line, #open-browser-editor,
-  #browse-browser-captures, #view-browser-activity, #close-browser, #delete-browser) {
+  #browse-browser-captures, #view-browser-activity, #copy-tab-uri, #copy-current-tab-uri, #copy-current-url) {
   display: none;
 }
 #website-fill-dialog { overflow-wrap: anywhere; }

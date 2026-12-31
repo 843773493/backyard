@@ -109,7 +109,7 @@ export interface ConversationView {
   turnFailure?: TurnSummary["failure"];
   firstModelRequest?: TurnSummary["first_model_request"];
   lastModelRequest?: TurnSummary["last_model_request"];
-  activityStats?: {
+  activityStats?: Pick<import("./backend").TurnActivityStats, "counts" | "groups"> & {
     duration_ms: number | null;
     item_count: number;
     first_item_sequence?: number | null;
@@ -141,6 +141,7 @@ export interface ConversationView {
   responseItems?: TurnResponseItem[];
   messageStream?: {
     turnStreamId?: MessageStreamState["turnStreamId"];
+    waitingToolCount?: number;
     connectionStatus: MessageStreamState["connectionStatus"];
     streamStatus: MessageStreamState["streamStatus"];
     terminalOutcome?: MessageStreamState["terminalOutcome"];

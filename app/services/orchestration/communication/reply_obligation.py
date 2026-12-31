@@ -8,7 +8,7 @@ from dataclasses import asdict
 from app.core.resource_uri import thread_resource_uri
 from app.services.business.communication.addresses import GlobalThreadAddress
 from app.services.orchestration.event_stream.contracts import SuccessfulToolCall
-from app.services.orchestration.execution_step.ports import CompletionObligation
+from app.services.orchestration.execution.ports import CompletionObligation
 
 
 def session_question_reply_instruction(source: GlobalThreadAddress, communication_id: str) -> str:

@@ -8,7 +8,7 @@ from tests.support.e2e_control.backend_app import app
 from tests.support.communication import fault_backend  # noqa: F401
 # isort: on
 
-from app.services.orchestration.execution_step import runner
+from app.services.orchestration.execution import runner
 from tests.support.e2e_control.tool_observations import ObservedCanonicalItemSink
 
 runner.CanonicalItemSink = ObservedCanonicalItemSink

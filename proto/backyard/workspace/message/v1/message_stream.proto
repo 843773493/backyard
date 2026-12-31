@@ -143,6 +143,7 @@ message ToolItemAnchor {
   string view_id = 2;
   int64 view_revision = 3;
   optional string carrier_type = 4;
+  optional string tool_attempt_id = 5;
 }
 
 message CommittedToolItems {
@@ -151,6 +152,7 @@ message CommittedToolItems {
     string item_id = 2;
     optional bool is_result = 3;
     optional string carrier_type = 4;
+    optional string tool_attempt_id = 5;
   }
 
   string view_id = 1;
@@ -191,6 +193,8 @@ message ToolCall {
   optional string model_call_id = 16;
   ToolItemAnchor arguments_anchor = 17;
   ToolItemAnchor result_anchor = 18;
+  // 由模型响应的正式采用边界确认，与参数是否可解析无关。
+  optional bool adopted = 19;
 }
 
 message ToolCallDelta {
@@ -202,6 +206,7 @@ message ToolCallDelta {
   optional string tool_invocation_id = 6;
   optional string tool_attempt_id = 7;
   optional int32 provider_call_index = 8;
+  optional bool adopted = 9;
 }
 
 message ToolCallCompleted {
@@ -387,6 +392,7 @@ message ActiveState {
   optional string detail_ref = 14;
   optional string tool_invocation_id = 15;
   optional string tool_attempt_id = 16;
+  optional string outcome = 17;
 }
 
 message InterruptState {
@@ -401,6 +407,18 @@ message RecoveryState {
   optional string code = 2;
   optional string message = 3;
   optional bool resumable = 4;
+}
+
+// 同一 execution 和 stream_epoch 内已从活动展示移交的可见行。
+// 只说明这个水位前已移交的数量，不能与历史页的同一批成员再次相加。
+message StreamHistoryHandoff {
+  string view_id = 1;
+  int64 view_revision = 2;
+  int64 snapshot_seq = 3;
+  int64 tool_count = 4;
+  int64 reasoning_count = 5;
+  int64 subcall_count = 6;
+  int64 item_count = 7;
 }
 
 message StreamSnapshot {
@@ -428,6 +446,7 @@ message StreamSnapshot {
   optional string execution_id = 22;
   optional string started_at = 23;
   string stream_epoch = 24;
+  optional StreamHistoryHandoff history_handoff = 25;
 }
 
 message MessageStreamEvent {
@@ -448,6 +467,7 @@ message MessageStreamEvent {
   optional string tool_attempt_id = 15;
   string thread_id = 16;
   optional string execution_id = 17;
+  optional StreamHistoryHandoff history_handoff = 18;
   oneof payload {
     StreamOpened stream_opened = 20;
     ModelStarted model_started = 21;

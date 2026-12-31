@@ -24,11 +24,16 @@ from app.services.infrastructure.resource_platform.virtual_resources.session_con
     session_resource_uri,
     workspace_session_inventory_uri,
 )
+from tests.integration.backend.sessions.test_persistent_task_execution_events import (
+    _event_runs,
+)
 from tests.integration.backend.sessions.test_persistent_tasks import (
     ROOT,
     _configuration,
+    _control,
     _create,
     _release_match,
+    _run_input,
     _sql,
     _target,
 )
@@ -166,9 +171,11 @@ async def test_fork_goal_install_publish_replay_and_abort_use_the_same_owner(
     try:
         failed = await deadline.wait(case.client.post(f"/api/v1/sessions/{source_id}/fork-context", json=failed_request), "Goal fork abort")
         assert failed.status_code == 500, failed.text
-        assert failed.json()["message"] == "请求处理失败: stage=http_request, error=RuntimeError"
-        assert any(record.exc_info and isinstance(record.exc_info[1], RuntimeError)
-                   and str(record.exc_info[1]) == "goal-installed-before-publish-fault" for record in caplog.records)
+        assert failed.json()["message"] == (
+            "请求处理失败: stage=http_request, error=RuntimeError, reason=goal-installed-before-publish-fault"
+        )
+        assert any(record.name == "app.core.failures" and record.levelname == "ERROR"
+                   and "goal-installed-before-publish-fault" in record.getMessage() for record in caplog.records)
         assert failed.headers["X-Request-ID"] == failed.json()["request_id"]
         record = prepared[-1]
         current = case.container.session_service.path_resolver.catalog_store.get_creation_record(record.session_creation_idempotency_key)
@@ -407,7 +414,12 @@ async def test_fork_goal_publication_hard_restart_preserves_original_creation(
         await deadline.wait(case.restart(hard=True, while_stopped=lambda: case.control.release(creation_key, phase)), "Goal fork cold recovery")
         interrupted, = await asyncio.gather(operation, return_exceptions=True)
         assert isinstance(interrupted, httpx.TransportError), interrupted
-        published, recovered_task = snapshot()
+        async def published_snapshot():
+            while (current := snapshot())[0]["state"] == "preparing":
+                await asyncio.sleep(0.05)
+            return current
+
+        published, recovered_task = await deadline.wait(published_snapshot(), "等待异步启动恢复发布目标 Goal")
         assert published["state"] == "published" and recovered_task == installed
         immutable = set(original) - {"state", "record_updated_at"}
         assert {name: published[name] for name in immutable} == {name: original[name] for name in immutable}
@@ -494,8 +506,11 @@ async def test_user_created_goal_without_a_goal_admission_root_recovers_after_ha
         assert original[4] == ("unknown" if phase == "inflight_model" else "completed")
         assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM runtime_execution_wakeups") == [(0,)]
         assert case.call_count(session_id, thread_id) == 2
-        before_models = _sql(case.workspace, session_id, thread_id,
-                             "SELECT model_call_id,execution_id FROM model_calls ORDER BY created_at")
+        # 上游收到请求可早于本地写入。本用例明确在原请求登记之后强退，登记前窗口另测。
+        async with asyncio.timeout(5):
+            while len(before_models := _sql(case.workspace, session_id, thread_id,
+                                            "SELECT model_call_id,execution_id FROM model_calls ORDER BY created_at")) < 2:
+                await asyncio.sleep(0.02)
         assert before_models == [(create_call, original[0]), (user_call, original[0])]
         if phase == "inflight_model":
             assert _sql(case.workspace, session_id, thread_id,
@@ -542,6 +557,15 @@ async def test_user_created_goal_without_a_goal_admission_root_recovers_after_ha
         models = _sql(case.workspace, session_id, thread_id,
                       "SELECT model_call_id,execution_id FROM model_calls ORDER BY created_at")
         assert models == [*before_models, (complete_call, wakeup[2]), (final_call, wakeup[2])]
+        lost = phase == "inflight_model"
+        for call in (complete_call, final_call):
+            wire = json.dumps(case.request(call)["messages"], ensure_ascii=False)
+            assert wire.count("上一次执行异常中止") == int(lost)
+            if lost:
+                assert "某些操作可能已经生效" in wire and "先核实实际状态" in wire
+        reminders = _sql(case.workspace, session_id, thread_id,
+                         "SELECT item_id,execution_id FROM item_catalog WHERE item_id LIKE 'item-checkpoint:execution_lost:%'")
+        assert reminders == ([(f"item-checkpoint:execution_lost:{original[0]}", original[0])] if lost else [])
         assert case.call_count(session_id, thread_id) == 4
         await case.restart(hard=True)
         assert await _goal(case, session_id) == goal and case.call_count(session_id, thread_id) == 4
@@ -675,10 +699,16 @@ async def test_goal_inflight_model_restart_preserves_loss_pause_and_new_objectiv
                 await asyncio.sleep(0.05)
         assert goal["goal_id"] == original_goal["goal_id"]
         # Job 注册表不恢复已丢失的旧任务；通过公开持久 Trace 核对原执行的失败归属。
-        response = await case.client.get(f"/api/v1/sessions/{session_id}/traces", params={"thread_id": thread_id})
-        assert response.status_code == 200, response.text
-        loss, = [event for event in response.json()["data"]["items"]
-                  if event["job_id"] == original[1] and event["type"] == "session_interrupted"]
+        async with asyncio.timeout(15):
+            while True:
+                response = await case.client.get(f"/api/v1/sessions/{session_id}/traces", params={"thread_id": thread_id})
+                assert response.status_code == 200, response.text
+                losses = [event for event in response.json()["data"]["items"]
+                          if event["job_id"] == original[1] and event["type"] == "session_interrupted"]
+                if losses:
+                    loss, = losses
+                    break
+                await asyncio.sleep(0.05)
         assert loss["thread_id"] == thread_id
         assert loss["raw"]["payload"]["code"] == "execution_lost"
         assert loss["raw"]["payload"]["phase"] == "process_exit"
@@ -768,15 +798,23 @@ async def test_goal_pending_read_checkpoint_resumes_the_original_execution_witho
         assert case.call_count(session_id, thread_id) == 1
         await case.restart(hard=True, while_stopped=release_after_stop)
         if legacy_checkpoint:
-            health = await case.client.get("/api/v1/health")
-            assert health.status_code == 200, health.text
-            assert health.json()["status"] == "ok"
-            rejected, = health.json()["startup_reconciliation"]["errors"]
+            async with asyncio.timeout(15):
+                while True:
+                    health = await case.client.get("/api/v1/health")
+                    assert health.status_code == 200, health.text
+                    assert health.json()["status"] == "ok"
+                    if errors := health.json()["startup_reconciliation"]["errors"]:
+                        rejected, = errors
+                        break
+                    await asyncio.sleep(0.05)
             assert (rejected["session_id"], rejected["thread_id"], rejected["job_id"]) == (session_id, thread_id, original[1])
             assert rejected["error_type"] == "CheckpointRecoveryRejectedError"
             assert "缺少可验证的执行 Graph" in rejected["message"]
-            assert _sql(case.workspace, session_id, thread_id,
-                        "SELECT execution_id,outcome FROM executions") == [(original[2], "execution_lost")]
+            # 失败诊断先于原执行的终态收敛发布。
+            async with asyncio.timeout(15):
+                while _sql(case.workspace, session_id, thread_id,
+                           "SELECT execution_id,outcome FROM executions") != [(original[2], "execution_lost")]:
+                    await asyncio.sleep(0.05)
             assert case.call_count(session_id, thread_id) == 1
             traces = await case.client.get(f"/api/v1/sessions/{session_id}/traces", params={"thread_id": thread_id})
             assert traces.status_code == 200, traces.text
@@ -795,6 +833,9 @@ async def test_goal_pending_read_checkpoint_resumes_the_original_execution_witho
                         ]
             return
         complete_call, final_call = following_calls
+        async with asyncio.timeout(15):
+            while (await case.client.get(f"/api/v1/jobs/{original[1]}")).status_code == 404:
+                await asyncio.sleep(0.05)
         await _job(case, original[1])
         goal = await _goal(case, session_id)
         assert goal["goal_id"] == goal_id and goal["status"] == "complete"
@@ -835,37 +876,47 @@ async def test_goal_pending_read_checkpoint_resumes_the_original_execution_witho
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["accepted_before_record", "recorded"])
-async def test_goal_restart_after_execution_before_continuation_record_reconciles_the_original_execution(
+@pytest.mark.parametrize("phase", ["accepted_before_record", "recorded", "completed_before_next"])
+async def test_goal_restart_at_continuation_boundaries_reconciles_the_original_execution(
     restart_source_case: RestartRuntimeSourceCase,
     phase: str,
 ) -> None:
     case = restart_source_case
     session_id, thread_id, _ = await _target(case)
-    await case.plan(session_id, [
+    first, *_ = await case.plan(session_id, [
         {"content": "第一轮结束，目标仍需继续"},
         _tool_reply("manage_task", {"kind": "goal", "action": "complete"}, "call_goal_reconcile_done"),
         {"content": "恢复后继续并完成目标"},
     ], thread_id=thread_id, usage={"prompt_tokens": 7, "completion_tokens": 4, "total_tokens": 11})
     barrier_id = "goal-accepted-before-record"
-    case.control.arm_match(barrier_id, f"goal.continuation.{phase}", {"session_id": session_id})
+    completed = phase == "completed_before_next"
+    if completed:
+        case.control.arm(first, "model.response_ready")
+    else:
+        case.control.arm_match(barrier_id, f"goal.continuation.{phase}", {"session_id": session_id})
     activation = asyncio.create_task(case.client.put(f"/api/v1/sessions/{session_id}/goal", json=await goal_control_payload(case.client, session_id, {
-        "objective": "接受后执行结束但未登记续跑标记时仍能继续",
+        "objective": "在续跑准入或首轮结束后强退仍能按原身份继续",
     })))
     try:
+        if completed:
+            (await activation).raise_for_status()
+            await asyncio.to_thread(case.control.acknowledged, first, "model.response_ready", 30)
+            case.control.arm_match(barrier_id, "goal.continuation.before_dispatch", {"session_id": session_id})
+            case.control.release(first, "model.response_ready")
         barrier = await asyncio.to_thread(case.control.acknowledged_match, barrier_id)
         goal_id = barrier["details"]["goal_id"]
         original, = _sql(case.workspace, session_id, thread_id,
                         "SELECT source_id,job_id,execution_id FROM runtime_execution_wakeups")
-        await _job(case, original[1])
-        async with asyncio.timeout(5):
-            while _sql(case.workspace, session_id, thread_id,
-                        "SELECT execution_id,outcome FROM executions") != [(original[2], "completed")]:
-                await asyncio.sleep(0.05)
-        assert case.call_count(session_id, thread_id) == 1
+        # 准入屏障仍在 Goal 锁内，不能等待依赖这把锁的首次执行。
+        assert case.call_count(session_id, thread_id) == int(completed)
+        assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM model_calls") == [(int(completed),)]
+        if completed:
+            assert _sql(case.workspace, session_id, thread_id,
+                        "SELECT execution_id,outcome FROM executions") == [(original[2], "completed")]
         await case.restart(hard=True, while_stopped=lambda: _release_match(case, barrier_id))
-        result, = await asyncio.gather(activation, return_exceptions=True)
-        assert isinstance(result, httpx.TransportError), result
+        if not completed:
+            result, = await asyncio.gather(activation, return_exceptions=True)
+            assert isinstance(result, httpx.TransportError), result
         async with asyncio.timeout(15):
             while True:
                 goal = await _goal(case, session_id)
@@ -894,7 +945,66 @@ async def test_goal_restart_after_execution_before_continuation_record_reconcile
                     "SELECT source_id,job_id,execution_id FROM runtime_execution_wakeups ORDER BY message_created_at") == wakeups
         case.write_actual("goal-accepted-recovery", {"goal": goal, "original": original, "wakeups": wakeups})
     finally:
+        if completed:
+            case.control.release(first, "model.response_ready")
         _release_match(case, barrier_id)
         if not activation.done():
             activation.cancel()
         await asyncio.gather(activation, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("successor", ["execution_end", "timer", "user"])
+async def test_persistent_input_after_loss_uses_one_notice_in_the_target_turn(
+    restart_source_case: RestartRuntimeSourceCase, successor: str,
+) -> None:
+    case = restart_source_case
+    session, thread, target = await _target(case)
+    configuration = _configuration(target, "queue" if successor == "execution_end" else "context_only")
+    configuration["trigger"].update(type_id="builtin.execution_end", source_uri=target)
+    task = await _create(case, configuration)
+    first, follow = await case.plan(session, [{"content": "未交付的首轮回复"}, {"content": "核对后继续"}], thread_id=thread)
+    case.control.arm(first, "model.response_ready")
+    try:
+        sent = await _send(case, session, "执行中断后不要重放")
+        await asyncio.to_thread(case.control.acknowledged, first, "model.response_ready", 30)
+        await case.restart(hard=True, while_stopped=lambda: case.control.release(first, "model.response_ready"))
+    finally:
+        case.control.release(first, "model.response_ready")
+    event, = await _event_runs(case, task, 1)
+    payload = event["trigger_payload"]
+    assert (payload["job_id"], payload["outcome"]) == (sent["job_id"], "execution_lost")
+    if successor == "execution_end":
+        receipt = await _run_input(case, event)
+    else:
+        assert event["delivery"]["state"] == "saved"
+        await _control(case, task, "pause")
+        await case.restart(hard=True)
+        assert case.call_count(session, thread) == 1
+        assert await _event_runs(case, task, 1) == [event]
+        if successor == "timer":
+            timed = _configuration(target, "queue")
+            timed["trigger"] = {"type_id": "builtin.interval", "version": "1", "interval_seconds": 60}
+            timed["policies"]["misfire"] = "run_latest"
+            timer = await _create(case, timed, key="after-loss-timer")
+            case.control.advance_wait(60)
+            fired, = await _event_runs(case, timer, 1)
+            assert fired["scheduled_for"] and fired["trigger_key"]
+            receipt = await _run_input(case, fired)
+        else:
+            receipt = await _send(case, session, "请继续核对")
+    await _job(case, receipt["job_id"])
+    if successor == "timer":
+        # 领取不代表已经封存，提前暂停会合法撤回这次动作。
+        await _control(case, timer, "pause")
+    assert case.call_count(session, thread) == 2
+    wire = str(case.request(follow)["messages"])
+    assert wire.count("上一次执行异常中止") == 1
+    assert "未交付的首轮回复" not in wire
+    original, resumed = _sql(case.workspace, session, thread,
+        "SELECT turn_id,job_id,outcome FROM executions ORDER BY rowid")
+    assert original[0] != resumed[0]
+    assert original[1:] == (sent["job_id"], "execution_lost")
+    assert resumed[1:] == (receipt["job_id"], "completed")
+    assert _sql(case.workspace, session, thread, "SELECT COUNT(*) FROM item_catalog WHERE item_id LIKE 'item-checkpoint:execution_lost:%'") == [(1,)]
+    case.write_actual("lost-before-" + successor, {"trigger": event, "receipt": receipt, "turns": [original, resumed]})

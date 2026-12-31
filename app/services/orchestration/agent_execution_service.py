@@ -10,10 +10,15 @@ from typing import TYPE_CHECKING, cast
 
 from backyard_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 from backyard_plugin_sdk.maintenance import MaintenanceTask, start_maintenance
+from backyard_plugin_sdk.request_context import (
+    reset_current_request_id,
+    set_current_request_id,
+)
 
 from app.abstractions.background_mailbox import BackgroundMailboxProtocol
+from app.abstractions.job_agent_execution_port import JobAgentExecutionPort
 from app.abstractions.job_event_bus import JobEventBusProtocol
-from app.abstractions.job_step_executor import JobStepExecutor
+from app.abstractions.job_executor import JobPreparation
 from app.abstractions.tool_selection import ToolSelectionReader
 from app.agents.checkpoint_recovery import (
     CheckpointRecoveryRejectedError,
@@ -25,7 +30,11 @@ from app.agents.graph_binding import (
 )
 from app.agents.llm_logging_middleware import LLMLoggingMiddleware
 from app.agents.skill_catalog import PublishedSkillCatalog
-from app.core.execution_identity import get_current_gateway_id
+from app.core.execution_identity import (
+    get_current_gateway_id,
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.failures import report_failure
 from app.core.path_utils import (
     SessionCatalogComponents,
@@ -45,6 +54,7 @@ from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
     TurnExecutionIdentity,
 )
+from app.domain.itemized.execution_queue import ComposerPendingRecord
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import CanonicalItemRecord
 from app.runtime.agent_runtime import (
@@ -53,6 +63,9 @@ from app.runtime.agent_runtime import (
 )
 from app.schemas.internal_v2.message import AttachmentRef
 from app.services.business.job.service import JobState
+from app.services.infrastructure.config.state import (
+    restore_environment_secret_references,
+)
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
@@ -72,13 +85,18 @@ from app.services.infrastructure.resource_platform.sources.workspace_file_resour
 )
 from app.services.orchestration.background_work.registry import BackgroundTaskRegistry
 from app.services.orchestration.event_stream.contracts import AgentEventSource
-from app.services.orchestration.execution_step.approval import ToolApprovalService
-from app.services.orchestration.execution_step.ports import (
+from app.services.orchestration.execution.approval import ToolApprovalService
+from app.services.orchestration.execution.ports import (
     CompletionObligation,
-    StepAgentRuntime,
-    StepExecutionPorts,
+    ExecutionAgentRuntime,
+    ExecutionPorts,
+    PreparedExecution,
+    prepared_execution,
 )
-from app.services.orchestration.execution_step.runner import StepRunner
+from app.services.orchestration.execution.runner import (
+    ExecutionRunner,
+    apply_queued_reasoning_effort,
+)
 from app.services.orchestration.resource_activation import ResourceActivationCoordinator
 from app.services.orchestration.thread_residency import (
     ThreadResidencyTracker,
@@ -99,7 +117,7 @@ class _AssemblyInputs:
     tools: tuple[ParsedCustomToolSpec, ...] = field(hash=False, repr=False)
 
 
-class AgentExecutionService(JobStepExecutor):
+class AgentExecutionService(JobAgentExecutionPort):
     def __init__(
         self,
         *,
@@ -169,8 +187,8 @@ class AgentExecutionService(JobStepExecutor):
                 topic="child_threads", affected=(thread_id,),
             )
         )
-        self._step_runner = StepRunner(
-            StepExecutionPorts(
+        self._execution_runner = ExecutionRunner(
+            ExecutionPorts(
                 config_service=config_service,
                 gateway_channel_client=gateway_channel_client,
                 job_event_bus=job_event_bus,
@@ -180,7 +198,7 @@ class AgentExecutionService(JobStepExecutor):
                 committed_item_observer=self._acknowledge_tool_results,
                 workspace_root=workspace_root,
                 control_inbox_state_path=self._control_inbox_state_path,
-                agent_factory=self._acquire_step_agent,
+                agent_factory=self._acquire_execution_agent,
                 checkpointer_provider=dependency_provider.get_checkpointer,
                 tool_approvals=self.tool_approvals,
                 completion_obligation=completion_obligation,
@@ -255,17 +273,65 @@ class AgentExecutionService(JobStepExecutor):
             workspace_root=self._workspace_root,
         )
 
-    async def _acquire_step_agent(
+    async def prepare_composer(self, head: ComposerPendingRecord) -> JobPreparation | None:
+        """准备原队首的配置和 Agent，不启动图、不消费输入、不发布执行。"""
+        queued = head.projection_input
+        assert queued is not None
+        snapshot = self._config_service.get_active_snapshot()
+
+        def is_current() -> bool:
+            return self._config_service.get_active_snapshot().revision == snapshot.revision
+
+        gateway = set_current_gateway_id(queued.gateway_id)
+        request = set_current_request_id(queued.request_id)
+        try:
+            with (
+                workspace_context(self._workspace_id, self._workspace_root, session_catalog=self._session_catalog),
+                self._config_service.use_snapshot(snapshot),
+            ):
+                agent_id = self._config_service.resolve_agent_id(queued.agent_id)
+                binding = apply_queued_reasoning_effort(
+                    self._config_service.freeze_model_plan_binding(agent_id, queued.model_plan_id),
+                    queued.reasoning_effort,
+                )
+                selection = self._tool_selection_store.snapshot(agent_id)
+                try:
+                    lease = await self._acquire_execution_agent(
+                        admission=head, agent_id=agent_id,
+                        execution_overrides=selection.execution_overrides,
+                        model_visibility_overrides=selection.model_visibility_overrides,
+                        model_plan=restore_environment_secret_references(binding),
+                    )
+                except Exception:
+                    if not is_current() or self._tool_selection_store.snapshot(agent_id) != selection:
+                        return None
+                    raise
+        finally:
+            reset_current_request_id(request)
+            reset_current_gateway_id(gateway)
+        # 准备可能等待远端密钥或构图。工具选择由原 owner 复核，不能把旧开关交给新执行。
+        try:
+            if self._tool_selection_store.snapshot(agent_id) != selection:
+                lease.release()
+                return None
+            context = Context()
+            context.run(prepared_execution.set, PreparedExecution(head.operation_id, snapshot, binding, selection, lease))
+            return JobPreparation(context, lease.release, is_current)
+        except BaseException:
+            lease.release()
+            raise
+
+    async def _acquire_execution_agent(
         self,
         *,
-        admission: ExecutionAdmission,
+        admission: ExecutionAdmission | ComposerPendingRecord,
         agent_id: str,
         execution_overrides: Mapping[str, bool],
         model_visibility_overrides: Mapping[str, bool],
         model_plan: Mapping[str, object],
         graph_binding: GraphBinding = DEEP_AGENT_GRAPH_BINDING,
-    ) -> ThreadRuntimeLease[StepAgentRuntime]:
-        """只有真实准入可物化 runtime；代 key 与 builder 均不保留该 admission。"""
+    ) -> ThreadRuntimeLease[ExecutionAgentRuntime]:
+        """准备和直接执行共用同一 runtime，代 key 与 builder 均不保留输入身份。"""
         self._check_owner_open()
         pair = MutationIntentOwner(admission.session_id, admission.thread_id)
         snapshot = self._config_service.get_snapshot()
@@ -302,8 +368,8 @@ class AgentExecutionService(JobStepExecutor):
 
         async def build(
             session_id: str, thread_id: str, scope: LifetimeScope
-        ) -> StepAgentRuntime:
-            def compile_agent() -> tuple[StepAgentRuntime, Callable[[], None]]:
+        ) -> ExecutionAgentRuntime:
+            def compile_agent() -> tuple[ExecutionAgentRuntime, Callable[[], None]]:
                 # builder task 使用空 Context；显式恢复工作区、代配置及 thread owner。
                 with (
                     workspace_context(
@@ -335,7 +401,7 @@ class AgentExecutionService(JobStepExecutor):
                         lifetime_scope=scope,
                         skill_catalog=skill_catalog,
                     )
-                    return StepAgentRuntime(cast(AgentEventSource, agent), activation), start_publication
+                    return ExecutionAgentRuntime(cast(AgentEventSource, agent), activation), start_publication
 
             runtime, start_publication = await asyncio.to_thread(compile_agent)
             self._dependency_provider.get_summarization_compactor().bind_observation(
@@ -454,7 +520,7 @@ class AgentExecutionService(JobStepExecutor):
         if errors:
             raise ExceptionGroup("ThreadRuntime owner 关闭失败", errors)
 
-    async def run_step(
+    async def run_execution(
         self,
         session_id: str,
         message: str,
@@ -471,7 +537,7 @@ class AgentExecutionService(JobStepExecutor):
         progress_reporter: Callable[[str], None] | None = None,
         protected_operations_settled: asyncio.Event | None = None,
     ) -> str:
-        """保持 JobStepExecutor 公共接口，由独立 runner 拥有执行流程。"""
+        """保持 JobAgentExecutionPort 公共接口，由独立 runner 拥有执行流程。"""
         if self._config_service is None:
             raise RuntimeError("AgentExecutionService 未绑定 ConfigService")
         if self._background_task_registry is None:
@@ -484,7 +550,7 @@ class AgentExecutionService(JobStepExecutor):
                 self._workspace_root,
                 session_catalog=self._session_catalog,
             ):
-                return await self._step_runner.run_step(
+                return await self._execution_runner.run_execution(
                     session_id,
                     message,
                     thread_id=thread_id,

@@ -205,6 +205,8 @@ async def test_new_display_epoch_resumes_only_matching_pending_attempt(
         await recovery.runtime.restore_pending_model(recovery.assistant_message, recovery.model_call)
         assert recovery.runtime.resumed_tool_execution_id(pending["tool_call_id"], "new") == "original-pending"
         assert recovery.runtime.current_attempt == recovery.model_call.attempt
+        assert [call[0] for call in recovery.runtime.pending_tool_calls()] == ["model:tool-call:done"]
+        assert recovery.runtime.unsettled_tool_calls_for_model("model") == {"pending", "done"}
     recovery.message_stream_writer.emit.assert_not_awaited()
     recovery.model_call_registrar.assert_not_awaited()
 

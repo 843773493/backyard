@@ -39,6 +39,7 @@ from app.agents.model_capability_routing import (
 )
 from app.agents.model_retry_policy import allows_external_model_retry
 from app.agents.providers.wire_finalize import chat_wire_profile
+from app.agents.tool_confirmation_middleware import ToolConfirmationMiddleware
 from app.agents.tool_node_adapter import (
     DerivedToolPolicyMiddleware,
     adapt_agent_tool_node,
@@ -74,13 +75,13 @@ def create_model_call_agent(
 ) -> CompiledStateGraph:
     """保留框架图、输出解析及请求链，只替换 terminal model execution。"""
     graph = create_agent(model, state_schema=IncrementalAgentState, **options)
+    tool_node = None
     if "tools" in graph.builder.nodes:
         tools_node = graph.builder.nodes["tools"]
         if not isinstance(tools_node.runnable, ToolNode):
             raise TypeError("model-call graph 缺少框架 ToolNode")
-        graph.builder.nodes["tools"] = replace(
-            tools_node, runnable=adapt_agent_tool_node(tools_node.runnable, direct_tool_enabled=direct_tool_enabled),
-        )
+        tool_node = adapt_agent_tool_node(tools_node.runnable, direct_tool_enabled=direct_tool_enabled)
+        graph.builder.nodes["tools"] = replace(tools_node, runnable=tool_node)
     node = graph.builder.nodes["model"]
     runnable = node.runnable
     if not isinstance(runnable, RunnableCallable) or not callable(runnable.func) or not callable(runnable.afunc):
@@ -98,7 +99,9 @@ def create_model_call_agent(
             raise TypeError("model-call graph 的结构化工具注册表非法")
         execution.bind_model(
             bind_model=binder, decode_output=terminal["_handle_model_output"],
-            name=terminal["name"], structured_tools=tools,
+            name=terminal["name"], structured_tools=tools, tool_node=tool_node,
+            review=next((item for item in options.get("middleware", ())
+                         if isinstance(item, ToolConfirmationMiddleware)), None),
         )
         invoke, ainvoke = execution.execute, execution.aexecute
     else:
@@ -133,7 +136,7 @@ def create_model_call_agent(
         return commands
 
     async def execute_model(request):
-        async with execution_pause_boundary():
+        async with execution_pause_boundary(model=True):
             return await ainvoke(request)
 
     async def amodel_node(state, runtime: Runtime[Any]):

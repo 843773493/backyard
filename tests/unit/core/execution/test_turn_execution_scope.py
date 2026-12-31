@@ -10,10 +10,37 @@ import pytest
 from app.core.turn_execution_scope import (
     AgentControlInbox,
     AgentLoopControlCoordinator,
+    ModelResponseBoundary,
     ScopeCancelledError,
     TurnControlCoordinator,
     TurnExecutionScope,
 )
+
+
+@pytest.mark.asyncio
+async def test_loop_step_advances_once_for_complete_scoped_batch() -> None:
+    scope = TurnExecutionScope("turn")
+    first = scope.loop_step
+    first.assembly_id = "a"
+    first.boundary = ModelResponseBoundary("m")
+    first.accept_tool("m", "x")
+    with pytest.raises(RuntimeError, match="尚未结束声明"):
+        scope.prepare_inference(["m:tool-call:x"])
+    assert scope.loop_step is first
+    first.boundary = None
+    first.accept_tool("m", "m:tool-call:y")
+    first.accept_tool("m", "y")
+    with pytest.raises(RuntimeError, match="未结清"):
+        scope.prepare_inference(["other:tool-call:x", "m:tool-call:y"])
+    assert scope.loop_step is first
+    results = ["m:tool-call:y", "m:tool-call:x"]
+    scope.prepare_inference(results)
+    scope.prepare_inference(results)
+    assert scope.loop_step.loop_step_index == 2
+    assert scope.loop_step.assembly_id is None
+    scope.loop_step.accept_tool("n", "x")
+    await scope.close()
+    assert not scope.loop_step.tool_call_ids
 
 
 def _accept_interrupt(command, accepted):

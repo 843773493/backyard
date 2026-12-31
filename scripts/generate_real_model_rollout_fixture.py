@@ -69,7 +69,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
 )
 from app.services.mapping.itemized.provider_history import visible_text
-from app.services.orchestration.execution_step.model_call import StepModelCallAdapter
+from app.services.orchestration.execution.model_call import ExecutionModelCallAdapter
 from app.services.orchestration.resource_activation import ResourceActivationCoordinator
 
 SESSION_ID = "ses_019c27f816b17ee394a67f9312bb669e"
@@ -160,7 +160,7 @@ def _invoke_fixture_model(
     *,
     saver: RolloutCheckpointSaver,
     admission: ExecutionAdmission,
-    adapter: StepModelCallAdapter,
+    adapter: ExecutionModelCallAdapter,
     model_name: str,
     messages: list[BaseMessage],
     use_tools: bool,
@@ -442,7 +442,7 @@ def generate(
                 SESSION_ID, thread_id=thread_id,
                 execution_id=str(accepted["initial_execution_id"]),
             )
-            adapter = StepModelCallAdapter(
+            adapter = ExecutionModelCallAdapter(
                 checkpointer=saver, session_id=SESSION_ID, thread_id=thread_id,
                 job_id=admission.job_id, checkpoint_ns="",
             )
@@ -451,7 +451,7 @@ def generate(
             def invoke(
                 model_ref: ModelReferenceDTO, request: list[BaseMessage], use_tools: bool, *,
                 frozen_admission: ExecutionAdmission = admission,
-                turn_adapter: StepModelCallAdapter = adapter,
+                turn_adapter: ExecutionModelCallAdapter = adapter,
                 turn_number: int = turn,
             ) -> AIMessage:
                 nonlocal model_call_attempt, config, previous_request_model

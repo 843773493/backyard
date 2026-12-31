@@ -64,6 +64,7 @@ from app.services.infrastructure.terminal_plugin_client import TerminalPluginCli
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 from app.services.mapping.tool_catalog import tools_to_catalog_definitions
 from tests.support.resource_owners.sessions import (
+    CHILD_THREAD_A,
     SESSION_A,
     SESSION_B,
     THREAD_A,
@@ -81,7 +82,6 @@ def _thread_binding(session_id: str = SESSION_A) -> ThreadRuntimeBinding:
 
 def test_terminal_output_marks_port_conflict_as_retryable_environment_issue() -> None:
     result = tool_output(
-        terminal_id="terminal_port_conflict",
         terminal={"status": "completed"},
         wall_time_seconds=0.1,
         output="OSError: [Errno 98] Address already in use",
@@ -166,7 +166,7 @@ class _FakeTerminalClient:
     async def list_resources(self, *, resource_ids: frozenset[str] | None = None) -> list[dict[str, Any]]:
         return [dict(terminal) for rid, terminal in self.terminals.items() if resource_ids is None or rid in resource_ids]
 
-    async def sync_owner_revision(self, terminal_id: str, owner_revision: int, *, for_stop: bool, retained_associations: list[str | None] | None = None) -> None:
+    async def sync_owner_revision(self, terminal_id: str, owner_revision: int, *, for_stop: bool, for_delete: bool = False) -> None:
         self.terminals[terminal_id]["transport_owner_revision"] = owner_revision
 
     async def read_terminal(self, terminal_id: str, **kwargs) -> dict[str, Any]:
@@ -181,7 +181,7 @@ class _FakeTerminalClient:
             "omitted_before_sequence": None,
         }
 
-    async def mark_terminal_backgrounded(self, terminal_id: str, *, source_execution_id: str | None) -> dict[str, Any]:
+    async def mark_terminal_backgrounded(self, terminal_id: str) -> dict[str, Any]:
         terminal = self.terminals[terminal_id]
         terminal["model_backgrounded"] = True
         return dict(terminal)
@@ -241,6 +241,7 @@ def terminal_env(tmp_path: Path) -> Iterator[TerminalEnvironment]:
         job_id="job-terminal-test", admission_idempotency_key="admission-terminal-test",
         execution_origin="internal", turn_id=None,
     )
+    gateway_token = set_current_gateway_id("gateway_0123456789abcdef0123456789abcdef")
     tool_token = context.set_tool_call_id("tool-call-terminal-test", projection_identity=ItemProjectionIdentity(model_call_id="terminal-model"))
     scope_token = set_current_turn_execution_scope(TurnExecutionScope(admission.execution_id))
     with (
@@ -250,6 +251,7 @@ def terminal_env(tmp_path: Path) -> Iterator[TerminalEnvironment]:
         try:
             yield TerminalEnvironment(tmp_path, client, owner, context)
         finally:
+            reset_current_gateway_id(gateway_token)
             context.reset_tool_call_id(tool_token)
             reset_current_turn_execution_scope(scope_token)
 
@@ -297,13 +299,13 @@ async def test_windows_exec_passes_powershell_to_pty_owner_and_reports_shell(
     started = await execute.ainvoke({
         "cmd": 'Read-Host "继续"', "shell": "PowerShell.exe", "yield_time_ms": 1, "tty": True,
     })
-    terminal_id = started["session_id"]
+    terminal_id = parse_resource_uri(started["uri"]).logical_name
     assert started["shell"] == client.terminals[terminal_id]["command"] == "PowerShell.exe"
     assert client.launches == [{"command": 'Read-Host "继续"', "shell": "PowerShell.exe", "login": True, "tty": True}]
     assert not client.writes
 
-    continued = await continue_execution.ainvoke({"session_id": terminal_id, "chars": "收到\r"})
-    assert continued["session_id"] == terminal_id
+    continued = await continue_execution.ainvoke({"uri": terminal_env.owner.terminal_uri(terminal_id), "chars": "收到\r"})
+    assert continued["uri"] == started["uri"]
     assert continued["shell"] == started["shell"]
     assert client.writes[-1]["data"] == "收到\r"
 
@@ -334,28 +336,30 @@ async def test_exec_command_creates_independent_terminals_and_applies_options(te
     })
 
     assert first["exit_code"] == 0
-    assert "session_id" not in first
+    assert not {"session_id", "terminal_id", "uri"} & first.keys()
+    first_id, second_id = client.terminals
+    assert second["uri"] == terminal_env.owner.terminal_uri(second_id)
     assert first["chunk_id"] != second["chunk_id"]
-    assert first["chunk_id"] != first["terminal_id"]
+    assert first["chunk_id"] != first_id
     assert first["original_token_count"] > 2
     assert first["output"] == "alpha be"
-    assert client.created_cwds[first["terminal_id"]] == str(
+    assert client.created_cwds[first_id] == str(
         workspace_root / "parry_arena"
     )
     # 模型可见载荷只承载工作区内相对目录，MUST NOT 出现绝对真实路径（6.3）。
     assert first["cwd_relative"] == "parry_arena"
     assert workspace_root.as_posix() not in json.dumps(first, default=str)
-    assert client.terminals[first["terminal_id"]]["status"] == "deleted"
-    assert (await terminal_env.owner.get_resource(first["terminal_id"]))["source_thread_id"] == SOURCE_THREAD_ID
-    assert (await terminal_env.owner.get_resource(first["terminal_id"]))["retention_scope"] == "thread"
+    assert client.terminals[first_id]["status"] == "deleted"
+    assert (await terminal_env.owner.get_resource(first_id))["source_thread_id"] == SOURCE_THREAD_ID
+    assert (await terminal_env.owner.get_resource(first_id))["retention_scope"] == "thread"
     assert client.launches[0] == {
         "command": "pwd", "login": False, "shell": "/bin/sh", "tty": False, "finish_within_ms": 200,
     }
     assert "finish_within_ms" not in client.launches[1]
     assert not client.writes
     assert second["cwd_relative"] == "."
-    assert client.created_cwds[second["terminal_id"]] == str(workspace_root)
-    assert (await terminal_env.owner.get_resource(second["terminal_id"]))["retention_scope"] == "workspace"
+    assert client.created_cwds[second_id] == str(workspace_root)
+    assert (await terminal_env.owner.get_resource(second_id))["retention_scope"] == "workspace"
 
 
 @pytest.mark.asyncio
@@ -383,7 +387,7 @@ async def test_exec_command_keeps_shell_native_relative_workdirs(
     )
     result = await execute.ainvoke({"cmd": "printf native", "workdir": workdir, "yield_time_ms": 1})
     expected = (terminal_env.root / workdir).resolve()
-    assert terminal_env.client.created_cwds[result["terminal_id"]] == str(expected)
+    assert terminal_env.client.created_cwds[next(iter(terminal_env.client.terminals))] == str(expected)
     assert result["cwd_relative"] == os.path.relpath(expected, terminal_env.root)
 
 
@@ -398,7 +402,7 @@ async def test_exec_command_preserves_uri_like_native_directory_names(
         SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
     )
     result = await execute.ainvoke({"cmd": "printf native", "workdir": workdir, "yield_time_ms": 1})
-    assert terminal_env.client.created_cwds[result["terminal_id"]] == str(terminal_env.root / "build:/debug")
+    assert terminal_env.client.created_cwds[next(iter(terminal_env.client.terminals))] == str(terminal_env.root / "build:/debug")
     assert result["cwd_relative"] == "build:/debug"
 
 
@@ -422,7 +426,7 @@ async def test_exec_command_resolves_directory_uri_in_bound_workspace(
             SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
         )
         result = await execute.ainvoke({"cmd": command, "workdir": uri, "yield_time_ms": 1})
-        assert terminal_env.client.created_cwds[result["terminal_id"]] == str(directory)
+        assert terminal_env.client.created_cwds[next(iter(terminal_env.client.terminals))] == str(directory)
         assert result["cwd_relative"] == directory.name
         assert str(terminal_env.root) not in json.dumps(result)
         assert terminal_env.client.launches[-1]["command"] == command
@@ -478,12 +482,12 @@ async def test_exec_command_honors_absolute_path_outside_workspace(
         SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
     )
     result = await execute.ainvoke({"cmd": "printf native", "workdir": str(external), "yield_time_ms": 1})
-    assert terminal_env.client.created_cwds[result["terminal_id"]] == str(external)
+    assert terminal_env.client.created_cwds[next(iter(terminal_env.client.terminals))] == str(external)
     assert result["cwd_relative"] == os.path.relpath(external, terminal_env.root)
 
 
 @pytest.mark.asyncio
-async def test_write_stdin_uses_model_session_id_as_terminal_id(terminal_env: TerminalEnvironment) -> None:
+async def test_write_stdin_requires_exact_terminal_uri(terminal_env: TerminalEnvironment) -> None:
     client = terminal_env.client
     existing = await terminal_env.owner.create_terminal(
         session_id=SESSION_A,
@@ -500,16 +504,23 @@ async def test_write_stdin_uses_model_session_id_as_terminal_id(terminal_env: Te
         terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
     )
 
+    uri = terminal_env.owner.terminal_uri(str(existing["terminal_id"]))
+    for invalid in (existing["terminal_id"], uri + "/child", uri.replace("/workspace/", "/user/"),
+                    uri.replace(WORKSPACE_ID, "other_workspace"), uri.replace("backyard://", "backyard://other_gateway/")):
+        rejected = await tool.ainvoke({"uri": invalid, "chars": "not sent"})
+        assert json.loads(rejected)["submission"] == "not_dispatched"
+        assert not client.writes
+
     result = await tool.ainvoke(
         {
-            "session_id": existing["terminal_id"],
+            "uri": uri,
             "chars": "answer\r",
             "yield_time_ms": 1,
         }
     )
 
-    assert result["session_id"] == existing["terminal_id"]
-    assert result["terminal_id"] == existing["terminal_id"]
+    assert result["uri"] == uri
+    assert not {"session_id", "terminal_id"} & result.keys()
     assert result["chunk_id"] != existing["terminal_id"]
     assert client.writes[-1]["data"] == "answer\r"
     assert client.next_id == 2
@@ -541,7 +552,7 @@ async def test_write_stdin_returns_output_generated_between_tool_calls(
     assert first["status"] == "running"
     assert read_deadlines
     assert pause.latest_operation_deadline is None
-    terminal_id = first["session_id"]
+    terminal_id = parse_resource_uri(first["uri"]).logical_name
     terminal = client.terminals[terminal_id]
     client.pending_output[terminal_id] += "轮间输出😀\r\n"
     terminal["last_command_status"] = "completed"
@@ -554,11 +565,12 @@ async def test_write_stdin_returns_output_generated_between_tool_calls(
     read_deadlines.clear()
     earliest_deadline = pause.clock() + 300
     with bind_execution_pause(pause):
-        completed = await write_tool.ainvoke({"session_id": terminal_id, "yield_time_ms": 300_000})
+        completed = await write_tool.ainvoke({"uri": terminal_env.owner.terminal_uri(terminal_id), "yield_time_ms": 300_000})
 
     assert min(read_deadlines) >= earliest_deadline
     assert pause.latest_operation_deadline is None
     assert completed["output"] == "轮间输出😀"
+    assert "uri" not in completed
     assert completed["exit_code"] == 0
     assert completed["status"] == "success"
     assert "session_id" not in completed
@@ -576,7 +588,7 @@ async def test_terminal_completion_during_first_read_wakes_waiter(
     if continuation:
         running = await tool.ainvoke({"cmd": "slow", "yield_time_ms": 1})
         tool = create_write_stdin_tool(SESSION_A, terminal_owner=owner, invocation_context=terminal_env.context)
-        arguments = {"session_id": running["session_id"], "yield_time_ms": 30_000}
+        arguments = {"uri": running["uri"], "yield_time_ms": 30_000}
 
     original_read = client.read_terminal
     reads = 0
@@ -654,7 +666,7 @@ async def test_terminal_wait_protects_output_read_past_yield_window(
         tool = create_write_stdin_tool(
             SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
         )
-        arguments = {"session_id": running["session_id"], "chars": "answer\r", "yield_time_ms": 1}
+        arguments = {"uri": running["uri"], "chars": "answer\r", "yield_time_ms": 1}
     else:
         tool = execute
         arguments = {"cmd": "long task", "yield_time_ms": 1}
@@ -721,7 +733,7 @@ async def test_exec_command_returns_failure_when_pty_exits_without_command_resul
     assert "未取得命令退出码" in result["error"]
     assert "shell disconnected" in result["output"]
     assert "session_id" not in result and "exit_code" not in result
-    assert not client.terminals[result["terminal_id"]].get("model_backgrounded")
+    assert not client.terminals[parse_resource_uri(result["uri"]).logical_name].get("model_backgrounded")
 
 
 @pytest.mark.asyncio
@@ -738,15 +750,15 @@ async def test_write_stdin_reads_interactive_output_then_preserves_unread_exit_d
         SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
     )
     client.pending_output[rid] = "previous output\n"
-    interactive = await write.ainvoke({"session_id": rid, "chars": "hello\r", "yield_time_ms": 1})
+    interactive = await write.ainvoke({"uri": terminal_env.owner.terminal_uri(rid), "chars": "hello\r", "yield_time_ms": 1})
     assert interactive["output"] == "previous output\nhello"
     assert interactive["status"] == "interactive"
-    assert interactive["session_id"] == rid
+    assert interactive["uri"] == terminal_env.owner.terminal_uri(rid)
     assert "exit_code" not in interactive
 
     client.terminals[rid].update(status="exited", release_reason="pty_exit")
     client.pending_output[rid] = "final shell diagnostics"
-    exited = await write.ainvoke({"session_id": rid})
+    exited = await write.ainvoke({"uri": terminal_env.owner.terminal_uri(rid)})
     assert exited["status"] == "error"
     assert exited["terminal_status"] == "exited"
     assert exited["output"] == "final shell diagnostics"
@@ -754,7 +766,7 @@ async def test_write_stdin_reads_interactive_output_then_preserves_unread_exit_d
     assert len(client.writes) == 1
 
 
-def test_write_stdin_schema_uses_trained_session_id_parameter(terminal_env: TerminalEnvironment) -> None:
+def test_write_stdin_schema_only_accepts_uri(terminal_env: TerminalEnvironment) -> None:
     tool = create_write_stdin_tool(
         session_id=SESSION_A,
         terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
@@ -763,17 +775,18 @@ def test_write_stdin_schema_uses_trained_session_id_parameter(terminal_env: Term
     schema = tool.args_schema.model_json_schema()
 
     assert set(schema["properties"]) == {
-        "session_id",
+        "uri",
         "chars",
         "keep_in_workspace",
         "yield_time_ms",
         "max_output_tokens",
     }
-    assert schema["required"] == ["session_id"]
+    assert schema["required"] == ["uri"]
+    assert schema["additionalProperties"] is False
 
 
 @pytest.mark.asyncio
-async def test_terminal_extension_tools_are_scoped_to_owner_session(
+async def test_terminal_extension_tools_filter_source_before_truncation(
     terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     owned = await terminal_env.owner.create_terminal(
@@ -839,16 +852,41 @@ async def test_terminal_extension_tools_are_scoped_to_owner_session(
         assert result.status == "success"
         return json.loads(result.content)
 
+    for index, (session, thread) in enumerate(((SESSION_A, CHILD_THREAD_A), (None, None))):
+        await terminal_env.owner.create_terminal(
+            session_id=session, thread_id=thread, retention_scope="workspace",
+            holder_id="request:terminal-other", operation_id=f"other-{index}",
+        )
+
     client = terminal_env.client
     rid = str(owned["terminal_id"])
     long_command = "printf " + "x" * 30_000
     client.terminals[rid].update(last_command=long_command, last_command_status="running")
     client.pending_output[rid] = "last line\n"
     listed = await call("list_terminal_sessions", {})
-    killed = await call("kill_terminal", {"session_id": rid})
-    assert [item["session_id"] for item in listed["sessions"]] == [
-        owned["terminal_id"]
-    ]
+    uri = listed["sessions"][0]["uri"]
+    assert uri == terminal_env.owner.terminal_uri(rid)
+    killed = await call("kill_terminal", {"uri": uri})
+    assert killed["uri"] == uri
+    assert [item["uri"] for item in listed["sessions"]] == [uri]
+    assert not {"session_id", "terminal_id", "terminal_uri"} & killed.keys()
+    inventory = await call("list_terminal_sessions", {"scope": "workspace", "include_completed": True})
+    assert {item["uri"] for item in inventory["sessions"]} == {terminal_env.owner.terminal_uri(tid) for tid in client.terminals}
+    assert len(inventory["sessions"]) == 4 and not inventory["truncated"]
+    for index in range(61):
+        await terminal_env.owner.create_terminal(
+            session_id=None, retention_scope="workspace",
+            holder_id="request:terminal-list", operation_id=f"bulk-{index}",
+        )
+    page = await call("list_terminal_sessions", {"scope": "workspace", "include_completed": True})
+    assert page["truncated"] and len(page["sessions"]) == 64
+    all_uris = {terminal_env.owner.terminal_uri(tid) for tid in client.terminals}
+    omitted, = all_uris.difference(item["uri"] for item in page["sessions"])
+    own_page = await call("list_terminal_sessions", {"include_completed": True})
+    assert not own_page["truncated"] and [item["uri"] for item in own_page["sessions"]] == [uri]
+    read = create_write_stdin_tool(SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context)
+    assert (await read.ainvoke({"uri": omitted, "yield_time_ms": 1}))["uri"] == omitted
+    assert set(client.terminals) == {parse_resource_uri(value).logical_name for value in all_uris}
     assert killed["status"] == "terminated"
     assert killed["release_reason"] == "model_requested"
     assert killed["output"] == "last line"
@@ -856,7 +894,7 @@ async def test_terminal_extension_tools_are_scoped_to_owner_session(
     assert parse_resource_uri(listed["sessions"][0]["workdir_uri"]).tail_segments == ("root",)
     assert client.terminals[rid]["last_command"] == long_command
     client.terminals[rid].update(status="exited", release_reason=None)
-    already_exited = await call("kill_terminal", {"session_id": rid})
+    already_exited = await call("kill_terminal", {"uri": terminal_env.owner.terminal_uri(rid)})
     assert already_exited["status"] == "exited"
     assert already_exited["release_reason"] is None
     assert already_exited["output"] == ""
@@ -871,11 +909,11 @@ async def test_terminal_extension_tools_are_scoped_to_owner_session(
     monkeypatch.setattr(client, "stop_resource", stop_once)
     kill = next(tool for tool in tools if tool.name == "kill_terminal")
     failed = await kill.ainvoke({
-        "name": kill.name, "id": call_id, "type": "tool_call", "args": {"session_id": rid},
+        "name": kill.name, "id": call_id, "type": "tool_call", "args": {"uri": terminal_env.owner.terminal_uri(rid)},
     })
     assert isinstance(failed, ToolMessage) and failed.status == "error"
     receipt = json.loads(failed.content)
-    assert (receipt["stage"], receipt["outcome"], receipt["terminal_id"]) == ("stop", "unknown", rid)
+    assert (receipt["stage"], receipt["outcome"], receipt["uri"]) == ("stop", "unknown", uri)
     assert client.terminals[rid]["status"] == "terminated"
     stop_once.assert_awaited_once()
 
@@ -922,7 +960,7 @@ async def test_exec_command_pairs_terminal_service_failure_by_dispatch_stage(
     leases = terminal_env.owner._leases.leases_for_resource(record.resource_id)
     if stage in {"disabled", "capacity"}:
         assert (record.status, record.reconciliation_status) == ("deleted", "verified")
-        assert record.thread_associations == []
+        assert record.command_source.execution_id == "execution-terminal-test"
         assert not leases
     else:
         assert record.reconciliation_status == "unknown"
@@ -1025,7 +1063,7 @@ async def test_write_stdin_with_disabled_plugin_preserves_original_terminal(
     )
     result = await tool.ainvoke({
         "name": tool.name, "id": terminal_env.context.require_tool_call_id(), "type": "tool_call",
-        "args": {"session_id": terminal_id, "chars": "test"},
+        "args": {"uri": terminal_env.owner.terminal_uri(terminal_id), "chars": "test"},
     })
 
     assert isinstance(result, ToolMessage)
@@ -1052,7 +1090,7 @@ async def test_read_failure_does_not_hide_confirmed_input(
         tool = create_write_stdin_tool(
             SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
         )
-        args = {"session_id": terminal["terminal_id"], "chars": "test" if action == "write_stdin" else ""}
+        args = {"uri": terminal_env.owner.terminal_uri(terminal["terminal_id"]), "chars": "test" if action == "write_stdin" else ""}
     monkeypatch.setattr(terminal_env.client, "read_terminal", AsyncMock(side_effect=ConnectionError("输出响应丢失")))
     result = await tool.ainvoke({
         "name": tool.name, "id": terminal_env.context.require_tool_call_id(), "type": "tool_call", "args": args,
@@ -1060,7 +1098,7 @@ async def test_read_failure_does_not_hide_confirmed_input(
     assert isinstance(result, ToolMessage) and result.status == "error"
     record, = terminal_env.owner._store.all()
     receipt = json.loads(result.content)
-    assert receipt["stage"] == "read" and receipt["terminal_id"] == record.resource_id
+    assert receipt["stage"] == "read" and receipt["uri"] == terminal_env.owner.terminal_uri(record.resource_id)
     assert receipt["submission"] == ("not_requested" if action == "read_only" else "accepted")
     assert len(terminal_env.client.writes) == (1 if action == "write_stdin" else 0)
     assert len(terminal_env.client.launches) == (1 if action == "exec_command" else 0)
@@ -1085,14 +1123,14 @@ async def test_exec_retains_known_command_facts_when_terminal_settlement_fails(
     assert isinstance(result, ToolMessage) and result.status == "error"
     receipt = json.loads(result.content)
     record, = terminal_env.owner._store.all()
-    assert receipt["terminal_id"] == record.resource_id
+    assert receipt["uri"] == terminal_env.owner.terminal_uri(record.resource_id)
     assert receipt["submission"] == "accepted"
     assert receipt["stage"] == ("complete" if completed else "background")
     assert "alpha beta gamma delta epsilon" in receipt["output"]
     if completed:
         assert receipt["exit_code"] == 0 and "不要重发命令" in receipt["error"]
     else:
-        assert receipt["session_id"] == record.resource_id
+        assert "session_id" not in receipt
         assert "exit_code" not in receipt
     failed_settlement.assert_awaited_once()
     assert len(terminal_env.client.launches) == 1 and not terminal_env.client.writes

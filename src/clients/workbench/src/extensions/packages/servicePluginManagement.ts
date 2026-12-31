@@ -34,6 +34,7 @@ import { recommendPlugins, installPluginAcquisition, installPackageFromView, uni
 import { updatePlugins } from './pluginUpdates.js';
 import { browseSharedPlugins } from './pluginSharing.js';
 import { cleanupBundledPlugins } from './pluginCleanup.js';
+import type { IViewsService } from '../../../upstream/src/vs/workbench/services/views/common/viewsService.js';
 import { IEditorService, SIDE_GROUP } from '../../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { DisposableStore } from '../../../upstream/src/vs/base/common/lifecycle.js';
 import { SettingsEditor2Input } from '../../../upstream/src/vs/workbench/services/preferences/common/preferencesEditorInput.js';
@@ -59,6 +60,14 @@ type PluginScopeChoice = SearchDropdownChoice & { scope: Scope; workspaceId?: st
 
 /** 原 Extensions Viewlet 中展示 Gateway 自有插件模型，不伪造 IExtension 或 Gallery 对象。 */
 export class ServicePluginPackagesView extends ViewPane {
+  // openView 会先触发可见性刷新。显式跳转在设置目标和范围后统一读取。
+  private static revealing?: AbortSignal;
+  static async revealGateway(views: IViewsService, signal: AbortSignal) {
+    this.revealing = signal;
+    try { return await views.openView<ServicePluginPackagesView>('backyard.views.extensionPackages', true); }
+    finally { if (this.revealing === signal) this.revealing = undefined; }
+  }
+
   private scope: Scope = 'workspace';
   private content: HTMLElement | undefined;
   private feedback: HTMLElement | undefined;
@@ -229,7 +238,7 @@ export class ServicePluginPackagesView extends ViewPane {
     for (const list of this.lists) list.layout(list.length * pluginRowHeight, width);
   }
 
-  async openScope(target: PluginTarget, scope: 'gateway' | 'workspace'): Promise<void> {
+  async openScope(target: PluginTarget, scope: 'gateway' | 'workspace', signal?: AbortSignal): Promise<void> {
     const checkTarget = () => {
       const current = managementGateway('extensions');
       if (current.gateway_id !== target.gateway_id || current.gateway_connection_id !== target.gateway_connection_id) {
@@ -240,8 +249,20 @@ export class ServicePluginPackagesView extends ViewPane {
     if (scope !== this.scope && this.content) clearNode(this.content);
     this.scope = scope;
     this.search('');
-    await this.refresh();
-    checkTarget();
+    const loading = this.refresh();
+    const revision = this.refreshRevision;
+    const cancel = () => {
+      if (revision !== this.refreshRevision) return;
+      this.refreshRevision++;
+      this.stopRuntimeStatus();
+      if (this.content) clearNode(this.content);
+      this.refreshProgress?.done();
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      await loading;
+      checkTarget();
+    } finally { signal?.removeEventListener('abort', cancel); }
   }
 
   async openPlugin(target: PluginTarget, packageId: string, version: string, pluginId: string, scope: 'gateway' | 'workspace'): Promise<void> {
@@ -276,6 +297,7 @@ export class ServicePluginPackagesView extends ViewPane {
   }
 
   async refresh(): Promise<void> {
+    if (ServicePluginPackagesView.revealing && !ServicePluginPackagesView.revealing.aborted) return;
     if (!this.content || !this.isBodyVisible() || this.content.hidden) return;
     this.stopRuntimeStatus();
     const revision = ++this.refreshRevision;
@@ -397,7 +419,7 @@ export class ServicePluginPackagesView extends ViewPane {
     const pluginTarget: PluginTarget = { gateway_id: target.gateway_id, gateway_connection_id: target.gateway_connection_id };
     const state = this.state = new PluginScope(scope, pluginTarget, workspace, this.configurationService);
     const [inventory] = await Promise.all([
-      gateway.request<PluginInventoryResultDTO>('/api/gateway/service-plugins/inventory', { method: 'POST', target: pluginTarget, body: JSON.stringify(pluginTarget) }),
+      gateway.request<PluginInventoryResultDTO>('/api/gateway/service-plugins/inventory', { method: 'POST', target: pluginTarget, signal: state.lifecycle.signal, body: JSON.stringify(pluginTarget) }),
       state.load(),
     ]);
     if (this.content !== container || revision !== this.refreshRevision) return;

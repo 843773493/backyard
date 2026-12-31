@@ -41,8 +41,8 @@ from tests.support.workspaces import (
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "phases",
-    [("before-unload", "after-unload"), ("workspace-browser",), ("management-open",), ("shell-retention",), ("terminal-drag",)],
-    ids=["unload-restart", "workspace-browser", "management-open", "shell-retention", "terminal-drag"],
+    [("before-unload", "after-unload"), ("workspace-browser",), ("management-open",), ("shell-retention",), ("terminal-drag",), ("persistent-profile",), ("browser-handoff",), ("resource-menus",), ("clipboard-handoff",)],
+    ids=["unload-restart", "workspace-browser", "management-open", "shell-retention", "terminal-drag", "persistent-profile", "browser-handoff", "resource-menus", "clipboard-handoff"],
 )
 async def test_persistent_resources_through_real_workbench(
     request: pytest.FixtureRequest,
@@ -129,7 +129,7 @@ async def test_persistent_resources_through_real_workbench(
         }
         if panel_workspace_id:
             environment["BACKYARD_BROWSER_PANEL_WORKSPACE_ID"] = panel_workspace_id
-        if phases in (("terminal-drag",), ("management-open",)):
+        if phases in (("terminal-drag",), ("management-open",), ("resource-menus",)):
             environment["BACKYARD_BROWSER_CONTRAST_PORT"] = str(ports.port(22))
         for phase in phases:
             command = ["bun", "tests/integration/clients/web/persistent_resource_lifecycle.mjs", phase]
@@ -158,7 +158,8 @@ async def test_persistent_resources_through_real_workbench(
                     for rid in (before["terminal_id"], before["browser_id"]):
                         resource = (await client.get(f"/api/v1/resources/{rid}")).raise_for_status().json()["data"]
                         assert resource["resource_id"] == rid and resource["status"] == "running"
-                        assert resource["thread_associations"] == [before["source"]]
+                        assert resource["source_thread"] == before["source"]
+                        assert "thread_associations" not in resource
                         if rid == before["terminal_id"]:
                             assert "PERSIST_READY_BEFORE" in resource["metadata"]["display_buffer"]
                         else:
@@ -177,8 +178,28 @@ async def test_persistent_resources_through_real_workbench(
                     }, ensure_ascii=False, indent=2), encoding="utf-8")
         facts = json.loads((artifacts / f"{phases[-1]}.json").read_text())
         assert facts["passed"] is True
+        if phases == ("clipboard-handoff",):
+            shared = facts["clipboard"]
+            record = json.loads((replay.artifacts / f"{shared['planned'][-1]}.json").read_text())
+            messages = record["request"]["messages"]
+            outputs = {item["tool_call_id"]: item["content"] for item in messages if item["role"] == "tool"}
+            assert list(outputs) == ["discover", "snapshot", "input", "page", "stop"]
+            assert f"BACKYARD_SHARE_{shared['pid']}" in outputs["snapshot"]
+            assert "SHARED_SHELL_719" in outputs["input"]
+            assert "SHARED_PAGE_719" in outputs["page"]
+            assert shared["uri"] in outputs["stop"] and "terminated" in outputs["stop"]
+            return
         if phases == ("terminal-drag",):
             assert facts["terminal_drag"]["pty_pid"] > 0
+            return
+        if phases == ("resource-menus",):
+            assert len(facts["menus"]["themes"]) == 3
+            return
+        if phases == ("browser-handoff",):
+            assert len(facts["handoff"]["samples"]) == 20
+            return
+        if phases == ("persistent-profile",):
+            assert len(facts["profile"]["deletes"]) == 2
             return
         if phases == ("shell-retention",):
             assert facts["shell_terminal_retained"].startswith("term_")
@@ -193,8 +214,8 @@ async def test_persistent_resources_through_real_workbench(
             return
         assert facts["kinds"] == ["terminal", "browser"]
         assert facts["real_model_job_completed"] is True
-        assert facts["unload_associations_removed"] is True
-        assert facts["other_thread_attach_detach"] is True
+        assert facts["unload_source_preserved"] is True
+        assert facts["other_thread_direct_access"] is True
         assert facts["session_deleted_resources_accessible"] is True
         assert facts["retained_browser_editor"] is True
         assert facts["restored_browser_editor"] == {"movedToGroup": 2, "resource_id": facts["browser_id"]}

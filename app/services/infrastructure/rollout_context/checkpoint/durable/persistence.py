@@ -731,7 +731,7 @@ class RolloutCheckpointPersistenceMixin:
                     "SELECT source_assembly_id FROM checkpoint_context_source_snapshots "
                     "WHERE checkpoint_id=? AND checkpoint_ns=?", (checkpoint_id, checkpoint_ns),
                 ).fetchone()
-                self._context.compactions.retained_agents_history(
+                self._context.compactions.retained_source_histories(
                     connection, (owner.session_id, owner.thread_id), checkpoint_ns, source_assembly_id, compaction_tail,
                 )
             branch_cursor = connection.execute(

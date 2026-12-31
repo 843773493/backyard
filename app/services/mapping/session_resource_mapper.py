@@ -69,10 +69,8 @@ def terminal_to_session_resource(
         "sequence": terminal.get("sequence"),
         "retention_scope": terminal["retention_scope"],
         "source_thread": terminal["source_thread"],
-        "thread_associations": terminal["thread_associations"],
         "owner_revision": terminal["owner_revision"],
         "reconciliation_status": terminal["reconciliation_status"],
-        "reclaim_at": terminal["reclaim_at"],
         "error": terminal["error"],
     }
     if status == "lost":
@@ -114,13 +112,14 @@ def browser_to_session_resource(
     ended_at = parse_optional_datetime(browser.get("ended_at"), "ended_at", browser_id)
 
     metadata = {
-        "page_id": browser.get("page_id") or browser_id,
+        "active_page_id": browser.get("active_page_id"),
+        "pages": browser.get("pages", []),
+        "runtime_generation": browser.get("runtime_generation"),
         "retention_scope": browser["retention_scope"],
         "source_thread": browser["source_thread"],
-        "thread_associations": browser["thread_associations"],
+        "creator_kind": browser["creator_kind"],
         "owner_revision": browser["owner_revision"],
         "reconciliation_status": browser["reconciliation_status"],
-        "reclaim_at": browser["reclaim_at"],
         "error": browser["error"],
         "url": browser.get("url"),
         "title": browser.get("title"),

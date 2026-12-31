@@ -428,7 +428,7 @@ async def test_pending_cold_revision_keeps_original_pty_and_allows_other_pty_and
         prepared_package_root=prepared_developer_tools_package,
     ) as plugin:
         monkeypatch.setenv("BACKYARD_GATEWAY_URL", plugin.gateway_url)
-        # 第一代由真实上传/Shell创建目录和进程，提升后由原Session清理解除关联。
+        # 第一代由真实上传/Shell创建目录和进程，提升后清理原 Session，保留终端及工作目录。
         async with workspace_tool_runtime(root) as (container, session_id, context):
             owner, store = container.terminal_resource_owner, container.attachment_blob_store
             execute = create_exec_command_tool(session_id, terminal_owner=owner, invocation_context=context)

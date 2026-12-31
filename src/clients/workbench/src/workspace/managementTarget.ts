@@ -145,13 +145,39 @@ export function managementTargetDisplayName(target: ManagementTarget | undefined
 }
 
 async function pickManagementTarget(quickInput: IQuickInputService, scope: Exclude<ManagementScope, 'panel'>,
-  targets: readonly ManagementTarget[], current: ManagementTarget, token: CancellationToken): Promise<ManagementTarget | undefined> {
+  targets: readonly ManagementTarget[], current: ConnectionTarget, token: CancellationToken): Promise<ManagementTarget | undefined> {
   const picked = await quickInput.pick(targets.map(target => ({
     label: managementTargetDisplayName(target), tooltip: managementTargetDisplayName(target),
     description: target.gateway_id, detail: target.connection_error ?? target.gateway_connection_id,
     picked: target.gateway_id === current.gateway_id && target.gateway_connection_id === current.gateway_connection_id, target,
   })), { title: t(managementTargetActionKey(scope)), placeHolder: t('workbench.managementTarget.pickHint') }, token);
   return picked?.target;
+}
+
+// 历史只保存 Gateway 身份，显式连接则始终是约束。离线登记同样参与歧义判定。
+export async function resolveManagementTarget(quick: IQuickInputService, scope: 'extensions' | 'settings',
+  target: ConnectionTarget, lifetime: ReturnType<typeof createManagementTargetLifecycle>): Promise<ManagementTarget | undefined> {
+  lifetime.check();
+  if (target.gateway_id === lifetime.entryGatewayId && target.gateway_connection_id == null) {
+    return { gateway_id: target.gateway_id, connection_kind: 'local', name: t('workbench.managementTarget.local') };
+  }
+  const candidates = (await listManagementTargets(lifetime.signal)).filter(item => item.gateway_id === target.gateway_id);
+  lifetime.check();
+  if (target.gateway_connection_id != null) return registeredManagementTarget(candidates, target);
+  if (!candidates.length) throw new Error(t('workbench.managementTarget.unregistered'));
+  if (candidates.length === 1) return candidates[0];
+  const picked = await pickManagementTarget(quick, scope, candidates, target, lifetime.token);
+  lifetime.check();
+  if (!picked) return;
+  const updated = await listManagementTargets(lifetime.signal);
+  lifetime.check();
+  return registeredManagementTarget(updated, picked);
+}
+
+function registeredManagementTarget(targets: ManagementTarget[], target: ConnectionTarget): ManagementTarget {
+  const match = targets.find(item => item.gateway_id === target.gateway_id && item.gateway_connection_id === target.gateway_connection_id);
+  if (!match) throw new Error(t('workbench.managementTarget.connectionMissing'));
+  return match;
 }
 
 for (const scope of ['extensions', 'settings'] as const) registerAction2(class extends Action2 {

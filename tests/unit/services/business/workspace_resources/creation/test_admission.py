@@ -72,7 +72,7 @@ async def test_creation_interruption_waits_original_write_without_late_dispatch(
         record = owner._store.get(rid)
         if record is not None:
             assert record.status == "deleted" and record.reconciliation_status == "verified"
-            assert record.owner_revision == 1 and not record.thread_associations
+            assert record.owner_revision == 1 and record.source_thread is not None
             external = resource_owner.leases.get(rid)
             assert external is not None and external.status == "stopped"
             assert not resource_owner.leases.leases_for_resource(rid)

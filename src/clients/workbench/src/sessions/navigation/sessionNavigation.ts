@@ -3,7 +3,6 @@ import { IInstantiationService } from '../../../upstream/src/vs/platform/instant
 import { IEditorService } from '../../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IEditorGroupsService } from '../../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
 import { INotificationService } from '../../../upstream/src/vs/platform/notification/common/notification.js';
-import { ILayoutService } from '../../../upstream/src/vs/platform/layout/browser/layoutService.js';
 import { IStorageService } from '../../../upstream/src/vs/platform/storage/common/storage.js';
 import { ICommandService } from '../../../upstream/src/vs/platform/commands/common/commands.js';
 import { NavigationSurface } from './navigationView.js';
@@ -29,7 +28,7 @@ function acquireNavigationSurface(instantiation: IInstantiationService) {
     const log = accessor.get(ILogService);
     return new NavigationSurface(document.createElement('div'), accessor.get(IEditorService), accessor.get(IEditorGroupsService),
       accessor.get(INotificationService), accessor.get(IStorageService), accessor.get(ICommandService),
-      accessor.get(ILayoutService), message => log.error(message));
+      instantiation, message => log.error(message));
   });
   navigationPanes++;
   return { surface, lease: toDisposable(() => {

@@ -63,7 +63,7 @@ from app.services.mapping.itemized.provider_request import (
     project_runtime_notice_content,
 )
 from app.services.mapping.itemized.thread_seed import frozen_thread_seed
-from app.services.orchestration.execution_step.model_call import StepModelCallAdapter
+from app.services.orchestration.execution.model_call import ExecutionModelCallAdapter
 from tests.support.message_service import build_message_service
 
 MESSAGE_TIME = datetime(2026, 7, 14, tzinfo=UTC)
@@ -720,7 +720,7 @@ async def test_final_before_persist_convergence_replays_without_typed_provenance
             {"source": "test", "step": 1, "writes": {}},
             {"messages": "1"},
         )
-        adapter = StepModelCallAdapter(
+        adapter = ExecutionModelCallAdapter(
             checkpointer=saver,
             session_id=session_id,
             thread_id=thread_id,

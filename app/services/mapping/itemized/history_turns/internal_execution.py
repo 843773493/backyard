@@ -11,6 +11,7 @@ from app.domain.itemized.enums import ControlOutcome
 from app.schemas.internal_v2.turn import (
     InternalExecutionHistoryDTO,
     ToolExecutionSummaryDTO,
+    TurnActivityCountsDTO,
     TurnHistoryGapDTO,
     TurnResponseItemDTO,
 )
@@ -35,6 +36,7 @@ class _InternalExecutionHistoryProjection:
     source: InternalExecutionHistoryEntry
     outcome: str
     response_items: list[TurnResponseItemDTO] = field(default_factory=list)
+    groups: dict[str, TurnActivityCountsDTO] = field(default_factory=dict)
     history_gaps: list[TurnHistoryGapDTO] = field(default_factory=list)
 
 
@@ -73,10 +75,16 @@ def build_internal_execution_history(
                 item_id=entry.gap.item_id, reason=entry.gap.reason, logical_item_ordinal=entry.logical_item_ordinal,
             ))
             continue
+        coordinates = dict(entry.coordinates or {})
+        counts = coordinates.pop("group_counts", None)
+        if counts is not None:
+            group = coordinates["activity_group_item_id"]
+            if group not in projection.groups:
+                projection.groups[group] = TurnActivityCountsDTO.model_validate(counts)
         item = entry.item
         execution = ToolExecutionSummaryDTO.model_validate(entry.tool_execution.to_dict()) if entry.tool_execution is not None else None
         if entry.activity is not None:
-            activity = [{**member, **(entry.coordinates or {}),
+            activity = [{**member, **coordinates,
                          "tool_execution": entry.tool_execution.to_dict() if entry.tool_execution is not None else None,
                          "tool_outcome": entry.tool_outcome, "ui": ToolCallUi.model_validate(entry.tool_ui) if entry.tool_ui else None,
                          "elapsed_ms": entry.elapsed_ms if index == 0 else 0}
@@ -93,7 +101,7 @@ def build_internal_execution_history(
                 elapsed_ms=entry.elapsed_ms,
             )
         projection.response_items.extend(part.model_copy(update={"tool_execution": execution, "activity_timing": execution.activity_timing if execution is not None else None, "tool_outcome": entry.tool_outcome, "ui": ToolCallUi.model_validate(entry.tool_ui) if entry.tool_ui else None, "source":part.source.model_copy(
-            update=entry.coordinates or {})}) for part in parts)
+            update=coordinates)}) for part in parts)
 
     # 与同页 Turn 消费同一个正文预算；保留全部成员身份和明确截断事实。
     for projection in projections.values():
@@ -101,6 +109,7 @@ def build_internal_execution_history(
 
     return [
         InternalExecutionHistoryDTO(
+            groups=projection.groups,
             execution_id=projection.source.execution_id,
             job_id=projection.source.job_id,
             session_id=projection.source.session_id,

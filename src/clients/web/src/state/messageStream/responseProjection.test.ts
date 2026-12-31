@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { createMessageStreamState } from "./state";
-import { messageStreamToResponseItems } from "./responseProjection";
+import { messageStreamActivityItems, messageStreamToResponseItems } from "./responseProjection";
 import { applyMessageStreamEvent } from "./eventReducer";
 import { applySnapshotState } from "./snapshotHydration";
 import { responseItemsToTimelineItems } from "../timeline/responseItems";
@@ -25,10 +25,17 @@ describe("消息流响应投影排序", () => {
       { tool_call_id: "one", item_id: "input-one", is_result: false },
       { tool_call_id: "one", item_id: "output-one", is_result: true },
     ] });
+    expect(state.toolCalls.one.arguments).toEqual({ path: "one" });
+    send("tool_call.completed", { tool_call_id: "one", arguments_complete: true, status: "completed" });
     expect(state.toolCalls.one.arguments).toBeUndefined();
     expect(state.toolCalls.two.arguments).toEqual({ path: "two" });
     expect(state.toolExecutions.map(tool => [tool.tool_call_id, tool.result])).toEqual([["one", undefined], ["two", "处理中"]]);
+    send("tool.items_committed", { view_id: "view", view_revision: 9, items: [
+      { tool_call_id: "two", item_id: "stale", tool_attempt_id: "old", is_result: true },
+    ] });
+    send("tool.completed", { tool_call_id: "two", tool_execution_id: "exec-two", tool_name: "read", status: "completed", result: "当前" });
     const parts = messageStreamToResponseItems(state);
+    expect(parts.find(part => part.id === "two:result")).toMatchObject({ projection: "streaming", result: "当前" });
     expect(parts.find(part => part.id === "one:result")).toMatchObject({ projection: "summary", source: {
       item_id: "output-one", fork_point: { view_id: "view", view_revision: 8 },
     } });
@@ -46,6 +53,9 @@ describe("消息流响应投影排序", () => {
         { ...anchor, block_id: "thought", block_index: 0, model_call_id: "model" },
         { ...anchor, block_id: "running", block_index: 1, model_call_id: "model" },
       ] } });
+    const later = applyMessageStreamEvent(updated, { ...identity, type: "block.started", event_seq: 2,
+      event_id: "next-model", model_call_id: "next", payload: { block_id: "next-block", carrier_type: "thinking" } });
+    expect(later.blocks.at(-1)).toMatchObject({ model_call_id: "next", block_index: 0 });
     const hydrated = applySnapshotState(initial, { snapshot_seq: 1, stream_status: "open", agent_loop_status: "running",
       current_attempt: 1, blocks: [{ ...block, text: undefined, history_anchor: anchor }, state.blocks[1]],
       tool_executions: [], tool_calls: [], model_calls: [], activities: [], resource_refs: [], resumable: true }, identity);
@@ -180,6 +190,47 @@ describe("消息流响应投影排序", () => {
     expect(messageStreamToResponseItems(state).map(part => part.id)).toEqual(["text", "a", "b", "b:result"]);
   });
 
+  test("已完成、在途、待执行和生成中沿原调用交接，同代快照只沿用真实计时样本", () => {
+    const identity = { session_id: "ses_1", thread_id: "thr_1", turn_id: "turn_1", turn_stream_id: "strm_1" };
+    const initial = createMessageStreamState("ses_1", "turn_1", "strm_1", "scope", "thr_1");
+    let state = initial;
+    let seq = 0;
+    const emit = (type: MessageStreamDataEvent["type"], id: string, fields: Record<string, unknown> = {}) => {
+      const payload = {tool_call_id: id, tool_name: "read", ...fields};
+      const event = { ...identity, type, payload, event_seq: ++seq, event_id: String(seq), model_call_id: "model",
+        receivedAt: 100, emitted_at: "2026-11-23T00:00:06Z" };
+      state = applyMessageStreamEvent(state, event);
+      expect(applyMessageStreamEvent(state, event)).toBe(state);
+    };
+    const attempt = (id: string) => ({tool_execution_id: id, tool_attempt_id: id, tool_invocation_id: "inv-" + id,
+      started_at: "2026-11-23T00:00:03Z", activity_timing: {elapsed_ms: 3000}});
+    for (const id of ["A", "B", "C"]) {
+      emit("tool_call", id, {arguments_complete: true});
+      emit("tool_call.delta", id, {adopted: true});
+      if (id !== "C") emit("tool.started", id, attempt(id));
+    }
+    emit("tool.completed", "A", {...attempt("A"), status: "completed", outcome: "success",
+      execution_completed_at: "2026-11-23T00:00:06Z"});
+    emit("tool_call.delta", "D", {arguments_delta: "{"});
+    const states = () => messageStreamToResponseItems(state).filter(part => part.kind === "tool_call")
+      .map(part => [part.id, part.status]);
+    expect(states()).toEqual([["A", "completed"], ["B", "running"], ["C", "pending"], ["D", "running"]]);
+    expect(messageStreamActivityItems(state).map(item => item.id)).toEqual(["B"]);
+    for (const id of ["D", "E"]) emit("tool_call.delta", id, {adopted: true, arguments_complete: true});
+    const snapshot = { snapshot_seq: seq, stream_status: "open" as const, agent_loop_status: "running", current_attempt: 1,
+      blocks: [], tool_executions: state.toolExecutions.map(tool => tool.status === "running"
+        ? {...tool, activity_timing: undefined, sampleReceivedAt: undefined} : tool),
+      tool_calls: Object.entries(state.toolCalls).map(([id, call]) => ({...call, tool_call_id: id, tool_name: "read"})),
+      model_calls: [], activities: [], resource_refs: [], resumable: false };
+    state = applySnapshotState(state, snapshot, identity);
+    expect(states().slice(2)).toEqual([["C", "pending"], ["D", "pending"], ["E", "pending"]]);
+    expect(messageStreamActivityItems(state)).toMatchObject([{id: "B", sampleCurrent: true, receivedAt: 100}]);
+    expect(messageStreamActivityItems(applySnapshotState(initial, snapshot, identity)))
+      .toMatchObject([{id: "B", sampleCurrent: false}]);
+    const completed = responseItemsToTimelineItems(messageStreamToResponseItems(state))[0];
+    expect(completed).toMatchObject({id: "A", active: false, toolElapsedMs: 3000});
+  });
+
   test("反序启动与完成保留声明顺序，刷新保留真实完成观察", () => {
     let state = createMessageStreamState("ses_1", "turn_1", "strm_1", "workspace::ses_1", "thr_1");
     const identity = { session_id: "ses_1", thread_id: "thr_1", turn_id: "turn_1", turn_stream_id: "strm_1" };
@@ -190,7 +241,7 @@ describe("消息流响应投影排序", () => {
         model_call_id: "model-1", event_id: `event-${sequence}`, emitted_at: `2026-11-23T00:00:0${sequence}Z` });
     };
     for (const call of ["a", "b"]) emit("tool_call", {
-      tool_call_id: call, tool_name: "read", arguments_complete: true, status: "completed",
+      tool_call_id: call, tool_name: "read", arguments_complete: true, adopted: true, status: "completed",
     });
     expect(messageStreamToResponseItems(state).map(part => [part.tool_call_id, part.status]))
       .toEqual([["a", "pending"], ["b", "pending"]]);

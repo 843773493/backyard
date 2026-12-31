@@ -14,11 +14,11 @@ from app.services.business.job.runtime_state import JobRuntimeState
 from app.services.orchestration.job_execution_service import JobExecutionService
 
 
-class _StepExecutor:
+class _AgentExecutionPort:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
 
-    async def run_step(
+    async def run_execution(
         self,
         session_id: str,
         message: str,
@@ -38,13 +38,13 @@ class _JobEventBus:
 
 
 @pytest.fixture
-def execution_service() -> tuple[JobExecutionService, _StepExecutor]:
-    step_executor = _StepExecutor()
+def execution_service() -> tuple[JobExecutionService, _AgentExecutionPort]:
+    execution_port = _AgentExecutionPort()
     service = JobExecutionService(
-        agent_execution_service=step_executor,  # type: ignore[arg-type]
+        agent_execution_service=execution_port,  # type: ignore[arg-type]
         job_event_bus=_JobEventBus(),  # type: ignore[arg-type]
     )
-    return service, step_executor
+    return service, execution_port
 
 
 @pytest.mark.parametrize(
@@ -65,11 +65,11 @@ def execution_service() -> tuple[JobExecutionService, _StepExecutor]:
 @pytest.mark.parametrize("resume_checkpoint_id", [None, "original-checkpoint"])
 @pytest.mark.asyncio
 async def test_run_forwards_full_execution_binding_and_message_identity(
-    execution_service: tuple[JobExecutionService, _StepExecutor],
+    execution_service: tuple[JobExecutionService, _AgentExecutionPort],
     execution_binding: ExecutionBinding,
     resume_checkpoint_id: str | None,
 ) -> None:
-    service, step_executor = execution_service
+    service, execution_port = execution_service
     job = JobRuntimeState(
         job_id="job_runtime",
         session_id="ses_runtime",
@@ -86,7 +86,7 @@ async def test_run_forwards_full_execution_binding_and_message_identity(
     result = await service.run(job)
 
     assert result == "已执行"
-    assert step_executor.execution_pause is job.execution_pause
+    assert execution_port.execution_pause is job.execution_pause
     assert current_execution_pause() is None
     assert service._bus.events[-1] == {
         "job_id": "job_runtime", "event_type": EventType.JOB_COMPLETED,
@@ -94,7 +94,7 @@ async def test_run_forwards_full_execution_binding_and_message_identity(
         "agent_id": "job_service",
     }
     assert job.status == JobStatus.completed
-    assert step_executor.calls == [
+    assert execution_port.calls == [
         {
             "session_id": "ses_runtime",
             "message": "原始消息",

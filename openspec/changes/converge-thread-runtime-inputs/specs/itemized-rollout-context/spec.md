@@ -103,7 +103,7 @@ Turn acceptance SHALL 由唯一目标 SessionThread 持有。`acceptance_idempot
 
 #### Scenario: 内部 execution 缺少显式 binding
 
-- **WHEN** StepRunner 或 provider/checkpoint/failure-finalization 路径无法取得目标 `(session_id, thread_id)` 的 internal `ExecutionAdmission`
+- **WHEN** ExecutionRunner 或 provider/checkpoint/failure-finalization 路径无法取得目标 `(session_id, thread_id)` 的 internal `ExecutionAdmission`
 - **THEN** 系统显式 fail closed，不启动 Provider、不创建 placeholder Turn/root，也不从 source Turn、物理邻接或调用栈推断 admission
 
 #### Scenario: 老的内部执行不伪造对话根

@@ -1,3 +1,4 @@
+import { observeRealtime } from '../../../support/workbench/realtime.mjs';
 import { writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -59,6 +60,15 @@ try {
   const sampleHeap = async () => Object.fromEntries((await pageCdp.send('Performance.getMetrics')).metrics
     .map(({ name, value }) => [name, value])).JSHeapUsedSize;
   page.on('pageerror', error => evidence.errors.push(String(error)));
+  if (process.env.BACKYARD_ACTIVITY_SCENARIO === 'summary') {
+    evidence.frames = [];
+    observeRealtime(page, { data(request, {event, data}) {
+      if (!request.path.includes('/transcript/events') || !event) return;
+      const payload = data?.payload;
+      evidence.frames.push({event, phase:evidence.phase, seq:data?.event_seq, cursor:payload?.snapshot_seq, model:data?.model_call_id,
+        tools:payload?.tool_calls?.length, handoff:data?.history_handoff ?? payload?.history_handoff});
+    }});
+  }
   await page.goto(process.env.BACKYARD_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
 

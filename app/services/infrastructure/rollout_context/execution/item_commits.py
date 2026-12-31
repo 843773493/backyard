@@ -22,7 +22,12 @@ from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.hashing import (
     sha256_jcs,
 )
-from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
+from app.domain.itemized.identity.item_projection import (
+    ItemProjectionIdentity,
+    ItemProjectionManifest,
+    ProjectionGroup,
+    ToolExecutionEvidence,
+)
 from app.domain.itemized.identity.tool_call_identity import (
     provider_tool_call_id,
     scoped_tool_call_id,
@@ -98,6 +103,21 @@ def freeze_tool_result(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _HistoryCoordinate:
+    """从索引核对未交接范围，不打开正文。"""
+
+    item_id: str
+    semantic_kind: str
+    status: str
+    tool_call_id: str | None
+    projection_identity: ItemProjectionIdentity | None
+    projection_group: ProjectionGroup | None
+    tool_execution: ToolExecutionEvidence | None
+    producer_ref: Mapping[str, object]
+    has_read_file_image: bool
+
+
 @dataclass(slots=True)
 class TranscriptCommit:
     """仅在这一批的写入成功后，向展示队列交接同一视图的水位和成员。"""
@@ -107,38 +127,107 @@ class TranscriptCommit:
     selected: frozenset[str] = frozenset()
 
     @staticmethod
-    def anchor_candidates(items: Sequence[CanonicalItemRecord]) -> dict[str, tuple[str, dict[str, object]]]:
+    def anchor_candidates(
+        items: Sequence[CanonicalItemRecord | _HistoryCoordinate], blocks: Sequence[tuple[str, str, int, str]] = (),
+    ) -> dict[str, tuple[str, dict[str, object]]]:
         """等待提交时只保留定位字段，不让展示队列持有正文或图片。"""
         candidates: dict[str, tuple[str, dict[str, object]]] = {}
-        block_ids: dict[object, int] = {}
+        block_ids: dict[tuple[object, ...], int] = {}
+        # 采用整个 AIMessage 时，原 part 身份位于消息组末项。只在本次闭合的同一请求内匹配。
+        coordinates: dict[tuple[str, bool], list[tuple[str, int]]] = {}
+        for model, block, index, carrier in blocks:
+            if carrier not in {"text", "output_text", "reasoning", "reasoning_content", "reasoning_items",
+                               "thinking", "redacted_thinking", "reasoning_summary"}:
+                continue
+            coordinates.setdefault((model, carrier not in {"text", "output_text"}), []).append((block, index))
         calls_with_tools = {identity.model_call_id for item in items
                             if item.semantic_kind == "tool_call" and item.status == "completed"
                             and (identity := item.projection_identity) is not None}
-        for item in items:
-            if item.status != "completed":
-                continue
+        for position, item in enumerate(items):
             identity = item.projection_identity
             if (call_id := item.tool_call_id) is not None:
+                if item.status != "completed":
+                    continue
+                # 模型请求也可能保留同一结果的 ToolMessage。它没有 attempt 身份，
+                # 不能作为执行交接依据，也不能覆盖原工具结果的精确定位。
+                if (item.semantic_kind == "tool_result" and item.tool_execution is None
+                        and identity is not None and identity.projection_message_id is not None):
+                    continue
                 if identity is not None and identity.model_call_id is not None:
                     call_id = scoped_tool_call_id(identity.model_call_id, provider_tool_call_id(identity, call_id))
+                attempt = None
+                if item.semantic_kind == "tool_result":
+                    if item.tool_execution is not None:
+                        attempt = item.tool_execution.tool_attempt_id
+                    elif (identity is not None and identity.model_call_id and item.producer_ref.get("producer_kind") == "tool"
+                          and item.producer_ref.get("invocation_id") == identity.model_call_id):
+                        # 启动前拒绝有原结果身份，但没有执行耗时证据。沿同一结果生产者交接。
+                        attempt = item.producer_ref["producer_id"]
                 candidates[item.item_id] = ("tool.items_committed", {
                     "item_id": item.item_id, "tool_call_id": call_id,
                     "is_result": item.semantic_kind == "tool_result",
+                    **({"tool_attempt_id": attempt} if attempt else {}),
                     **({"carrier_type": "image"} if item.has_read_file_image else {}),
                 })
-            elif (item.turn_id is not None and identity is not None and identity.block_id is not None
+            elif (identity is not None and identity.model_call_id is not None
                   and (item.semantic_kind == "reasoning" or item.semantic_kind == "assistant_output"
-                       and identity.model_call_id in calls_with_tools)):
+                       and (item.status != "completed" or identity.model_call_id in calls_with_tools))):
                 # 同批工具声明确认这是过程输出。其它可能成为最终回复的正文等 Turn 终态交接。
-                block_ids[identity.block_id] = block_ids.get(identity.block_id, 0) + 1
+                model = identity.model_call_id
+                block, index = identity.block_id, identity.block_index
+                if block is None:
+                    choices = coordinates.get((model, item.semantic_kind == "reasoning"), ())
+                    if not choices:
+                        continue
+                    group = item.projection_group
+                    ordinal = group.ordinal if group else 0
+                    end = position + group.size - ordinal - 1 if group else position
+                    if end >= len(items) or not (last := items[end].projection_identity) or last.model_call_id != model:
+                        continue
+                    ref = next((part for part in last.content_part_refs if part.index == ordinal), None)
+                    carrier = identity.reasoning_carrier
+                    provider_id = carrier.id if carrier and carrier.id else ref.id if ref else None
+                    provider_index = carrier.index if carrier and carrier.index is not None else ref.index if ref else None
+                    if provider_id is not None or provider_index is not None:
+                        choices = [(key, i) for key, i in choices
+                                   if (provider_id is None or key == f"{model}:block:{provider_id}")
+                                   and (provider_index is None or provider_index == i)]
+                    if len(choices) != 1:
+                        continue
+                    block, index = choices[0]
+                key = (model, block, index)
+                block_ids[key] = block_ids.get(key, 0) + 1
                 candidates[item.item_id] = ("block.items_committed", {
-                    "item_id": item.item_id, "block_id": identity.block_id,
-                    "model_call_id": identity.model_call_id, "block_index": identity.block_index,
+                    "item_id": item.item_id, "block_id": block, "model_call_id": model, "block_index": index,
                 })
         if block_ids:
             return {key: (event, item) for key, (event, item) in candidates.items()
-                    if event != "block.items_committed" or block_ids[item["block_id"]] == 1}
+                    if event != "block.items_committed" or block_ids[item["model_call_id"], item["block_id"], item["block_index"]] == 1}
         return candidates
+
+    @staticmethod
+    def pending_coordinates(
+        connection: sqlite3.Connection, pending: Mapping[str, object],
+    ) -> dict[str, tuple[str, dict[str, object]]]:
+        """仅在交付缺口按未结 ModelCall 批量定位，适用于声明和结果分处不同提交的情况。"""
+        rows = connection.execute(
+            "SELECT item.item_id,item.semantic_kind,item.status,item.tool_call_id,item.projection_manifest_json,"
+            "item.producer_ref_json,preview.phase FROM json_each(?) scope CROSS JOIN item_catalog item INDEXED BY item_catalog_model_tool_index "
+            "ON json_extract(item.projection_manifest_json,'$.projection_identity.model_call_id')=scope.value "
+            "LEFT JOIN item_projections preview USING(item_sequence) "
+            "WHERE item.execution_id=? AND item.turn_id IS ? "
+            "AND item.semantic_kind IN ('tool_call','tool_result','reasoning','assistant_output') "
+            "ORDER BY item.item_sequence",
+            (json.dumps(pending["models"]), pending["execution_id"], pending["turn_id"]),
+        )
+        items = []
+        for item_id, kind, status, call, raw, producer, phase in rows:
+            manifest = ItemProjectionManifest.from_dict(json.loads(raw))
+            items.append(_HistoryCoordinate(
+                item_id, kind, status, call, manifest.projection_identity, manifest.projection_group,
+                manifest.tool_execution, json.loads(producer), phase == "tool_result_image",
+            ))
+        return TranscriptCommit.anchor_candidates(items, pending["blocks"])
 
     @staticmethod
     def selected_items(
@@ -148,7 +237,7 @@ class TranscriptCommit:
             "SELECT requested.value FROM json_each(?) requested "
             "CROSS JOIN context_membership_item_ids item ON item.item_id=requested.value "
             "CROSS JOIN context_view_item_blocks ref USING(block_id) "
-            "WHERE ref.view_id=? AND item.visible=1 AND item.context_selected=1",
+            "WHERE ref.view_id=? AND item.visible=1",
             (json.dumps(item_ids), view_id),
         ))
 

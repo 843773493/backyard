@@ -184,8 +184,7 @@ async def test_non_preserve_gateway_shutdown_drains_resources_before_auxiliary_e
                 "X-Backyard-Target-Gateway-Id": owner["gateway_id"],
                 "X-Backyard-Workspace-Id": owner["workspace_id"],
             })
-            url = target["services"]["workspace_api"]["local_url"]
-            health = await client.get(url + "/api/v1/health")
+            health = await client.get("/api/v1/health")
             assert health.status_code == 200, health.text
             pids["workspace_api"] = health.json()["process_id"]
             pid = pids["workspace_api"]
@@ -231,11 +230,12 @@ async def test_non_preserve_gateway_shutdown_drains_resources_before_auxiliary_e
             for kind in ("terminal", "browser"):
                 for scope in ("thread", "workspace"):
                     reply = await client.post(f"/api/v1/resources/{kind}s", json={
-                        "session_id": sid, "retention_scope": scope,
+                        "retention_scope": scope,
+                        **({"session_id": sid, "thread_id": thread_id} if scope == "thread" else {}),
                     })
                     assert reply.status_code == 200, reply.text
                     resource = reply.json()["data"]
-                    assert len(resource["thread_associations"]) == 1
+                    assert resource["source_thread"] == ({"session_id": sid, "thread_id": thread_id} if scope == "thread" else None)
                     assert resource["reconciliation_status"] == "verified"
                     before.append(resource)
                 ready = await wait_for_developer_tools_plugins(
@@ -259,8 +259,8 @@ async def test_non_preserve_gateway_shutdown_drains_resources_before_auxiliary_e
             for original in (item for item in before if item["kind"] == kind):
                 record = next(item for item in records if item["resource_id"] == original["resource_id"])
                 assert record["reconciliation_status"] == "verified", record
-                assert record["thread_associations"] == [], record
-                assert record["owner_revision"] > original["owner_revision"], record
+                assert record["source_thread"] == original["source_thread"], record
+                assert record["owner_revision"] == original["owner_revision"] + int(original["retention_scope"] == "thread"), record
                 assert record["status"] == ("deleted" if original["retention_scope"] == "thread" else "running"), record
                 if original["retention_scope"] == "workspace":
                     if kind == "terminal":

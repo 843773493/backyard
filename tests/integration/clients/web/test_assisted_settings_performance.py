@@ -91,11 +91,13 @@ def _measure(replay, evidence, workspace, *, probe):
                 assert declared["function"]["name"] == "invoke_extension_tool"
                 assert arguments["tool_name"] == operation + "_settings"
                 data = json.loads(output)["result"]
-                assert data["workspace_id"] == evidence["owner"]["workspace_id"]
-                assert data["gateway_id"] == evidence["owner"]["gateway_id"] and data["agent_id"] == "default"
+                target = data["sources"]["workspace"]["target"] if operation == "search" else data
+                assert target["workspace_id"] == evidence["owner"]["workspace_id"]
+                assert target["gateway_id"] == evidence["owner"]["gateway_id"]
                 item = data["items"][0]
                 assert item["scope"] == "workspace"
                 if operation == "read":
+                    assert data["agent_id"] == "default"
                     assert item["id"] == "automatic" and item["effective"] == {"enabled": False}
                 else:
                     assert item["id"].endswith("/automatic") and item["domain"] == "field"

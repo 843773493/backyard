@@ -11,10 +11,41 @@
 * { box-sizing: border-box; }
 small { font-size: var(--bkyd-font-size-small); }
 .react-session-content { height: 100%; min-height: 0; }
-button, input, textarea, select { font: inherit; color: inherit; }
-button { cursor: pointer; }
-button:disabled { cursor: default; opacity: .5; }
-button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 1px solid var(--bkyd-focus-border); }
+/* 基础规则先重置再按原生用途配色。专用控件和业务变体留在层外。 */
+@layer surfaceReset, surfaceControls;
+@layer surfaceReset {
+  button, input, textarea, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; opacity: .5; }
+  :is(button, input, textarea, select):focus-visible { outline: 1px solid var(--bkyd-focus-border); outline-offset: -1px; }
+}
+@layer surfaceControls {
+  :where(button:not([role], [aria-pressed], [aria-haspopup], [data-bkyd-button-slot]), select, textarea,
+    input:not([type=checkbox], [type=radio], [type=range], [type=color], [type=file], [type=hidden], [type=image])) {
+    min-height: 24px;
+    padding: 2px 6px;
+    border: 1px solid var(--bkyd-input-border);
+    border-radius: var(--bkyd-radius-small);
+    background-color: var(--bkyd-input-background);
+    color: var(--bkyd-input-foreground);
+    &:disabled { color: var(--bkyd-text-disabled); }
+    &:is(select) {
+      background-color: var(--bkyd-dropdown-background);
+      color: var(--bkyd-dropdown-foreground);
+    }
+    &:is(button) {
+      background-color: var(--bkyd-button-secondary-background);
+      border-color: var(--bkyd-button-secondary-border);
+      color: var(--bkyd-button-secondary-foreground);
+      &:enabled:hover { background-color: var(--bkyd-button-secondary-hover-background); }
+      &:enabled:active { background-color: var(--bkyd-toolbar-active-background); }
+      &:disabled {
+        opacity: 1;
+        color: color-mix(in srgb, var(--bkyd-button-secondary-foreground) 65%, var(--bkyd-button-secondary-background));
+      }
+    }
+  }
+}
 pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .anchored-overlay-positioner { z-index: 2575; width: max-content; max-width: calc(100vw - 16px); outline: none; }
 .react-session-overlays .workspace-dialog { max-width: 100%; }

@@ -25,7 +25,7 @@ from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.gateway_secrets.client import GatewaySecretsClient
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from app.services.orchestration.agent_execution_service import AgentExecutionService
-from app.services.orchestration.execution_step.runner import (
+from app.services.orchestration.execution.runner import (
     apply_queued_reasoning_effort,
 )
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
@@ -142,7 +142,7 @@ def acquire_runtime(runtime_case: RuntimeCase):
         nonlocal sequence
         sequence += 1
         binding = model_plan if model_plan is not None else runtime_case.config.freeze_model_plan_binding("default", "default")
-        lease = await runtime_case.executor._acquire_step_agent(
+        lease = await runtime_case.executor._acquire_execution_agent(
             admission=ExecutionAdmission(session_id="session-network", thread_id="thread-network",
                 execution_id=f"execution-{sequence}", job_id=f"job-{sequence}",
                 admission_idempotency_key=f"admission-{sequence}", execution_origin="turn", turn_id=f"turn-{sequence}"),

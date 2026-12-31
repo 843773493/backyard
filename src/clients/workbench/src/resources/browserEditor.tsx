@@ -1,3 +1,4 @@
+import { IInstantiationService } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { HtmlPreview, HtmlPreviewInput } from './htmlPreview.js';
 import { ITextFileService } from '../../upstream/src/vs/workbench/services/textfile/common/textfiles.js';
 import { browserCaptureDownload } from '../../../web/src/api/workspaceResources.js';
@@ -28,7 +29,7 @@ import { IEditorGroup } from '../../upstream/src/vs/workbench/services/editor/co
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { workspaceRequestKey, type GatewayWorkspaceRequestTarget, type WorkspaceOwner, type WorkspaceRequestSelection } from '../../../web/src/api/workspaceIdentity.js';
-import { getWorkspaceResource, type ResourceThreadRef } from '../../../web/src/api/workspaceResources.js';
+import { getWorkspaceResource } from '../../../web/src/api/workspaceResources.js';
 import type { APIResponse } from '../../../web/src/types/backend.js';
 import { requestJson, unwrapApiData, workspaceHeader } from '../../../web/src/api/http.js';
 import WorkspaceRuntimePreviewArea, { type WorkspaceRuntimePreviewTab } from '../../../web/src/components/workspace/WorkspaceRuntimePreviewArea.js';
@@ -65,9 +66,9 @@ async function chooseBrowserHtml(quick: IQuickInputService, owner: WorkspaceOwne
 CommandsRegistry.registerCommand(CHOOSE_BROWSER_HTML, (accessor, owner: WorkspaceOwner, route?: GatewayWorkspaceRequestTarget) =>
   chooseBrowserHtml(accessor.get(IQuickInputService), owner, route));
 
-CommandsRegistry.registerCommand(OPEN_BROWSER_EDITOR, (accessor, owner: WorkspaceOwner, browserId: string, thread?: ResourceThreadRef, groupId?: number, route?: GatewayWorkspaceRequestTarget) => {
+CommandsRegistry.registerCommand(OPEN_BROWSER_EDITOR, (accessor, owner: WorkspaceOwner, browserId: string, groupId?: number, route?: GatewayWorkspaceRequestTarget) => {
   const options: BrowserEditorOptions = { pinned: true, route };
-  return accessor.get(IEditorService).openEditor(new BrowserEditorInput(owner, browserId, thread), options, groupId);
+  return accessor.get(IEditorService).openEditor(new BrowserEditorInput(owner, browserId), options, groupId);
 });
 
 interface BrowserEditorOptions extends IEditorOptions { route?: GatewayWorkspaceRequestTarget }
@@ -147,7 +148,7 @@ export class BrowserEditorInput extends EditorInput {
   readonly resource: URI;
   route?: GatewayWorkspaceRequestTarget;
 
-  constructor(readonly owner: WorkspaceOwner, readonly browserId: string, readonly thread?: ResourceThreadRef) {
+  constructor(readonly owner: WorkspaceOwner, readonly browserId: string) {
     super();
     this.resource = URI.from({ scheme: 'backyard-browser', authority: owner.gatewayId, path: `/${owner.workspaceId}/${browserId}` });
   }
@@ -164,28 +165,27 @@ class BrowserEditorSerializer implements IEditorSerializer {
   canSerialize(editor: EditorInput): boolean { return editor instanceof BrowserEditorInput; }
   serialize(editor: EditorInput): string | undefined {
     if (!(editor instanceof BrowserEditorInput)) return undefined;
-    return JSON.stringify([editor.owner.gatewayId, editor.owner.workspaceId, editor.browserId, editor.thread?.session_id, editor.thread?.thread_id]);
+    return JSON.stringify([editor.owner.gatewayId, editor.owner.workspaceId, editor.browserId]);
   }
   deserialize(_instantiation: unknown, serialized: string): BrowserEditorInput | undefined {
     const value: unknown = JSON.parse(serialized);
-    if (!Array.isArray(value) || value.length !== 5) return undefined;
-    const [gatewayId, workspaceId, browserId, sessionId, threadId] = value;
+    if (!Array.isArray(value) || value.length !== 3) return undefined;
+    const [gatewayId, workspaceId, browserId] = value;
     if (typeof gatewayId !== 'string' || !gatewayId || typeof workspaceId !== 'string' || !workspaceId
       || typeof browserId !== 'string' || !/^browser_[a-z0-9]+$/.test(browserId)) return undefined;
-    const thread = typeof sessionId === 'string' && typeof threadId === 'string'
-      ? { session_id: sessionId, thread_id: threadId } : undefined;
-    return new BrowserEditorInput({ gatewayId, workspaceId }, browserId, thread);
+    return new BrowserEditorInput({ gatewayId, workspaceId }, browserId);
   }
 }
 
 /** 已有 Browser 只卸载 attach，HTML 文件预览同时释放专属浏览器。 */
-class BrowserEditorPane extends EditorPane {
+export class BrowserEditorPane extends EditorPane {
   static readonly ID = 'backyard.editor.browserPane';
   private container!: HTMLElement;
   private surface?: ReactSurface;
   private loading?: AbortController;
 
-  constructor(group: IEditorGroup, @ITelemetryService telemetry: ITelemetryService, @IThemeService themes: IThemeService,
+  constructor(group: IEditorGroup,
+    @IInstantiationService private readonly instantiation: IInstantiationService, @ITelemetryService telemetry: ITelemetryService, @IThemeService themes: IThemeService,
     @IStorageService storage: IStorageService, @ILogService private readonly log: ILogService,
     @ITextFileService private readonly textFiles: ITextFileService,
     @INotificationService private readonly notifications: INotificationService,
@@ -225,7 +225,7 @@ class BrowserEditorPane extends EditorPane {
     const input = this.input;
     if (!this.isVisible() || this.surface) return;
     if (input instanceof HtmlPreviewInput) {
-      this.surface = new ReactSurface(this.container, productStyles, message => this.log.error(message));
+      this.surface = this.instantiation.createInstance(ReactSurface, this.container, productStyles, message => this.log.error(message));
       this.surface.render(<div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
         <HtmlPreview workspace={input.workspace} path={input.path} editor={{ file: input.file, textFiles: this.textFiles }}
           onError={message => this.notifications.error(message)} />
@@ -235,7 +235,7 @@ class BrowserEditorPane extends EditorPane {
     if (!(input instanceof BrowserEditorInput)) return;
     const controller = new AbortController();
     this.loading = controller;
-    const surface = new ReactSurface(this.container, productStyles, message => this.log.error(message));
+    const surface = this.instantiation.createInstance(ReactSurface, this.container, productStyles, message => this.log.error(message));
     this.surface = surface;
     surface.render(<ListFeedback kind="loading" message={t('workspace.runtime.browser') + '…'} />);
     const route = input.route;
@@ -261,10 +261,9 @@ class BrowserEditorPane extends EditorPane {
     if (resource.kind !== 'browser' || resource.resource_id !== input.browserId || resource.status === 'deleted') {
       throw new Error('来源浏览器已删除或不再可用');
     }
-    const thread = resource.retention_scope === 'thread' ? input.thread : undefined;
     return {
       previewType: 'browser', browserId: input.browserId, path: input.resource.toString(), name: t('workspace.runtime.browser'),
-      attachUrl: buildGatewayAttachUrl('browser', key, input.browserId, true, thread),
+      attachUrl: buildGatewayAttachUrl('browser', key, input.browserId, true),
     };
   }
 
@@ -277,6 +276,10 @@ class BrowserEditorPane extends EditorPane {
 
   override clearInput(): void { this.release(); super.clearInput(); }
   override layout(dimension: Dimension): void { this.container.style.height = `${dimension.height}px`; }
+  get activePageId(): string | undefined {
+    return this.surface?.content.querySelector('iframe')?.contentDocument?.documentElement.dataset.activePageId || undefined;
+  }
+
   override focus(): void { this.surface?.focus('iframe'); }
   override dispose(): void { this.release(); super.dispose(); }
 }

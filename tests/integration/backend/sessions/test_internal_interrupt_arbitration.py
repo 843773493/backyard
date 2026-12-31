@@ -24,7 +24,7 @@ from app.core.session_control_store import SessionControlStore
 from app.core.session_interrupt_state import SessionInterruptState
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.internal_v2.common import JobStatus
-from app.services.orchestration.execution_step.model_call import StepModelCallAdapter
+from app.services.orchestration.execution.model_call import ExecutionModelCallAdapter
 from tests.integration.backend.sessions.test_thread_runtime_runner import RuntimeCase
 from tests.support.rollout.execution import _session
 
@@ -40,7 +40,7 @@ async def test_internal_http_interrupt_and_final_commit_have_one_winner(
     container = case.runner.container
     session_id, thread_id = await _session(case.runner)
     entered, release = threading.Event(), threading.Event()
-    converge = StepModelCallAdapter.converge_final_message
+    converge = ExecutionModelCallAdapter.converge_final_message
 
     def pause_final(adapter, message):
         if winner == "completion":
@@ -51,7 +51,7 @@ async def test_internal_http_interrupt_and_final_commit_have_one_winner(
         if winner == "interrupt":
             converge(adapter, message)
 
-    monkeypatch.setattr(StepModelCallAdapter, "converge_final_message", pause_final)
+    monkeypatch.setattr(ExecutionModelCallAdapter, "converge_final_message", pause_final)
     prepared = internal_message_factory.build(
         kind="generated_session_result", control="处理内部任务结果。",
         sections=(PromptSection("control_context", {"source": "interrupt_product"}),

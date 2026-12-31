@@ -213,3 +213,10 @@
   --vscode-welcomePage-tileHoverBackground: var(--bkyd-hover-background);
   --vscode-walkthrough-stepTitle-foreground: var(--bkyd-reading-foreground);
 }
+
+/* 原生模态框在顶层绘制，透明控件需要主题底面。保留业务对话框的显式样式。 */
+:where(dialog:has(> .backyard-portal-surface)) {
+  color: var(--vscode-foreground);
+  background: var(--vscode-editorWidget-background);
+  border: 1px solid var(--vscode-widget-border, transparent);
+}

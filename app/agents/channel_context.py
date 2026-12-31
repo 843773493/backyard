@@ -95,7 +95,7 @@ def install_channel_context(manager: ContextSourceManager, session_id: str, thre
             continue
         manager.register(ContextSourceDescriptor(
             source_id=identity, source_kind=identity, name=name, description=name, internal_locator=identity,
-            replaces_retained_history=True, inactive_revision="channel:inactive",
+            replaces_retained_history=True, inactive_revision="channel:inactive", inherit_cut=False,
         ), tracking_status="tracked", rebuild=rebuild)
         manager.observe(identity, content, revision=sha256_jcs(content) if content else "channel:inactive",
                         rebuild=rebuild).require_tracked()

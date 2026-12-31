@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
+from app.abstractions.terminal.execution_monitor import TerminalCommandSource
 from app.abstractions.terminal.resources import completed_on_create
 from app.abstractions.workspace_resources import (
     ResourceRequestError,
@@ -25,7 +26,9 @@ from app.services.business.workspace_resources.facts import (
 from app.services.business.workspace_resources.operations import (
     resource_operation_dispatch,
 )
-from app.services.business.workspace_resources.records import OwnedResourceRecord
+from app.services.business.workspace_resources.records import (
+    OwnedResourceRecord,
+)
 
 if TYPE_CHECKING:
     from app.services.business.workspace_resources.operations import ResourceOperations
@@ -53,7 +56,6 @@ async def cancel_pending_creation(
         if receipt.get("outcome") != "not_created" or receipt.get("resource") is not None:
             raise ValueError("取消创建未取得明确的未创建证明")
         record.status = "deleted"
-        record.thread_associations.clear()
         record.reconciliation_status = "verified"
         record.pending_creation_lease_id = None
         record.error = None
@@ -70,7 +72,9 @@ async def create_resource(
     owner: WorkspaceResourceOwner, *, operation: ResourceOperations, retention_scope: RetentionScope, title: str,
     create: Callable[[OwnedResourceRecord], Awaitable[ResourceSnapshot]],
     prepare: Callable[[OwnedResourceRecord], Awaitable[None]] | None = None,
+    command_source: TerminalCommandSource | None = None,
     persistent_browser: bool = False,
+    creator_kind: Literal["user", "agent"] | None = None,
 ) -> ResourceSnapshot:
     operation._assert_open()
     ref = operation._thread
@@ -80,7 +84,8 @@ async def create_resource(
         resource_id=f"{prefix}_{create_uuid_hex()}",
         workspace_id=owner.workspace_id, source_thread=ref,
         retention_scope=retention_scope, title=title,
-        created_at=stamp, updated_at=stamp, thread_associations=[] if ref is None else [ref],
+        created_at=stamp, updated_at=stamp,
+        creator_kind=creator_kind, command_source=command_source,
         browser_profile=("persistent" if persistent_browser else "isolated") if owner.kind == "browser" else None,
     )
     lock = asyncio.Lock()
@@ -173,7 +178,6 @@ async def _close_unstarted_creation(
         lifetime_scope=record.retention_scope, created_by_turn_id=created_by_turn_id,
     )
     record.status = "deleted"
-    record.thread_associations.clear()
     record.reconciliation_status = "verified"
     record.error = None
     record.updated_at = owner._now()
@@ -198,7 +202,6 @@ async def _record_creation_failure(
     outcome = receipt.get("outcome")
     if outcome == "not_created" and receipt.get("resource") is None:
         record.status = "deleted"
-        record.thread_associations.clear()
     elif outcome == "failed":
         runtime = receipt.get("resource")
         expected_status = "failed" if owner.kind == "browser" else "terminated"

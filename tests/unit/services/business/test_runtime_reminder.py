@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from app.domain.itemized.mutation_intents import ApplySourceLifecycleDecision
 from app.services.business.runtime_reminder import (
     submit_execution_interruption_reminder,
@@ -71,3 +73,27 @@ def test_submit_execution_interruption_reminder_submits_tool_reminder_without_ch
     assert "python_exec" in decision.content
     assert decision.extensions["backyard.checkpoint.annotations"]["value"]["phase"] == "tool"
     assert decision.extensions["backyard.checkpoint.annotations"]["value"]["tool_name"] == "python_exec"
+
+
+@pytest.mark.parametrize(("source", "reason"), [
+    ("job_startup_timeout", "启动超时"), ("scope_deadline_exceeded", "达到执行时限"),
+    ("tool_dispatch_timeout", "工具分派超时"), ("job_timeout", "长时间没有真实进展"),
+])
+def test_timeout_reminder_reports_its_cause(source: str, reason: str) -> None:
+    owner = FakeMutationIntentOwner()
+    submit_execution_interruption_reminder(
+        checkpointer=owner, session_id="session", thread_id=THREAD_ID, active_tool_name=None,
+        checkpoint_source=source, event_identity="event", execution_id="execution",
+    )
+    notice, = owner.intents
+    assert reason in notice.content and "执行丢失" not in notice.content
+
+
+def test_execution_loss_cannot_be_submitted_outside_terminal_transaction() -> None:
+    owner = FakeMutationIntentOwner()
+    with pytest.raises(ValueError, match="execution_lost"):
+        submit_execution_interruption_reminder(
+            checkpointer=owner, session_id="session", thread_id=THREAD_ID, active_tool_name=None,
+            checkpoint_source="execution_lost", event_identity="event", execution_id="execution",
+        )
+    assert not owner.intents

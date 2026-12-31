@@ -1104,7 +1104,14 @@ export interface ThreadExecutionControlDTO {
   turn_id?: string | undefined;
   composer_operation_id?: string | undefined;
   interrupt_receipt?: ThreadInterruptReceiptDTO | undefined;
-  pause_id?: string | undefined;
+  pause_id?:
+    | string
+    | undefined;
+  /** 仅由本次执行的暂停门提供。缺失表示当前观察无法确认。 */
+  model_in_flight?: boolean | undefined;
+  tools_in_flight?: number | undefined;
+  paused_duration_ms?: number | undefined;
+  paused_at?: string | undefined;
 }
 
 export interface JobDTO {
@@ -2873,35 +2880,16 @@ export interface SessionForkGoalSelection {
 }
 
 export interface SessionForkResourceChoice {
-  resource_uri?: string | undefined;
+  resource_uri: string;
   action: string;
-  owner_reference?: SessionForkOwnerReference | undefined;
-}
-
-export interface SessionForkOwnerReference {
-  kind: string;
-  resource_id: string;
-  workspace_id: string;
-  /** attach 的 CAS 预期版本，必须为正数并与当前 owner revision 匹配。 */
-  expected_revision: number;
 }
 
 export interface SessionForkResourceResult {
-  resource_uri?: string | undefined;
+  resource_uri: string;
   action: string;
   availability: string;
   target_uri?: string | undefined;
   reason?: string | undefined;
-  owner_reference?: SessionForkOwnerReference | undefined;
-  owner_resource?:
-    | WorkspaceResourceDTO
-    | undefined;
-  /** 本次 attach 的历史提交事实；当前可用性仍由 owner_resource 核实。 */
-  operation_state?:
-    | string
-    | undefined;
-  /** 本次 attach 的历史提交 revision；尚未提交时省略，当前 owner 版本见 owner_resource.owner_revision。 */
-  committed_revision?: number | undefined;
 }
 
 export interface SessionForkExportReleaseDTO {
@@ -2963,8 +2951,6 @@ export interface SessionForkSourcePointDTO {
   resources: SessionForkResourceSourceDTO[];
   resource_mode: string;
   resource_anchor_mode: string;
-  /** 当前工作区领域 owner 的实时投影，不属于冻结历史快照。 */
-  live_resources: WorkspaceResourceDTO[];
   source_agent_id: string;
   anchor_kind?: string | undefined;
   anchor_preview?: string | undefined;
@@ -3420,8 +3406,9 @@ export interface ResourceNavigationRequest {
   search_options?: ResourceNavigationSearchOptions | undefined;
   read_rules: ResourceNavigationReadRule[];
   response_envelope_bytes: number;
-  /** 来源端读取规则的 URI 基准；只保留匹配身份，不改变目标或授予能力。 */
   response_uri_prefix_bytes: number;
+  /** 来源 owner 签出的确切版本，仅限支持版本绑定的资源。 */
+  binding_revision?: string | undefined;
 }
 
 export interface ResourceNavigationReadRule {
@@ -3499,6 +3486,7 @@ export interface ResourceNavigationResultDTO {
   skip_counts: { [key: string]: number };
   skip_examples: string[];
   effective_depth?: number | undefined;
+  binding_revision?: string | undefined;
 }
 
 export interface ResourceNavigationResultDTO_SkipCountsEntry {
@@ -3541,14 +3529,13 @@ export interface WorkspaceResourceDTO {
   workspace_id: string;
   kind: string;
   retention_scope: string;
-  source_thread: ResourceThreadRef | undefined;
-  thread_associations: ResourceThreadRef[];
+  source_thread:
+    | ResourceThreadRef
+    | undefined;
   /** owner 持久化的传输授权版本，用于版本校验，并与外部 transport_owner_revision 对账。 */
   owner_revision: number;
   status: string;
   reconciliation_status: string;
-  unattached_since?: string | undefined;
-  reclaim_at?: string | undefined;
   available_actions: string[];
   metadata: { [key: string]: any } | undefined;
   created_at: string;
@@ -3562,11 +3549,11 @@ export interface WorkspaceResourceListDTO {
 }
 
 export interface TerminalResourceCreateRequest {
-  /** 工作区级创建可省略来源；临时资源须提供 Session。 */
+  /** 工作区级创建省略来源；临时资源须提供 Session。 */
   session_id?: string | undefined;
   thread_id?: string | undefined;
   retention_scope: string;
-  title: string;
+  title?: string | undefined;
   cwd_relative?: string | undefined;
   cols?: number | undefined;
   rows?: number | undefined;
@@ -3583,7 +3570,6 @@ export interface TerminalAppearanceRequest {
 
 export interface WorkspaceResourceCommandRequest {
   expected_revision: number;
-  thread?: ResourceThreadRef | undefined;
 }
 
 export interface ResourceTransportGrantDTO {
@@ -3610,7 +3596,6 @@ export interface BrowserResourceCreateRequest {
 
 export interface BrowserResourceOperationRequest {
   expected_revision: number;
-  thread?: ResourceThreadRef | undefined;
   action: string;
   payload: { [key: string]: any } | undefined;
 }
@@ -3941,6 +3926,12 @@ export interface TraceEventDTO {
   thread_id: string;
 }
 
+export interface TurnActivityCountsDTO {
+  tool_count: number;
+  reasoning_count: number;
+  subcall_count: number;
+}
+
 export interface TurnActivityStatsDTO {
   /** 由历史 owner 按 Turn acceptance 到 terminal 计算整数毫秒；进行中或无统计投影时为空。不使用消息投影时间或累计工具耗时，生命周期时刻必须合法、带时区且不倒退。 */
   duration_ms?: number | undefined;
@@ -3952,7 +3943,17 @@ export interface TurnActivityStatsDTO {
     | number
     | undefined;
   /** 所属 rollout 中已选 activity 成员的物理 item_sequence 最大值；空 activity 为空，不表示连续成员区间或跨副本稳定身份。 */
-  last_item_sequence?: number | undefined;
+  last_item_sequence?:
+    | number
+    | undefined;
+  /** 同一历史读快照中的逻辑计数，未请求活动时可以缺省。分组仅返回本窗口涉及的组首。 */
+  counts?: TurnActivityCountsDTO | undefined;
+  groups: { [key: string]: TurnActivityCountsDTO };
+}
+
+export interface TurnActivityStatsDTO_GroupsEntry {
+  key: string;
+  value: TurnActivityCountsDTO | undefined;
 }
 
 export interface TurnAttachmentDTO {
@@ -4257,6 +4258,7 @@ export interface TurnHistoryPageDTO {
 }
 
 export interface InternalExecutionHistoryDTO {
+  groups: { [key: string]: TurnActivityCountsDTO };
   history_gaps: TurnHistoryGapDTO[];
   execution_id: string;
   job_id: string;
@@ -4276,6 +4278,11 @@ export interface InternalExecutionHistoryDTO {
     | undefined;
   /** 原 terminal convergence 的提交；未提交时不根据 Job 或 outcome 推断终态。 */
   terminal_commit_id?: number | undefined;
+}
+
+export interface InternalExecutionHistoryDTO_GroupsEntry {
+  key: string;
+  value: TurnActivityCountsDTO | undefined;
 }
 
 export interface TurnJobSummaryDTO {
@@ -13033,6 +13040,10 @@ function createBaseThreadExecutionControlDTO(): ThreadExecutionControlDTO {
     composer_operation_id: undefined,
     interrupt_receipt: undefined,
     pause_id: undefined,
+    model_in_flight: undefined,
+    tools_in_flight: undefined,
+    paused_duration_ms: undefined,
+    paused_at: undefined,
   };
 }
 
@@ -13054,6 +13065,10 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
         ? ThreadInterruptReceiptDTO.fromJSON(object.interrupt_receipt)
         : undefined,
       pause_id: isSet(object.pause_id) ? globalThis.String(object.pause_id) : undefined,
+      model_in_flight: isSet(object.model_in_flight) ? globalThis.Boolean(object.model_in_flight) : undefined,
+      tools_in_flight: isSet(object.tools_in_flight) ? globalThis.Number(object.tools_in_flight) : undefined,
+      paused_duration_ms: isSet(object.paused_duration_ms) ? globalThis.Number(object.paused_duration_ms) : undefined,
+      paused_at: isSet(object.paused_at) ? globalThis.String(object.paused_at) : undefined,
     };
   },
 
@@ -13092,6 +13107,18 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
     if (message.pause_id !== undefined) {
       obj.pause_id = message.pause_id;
     }
+    if (message.model_in_flight !== undefined) {
+      obj.model_in_flight = message.model_in_flight;
+    }
+    if (message.tools_in_flight !== undefined) {
+      obj.tools_in_flight = Math.round(message.tools_in_flight);
+    }
+    if (message.paused_duration_ms !== undefined) {
+      obj.paused_duration_ms = Math.round(message.paused_duration_ms);
+    }
+    if (message.paused_at !== undefined) {
+      obj.paused_at = message.paused_at;
+    }
     return obj;
   },
 
@@ -13113,6 +13140,10 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
       ? ThreadInterruptReceiptDTO.fromPartial(object.interrupt_receipt)
       : undefined;
     message.pause_id = object.pause_id ?? undefined;
+    message.model_in_flight = object.model_in_flight ?? undefined;
+    message.tools_in_flight = object.tools_in_flight ?? undefined;
+    message.paused_duration_ms = object.paused_duration_ms ?? undefined;
+    message.paused_at = object.paused_at ?? undefined;
     return message;
   },
 };
@@ -24660,30 +24691,24 @@ export const SessionForkGoalSelection: MessageFns<SessionForkGoalSelection> = {
 };
 
 function createBaseSessionForkResourceChoice(): SessionForkResourceChoice {
-  return { resource_uri: undefined, action: "", owner_reference: undefined };
+  return { resource_uri: "", action: "" };
 }
 
 export const SessionForkResourceChoice: MessageFns<SessionForkResourceChoice> = {
   fromJSON(object: any): SessionForkResourceChoice {
     return {
-      resource_uri: isSet(object.resource_uri) ? globalThis.String(object.resource_uri) : undefined,
+      resource_uri: isSet(object.resource_uri) ? globalThis.String(object.resource_uri) : "",
       action: isSet(object.action) ? globalThis.String(object.action) : "",
-      owner_reference: isSet(object.owner_reference)
-        ? SessionForkOwnerReference.fromJSON(object.owner_reference)
-        : undefined,
     };
   },
 
   toJSON(message: SessionForkResourceChoice): unknown {
     const obj: any = {};
-    if (message.resource_uri !== undefined) {
+    if (message.resource_uri !== "") {
       obj.resource_uri = message.resource_uri;
     }
     if (message.action !== "") {
       obj.action = message.action;
-    }
-    if (message.owner_reference !== undefined) {
-      obj.owner_reference = SessionForkOwnerReference.toJSON(message.owner_reference);
     }
     return obj;
   },
@@ -24693,93 +24718,30 @@ export const SessionForkResourceChoice: MessageFns<SessionForkResourceChoice> = 
   },
   fromPartial<I extends Exact<DeepPartial<SessionForkResourceChoice>, I>>(object: I): SessionForkResourceChoice {
     const message = createBaseSessionForkResourceChoice();
-    message.resource_uri = object.resource_uri ?? undefined;
+    message.resource_uri = object.resource_uri ?? "";
     message.action = object.action ?? "";
-    message.owner_reference = (object.owner_reference !== undefined && object.owner_reference !== null)
-      ? SessionForkOwnerReference.fromPartial(object.owner_reference)
-      : undefined;
-    return message;
-  },
-};
-
-function createBaseSessionForkOwnerReference(): SessionForkOwnerReference {
-  return { kind: "", resource_id: "", workspace_id: "", expected_revision: 0 };
-}
-
-export const SessionForkOwnerReference: MessageFns<SessionForkOwnerReference> = {
-  fromJSON(object: any): SessionForkOwnerReference {
-    return {
-      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
-      resource_id: isSet(object.resource_id) ? globalThis.String(object.resource_id) : "",
-      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
-      expected_revision: isSet(object.expected_revision) ? globalThis.Number(object.expected_revision) : 0,
-    };
-  },
-
-  toJSON(message: SessionForkOwnerReference): unknown {
-    const obj: any = {};
-    if (message.kind !== "") {
-      obj.kind = message.kind;
-    }
-    if (message.resource_id !== "") {
-      obj.resource_id = message.resource_id;
-    }
-    if (message.workspace_id !== "") {
-      obj.workspace_id = message.workspace_id;
-    }
-    if (message.expected_revision !== 0) {
-      obj.expected_revision = Math.round(message.expected_revision);
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<SessionForkOwnerReference>, I>>(base?: I): SessionForkOwnerReference {
-    return SessionForkOwnerReference.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<SessionForkOwnerReference>, I>>(object: I): SessionForkOwnerReference {
-    const message = createBaseSessionForkOwnerReference();
-    message.kind = object.kind ?? "";
-    message.resource_id = object.resource_id ?? "";
-    message.workspace_id = object.workspace_id ?? "";
-    message.expected_revision = object.expected_revision ?? 0;
     return message;
   },
 };
 
 function createBaseSessionForkResourceResult(): SessionForkResourceResult {
-  return {
-    resource_uri: undefined,
-    action: "",
-    availability: "",
-    target_uri: undefined,
-    reason: undefined,
-    owner_reference: undefined,
-    owner_resource: undefined,
-    operation_state: undefined,
-    committed_revision: undefined,
-  };
+  return { resource_uri: "", action: "", availability: "", target_uri: undefined, reason: undefined };
 }
 
 export const SessionForkResourceResult: MessageFns<SessionForkResourceResult> = {
   fromJSON(object: any): SessionForkResourceResult {
     return {
-      resource_uri: isSet(object.resource_uri) ? globalThis.String(object.resource_uri) : undefined,
+      resource_uri: isSet(object.resource_uri) ? globalThis.String(object.resource_uri) : "",
       action: isSet(object.action) ? globalThis.String(object.action) : "",
       availability: isSet(object.availability) ? globalThis.String(object.availability) : "",
       target_uri: isSet(object.target_uri) ? globalThis.String(object.target_uri) : undefined,
       reason: isSet(object.reason) ? globalThis.String(object.reason) : undefined,
-      owner_reference: isSet(object.owner_reference)
-        ? SessionForkOwnerReference.fromJSON(object.owner_reference)
-        : undefined,
-      owner_resource: isSet(object.owner_resource) ? WorkspaceResourceDTO.fromJSON(object.owner_resource) : undefined,
-      operation_state: isSet(object.operation_state) ? globalThis.String(object.operation_state) : undefined,
-      committed_revision: isSet(object.committed_revision) ? globalThis.Number(object.committed_revision) : undefined,
     };
   },
 
   toJSON(message: SessionForkResourceResult): unknown {
     const obj: any = {};
-    if (message.resource_uri !== undefined) {
+    if (message.resource_uri !== "") {
       obj.resource_uri = message.resource_uri;
     }
     if (message.action !== "") {
@@ -24794,18 +24756,6 @@ export const SessionForkResourceResult: MessageFns<SessionForkResourceResult> = 
     if (message.reason !== undefined) {
       obj.reason = message.reason;
     }
-    if (message.owner_reference !== undefined) {
-      obj.owner_reference = SessionForkOwnerReference.toJSON(message.owner_reference);
-    }
-    if (message.owner_resource !== undefined) {
-      obj.owner_resource = WorkspaceResourceDTO.toJSON(message.owner_resource);
-    }
-    if (message.operation_state !== undefined) {
-      obj.operation_state = message.operation_state;
-    }
-    if (message.committed_revision !== undefined) {
-      obj.committed_revision = Math.round(message.committed_revision);
-    }
     return obj;
   },
 
@@ -24814,19 +24764,11 @@ export const SessionForkResourceResult: MessageFns<SessionForkResourceResult> = 
   },
   fromPartial<I extends Exact<DeepPartial<SessionForkResourceResult>, I>>(object: I): SessionForkResourceResult {
     const message = createBaseSessionForkResourceResult();
-    message.resource_uri = object.resource_uri ?? undefined;
+    message.resource_uri = object.resource_uri ?? "";
     message.action = object.action ?? "";
     message.availability = object.availability ?? "";
     message.target_uri = object.target_uri ?? undefined;
     message.reason = object.reason ?? undefined;
-    message.owner_reference = (object.owner_reference !== undefined && object.owner_reference !== null)
-      ? SessionForkOwnerReference.fromPartial(object.owner_reference)
-      : undefined;
-    message.owner_resource = (object.owner_resource !== undefined && object.owner_resource !== null)
-      ? WorkspaceResourceDTO.fromPartial(object.owner_resource)
-      : undefined;
-    message.operation_state = object.operation_state ?? undefined;
-    message.committed_revision = object.committed_revision ?? undefined;
     return message;
   },
 };
@@ -25120,7 +25062,6 @@ function createBaseSessionForkSourcePointDTO(): SessionForkSourcePointDTO {
     resources: [],
     resource_mode: "",
     resource_anchor_mode: "",
-    live_resources: [],
     source_agent_id: "",
     anchor_kind: undefined,
     anchor_preview: undefined,
@@ -25144,9 +25085,6 @@ export const SessionForkSourcePointDTO: MessageFns<SessionForkSourcePointDTO> = 
         : [],
       resource_mode: isSet(object.resource_mode) ? globalThis.String(object.resource_mode) : "",
       resource_anchor_mode: isSet(object.resource_anchor_mode) ? globalThis.String(object.resource_anchor_mode) : "",
-      live_resources: globalThis.Array.isArray(object?.live_resources)
-        ? object.live_resources.map((e: any) => WorkspaceResourceDTO.fromJSON(e))
-        : [],
       source_agent_id: isSet(object.source_agent_id) ? globalThis.String(object.source_agent_id) : "",
       anchor_kind: isSet(object.anchor_kind) ? globalThis.String(object.anchor_kind) : undefined,
       anchor_preview: isSet(object.anchor_preview) ? globalThis.String(object.anchor_preview) : undefined,
@@ -25189,9 +25127,6 @@ export const SessionForkSourcePointDTO: MessageFns<SessionForkSourcePointDTO> = 
     if (message.resource_anchor_mode !== "") {
       obj.resource_anchor_mode = message.resource_anchor_mode;
     }
-    if (message.live_resources?.length) {
-      obj.live_resources = message.live_resources.map((e) => WorkspaceResourceDTO.toJSON(e));
-    }
     if (message.source_agent_id !== "") {
       obj.source_agent_id = message.source_agent_id;
     }
@@ -25223,7 +25158,6 @@ export const SessionForkSourcePointDTO: MessageFns<SessionForkSourcePointDTO> = 
     message.resources = object.resources?.map((e) => SessionForkResourceSourceDTO.fromPartial(e)) || [];
     message.resource_mode = object.resource_mode ?? "";
     message.resource_anchor_mode = object.resource_anchor_mode ?? "";
-    message.live_resources = object.live_resources?.map((e) => WorkspaceResourceDTO.fromPartial(e)) || [];
     message.source_agent_id = object.source_agent_id ?? "";
     message.anchor_kind = object.anchor_kind ?? undefined;
     message.anchor_preview = object.anchor_preview ?? undefined;
@@ -27882,6 +27816,7 @@ function createBaseResourceNavigationRequest(): ResourceNavigationRequest {
     read_rules: [],
     response_envelope_bytes: 0,
     response_uri_prefix_bytes: 0,
+    binding_revision: undefined,
   };
 }
 
@@ -27915,6 +27850,7 @@ export const ResourceNavigationRequest: MessageFns<ResourceNavigationRequest> = 
       response_uri_prefix_bytes: isSet(object.response_uri_prefix_bytes)
         ? globalThis.Number(object.response_uri_prefix_bytes)
         : 0,
+      binding_revision: isSet(object.binding_revision) ? globalThis.String(object.binding_revision) : undefined,
     };
   },
 
@@ -27977,6 +27913,9 @@ export const ResourceNavigationRequest: MessageFns<ResourceNavigationRequest> = 
     if (message.response_uri_prefix_bytes !== 0) {
       obj.response_uri_prefix_bytes = Math.round(message.response_uri_prefix_bytes);
     }
+    if (message.binding_revision !== undefined) {
+      obj.binding_revision = message.binding_revision;
+    }
     return obj;
   },
 
@@ -28006,6 +27945,7 @@ export const ResourceNavigationRequest: MessageFns<ResourceNavigationRequest> = 
     message.read_rules = object.read_rules?.map((e) => ResourceNavigationReadRule.fromPartial(e)) || [];
     message.response_envelope_bytes = object.response_envelope_bytes ?? 0;
     message.response_uri_prefix_bytes = object.response_uri_prefix_bytes ?? 0;
+    message.binding_revision = object.binding_revision ?? undefined;
     return message;
   },
 };
@@ -28289,6 +28229,7 @@ function createBaseResourceNavigationResultDTO(): ResourceNavigationResultDTO {
     skip_counts: {},
     skip_examples: [],
     effective_depth: undefined,
+    binding_revision: undefined,
   };
 }
 
@@ -28336,6 +28277,7 @@ export const ResourceNavigationResultDTO: MessageFns<ResourceNavigationResultDTO
         ? object.skip_examples.map((e: any) => globalThis.String(e))
         : [],
       effective_depth: isSet(object.effective_depth) ? globalThis.Number(object.effective_depth) : undefined,
+      binding_revision: isSet(object.binding_revision) ? globalThis.String(object.binding_revision) : undefined,
     };
   },
 
@@ -28401,6 +28343,9 @@ export const ResourceNavigationResultDTO: MessageFns<ResourceNavigationResultDTO
     if (message.effective_depth !== undefined) {
       obj.effective_depth = Math.round(message.effective_depth);
     }
+    if (message.binding_revision !== undefined) {
+      obj.binding_revision = message.binding_revision;
+    }
     return obj;
   },
 
@@ -28437,6 +28382,7 @@ export const ResourceNavigationResultDTO: MessageFns<ResourceNavigationResultDTO
     );
     message.skip_examples = object.skip_examples?.map((e) => e) || [];
     message.effective_depth = object.effective_depth ?? undefined;
+    message.binding_revision = object.binding_revision ?? undefined;
     return message;
   },
 };
@@ -28657,12 +28603,9 @@ function createBaseWorkspaceResourceDTO(): WorkspaceResourceDTO {
     kind: "",
     retention_scope: "",
     source_thread: undefined,
-    thread_associations: [],
     owner_revision: 0,
     status: "",
     reconciliation_status: "",
-    unattached_since: undefined,
-    reclaim_at: undefined,
     available_actions: [],
     metadata: undefined,
     created_at: "",
@@ -28679,14 +28622,9 @@ export const WorkspaceResourceDTO: MessageFns<WorkspaceResourceDTO> = {
       kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
       retention_scope: isSet(object.retention_scope) ? globalThis.String(object.retention_scope) : "",
       source_thread: isSet(object.source_thread) ? ResourceThreadRef.fromJSON(object.source_thread) : undefined,
-      thread_associations: globalThis.Array.isArray(object?.thread_associations)
-        ? object.thread_associations.map((e: any) => ResourceThreadRef.fromJSON(e))
-        : [],
       owner_revision: isSet(object.owner_revision) ? globalThis.Number(object.owner_revision) : 0,
       status: isSet(object.status) ? globalThis.String(object.status) : "",
       reconciliation_status: isSet(object.reconciliation_status) ? globalThis.String(object.reconciliation_status) : "",
-      unattached_since: isSet(object.unattached_since) ? globalThis.String(object.unattached_since) : undefined,
-      reclaim_at: isSet(object.reclaim_at) ? globalThis.String(object.reclaim_at) : undefined,
       available_actions: globalThis.Array.isArray(object?.available_actions)
         ? object.available_actions.map((e: any) => globalThis.String(e))
         : [],
@@ -28714,9 +28652,6 @@ export const WorkspaceResourceDTO: MessageFns<WorkspaceResourceDTO> = {
     if (message.source_thread !== undefined) {
       obj.source_thread = ResourceThreadRef.toJSON(message.source_thread);
     }
-    if (message.thread_associations?.length) {
-      obj.thread_associations = message.thread_associations.map((e) => ResourceThreadRef.toJSON(e));
-    }
     if (message.owner_revision !== 0) {
       obj.owner_revision = Math.round(message.owner_revision);
     }
@@ -28725,12 +28660,6 @@ export const WorkspaceResourceDTO: MessageFns<WorkspaceResourceDTO> = {
     }
     if (message.reconciliation_status !== "") {
       obj.reconciliation_status = message.reconciliation_status;
-    }
-    if (message.unattached_since !== undefined) {
-      obj.unattached_since = message.unattached_since;
-    }
-    if (message.reclaim_at !== undefined) {
-      obj.reclaim_at = message.reclaim_at;
     }
     if (message.available_actions?.length) {
       obj.available_actions = message.available_actions;
@@ -28762,12 +28691,9 @@ export const WorkspaceResourceDTO: MessageFns<WorkspaceResourceDTO> = {
     message.source_thread = (object.source_thread !== undefined && object.source_thread !== null)
       ? ResourceThreadRef.fromPartial(object.source_thread)
       : undefined;
-    message.thread_associations = object.thread_associations?.map((e) => ResourceThreadRef.fromPartial(e)) || [];
     message.owner_revision = object.owner_revision ?? 0;
     message.status = object.status ?? "";
     message.reconciliation_status = object.reconciliation_status ?? "";
-    message.unattached_since = object.unattached_since ?? undefined;
-    message.reclaim_at = object.reclaim_at ?? undefined;
     message.available_actions = object.available_actions?.map((e) => e) || [];
     message.metadata = object.metadata ?? undefined;
     message.created_at = object.created_at ?? "";
@@ -28818,7 +28744,7 @@ function createBaseTerminalResourceCreateRequest(): TerminalResourceCreateReques
     session_id: undefined,
     thread_id: undefined,
     retention_scope: "",
-    title: "",
+    title: undefined,
     cwd_relative: undefined,
     cols: undefined,
     rows: undefined,
@@ -28831,7 +28757,7 @@ export const TerminalResourceCreateRequest: MessageFns<TerminalResourceCreateReq
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : undefined,
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
       retention_scope: isSet(object.retention_scope) ? globalThis.String(object.retention_scope) : "",
-      title: isSet(object.title) ? globalThis.String(object.title) : "",
+      title: isSet(object.title) ? globalThis.String(object.title) : undefined,
       cwd_relative: isSet(object.cwd_relative) ? globalThis.String(object.cwd_relative) : undefined,
       cols: isSet(object.cols) ? globalThis.Number(object.cols) : undefined,
       rows: isSet(object.rows) ? globalThis.Number(object.rows) : undefined,
@@ -28849,7 +28775,7 @@ export const TerminalResourceCreateRequest: MessageFns<TerminalResourceCreateReq
     if (message.retention_scope !== "") {
       obj.retention_scope = message.retention_scope;
     }
-    if (message.title !== "") {
+    if (message.title !== undefined) {
       obj.title = message.title;
     }
     if (message.cwd_relative !== undefined) {
@@ -28874,7 +28800,7 @@ export const TerminalResourceCreateRequest: MessageFns<TerminalResourceCreateReq
     message.session_id = object.session_id ?? undefined;
     message.thread_id = object.thread_id ?? undefined;
     message.retention_scope = object.retention_scope ?? "";
-    message.title = object.title ?? "";
+    message.title = object.title ?? undefined;
     message.cwd_relative = object.cwd_relative ?? undefined;
     message.cols = object.cols ?? undefined;
     message.rows = object.rows ?? undefined;
@@ -28922,24 +28848,18 @@ export const TerminalAppearanceRequest: MessageFns<TerminalAppearanceRequest> = 
 };
 
 function createBaseWorkspaceResourceCommandRequest(): WorkspaceResourceCommandRequest {
-  return { expected_revision: 0, thread: undefined };
+  return { expected_revision: 0 };
 }
 
 export const WorkspaceResourceCommandRequest: MessageFns<WorkspaceResourceCommandRequest> = {
   fromJSON(object: any): WorkspaceResourceCommandRequest {
-    return {
-      expected_revision: isSet(object.expected_revision) ? globalThis.Number(object.expected_revision) : 0,
-      thread: isSet(object.thread) ? ResourceThreadRef.fromJSON(object.thread) : undefined,
-    };
+    return { expected_revision: isSet(object.expected_revision) ? globalThis.Number(object.expected_revision) : 0 };
   },
 
   toJSON(message: WorkspaceResourceCommandRequest): unknown {
     const obj: any = {};
     if (message.expected_revision !== 0) {
       obj.expected_revision = Math.round(message.expected_revision);
-    }
-    if (message.thread !== undefined) {
-      obj.thread = ResourceThreadRef.toJSON(message.thread);
     }
     return obj;
   },
@@ -28952,9 +28872,6 @@ export const WorkspaceResourceCommandRequest: MessageFns<WorkspaceResourceComman
   ): WorkspaceResourceCommandRequest {
     const message = createBaseWorkspaceResourceCommandRequest();
     message.expected_revision = object.expected_revision ?? 0;
-    message.thread = (object.thread !== undefined && object.thread !== null)
-      ? ResourceThreadRef.fromPartial(object.thread)
-      : undefined;
     return message;
   },
 };
@@ -29108,14 +29025,13 @@ export const BrowserResourceCreateRequest: MessageFns<BrowserResourceCreateReque
 };
 
 function createBaseBrowserResourceOperationRequest(): BrowserResourceOperationRequest {
-  return { expected_revision: 0, thread: undefined, action: "", payload: undefined };
+  return { expected_revision: 0, action: "", payload: undefined };
 }
 
 export const BrowserResourceOperationRequest: MessageFns<BrowserResourceOperationRequest> = {
   fromJSON(object: any): BrowserResourceOperationRequest {
     return {
       expected_revision: isSet(object.expected_revision) ? globalThis.Number(object.expected_revision) : 0,
-      thread: isSet(object.thread) ? ResourceThreadRef.fromJSON(object.thread) : undefined,
       action: isSet(object.action) ? globalThis.String(object.action) : "",
       payload: isObject(object.payload) ? object.payload : undefined,
     };
@@ -29125,9 +29041,6 @@ export const BrowserResourceOperationRequest: MessageFns<BrowserResourceOperatio
     const obj: any = {};
     if (message.expected_revision !== 0) {
       obj.expected_revision = Math.round(message.expected_revision);
-    }
-    if (message.thread !== undefined) {
-      obj.thread = ResourceThreadRef.toJSON(message.thread);
     }
     if (message.action !== "") {
       obj.action = message.action;
@@ -29146,9 +29059,6 @@ export const BrowserResourceOperationRequest: MessageFns<BrowserResourceOperatio
   ): BrowserResourceOperationRequest {
     const message = createBaseBrowserResourceOperationRequest();
     message.expected_revision = object.expected_revision ?? 0;
-    message.thread = (object.thread !== undefined && object.thread !== null)
-      ? ResourceThreadRef.fromPartial(object.thread)
-      : undefined;
     message.action = object.action ?? "";
     message.payload = object.payload ?? undefined;
     return message;
@@ -31271,12 +31181,53 @@ export const TraceEventDTO: MessageFns<TraceEventDTO> = {
   },
 };
 
+function createBaseTurnActivityCountsDTO(): TurnActivityCountsDTO {
+  return { tool_count: 0, reasoning_count: 0, subcall_count: 0 };
+}
+
+export const TurnActivityCountsDTO: MessageFns<TurnActivityCountsDTO> = {
+  fromJSON(object: any): TurnActivityCountsDTO {
+    return {
+      tool_count: isSet(object.tool_count) ? globalThis.Number(object.tool_count) : 0,
+      reasoning_count: isSet(object.reasoning_count) ? globalThis.Number(object.reasoning_count) : 0,
+      subcall_count: isSet(object.subcall_count) ? globalThis.Number(object.subcall_count) : 0,
+    };
+  },
+
+  toJSON(message: TurnActivityCountsDTO): unknown {
+    const obj: any = {};
+    if (message.tool_count !== 0) {
+      obj.tool_count = Math.round(message.tool_count);
+    }
+    if (message.reasoning_count !== 0) {
+      obj.reasoning_count = Math.round(message.reasoning_count);
+    }
+    if (message.subcall_count !== 0) {
+      obj.subcall_count = Math.round(message.subcall_count);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TurnActivityCountsDTO>, I>>(base?: I): TurnActivityCountsDTO {
+    return TurnActivityCountsDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TurnActivityCountsDTO>, I>>(object: I): TurnActivityCountsDTO {
+    const message = createBaseTurnActivityCountsDTO();
+    message.tool_count = object.tool_count ?? 0;
+    message.reasoning_count = object.reasoning_count ?? 0;
+    message.subcall_count = object.subcall_count ?? 0;
+    return message;
+  },
+};
+
 function createBaseTurnActivityStatsDTO(): TurnActivityStatsDTO {
   return {
     duration_ms: undefined,
     item_count: undefined,
     first_item_sequence: undefined,
     last_item_sequence: undefined,
+    counts: undefined,
+    groups: {},
   };
 }
 
@@ -31289,6 +31240,21 @@ export const TurnActivityStatsDTO: MessageFns<TurnActivityStatsDTO> = {
         ? globalThis.Number(object.first_item_sequence)
         : undefined,
       last_item_sequence: isSet(object.last_item_sequence) ? globalThis.Number(object.last_item_sequence) : undefined,
+      counts: isSet(object.counts) ? TurnActivityCountsDTO.fromJSON(object.counts) : undefined,
+      groups: isObject(object.groups)
+        ? (globalThis.Object.entries(object.groups) as [string, any][]).reduce(
+          (acc: { [key: string]: TurnActivityCountsDTO }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: TurnActivityCountsDTO.fromJSON(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
     };
   },
 
@@ -31306,6 +31272,18 @@ export const TurnActivityStatsDTO: MessageFns<TurnActivityStatsDTO> = {
     if (message.last_item_sequence !== undefined) {
       obj.last_item_sequence = Math.round(message.last_item_sequence);
     }
+    if (message.counts !== undefined) {
+      obj.counts = TurnActivityCountsDTO.toJSON(message.counts);
+    }
+    if (message.groups) {
+      const entries = globalThis.Object.entries(message.groups) as [string, TurnActivityCountsDTO][];
+      if (entries.length > 0) {
+        obj.groups = {};
+        entries.forEach(([k, v]) => {
+          obj.groups[k] = TurnActivityCountsDTO.toJSON(v);
+        });
+      }
+    }
     return obj;
   },
 
@@ -31318,6 +31296,58 @@ export const TurnActivityStatsDTO: MessageFns<TurnActivityStatsDTO> = {
     message.item_count = object.item_count ?? undefined;
     message.first_item_sequence = object.first_item_sequence ?? undefined;
     message.last_item_sequence = object.last_item_sequence ?? undefined;
+    message.counts = (object.counts !== undefined && object.counts !== null)
+      ? TurnActivityCountsDTO.fromPartial(object.counts)
+      : undefined;
+    message.groups = (globalThis.Object.entries(object.groups ?? {}) as [string, TurnActivityCountsDTO][]).reduce(
+      (acc: { [key: string]: TurnActivityCountsDTO }, [key, value]: [string, TurnActivityCountsDTO]) => {
+        if (value !== undefined) {
+          acc[key] = TurnActivityCountsDTO.fromPartial(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    return message;
+  },
+};
+
+function createBaseTurnActivityStatsDTO_GroupsEntry(): TurnActivityStatsDTO_GroupsEntry {
+  return { key: "", value: undefined };
+}
+
+export const TurnActivityStatsDTO_GroupsEntry: MessageFns<TurnActivityStatsDTO_GroupsEntry> = {
+  fromJSON(object: any): TurnActivityStatsDTO_GroupsEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? TurnActivityCountsDTO.fromJSON(object.value) : undefined,
+    };
+  },
+
+  toJSON(message: TurnActivityStatsDTO_GroupsEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== undefined) {
+      obj.value = TurnActivityCountsDTO.toJSON(message.value);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TurnActivityStatsDTO_GroupsEntry>, I>>(
+    base?: I,
+  ): TurnActivityStatsDTO_GroupsEntry {
+    return TurnActivityStatsDTO_GroupsEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TurnActivityStatsDTO_GroupsEntry>, I>>(
+    object: I,
+  ): TurnActivityStatsDTO_GroupsEntry {
+    const message = createBaseTurnActivityStatsDTO_GroupsEntry();
+    message.key = object.key ?? "";
+    message.value = (object.value !== undefined && object.value !== null)
+      ? TurnActivityCountsDTO.fromPartial(object.value)
+      : undefined;
     return message;
   },
 };
@@ -33045,6 +33075,7 @@ export const TurnHistoryPageDTO: MessageFns<TurnHistoryPageDTO> = {
 
 function createBaseInternalExecutionHistoryDTO(): InternalExecutionHistoryDTO {
   return {
+    groups: {},
     history_gaps: [],
     execution_id: "",
     job_id: "",
@@ -33062,6 +33093,20 @@ function createBaseInternalExecutionHistoryDTO(): InternalExecutionHistoryDTO {
 export const InternalExecutionHistoryDTO: MessageFns<InternalExecutionHistoryDTO> = {
   fromJSON(object: any): InternalExecutionHistoryDTO {
     return {
+      groups: isObject(object.groups)
+        ? (globalThis.Object.entries(object.groups) as [string, any][]).reduce(
+          (acc: { [key: string]: TurnActivityCountsDTO }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: TurnActivityCountsDTO.fromJSON(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
       history_gaps: globalThis.Array.isArray(object?.history_gaps)
         ? object.history_gaps.map((e: any) => TurnHistoryGapDTO.fromJSON(e))
         : [],
@@ -33082,6 +33127,15 @@ export const InternalExecutionHistoryDTO: MessageFns<InternalExecutionHistoryDTO
 
   toJSON(message: InternalExecutionHistoryDTO): unknown {
     const obj: any = {};
+    if (message.groups) {
+      const entries = globalThis.Object.entries(message.groups) as [string, TurnActivityCountsDTO][];
+      if (entries.length > 0) {
+        obj.groups = {};
+        entries.forEach(([k, v]) => {
+          obj.groups[k] = TurnActivityCountsDTO.toJSON(v);
+        });
+      }
+    }
     if (message.history_gaps?.length) {
       obj.history_gaps = message.history_gaps.map((e) => TurnHistoryGapDTO.toJSON(e));
     }
@@ -33123,6 +33177,15 @@ export const InternalExecutionHistoryDTO: MessageFns<InternalExecutionHistoryDTO
   },
   fromPartial<I extends Exact<DeepPartial<InternalExecutionHistoryDTO>, I>>(object: I): InternalExecutionHistoryDTO {
     const message = createBaseInternalExecutionHistoryDTO();
+    message.groups = (globalThis.Object.entries(object.groups ?? {}) as [string, TurnActivityCountsDTO][]).reduce(
+      (acc: { [key: string]: TurnActivityCountsDTO }, [key, value]: [string, TurnActivityCountsDTO]) => {
+        if (value !== undefined) {
+          acc[key] = TurnActivityCountsDTO.fromPartial(value);
+        }
+        return acc;
+      },
+      {},
+    );
     message.history_gaps = object.history_gaps?.map((e) => TurnHistoryGapDTO.fromPartial(e)) || [];
     message.execution_id = object.execution_id ?? "";
     message.job_id = object.job_id ?? "";
@@ -33136,6 +33199,46 @@ export const InternalExecutionHistoryDTO: MessageFns<InternalExecutionHistoryDTO
       ? Error.fromPartial(object.failure)
       : undefined;
     message.terminal_commit_id = object.terminal_commit_id ?? undefined;
+    return message;
+  },
+};
+
+function createBaseInternalExecutionHistoryDTO_GroupsEntry(): InternalExecutionHistoryDTO_GroupsEntry {
+  return { key: "", value: undefined };
+}
+
+export const InternalExecutionHistoryDTO_GroupsEntry: MessageFns<InternalExecutionHistoryDTO_GroupsEntry> = {
+  fromJSON(object: any): InternalExecutionHistoryDTO_GroupsEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? TurnActivityCountsDTO.fromJSON(object.value) : undefined,
+    };
+  },
+
+  toJSON(message: InternalExecutionHistoryDTO_GroupsEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== undefined) {
+      obj.value = TurnActivityCountsDTO.toJSON(message.value);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<InternalExecutionHistoryDTO_GroupsEntry>, I>>(
+    base?: I,
+  ): InternalExecutionHistoryDTO_GroupsEntry {
+    return InternalExecutionHistoryDTO_GroupsEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<InternalExecutionHistoryDTO_GroupsEntry>, I>>(
+    object: I,
+  ): InternalExecutionHistoryDTO_GroupsEntry {
+    const message = createBaseInternalExecutionHistoryDTO_GroupsEntry();
+    message.key = object.key ?? "";
+    message.value = (object.value !== undefined && object.value !== null)
+      ? TurnActivityCountsDTO.fromPartial(object.value)
+      : undefined;
     return message;
   },
 };

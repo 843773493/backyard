@@ -338,33 +338,36 @@ async def test_adopted_instance_reconciles_current_contribution_once(
     persist.assert_called_once_with(owner.key(binding), slot)
 
 
-@pytest.mark.parametrize("stage", ["start", "publish"])
 async def test_failed_replacement_reports_stage_and_does_not_restore_or_repeat(
     blocked_plugin: tuple[GatewayPluginRuntime, list[Mock], PluginBinding],
-    monkeypatch: pytest.MonkeyPatch, stage: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     owner, processes, original = blocked_plugin
     processes[0].close.side_effect = None
     desired = original.model_copy(update={"package_version": "2.0.0"})
-    if stage == "start":
-        async def fail_start(_key, _slot, *, parameters):
-            raise RuntimeError("新入口不可用")
-        monkeypatch.setattr(owner, "_start", fail_start)
-    else:
-        monkeypatch.setattr(owner.skill_sources, "publish_plugin", Mock(side_effect=ValueError("Skill 来源冲突")))
-    failed = PluginSlotStatusDTO.model_validate(await owner.apply_binding(desired, revision="changed", parameters={}))
+    async def fail_start(_key, _slot, *, parameters):
+        raise RuntimeError("新入口不可用")
+
+    monkeypatch.setattr(owner, "_start", fail_start)
+    failed, = await owner.apply_scope([desired], revision="changed", workspace_id=None)
     assert failed.binding == desired and failed.state == "failed"
-    assert failed.error == ("启动实例失败: 新入口不可用" if stage == "start" else "发布贡献失败: Skill 来源冲突")
+    assert failed.error == "启动实例失败: 新入口不可用"
     assert processes[0].close.call_count == 1
-    assert len(processes) == (1 if stage == "start" else 2)
-    if stage == "start":
-        assert failed.instance is None
-    else:
-        assert failed.instance is not None and failed.instance.package_version == "2.0.0"
-        with pytest.raises(LookupError):
-            owner.service_endpoint(desired, service_id="echo", instance_id=failed.instance.instance_id)
-    unchanged = await owner.apply_binding(desired, revision="unrelated", parameters={})
-    assert unchanged["error"] == failed.error and len(processes) == (1 if stage == "start" else 2)
+    assert failed.instance is None
+    unchanged, = await owner.apply_scope([desired], revision="unrelated", workspace_id=None)
+    assert unchanged.error == failed.error and len(processes) == 1
+
+
+async def test_rejected_static_view_keeps_previous_scope_and_process(blocked_plugin, monkeypatch):
+    owner, processes, original = blocked_plugin
+    await owner.apply_scope([original], revision="current", workspace_id=None)
+    desired = original.model_copy(update={"package_version": "2.0.0"})
+    monkeypatch.setattr(owner.skill_sources, "_plugin_candidate", Mock(side_effect=ValueError("Skill 来源冲突")))
+    with pytest.raises(ValueError, match="Skill 来源冲突"):
+        owner.validate_bindings([desired], workspace_id=None)
+    assert owner.slots[owner.key(original)].binding == original
+    assert len(processes) == 1
+    processes[0].close.assert_not_called()
 
 
 async def test_cancelled_start_with_cleanup_failure_publishes_failed_slot_and_preserves_group(
@@ -655,7 +658,6 @@ async def test_desktop_activation_excludes_protected_website_delivery(blocked_pl
     monkeypatch.setitem(owner.slots, owner.key(browser), replace(original, binding=browser, base_url="http://browser"))
     monkeypatch.setattr(owner, "declaration_with_digest", lambda _: (original.declaration, original.package_digest))
     monkeypatch.setattr(owner, "_start_parameters", AsyncMock(return_value={}))
-    monkeypatch.setattr(owner.skill_sources, "publish_plugin", Mock())
     endpoint = Mock(url="http://browser/services/http", token="browser-token")
     monkeypatch.setattr(owner, "_service_endpoint", lambda *args, **kwargs: endpoint)
     isolated = True

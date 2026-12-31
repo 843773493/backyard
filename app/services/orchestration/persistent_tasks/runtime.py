@@ -113,6 +113,7 @@ from app.services.orchestration.persistent_tasks.usage import (
     settle_task,
 )
 from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
+from app.services.orchestration.thread_recovery import ThreadRecoveryPendingError
 
 logger = logging.getLogger(__name__)
 
@@ -150,6 +151,7 @@ class PersistentTaskRuntime:
         self._workspace_root = workspace_root
         self._saver = saver
         self._job_events = job_events
+        self._completed_threads: set[tuple[str, str]] = set()
         self._execution_pending: set[str] = set()
         self._collecting_sources: set[str] = set()
         self._derived = derived
@@ -279,8 +281,12 @@ class PersistentTaskRuntime:
             ))
             self._wake.set()
 
-    def _collect_job_observations(self) -> set[tuple[str, str]]:
-        completed: set[tuple[str, str]] = set()
+    def notify_recovered_terminal(self, session_id: str, thread_id: str) -> None:
+        # 强退恢复不发布新 Job。与在线终态合并唤醒，仍由任务的原游标认领。
+        self._completed_threads.add((session_id, thread_id))
+        self._wake.set()
+
+    def _collect_job_observations(self) -> None:
         while self._job_observations:
             event_type, job, request_id, gateway_id = self._job_observations.popleft()
             goal_owner = None
@@ -296,9 +302,8 @@ class PersistentTaskRuntime:
                 self._queue_goal(GoalWork(job.session_id, kinds[event_type], job=job, owner_id=goal_owner,
                                           request_id=request_id, gateway_id=gateway_id))
             if event_type != EventType.AGENT_END:
-                completed.add((job.session_id, job.thread_id))
+                self._completed_threads.add((job.session_id, job.thread_id))
             self._waiting_actions.clear()
-        return completed
 
     def _queue_goal(self, work: GoalWork, done: asyncio.Future[None] | None = None) -> None:
         key = f"goal:{work.session_id}"
@@ -320,8 +325,8 @@ class PersistentTaskRuntime:
         gateway_token = set_current_gateway_id(work.gateway_id)
         try:
             await process_goal_work(self, work)
-        except (NotFoundError, SessionArchiveConflictError) as error:
-            # 导航删除可能先排空 Job 并移除 Session；已排队工作不能拖垮其他任务。
+        except (NotFoundError, SessionArchiveConflictError, SessionDeletionPendingError, ThreadRecoveryPendingError) as error:
+            # 目标单独对账失败或已在删除，不能拖垮其他任务。
             logger.info("Goal 工作无法进入目标: session_id=%s reason=%s", work.session_id, error)
             if done is not None and not done.done():
                 done.set_exception(error)
@@ -525,14 +530,13 @@ class PersistentTaskRuntime:
                 self._queue_goal(GoalWork(goal.session_id, goal=goal, recovering=True))
             for session_id, owner in self.store.retired_goals_with_pending_usage():
                 self._queue_goal(GoalWork(session_id, "recover_retired_usage", owner_id=owner))
-            completed: set[tuple[str, str]] = set()
             while True:
                 self._wake.clear()
                 # 恢复计数属于整个工作区。同轮完成的任务和 Goal 只刷新一次状态，不使历史分页失效。
                 if recovering_count != len(self._recovering):
                     recovering_count = len(self._recovering)
                     self.events.publish(PersistentTaskChanged(history_invalidated=False))
-                completed.update(self._collect_job_observations())
+                self._collect_job_observations()
                 for task_id, running in tuple(self._inflight.items()):
                     if running.done():
                         del self._inflight[task_id]
@@ -579,9 +583,9 @@ class PersistentTaskRuntime:
                         for task in tasks:
                             if task.lifecycle != "active":
                                 continue
-                            if completed and (uri := task.configuration.trigger.source_uri) is not None:
+                            if self._completed_threads and (uri := task.configuration.trigger.source_uri) is not None:
                                 source, session_id, thread_id = parse_session_thread_uri(uri)
-                                if source.scope_id == self.store.workspace_id and (session_id, thread_id) in completed:
+                                if source.scope_id == self.store.workspace_id and (session_id, thread_id) in self._completed_threads:
                                     self._execution_pending.add(task.task_id)
                             try:
                                 for target in self.configuration_threads(task.configuration, include_sources=False):
@@ -589,7 +593,7 @@ class PersistentTaskRuntime:
                             except SessionArchiveConflictError:
                                 paused_tasks.add(task.task_id)
                         scheduled = self.store.schedule_due(self.clock(), excluded_task_ids=paused_tasks)
-                    completed.clear()
+                        self._completed_threads.clear()
                     for task_id, run_id in scheduled:
                         self.notify(task_id, run_id)
                     self._schedule_persistent_tasks(tasks, paused_tasks, settlements.keys(), deciding)
@@ -623,6 +627,7 @@ class PersistentTaskRuntime:
                         done.set_exception(failure or RuntimeError("持久任务 worker 已停止"))
             self._application_work.clear()
             self._job_observations.clear()
+            self._completed_threads.clear()
             # 不取消已接受的 Job；当前动作走原身份结算后再归还运行时。
             errors: list[BaseException] = []
             if self._inflight:

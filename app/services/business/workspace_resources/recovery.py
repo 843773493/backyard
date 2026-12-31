@@ -121,10 +121,6 @@ class ResourceRecovery:
                     lifetime_scope=record.retention_scope,
                 )
 
-        def release_fork_leases() -> None:
-            for record in records:
-                owner._release_committed_fork_leases(record)
-
         # 每个本地阶段只排队一次；逐项顺序、部分提交和原账本 writer 保持不变。
         await run_sync_shielded(register_records)
         statuses: dict[str, str] = {}
@@ -138,7 +134,6 @@ class ResourceRecovery:
         await owner._leases.reconcile(
             statuses, kind=owner.lease_kind, can_release_active=owner._can_release_idle_tool_lease,
         )
-        await run_sync_shielded(release_fork_leases)
         pending_by_resource = owner._leases.leases_for_resources(owner._store.ids())
         revisions: dict[str, RecoveryVersion] = {}
         for record in records:

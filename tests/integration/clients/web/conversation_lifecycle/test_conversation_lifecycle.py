@@ -659,10 +659,14 @@ async def test_conversation_lifecycle_through_real_workbench(
             }
             for before, after in zip(scope["resources"], scope["externalAfter"], strict=True):
                 assert before["resource_id"] == after["resource_id"]
-                assert after["owner_revision"] > before["owner_revision"]
+                if before["retention_scope"] == "thread":
+                    assert after["owner_revision"] > before["owner_revision"]
+                else:
+                    assert after["owner_revision"] == before["owner_revision"]
+                assert after["source_thread"] == before["source_thread"]
                 assert after["retention_scope"] == before["retention_scope"]
                 assert after["reconciliation_status"] == "verified"
-                assert after["thread_associations"] == []
+                assert "thread_associations" not in after
                 assert after["status"] == ("deleted" if before["retention_scope"] == "thread" else "running")
                 if before["retention_scope"] == "workspace":
                     fields = ("os_pid", "process_start_time", "pty_worker_pid") if before["kind"] == "terminal" else ("runtime_generation", "active_page_id")

@@ -82,7 +82,8 @@ web/
   - 未读验收先在两个独立 BrowserContext 核实从未打开的会话收到真实完成事件后无未读提示，活动摘要不携带正文。通过真实详情 GET 校验工作区、Session、主 Thread 和 request_id，打开目标 Thread 后切回另一编辑器。再发送消息，确认后台回复同时点亮两边的会话树和标签，并通过真实搜索核对同一会话的 owner 和 request_id。窗口回到前台仍保留提示，激活标签只清除当前页面的未读。不直接改 React 状态、不伪造活动事件。
   - 历史缓存验收在新页面导航前延迟精确 owner 的真实 Thread bootstrap GET，只使用 `route.continue()`；同浏览器重开先显示已持久化的只读历史，已有可信会话身份时可编辑草稿但不能发送。独立 BrowserContext 先显示加载状态且无缓存正文。放行后核真实响应 owner／request_id、缓存退出、同一输入框及草稿保持和发送恢复；不得以预写 IndexedDB、伪造 HTTP 响应或组件单测代替。释放延迟点后等待路由回调结束，再关闭页面。
 
-- `test_persistent_resource_lifecycle.py` 使用正式 Workbench 和显式精确模型回放；真实 Terminal/Browser 经 Gateway 管理。`unload-restart` 参数场景从 Thread 内创建，到工作区底部面板管理解除关联的保留资源，保留真实 PTY、Browser 导航、安全重启、跨 Thread 关联、确认期间并发修改的 409 与失败重读、删除来源 Session 后仍可操作的断言。`workspace-browser` 参数场景独立验证工作区 Browser 按当前 Thread 创建、预览、解除关联及删除，核对请求 owner、request_id 和确认前 revision；它不替代重启场景，也不修改退出期限。
+- `test_persistent_resource_lifecycle.py` 使用正式 Workbench、Gateway 和真实工作区，只替换模型上游。`unload-restart` 核实 PTY、网页、安全重启、跨 Thread 直接访问、确认期间版本变化导致的 409 与重读，以及删除来源 Session 后保留资源仍可用。`workspace-browser` 独立验证没有来源 Thread 的工作区浏览器创建、预览与删除。核对请求 owner、request_id 和确认前 revision。
+- `terminal-drag`、`resource-menus` 和 `browser-handoff` 验证真实剪贴板、主窗口与扩展窗口、触屏、键盘、可操作时间和菜单对比度。`clipboard-handoff` 将实际复制的终端和标签页 URI 交给另一个 Thread，核对下一次模型请求及两个独立浏览器上下文的状态。测试不得按当前焦点猜测模型操作的标签页。
 
 完整会话生命周期与 Section 8 唯一验收 owner 位于 `conversation_lifecycle/`；保留现有 Integration 归属，复用正式 Workbench，不因精确模型回放搬迁或复制旧 E2E 入口。
 

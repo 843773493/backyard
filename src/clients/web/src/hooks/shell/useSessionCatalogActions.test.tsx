@@ -462,7 +462,7 @@ describe("上下文分支候选与冻结重试", () => {
     source_view_id: "view-source", source_view_revision: 9, anchor_item_id: "item-source",
     child_container_uri: "backyard://workspace/ws-source/resources/session/ses-source",
     main_container_uri: "backyard://workspace/ws-source/resources/session",
-    title: "用户来源名称-1", source_title: "用户来源名称", source_agent_id: "default", goal_available: false, resources: [], live_resources: [],
+    title: "用户来源名称-1", source_title: "用户来源名称", source_agent_id: "default", goal_available: false, resources: [],
     resource_mode: "view_prefix_fork", resource_anchor_mode: "inclusive", ...overrides,
   });
 
@@ -793,7 +793,7 @@ describe("上下文分支候选与冻结重试", () => {
     }
   });
 
-  test("真实分支对话框默认不关联，显选发送typed身份，部分失败打开目标并冻结原请求", async () => {
+  test("真实分支对话框不提供运行资源关联，不提交额外资源", async () => {
     const priorWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
     const priorDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
     Object.defineProperty(globalThis, "window", { configurable: true, value: { addEventListener() {}, removeEventListener() {} } });
@@ -801,11 +801,7 @@ describe("上下文分支候选与冻结重试", () => {
     // renderer 只替换 Portal 容器，选择、提交及错误展示仍由真实组件和 hook 执行。
     const portal = spyOn(ReactDOM, "createPortal").mockImplementation((children) => children as React.ReactPortal);
     spies.push(portal);
-    const candidate = { resource_id: "term-live", workspace_id: "ws-source", kind: "terminal", retention_scope: "workspace",
-      source_thread: { session_id: "ses-source", thread_id: "tid-source" }, thread_associations: [{ session_id: "ses-source", thread_id: "tid-source" }],
-      owner_revision: 7, status: "running", reconciliation_status: "verified", available_actions: ["attach"], metadata: {},
-      created_at: "2026-10-15T00:00:00Z", updated_at: "2026-10-15T00:00:00Z" };
-    const read = spyOn(sessionApi, "getSessionForkSourcePoint").mockResolvedValue(sourcePointFixture({ live_resources: [candidate] }));
+    const read = spyOn(sessionApi, "getSessionForkSourcePoint").mockResolvedValue(sourcePointFixture());
     spies.push(read);
     const submitted: SessionForkRequest[] = [];
     const opened: SessionForkResult[] = [];
@@ -816,39 +812,20 @@ describe("上下文分支候选与冻结重试", () => {
       thread_id: "tid-published", thread_uri: "backyard://workspace/ws-source/resources/session/ses-source/threads/tid-published",
       target_gateway_id: "gateway_test",
       creation_kind: "new_child_thread", source_uri: sourcePointFixture().source_uri, source_view_id: "view-source", source_view_revision: 9,
-      anchor_item_id: "item-source", mode: "view_prefix_fork", goal_id: null, resources: [{
-        owner_reference: { kind: "terminal", resource_id: "term-live", workspace_id: "ws-source", expected_revision: 7 },
-        owner_resource: candidate, action: "reuse_reference", availability: "unavailable", target_uri: null,
-        operation_state: "dispatching", reason: "关联回执待核实",
-      }],
+      anchor_item_id: "item-source", mode: "view_prefix_fork", goal_id: null, resources: [],
     };
     const mounted = mountHook({ renderForkDialog: true, forkSessionContext: async (_workspace, _source, request) => {
       submitted.push(request);
-      if (request.resources.length === 0) throw new Error("保留默认请求供检查");
       return result;
     }, onForkCreated: async (_workspace, created) => { opened.push(created); } });
     try {
       await mounted.mount();
       await act(async () => { void mounted.hook().forkSession(workspaceKey("ws-source"), "ses-source"); });
-      const checkbox = () => mounted.renderer().root.findByProps({ "aria-label": "关联终端 term-live" });
-      expect(checkbox().props.checked).toBe(false);
+      expect(mounted.renderer().root.findAll(node => /^关联(终端|浏览器)/.test(node.props["aria-label"] ?? ""))).toHaveLength(0);
       await act(async () => { mounted.renderer().root.findByType("form").props.onSubmit({ preventDefault() {} }); });
+      expect(submitted).toHaveLength(1);
       expect(submitted[0]!.resources).toEqual([]);
-      await act(async () => { mounted.hook().closeForkDialog(); });
-      await act(async () => { void mounted.hook().forkSession(workspaceKey("ws-source"), "ses-source"); });
-      await act(async () => { checkbox().props.onChange({ target: { checked: true } }); });
-      await act(async () => { mounted.renderer().root.findByType("form").props.onSubmit({ preventDefault() {} }); });
-      const selected = submitted[1]!;
-      expect(selected.resources).toEqual([{ action: "reuse_reference", owner_reference: {
-        kind: "terminal", resource_id: "term-live", workspace_id: "ws-source", expected_revision: 7,
-      } }]);
       expect(opened).toEqual([result]);
-      expect(mounted.hook().sessionCatalogRefreshVersions.size).toBe(0);
-      expect(mounted.hook().forkDialog!.frozenRequest).toBe(selected);
-      expect(mounted.renderer().root.findByProps({ role: "alert" }).children.join("")).toContain("目标已创建（tid-published），运行资源关联失败或待核实：term-live：关联回执待核实");
-      await act(async () => { mounted.renderer().root.findByType("form").props.onSubmit({ preventDefault() {} }); });
-      expect(submitted[2]).toBe(selected);
-      expect(mounted.hook().forkDialog!.idempotencyKey).toBe(selected.idempotency_key);
     } finally {
       act(() => mounted.renderer().unmount());
       mountedRenderers.splice(mountedRenderers.indexOf(mounted.renderer()), 1);

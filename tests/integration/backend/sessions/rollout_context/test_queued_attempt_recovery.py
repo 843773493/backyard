@@ -162,6 +162,12 @@ async def test_received_attempt_lost_before_seal_commit(communication_case, tcp_
     continued = await _message(case, session, "请继续，不要重读")
     await cases._completed(case.client, continued["job_id"])
     assert len(state.requests) == received + 1
+    actual = json.dumps(state.requests[-1]["body"], ensure_ascii=False)
+    assert actual.count("上一次执行异常中止") == 1
+    assert actual.index("某些操作可能已经生效") < actual.index("请继续，不要重读")
+    assert sql("SELECT execution_id FROM item_catalog WHERE item_id LIKE 'item-checkpoint:execution_lost:%'") == [
+        (accepted["execution_id"],),
+    ]
     assert sql(attempts) == sql(assemblies)
     prior, current = sql(attempts)
     assert prior == original[0] and current[0] not in {e["operation_id"] for e in frozen}

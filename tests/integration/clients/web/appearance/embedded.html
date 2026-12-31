@@ -1,0 +1,14 @@
+<!doctype html>
+<html data-bkyd-attach>
+<link rel="stylesheet" href="/api/gateway/attach/terminal/shared/resourceAppearance.css">
+<link rel="stylesheet" href="/api/gateway/attach/terminal/vendor/ui/action-button.css">
+<button class="button-with-icon">附着页动作</button>
+<script type="module">
+  import { receiveResourceAppearance } from '/api/gateway/attach/terminal/shared/resourceAppearance.js';
+  window.updates = [];
+  window.addEventListener('message', ({ data }) => {
+    if (data?.type === 'backyard.terminal.theme') window.updates.push(data);
+  });
+  window.ready = receiveResourceAppearance('terminal', 'demo');
+</script>
+</html>

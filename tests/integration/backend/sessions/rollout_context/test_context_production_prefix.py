@@ -107,7 +107,7 @@ def production_context(frozen_provider_activation, frozen_provider_wire, registr
     def prepare(
         key, *, supplier=None, target_format="chat_completions",
         request_messages=(), source_message_grouping="aggregate", freeze_only=False, accepted_turn=None,
-        model_capacity=None, exact_replay=False,
+        model_capacity=None, exact_replay=False, source_manager=manager,
     ):
         turn = accepted if accepted_turn is None else accepted_turn
         admission = saver.execution_admission(
@@ -128,7 +128,7 @@ def production_context(frozen_provider_activation, frozen_provider_wire, registr
                 request_messages=request_messages, exact_replay=exact_replay,
                 model_capacity=model_capacity,
                 source_message_grouping=source_message_grouping,
-                context_source_manager=manager,
+                context_source_manager=source_manager,
                 tool_set_supplier=supplier or (lambda: selected),
                 **frozen_provider_wire("production-provider", target_format),
                 **frozen_provider_activation(saver, plan_creation_idempotency_key='create:' + key),
@@ -1228,7 +1228,7 @@ def test_budget_reuses_reported_input_and_counts_only_new_wire(production_contex
         call_id = create_uuid_hex()
         saver.register_model_call(session, thread_id=thread, execution_id=snapshot.execution_id,
             model_call_id=call_id, attempt=2, provider="production-provider", assembly_id=snapshot.assembly_id,
-            retry_of_model_call_id=snapshot.model_call_id, dispatch_state="dispatched")
+            previous_model_call_id=snapshot.model_call_id, dispatch_state="dispatched")
     admission = saver.execution_admission(session, thread_id=thread, execution_id=snapshot.execution_id)
     reply = AIMessage(content="中文补充" * 250, id="usage-reply",
         response_metadata={"model_call_id": call_id},

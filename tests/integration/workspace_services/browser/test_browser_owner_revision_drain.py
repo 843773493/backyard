@@ -43,9 +43,12 @@ async def test_owner_revision_timeout_keeps_the_original_execution_and_rejects_i
     first = f"browser_{uuid4().hex}"
     second = f"browser_{uuid4().hex}"
     page = "data:text/html,%3Cinput%20id=field%20value=initial%3E"
+    tabs = {}
     for browser_id in (first, second):
-        await client.create_browser(browser_id=browser_id, owner_revision=1, title="撤销等待", url=page)
+        created = await client.create_browser(browser_id=browser_id, owner_revision=1, title="撤销等待", url=page)
+        tabs[browser_id] = created["active_page_id"]
     running = asyncio.create_task(client.perform(first, "run", {
+        "tab_id": tabs[first],
         "code": f"await fetch({json.dumps(url)}); await page.locator('#field').fill('late'); return 'old';",
         "timeoutMs": 20000,
     }, actor="agent"))
@@ -76,7 +79,7 @@ async def test_owner_revision_timeout_keeps_the_original_execution_and_rejects_i
         record, = [record for record in stored["browsers"] if record["browser_id"] == first]
         assert record["transport_owner_revision"] == 2
         assert record["status"] == "running"
-        independent = await asyncio.wait_for(client.perform(second, "read", {}, actor="agent"), 2)
+        independent = await asyncio.wait_for(client.perform(second, "read", {"tab_id": tabs[second]}, actor="agent"), 2)
         assert independent["operation"]["status"] == "completed"
         release.set()
         with pytest.raises(BrowserRequestError) as late:
@@ -84,6 +87,7 @@ async def test_owner_revision_timeout_keeps_the_original_execution_and_rejects_i
         assert late.value.code == "browser_transport_revoked"
         await client.sync_owner_revision(first, 2, for_stop=False)
         observed = await client.perform(first, "run", {
+            "tab_id": tabs[first],
             "code": "return await page.locator('#field').inputValue();",
         }, actor="agent")
         assert observed["result"] == "late"
@@ -125,6 +129,7 @@ async def test_cold_python_owner_keeps_healthy_browser_usable_after_peer_revisio
     first, second = ids
     before = {rid: await client.get_resource(rid) for rid in ids}
     running = asyncio.create_task(client.perform(first, "run", {
+        "tab_id": before[first]["active_page_id"],
         "code": f"await fetch({json.dumps(url)}); await page.locator('#field').fill('late'); return 'old';",
         "timeoutMs": 20000,
     }, actor="agent"))
@@ -150,7 +155,7 @@ async def test_cold_python_owner_keeps_healthy_browser_usable_after_peer_revisio
             assert healthy["owner_revision"] == expected
             assert healthy["reconciliation_status"] == "verified"
             result = await owner.perform(
-                second, action="run", payload={"code": "return await page.locator('#field').inputValue();"},
+                second, action="run", payload={"tab_id": before[second]["active_page_id"], "code": "return await page.locator('#field').inputValue();"},
                 expected_revision=expected, holder_id="request:recovered-read", operation_id="recovered-read",
             )
             assert result["result"] == "initial"
@@ -189,9 +194,12 @@ async def test_close_keeps_timed_out_script_unknown_until_its_original_execution
     gateway, _, _ = browser_plugin
     url, arrived, release = blocked_action
     first, second = (f"browser_{uuid4().hex}" for _ in range(2))
+    tabs = {}
     for browser_id in (first, second):
-        await client.create_browser(browser_id=browser_id, owner_revision=1, title="原执行核实", url="about:blank")
+        created = await client.create_browser(browser_id=browser_id, owner_revision=1, title="原执行核实", url="about:blank")
+        tabs[browser_id] = created["active_page_id"]
     running = asyncio.create_task(client.perform(first, "run", {
+        "tab_id": tabs[first],
         # 不消费取消signal，原生fetch在工具超时后仍由本次脚本持有。
         "code": f"await fetch({json.dumps(url)}); return await page.title();",
         "timeoutMs": 1000,
@@ -205,7 +213,15 @@ async def test_close_keeps_timed_out_script_unknown_until_its_original_execution
         assert timed_out.value.code == "browser_tool_timeout"
         assert timed_out.value.payload["recovery"] == "page_reset"
         # 真实页面reset仍允许后续短操作；原脚本等待不能被这一成功掩盖。
+        # 超时回执先返回，旧页由恢复屏障异步替换。只在新页已发布后发出下一条操作。
+        async with asyncio.timeout(5):
+            while True:
+                reset = await client.get_resource(first)
+                if reset.get("active_page_id") not in (None, tabs[first]):
+                    break
+                await asyncio.sleep(0.05)
         await client.perform(first, "run", {
+            "tab_id": reset["active_page_id"],
             "code": f"page.once('close', () => console.error({json.dumps(marker)})); return 'reset-ready';",
         }, actor="agent")
         started = time.monotonic()
@@ -224,7 +240,7 @@ async def test_close_keeps_timed_out_script_unknown_until_its_original_execution
         assert record["transport_owner_revision"] == 1
         health = await browser_process_health(gateway)
         assert health["browser_runtime"]["context_count"] == 1
-        independent = await asyncio.wait_for(client.perform(second, "read", {}, actor="agent"), 2)
+        independent = await asyncio.wait_for(client.perform(second, "read", {"tab_id": tabs[second]}, actor="agent"), 2)
         assert independent["operation"]["status"] == "completed"
         assert gateway.process_log_path.read_text(encoding="utf-8").count(marker) == 1
         release.set()
@@ -263,19 +279,15 @@ async def test_python_management_closes_context_before_waiting_for_its_script(
             holder_id="request:context-wait-peer", operation_id="context-wait-peer",
         )
         rid = str(browser["resource_id"])
-        detached = await owner.command(
-            rid, action="detach", expected_revision=int(browser["owner_revision"]),
-            thread=owner._store.get(rid).source_thread,
-            holder_id="request:context-wait-detach", operation_id="context-wait-detach",
-        )
         try:
             with pytest.raises(BrowserRequestError) as timed_out:
                 await owner.perform(
                     rid, action="run", payload={
+                        "tab_id": browser["active_page_id"],
                         # 页面reset只关闭page；原脚本须由真正关闭context才能结束。
                         "code": "await new Promise(resolve => context.once('close', resolve)); return 'context已关闭';",
                         "timeoutMs": 1000,
-                    }, expected_revision=int(detached["owner_revision"]),
+                    }, expected_revision=int(browser["owner_revision"]),
                     holder_id="request:context-wait-run", operation_id="context-wait-run",
                 )
             assert timed_out.value.code == "browser_tool_timeout"
@@ -292,7 +304,7 @@ async def test_python_management_closes_context_before_waiting_for_its_script(
             assert stopped["owner_revision"] == int(current["owner_revision"]) + 1
             assert owner._leases.leases_for_resource(rid) == []
             healthy = await owner.perform(
-                str(peer["resource_id"]), action="read", payload={},
+                str(peer["resource_id"]), action="read", payload={"tab_id": peer["active_page_id"]},
                 expected_revision=int(peer["owner_revision"]),
                 holder_id="request:context-wait-read", operation_id="context-wait-read",
             )
@@ -351,8 +363,8 @@ async def test_cold_owner_budget_keeps_real_browser_and_frozen_revision_after_lo
                 await release.wait()
             return receipt
 
-        async def revision_receipt(resource_id: str, revision: int, *, for_stop: bool) -> None:
-            await syncing(resource_id, revision, for_stop=for_stop)
+        async def revision_receipt(resource_id: str, revision: int, *, for_stop: bool, for_delete: bool = False) -> None:
+            await syncing(resource_id, revision, for_stop=for_stop, for_delete=for_delete)
             observed.append((resource_id, revision))
             if phase == "revision":
                 entered.set()
@@ -388,6 +400,7 @@ async def test_cold_owner_budget_keeps_real_browser_and_frozen_revision_after_lo
         recovered = await owner.get_resource(rid)
         assert recovered["owner_revision"] == int(before["transport_owner_revision"]) + 1
         value = await client.perform(rid, "run", {
+            "tab_id": before["active_page_id"],
             "code": "return await page.locator('#field').inputValue();",
         }, actor="agent")
         assert value["result"] == "retained"

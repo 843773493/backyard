@@ -49,8 +49,8 @@ async def test_real_failed_cold_sync_keeps_unknown_discoverable_and_management_r
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         grant = owner._transport.issue_transport_grant
 
-        async def lost_grant(resource_id: str, *, owner_revision: int, association: str | None):
-            await grant(resource_id, owner_revision=owner_revision, association=association)
+        async def lost_grant(resource_id: str, *, owner_revision: int):
+            await grant(resource_id, owner_revision=owner_revision)
             raise ConnectionError("真实授权已签发，Python未取得回执")
 
         async with resource_api(container, kind) as api:

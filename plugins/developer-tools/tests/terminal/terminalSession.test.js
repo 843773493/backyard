@@ -477,6 +477,21 @@ test("只有返回给模型的后台 execution 可以 claim completion notificat
   assert.equal(session.snapshot().completion_notification_dispatched, true);
 });
 
+for (const claimed of [false, true]) {
+  test("删除不丢失原后台完成事件，已领取=" + claimed, (t) => {
+    const session = completedSession(t, { model_backgrounded: true, completion_notification_dispatching: claimed });
+    const identity = { completionEventId: session.completionEventId, commandStartSequence: session.commandOutputBaselineSequence };
+    session.markDeleted("terminal_delete");
+    const restored = completedSession(t, session.toRecord());
+    assert.equal(restored.status, "deleted");
+    assert.equal(restored.hasPendingCompletion, true);
+    assert.equal(restored.claimCompletionNotification(identity), true);
+    restored.finishCompletionNotification({ ...identity, dispatched: true });
+    assert.equal(restored.hasPendingCompletion, false);
+    assert.equal(restored.claimCompletionNotification(identity), false);
+  });
+}
+
 test("迟到 claim 和 finish 不得修改另一命令 generation", (t) => {
   const session = completedSession(t, { completion_notification_dispatching: true });
   const current = { completionEventId: session.completionEventId, commandStartSequence: session.commandOutputBaselineSequence };
@@ -499,15 +514,14 @@ test("迟到 claim 和 finish 不得修改另一命令 generation", (t) => {
 
 test("恢复持久 claim 保留原 completion event 和 generation", (t) => {
   const original = completedSession(t);
-  original.markModelBackgrounded("exec-original");
+  original.markModelBackgrounded();
   const session = completedSession(t, {
     ...original.toRecord(),
     completion_notification_dispatching: true,
   });
   const identity = { completionEventId: session.completionEventId, commandStartSequence: session.commandOutputBaselineSequence };
-  assert.equal(session.backgroundSourceExecutionId, "exec-original");
+  assert.equal(session.toRecord().background_source_execution_id, undefined);
   assert.equal(session.snapshot().background_source_execution_id, undefined);
-  assert.throws(() => session.markModelBackgrounded("exec-later"), /来源执行与已提交的来源不一致/);
   session.markReconciliationStatus("unknown");
   assert.equal(session.claimCompletionNotification(identity), false);
   assert.equal(session.snapshot().completion_notification_dispatching, true);
@@ -686,43 +700,35 @@ test("提升传输版本立即撤销旧连接而不终止 PTY", (t) => {
   assert.throws(() => session.syncOwnerRevision(1), /过期或无效/);
 });
 
-test("关联变更只撤权失效连接，不修改原票据；恢复同版本仍撤销全部连接", t => {
+test("传输按版本授权，重复同步当前版本不关闭，换代同时撤销所有查看端", t => {
   const session = completedSession(t);
   const closed = [];
-  const clients = ["thread-a", "thread-b", null].map(association => ({
-    close: code => closed.push({ association, code }),
-  }));
-  const original = { transportOwnerRevision: 1, association: "thread-b" };
-  session.transports.set(clients[0], { transportOwnerRevision: 1, association: "thread-a" });
-  session.transports.set(clients[1], original);
-  session.transports.set(clients[2], { transportOwnerRevision: 1, association: null });
-  session.syncOwnerRevision(2, ["thread-b", null]);
-  assert.deepEqual(closed, [{ association: "thread-a", code: 4009 }]);
-  assert.throws(() => session.assertTransport(clients[0]), /授权已过期/);
-  session.assertTransport(clients[1]);
-  session.assertTransport(clients[2]);
-  assert.equal(original.transportOwnerRevision, 1);
+  const clients = [1, 2].map(id => ({ close: code => closed.push([id, code]) }));
+  for (const client of clients) session.transports.set(client, { transportOwnerRevision: 1 });
+  session.syncOwnerRevision(1);
+  for (const client of clients) session.assertTransport(client);
   session.syncOwnerRevision(2);
+  assert.deepEqual(closed, [[1, 4009], [2, 4009]]);
+  for (const client of clients) assert.throws(() => session.assertTransport(client), /授权已过期/);
   assert.equal(session.transports.size, 0);
-  assert.equal(closed.length, 3);
   assert.equal(session.snapshot().status, "running");
 });
 
-test("握手正在持久化时，仍合法的关联沿新资格完成握手", async t => {
+test("握手正在持久化时，换代后不能再用旧票据完成握手", async t => {
   const session = completedSession(t);
   const entered = Promise.withResolvers();
   const resume = Promise.withResolvers();
   session.manager.persist = async () => { entered.resolve(); await resume.promise; };
   const sent = [];
   const client = { sendJson(message) { sent.push(message); return true; },
-    close() { assert.fail("合法连接不应被关闭"); } };
-  const pending = session.attach(client, { grant: { transportOwnerRevision: 1, association: "thread-a" } });
+    close(code) { assert.equal(code, 4009); } };
+  const pending = session.attach(client, { grant: { transportOwnerRevision: 1 } });
   await entered.promise;
-  session.syncOwnerRevision(2, ["thread-a"]);
+  session.syncOwnerRevision(2);
   resume.resolve();
-  await pending;
-  session.assertTransport(client);
-  assert.equal(sent.some(message => message.type === "attached"), true);
+  await assert.rejects(pending, /授权已过期/);
+  assert.throws(() => session.assertTransport(client), /授权已过期/);
+  assert.equal(sent.some(message => message.type === "attached"), false);
 });
 
 

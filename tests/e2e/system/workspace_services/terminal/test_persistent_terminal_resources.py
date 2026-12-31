@@ -124,7 +124,7 @@ async def client(persistent_terminal_gateway: PluginServiceEndpoint) -> AsyncIte
 
 
 async def _create_resource(
-    client: httpx.AsyncClient, title: str, *, scope: str = "thread"
+    client: httpx.AsyncClient, title: str
 ) -> dict[str, object]:
     response = await client.post("/api/v1/sessions", json={"title": title})
     response.raise_for_status()
@@ -139,7 +139,7 @@ async def _create_resource(
         json={
             "session_id": session["session_id"],
             "thread_id": thread_id,
-            "retention_scope": scope,
+            "retention_scope": "thread",
             "title": title,
             "cwd_relative": ".",
         },
@@ -151,7 +151,7 @@ async def _create_resource(
         "session_id": session["session_id"],
         "thread_id": thread_id,
     }
-    assert resource["thread_associations"] == [resource["source_thread"]]
+    assert "thread_associations" not in resource
     return resource
 
 
@@ -176,7 +176,6 @@ async def _grant(client: httpx.AsyncClient, resource: dict[str, object]) -> str:
         f"/api/v1/resources/{resource['resource_id']}/transport-grant",
         json={
             "expected_revision": resource["owner_revision"],
-            "thread": resource["source_thread"],
         },
     )
     response.raise_for_status()
@@ -184,7 +183,7 @@ async def _grant(client: httpx.AsyncClient, resource: dict[str, object]) -> str:
 
 
 @pytest.mark.asyncio
-async def test_workspace_owner_resource_grant_attach_and_exact_detach_delete(
+async def test_workspace_owner_resource_grant_and_direct_delete(
     persistent_terminal_gateway: PluginServiceEndpoint,
     client: httpx.AsyncClient,
 ) -> None:
@@ -212,7 +211,7 @@ async def test_workspace_owner_resource_grant_attach_and_exact_detach_delete(
     )
     assert terminal["status"] == "running"
     assert terminal["available_actions"] == ["cancel"]
-    assert terminal["metadata"]["thread_associations"] == [source]
+    assert "thread_associations" not in terminal["metadata"]
     assert "attach_url" not in terminal["metadata"]
 
     grant = await _grant(client, resource)
@@ -274,30 +273,13 @@ async def test_workspace_owner_resource_grant_attach_and_exact_detach_delete(
     cancel.raise_for_status()
     assert cancel.json()["data"]["resource"]["status"] == "terminated"
     resource = (await client.get(f"/api/v1/resources/{terminal_id}")).json()["data"]
-    deletion = await client.post(
+    deleted = await client.post(
         f"/api/v1/resources/{terminal_id}/delete",
         json={"expected_revision": resource["owner_revision"]},
     )
-    assert deletion.status_code == 409
-    session_delete = await client.post(
-        f"/api/v1/sessions/{source['session_id']}/resources/terminal/{terminal_id}/control",
-        json={"action": "delete"},
-    )
-    assert session_delete.status_code == 409
-    detach = await client.post(
-        f"/api/v1/resources/{terminal_id}/detach",
-        json={"expected_revision": resource["owner_revision"], "thread": source},
-    )
-    detach.raise_for_status()
-    detached = detach.json()["data"]
-    assert detached["thread_associations"] == []
-    assert detached["unattached_since"] is None and detached["reclaim_at"] is None
-    deleted = await client.post(
-        f"/api/v1/resources/{terminal_id}/delete",
-        json={"expected_revision": detached["owner_revision"]},
-    )
     deleted.raise_for_status()
     assert deleted.json()["data"]["status"] == "deleted"
+    assert deleted.json()["data"]["source_thread"] == source
     assert (await client.get(f"/api/v1/resources/{terminal_id}")).json()["data"][
         "status"
     ] == "deleted"
@@ -376,20 +358,9 @@ async def test_terminal_resize_does_not_create_fake_newlines_or_input(
         assert resized["last_input"] is None and resized["last_input_source"] is None
         assert "\r\x1b[K\r" in resized["display_buffer"]
         assert "\r\n\x1b[K\r\n" not in resized["display_buffer"]
-    detach = await client.post(
-        f"/api/v1/resources/{terminal_id}/detach",
-        json={
-            "expected_revision": resource["owner_revision"],
-            "thread": resource["source_thread"],
-        },
-    )
-    detach.raise_for_status()
-    detached = detach.json()["data"]
-    assert detached["status"] == "running"
-    assert detached["unattached_since"] and detached["reclaim_at"]
     deleted = await client.post(
         f"/api/v1/resources/{terminal_id}/delete",
-        json={"expected_revision": detached["owner_revision"]},
+        json={"expected_revision": resource["owner_revision"]},
     )
     deleted.raise_for_status()
 
@@ -424,10 +395,16 @@ async def test_workspace_terminal_survives_source_session_delete(
     persistent_terminal_gateway: PluginServiceEndpoint,
 ) -> None:
     resource = await _create_resource(
-        client, "Workspace terminal survives source", scope="workspace"
+        client, "Workspace terminal survives source"
     )
     await _wait_for_terminal_plugin(persistent_terminal_gateway, client)
     terminal_id = resource["resource_id"]
+    promoted = await client.post(
+        f"/api/v1/resources/{terminal_id}/promote", json={"expected_revision": resource["owner_revision"]},
+    )
+    promoted.raise_for_status()
+    kept = promoted.json()["data"]
+    assert kept["retention_scope"] == "workspace"
     receipt = await submit_navigation_operation(
         client, "delete_session", target_node_id=resource["source_thread"]["session_id"],
         wait_for_settlement=True,
@@ -435,8 +412,8 @@ async def test_workspace_terminal_survives_source_session_delete(
     assert receipt["state"] == "committed", receipt
     survivor = (await client.get(f"/api/v1/resources/{terminal_id}")).json()["data"]
     assert survivor["source_thread"] == resource["source_thread"]
-    assert survivor["thread_associations"] == [] and survivor["status"] == "running"
-    assert survivor["unattached_since"] is None and survivor["reclaim_at"] is None
+    assert survivor["owner_revision"] == kept["owner_revision"] and survivor["status"] == "running"
+    assert survivor["metadata"]["os_pid"] == resource["metadata"]["os_pid"]
     deleted = await client.post(
         f"/api/v1/resources/{terminal_id}/delete",
         json={"expected_revision": survivor["owner_revision"]},

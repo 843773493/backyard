@@ -43,12 +43,29 @@ class BrowserOperations(ResourceOperations):
             viewport=viewport, device_profile=device_profile, device_orientation=device_orientation, persistent=persistent,
         )
 
-    async def list_resources(self) -> list[ResourceSnapshot]:
+    async def list_resources(self, *, scope: RetentionScope = "thread", browser_id: str | None = None) -> list[ResourceSnapshot]:
         self._assert_open()
         assert self._thread is not None  # 工作区显式打开只接入创建；工具列表必须有 Thread。
+        if browser_id is not None:
+            matches = await self._owner.list_resources(resource_ids=frozenset({browser_id}))
+            if not matches:
+                raise ResourceRequestNotDispatched("浏览器不存在或已删除，请核对实例 URI")
+            return matches
+        if scope == "workspace":
+            return await self._owner.list_resources()
         return await self._owner.list_resources(
             session_id=self._thread.session_id, thread_id=self._thread.thread_id,
         )
+
+    async def reusable_browser(self) -> ResourceSnapshot | None:
+        candidates = (
+            item for item in await self.list_resources()
+            if item["creator_kind"] == "agent" and item["persistent"] is False
+            and item["status"] == "running" and item["reconciliation_status"] == "verified"
+            and not item.get("agent_access_locked") and item.get("active_page_id")
+            and item.get("resource_state") != "discarded"
+        )
+        return max(candidates, key=lambda item: (item["updated_at"], item["browser_id"]), default=None)
 
     async def perform(
         self, browser_id: str, action: BrowserAction, payload: ResourceSnapshot | None = None,

@@ -38,9 +38,9 @@ async def test_slow_browser_list_keeps_peer_usable_and_rejects_stale_observation
         held = False
         receipts = 0
 
-        async def list_receipt() -> list[dict[str, object]]:
+        async def list_receipt(*, resource_ids: frozenset[str] | None = None) -> list[dict[str, object]]:
             nonlocal held, receipts
-            receipt = await original()
+            receipt = await original(resource_ids=resource_ids)
             receipts += 1
             if not held:
                 held = True
@@ -56,7 +56,7 @@ async def test_slow_browser_list_keeps_peer_usable_and_rejects_stale_observation
             current = await asyncio.wait_for(owner.get_resource(peer), 5)
             assert current["owner_revision"] == resources[1]["owner_revision"]
             read = await asyncio.wait_for(owner.perform(
-                peer, action="run", payload={"code": "return 41 + 1;"},
+                peer, action="run", payload={"tab_id": current["active_page_id"], "code": "return 41 + 1;"},
                 expected_revision=int(current["owner_revision"]),
                 holder_id="request:list-peer", operation_id="list-peer",
             ), 5)
@@ -97,11 +97,6 @@ async def test_slow_browser_list_keeps_peer_usable_and_rejects_stale_observation
             release.set()
             await asyncio.gather(listing, return_exceptions=True)
             for resource_id in (rid, peer):
-                for thread in owner._store.get(resource_id).thread_associations:
-                    await owner.command(
-                        resource_id, action="detach", expected_revision=owner._store.get(resource_id).owner_revision,
-                        thread=thread, holder_id=f"request:list-detach:{resource_id}", operation_id="list-detach",
-                    )
                 await owner.command(
                     resource_id, action="delete", expected_revision=owner._store.get(resource_id).owner_revision,
                     holder_id=f"request:list-cleanup:{resource_id}", operation_id="list-cleanup",

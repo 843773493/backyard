@@ -18,9 +18,10 @@ WITH finals AS MATERIALIZED (
             AND json_extract(final.projection_manifest_json,'$.projection_group') IS NOT NULL
             THEN final.message_group_id END AS final_message_group_id
     FROM item_catalog item
-    CROSS JOIN context_view_items membership ON membership.item_id=item.item_id
-        AND membership.view_id=:view_id AND membership.visible=1 AND membership.source_kind='canonical'
+    CROSS JOIN context_membership_items membership INDEXED BY membership_items_identity
+        ON membership.item_sequence=item.item_sequence AND membership.visible=1 AND membership.source_kind='canonical'
         AND (:context_cutoff IS NULL OR membership.context_selected=1 AND membership.context_ordinal<=:context_cutoff)
+    CROSS JOIN context_block_page_entries refs ON refs.block_id=membership.block_id AND {page_check}
     LEFT JOIN finals record ON record.turn_id=item.turn_id
     JOIN context_view_turns selected ON selected.turn_id=item.turn_id AND selected.view_id=:view_id
     LEFT JOIN item_catalog final ON final.item_id=record.final_item_id
@@ -51,7 +52,9 @@ WITH finals AS MATERIALIZED (
         OR anchor.message_group_id=anchor.final_message_group_id
 )
 , surviving_items AS MATERIALIZED (
-    SELECT item.item_id,item.item_sequence,item.turn_id,item.semantic_kind,item.tool_call_id,
+    SELECT item.item_id,item.item_sequence,item.turn_id,item.semantic_kind,item.tool_call_id,item.execution_id,
+        CASE WHEN item.semantic_kind='tool_result' THEN
+            json_extract(item.projection_manifest_json,'$.tool_ui.program.states') END AS subcall_states,
         item.message_group_id,item.created_at,item.logical_item_ordinal,item.part_scope,
         CASE WHEN item.semantic_kind='assistant_output' THEN 'text'
             WHEN item.semantic_kind='reasoning' THEN reasoning.kind
@@ -65,13 +68,15 @@ WITH finals AS MATERIALIZED (
             AND item.item_id NOT IN (SELECT mirror_id FROM final_reasoning_mirrors)) AS survives
     FROM carriers item
     LEFT JOIN reasoning_blocks reasoning ON reasoning.item_id=item.item_id
+), identified AS (
+    SELECT *,CASE WHEN semantic_kind IN ('tool_call','tool_result') AND part_scope IS NOT NULL AND tool_call_id IS NOT NULL THEN
+            CASE WHEN substr(tool_call_id,1,length(part_scope)+11)=part_scope||':tool-call:'
+                THEN substr(tool_call_id,length(part_scope)+12) ELSE tool_call_id END
+            ELSE item_id END AS member_key
+    FROM surviving_items
 ), ranked AS (
     SELECT *,ROW_NUMBER() OVER (
-        PARTITION BY turn_id,semantic_kind,part_scope,
-            CASE WHEN semantic_kind IN ('tool_call','tool_result') AND part_scope IS NOT NULL THEN
-                CASE WHEN substr(tool_call_id,1,length(part_scope)+11)=part_scope||':tool-call:'
-                    THEN substr(tool_call_id,length(part_scope)+12) ELSE tool_call_id END
-                ELSE item_id END
+        PARTITION BY turn_id,execution_id,semantic_kind,part_scope,member_key
         -- 采用检查点声明时，和同组已替换的思考保持原模型消息顺序。
         -- 工具回执仍保留最早的实际执行结果。
         ORDER BY survives DESC, CASE WHEN semantic_kind='tool_call'
@@ -81,7 +86,7 @@ WITH finals AS MATERIALIZED (
             ), 0) ELSE 0 END DESC,
             logical_item_ordinal
     ) AS representative
-    FROM surviving_items
+    FROM identified
     WHERE survives OR (:item_ids IS NOT NULL AND item_id IN (SELECT value FROM json_each(:item_ids)))
 ), boundaries AS (
     SELECT *,SUM(survives AND representative=1 AND NOT is_final
@@ -93,13 +98,18 @@ WITH finals AS MATERIALIZED (
                 ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS previous_counted_ordinal
     FROM ranked WHERE survives AND representative=1
         OR (:item_ids IS NOT NULL AND item_id IN (SELECT value FROM json_each(:item_ids)))
-), coordinates AS (
+), coordinates AS MATERIALIZED (
     SELECT *,NOT is_final AND kind!='reasoning_encrypted'
         AND item_id NOT IN (SELECT value FROM json_each(:missing_item_ids)) AS counted,
         FIRST_VALUE(item_id) OVER (PARTITION BY turn_id,activity_group ORDER BY
         NOT survives OR representative!=1,
         kind NOT IN ('reasoning','reasoning_summary','reasoning_encrypted','tool_call','tool_result'),logical_item_ordinal) AS group_item
     FROM boundaries
+)
+{group_stats}
+, totals AS (
+    SELECT turn_id,SUM(tools) AS tools,SUM(thoughts) AS thoughts,SUM(subcalls) AS subcalls
+    FROM group_stats GROUP BY turn_id
 ), stats AS (
     SELECT turn_id,COUNT(*) FILTER (WHERE counted) AS item_count,
         MIN(item_sequence) FILTER (WHERE counted) AS first_item_sequence,
@@ -122,6 +132,9 @@ WITH finals AS MATERIALIZED (
         CASE WHEN :after_item IS NOT NULL THEN item.logical_item_ordinal END,
         item.logical_item_ordinal DESC LIMIT :item_limit
 )
-SELECT * FROM page
+-- 分组计数只附在本页活动坐标上，避免二次引用完整分页查询。
+SELECT page.*,tools,thoughts,subcalls FROM page LEFT JOIN group_stats USING(turn_id,group_item)
 UNION ALL
-SELECT NULL,NULL,NULL,NULL,NULL,turn_id,item_count,first_item_sequence,last_item_sequence,0,first_ordinal,last_ordinal,NULL,NULL FROM stats
+SELECT NULL,NULL,NULL,NULL,NULL,turn_id,item_count,first_item_sequence,last_item_sequence,0,first_ordinal,last_ordinal,
+    NULL,NULL,COALESCE(tools,0),COALESCE(thoughts,0),COALESCE(subcalls,0)
+FROM stats LEFT JOIN totals USING(turn_id)

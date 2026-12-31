@@ -109,16 +109,14 @@ class ContextSourceControlOwnerMixin:
             for state in states:
                 assert state.latest_revision is not None
                 content = read(state.source_id, state.latest_revision)
-                baseline = None
-                if state.latest_visible_committed_revision is not None:
-                    # 同一来源同一版本复用本次已校验正文，不重复定位和读取 JSONL。
-                    baseline = content if state.latest_visible_committed_revision == state.latest_revision else read(
-                        state.source_id, state.latest_visible_committed_revision,
-                    )
+                baseline = manager.frozen_baseline(
+                    state.source_id, state.latest_visible_committed_revision, state.latest_revision, content,
+                    lambda revision, identity=state.source_id: read(identity, revision),
+                ) if rebuild is None else None
                 frozen.append((state, content, baseline))
         manager.register(*(ContextSourceDescriptor(
                 source_id=state.source_id, source_kind=state.source_kind, name=state.name,
-                description="持久发布的运行态来源", internal_locator=state.source_id,
+                description="持久发布的运行态来源", internal_locator=state.source_id, read_frozen="canonical",
             ) for state, _content, _baseline in frozen), tracking_status="tracked", rebuild=rebuild)
         for state, content, baseline in frozen:
             if baseline is not None:

@@ -1,4 +1,4 @@
-"""领域 owner 的保留与关联记录；不复制 PTY 或 Playwright 运行事实。"""
+"""领域 owner 的来源与保留记录；不复制 PTY 或 Playwright 运行事实。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import json
 from collections.abc import Callable, Iterator, KeysView
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Never
@@ -15,6 +15,7 @@ from typing import Literal, Never
 from pydantic import ConfigDict, StrictInt, TypeAdapter, ValidationError
 from pydantic_core import to_json
 
+from app.abstractions.terminal.execution_monitor import TerminalCommandSource
 from app.abstractions.workspace_resources import ResourceKind, RetentionScope
 from app.core.failures import failure_detail
 from app.core.filesystem import atomic_write
@@ -35,65 +36,34 @@ class ThreadRef:
 
 
 @dataclass(slots=True)
-class ForkAttachReceipt:
-    """原 owner 的一次 fork attach 事实；不复制当前生命周期或外部实例。"""
-
-    creation_key: str
-    target_thread: ThreadRef
-    expected_revision: StrictInt
-    state: Literal["dispatching", "committed", "rejected"]
-    lease_id: str | None = None
-    committed_revision: StrictInt | None = None
-    error: str | None = None
-
-    def validate(self, key: str, revision: int) -> None:
-        if not self.creation_key or self.creation_key != key or self.expected_revision < 1:
-            raise ValueError("fork attach 回执缺少冻结 operation 身份或版本")
-        if self.state not in {"dispatching", "committed", "rejected"}:
-            raise ValueError("fork attach 回执状态无效")
-        if self.state == "committed" and (
-            self.committed_revision != self.expected_revision + 1 or self.committed_revision > revision
-        ):
-            raise ValueError("fork attach 提交回执版本与原 owner 不一致")
-        if self.state != "committed" and self.committed_revision is not None:
-            raise ValueError("未提交的 fork attach 不能携带提交版本")
-        if self.state != "rejected" and not self.lease_id:
-            raise ValueError("已派发的 fork attach 缺少精确 operation lease")
-
-
-@dataclass(slots=True)
 class OwnedResourceRecord:
     resource_id: str
     workspace_id: str
-    # 资源创建时记录的来源 Thread，是起源事实，不随显式关联的增删而改变。
+    # 资源创建时记录的来源 Thread，提升后保持不变。
     source_thread: ThreadRef | None
     retention_scope: RetentionScope
     title: str
     created_at: str
     updated_at: str
-    # 当前显式关联列表，可变且可空；Thread 级资源为空时，查询仍可按 source_thread 筛选。
-    # 该列表只记录关联，不代表操作租约持有者或完整准入结果。
-    thread_associations: list[ThreadRef] = field(default_factory=list)
     # owner 持久化的传输授权版本，用于版本校验，并与外部 transport_owner_revision 对账。
     owner_revision: StrictInt = 1
     # 生命周期状态；观察时来自外部运行快照，创建、停止或删除期间也可处于过渡状态。
     status: str = "creating"
     # 外部状态及前次操作结果的核实状态，与生命周期状态分开。
     reconciliation_status: str = "reconcile_required"
-    unattached_since: str | None = None
     error: str | None = None
-    fork_attachments: dict[str, ForkAttachReceipt] = field(default_factory=dict)
     # 仅记录 Terminal 创建 intent 的受管 cwd；占用仍由原 lease 账本保存。
     working_directory_uri: str | None = None
     browser_profile: Literal["isolated", "persistent"] | None = None
     # 原 Terminal 创建超时仍归这条 operation lease，普通运行快照不能代为结清。
     pending_creation_lease_id: str | None = None
     terminal_icon: str | None = None
+    command_source: TerminalCommandSource | None = None
+    creator_kind: Literal["user", "agent"] | None = None
 
     @property
     def uses_persistent_browser_profile(self) -> bool:
-        # 旧记录的无来源浏览器是持久资料浏览器；新创建直接记录资料类型。
-        return self.browser_profile == "persistent" if self.browser_profile is not None else self.source_thread is None
+        return self.browser_profile == "persistent"
 
     def validate(self, workspace_id: str, kind: ResourceKind) -> None:
         if self.workspace_id != workspace_id:
@@ -111,23 +81,26 @@ class OwnedResourceRecord:
             raise ValueError("临时资源必须有来源 Thread")
         if self.reconciliation_status not in {"verified", "unknown", "reconcile_required"}:
             raise ValueError(f"资源 恢复事实无效: {self.resource_id}")
-        if len(set(self.thread_associations)) != len(self.thread_associations):
-            raise ValueError(f"资源 Thread 关联重复: {self.resource_id}")
-        if self.retention_scope == "thread" and any(
-            item != self.source_thread for item in self.thread_associations
-        ):
-            raise ValueError(f"临时 资源 关联超出来源 Thread: {self.resource_id}")
-        for value in (self.created_at, self.updated_at, self.unattached_since):
+        if self.command_source is not None:
+            source = self.command_source
+            if kind != "terminal" or not source.execution_id or not source.operation_id:
+                raise ValueError(f"终端命令缺少受信来源: {self.resource_id}")
+            validate_session_id(source.session_id)
+            validate_thread_id(source.thread_id)
+        if kind == "browser":
+            if self.browser_profile not in {"isolated", "persistent"} or self.creator_kind not in {"user", "agent"}:
+                raise ValueError(f"浏览器缺少资料类型或创建身份: {self.resource_id}")
+            if self.uses_persistent_browser_profile and (self.source_thread or self.creator_kind != "user"):
+                raise ValueError("持久浏览器必须由用户在工作区打开")
+            if self.creator_kind == "agent" and self.source_thread is None:
+                raise ValueError("Agent 创建的浏览器缺少来源 Thread")
+        elif self.browser_profile is not None or self.creator_kind is not None:
+            raise ValueError("终端不接受浏览器创建信息")
+        for value in (self.created_at, self.updated_at):
             if value is not None:
                 stamp = datetime.fromisoformat(value)
                 if stamp.tzinfo is None:
                     raise ValueError(f"资源 时间必须包含时区: {self.resource_id}")
-        if self.unattached_since is not None and (
-            self.retention_scope != "thread" or self.thread_associations
-        ):
-            raise ValueError(f"资源 孤儿期限与关联冲突: {self.resource_id}")
-        for key, receipt in self.fork_attachments.items():
-            receipt.validate(key, self.owner_revision)
 
 
 _RESOURCE_RECORDS = TypeAdapter(list[OwnedResourceRecord], config=ConfigDict(extra="forbid"))
@@ -139,6 +112,7 @@ class ResourceRecordStore:
     def __init__(self, *, workspace_root: Path, workspace_id: str, kind: ResourceKind,
                  on_changed: Callable[[frozenset[str]], None] | None = None) -> None:
         self.kind = kind
+        self.schema_version = 2
         self.workspace_id = validate_workspace_id(workspace_id)
         self.path = workspace_root / ".bkyd" / f"{kind}-resources.json"
         self._records: dict[str, OwnedResourceRecord] = {}
@@ -153,7 +127,7 @@ class ResourceRecordStore:
             self._raise_failure("decode", error)
         if not isinstance(payload, dict):
             self._raise_failure("validate", TypeError("记录根必须是对象"))
-        if payload.get("schema_version") != 1 or payload.get("workspace_id") != workspace_id:
+        if payload.get("schema_version") != self.schema_version or payload.get("workspace_id") != workspace_id:
             self._raise_failure("validate", ValueError("持久格式或工作区不匹配"))
         if not isinstance(payload.get("records"), list):
             self._raise_failure("validate", TypeError("records 必须是数组"))
@@ -222,7 +196,7 @@ class ResourceRecordStore:
                 with self._io("write"):
                     atomic_write(
                         self.path, to_json({
-                            "schema_version": 1,
+                            "schema_version": self.schema_version,
                             "workspace_id": self.workspace_id,
                             "records": list(candidate.values()),
                         }),

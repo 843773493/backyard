@@ -18,7 +18,7 @@ import hashlib
 import os
 import stat as stat_module
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeVar
 
@@ -148,6 +148,8 @@ class ObservedSourceRevision:
     error_code: str | None = None
     retained_revision: str | None = None
     exists: bool = True
+    # 只用于首次读取到监听就绪之间的复核，不作为内容版本或持久身份。
+    file_stamp: tuple[int, ...] | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.source_id, str) or not self.source_id:
@@ -186,6 +188,11 @@ class ObservedSourceRevision:
             raise ValueError("retained_revision 必须是非空字符串或 None")
 
 
+def _file_stamp(metadata: os.stat_result) -> tuple[int, ...]:
+    return (metadata.st_dev, metadata.st_ino, metadata.st_mode, metadata.st_size,
+            metadata.st_mtime_ns, metadata.st_ctime_ns)
+
+
 class StableSourceReader:
     """内置文件来源的稳定读取协议。
 
@@ -196,7 +203,9 @@ class StableSourceReader:
     StableSourceReadError,由 Reconciler 保留上一份 valid revision。
     """
 
-    def read(self, handle: ObservedSourceHandle) -> ObservedSourceRevision:
+    def read(
+        self, handle: ObservedSourceHandle, *, before_watch: ObservedSourceRevision | None = None,
+    ) -> ObservedSourceRevision:
         file_path = Path(handle.file_path or "")
         uri = handle.descriptor.display_uri
         allowed_root = Path(handle.allowed_root or "")
@@ -253,25 +262,16 @@ class StableSourceReader:
                 "oversize",
                 f"来源文件 {st_first.st_size} 字节超过固定上限 {MAX_STABLE_READ_BYTES}: uri={uri}",
                 )
+            if before_watch is not None and before_watch.file_stamp == _file_stamp(st_first):
+                return before_watch
             last_error: StableSourceReadError | None = None
             for _attempt in range(STABLE_READ_ATTEMPTS):
                 first = self._read_all(fd, st_first.st_size)
                 st_between = os.fstat(fd)
                 second = self._read_all(fd, st_between.st_size)
                 st_after = os.fstat(fd)
-                signature_before = (
-                st_first.st_ino, st_first.st_size, st_first.st_mtime_ns
-                )
-                signature_middle = (
-                st_between.st_ino, st_between.st_size, st_between.st_mtime_ns
-                )
-                signature_after = (
-                st_after.st_ino, st_after.st_size, st_after.st_mtime_ns
-                )
-                if (
-                signature_before != signature_middle
-                or signature_middle != signature_after
-                ):
+                stamp = _file_stamp(st_after)
+                if not _file_stamp(st_first) == _file_stamp(st_between) == stamp:
                     last_error = StableSourceReadError(
                     "unstable_read",
                     f"来源文件在读取期间持续变化: uri={uri}",
@@ -295,6 +295,7 @@ class StableSourceReader:
                 revision_kind="file_byte_hash",
                 content=content,
                 byte_length=len(first),
+                file_stamp=stamp,
                 )
             assert last_error is not None
             raise last_error
@@ -349,12 +350,15 @@ class SourceReconciler:
             raise mark_source_rejection(ValueError(f"来源 handle 绑定冲突: source_id={source_id}"))
         self._handles[source_id] = handle
 
-    def reconcile(self, source_id: str) -> ObservedSourceRevision:
+    def reconcile(self, source_id: str, *, watch_ready: bool = False) -> ObservedSourceRevision:
         handle = self._handles.get(source_id)
         if handle is None:
             raise KeyError(f"来源尚未登记: source_id={source_id}")
         try:
-            revision = self._reader.read(handle)
+            if watch_ready:
+                revision = self._reader.read(handle, before_watch=self._revisions.get(source_id))
+            else:
+                revision = self._reader.read(handle)
         except StableSourceReadError as error:
             revision = self._retain_previous(source_id, error)
         self._store_and_notify(revision)

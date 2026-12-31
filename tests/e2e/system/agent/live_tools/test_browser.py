@@ -43,7 +43,7 @@ def _assert_browser_calls(run: ToolRun, *required: str) -> None:
 
 async def _browser_resources(live: LiveTools, session: str) -> list[dict]:
     return data(await live.client.get("/api/v1/resources", params={
-        "kind": "browser", "source_session_id": session,
+        "kind": "browser", "session_id": session,
     }))["items"]
 
 

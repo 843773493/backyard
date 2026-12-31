@@ -21,8 +21,10 @@ import type {
 } from "./types";
 
 /** 与正文快照一致：已有权威定位的已结束结果可按需读取。 */
-export function releaseToolResult(execution: MessageStreamToolExecution): MessageStreamToolExecution {
-  if (execution.status === "running"
+export function releaseToolResult(execution: MessageStreamToolExecution,
+  anchor: ReturnType<typeof committedToolAnchor>): MessageStreamToolExecution {
+  if (!anchor || (anchor.tool_attempt_id && anchor.tool_attempt_id !== (execution.tool_attempt_id ?? execution.tool_execution_id))
+    || execution.status === "running"
     || (execution.result === undefined && execution.error === undefined)) return execution;
   const { result: _result, error: _error, ...metadata } = execution;
   return metadata;
@@ -41,13 +43,13 @@ export function commitToolItems(state: MessageStreamState, payload: Record<strin
       calls[item.tool_call_id] = { ...call, result_anchor: anchor };
       committedResults.add(item.tool_call_id);
     } else {
-      const { arguments: _arguments, argumentsTruncated: _truncated, ...metadata } = call;
-      calls[item.tool_call_id] = { ...metadata, arguments_anchor: anchor };
+      calls[item.tool_call_id] = mergeToolCall(call, { arguments_anchor: anchor });
     }
   }
   state.toolCalls = calls;
   if (committedResults.size) state.toolExecutions = state.toolExecutions.map(execution =>
-    committedResults.has(execution.tool_call_id) ? releaseToolResult(execution) : execution);
+    committedResults.has(execution.tool_call_id)
+      ? releaseToolResult(execution, committedToolAnchor(calls[execution.tool_call_id], "result_anchor")) : execution);
 }
 
 export function upsertTool(
@@ -63,11 +65,15 @@ export function upsertTool(
   );
   const execution = { ...existingExecution, ...toolFromPayload(payload, status, executionId) };
   execution.ui ??= existingExecution?.ui;
+  if (event.type === "tool.started" && execution.activity_timing) execution.sampleReceivedAt = event.receivedAt;
+  if (status !== "running") {
+    delete execution.sampleReceivedAt;
+    if (!execution.execution_completed_at) delete execution.activity_timing;
+  }
   applyLifecycle(execution, event, status !== "running");
   // 工具开始是源端观察；信封时间只记录镜像发布，不补造执行边界。
   execution.started_at = stringValue(payload.started_at) ?? existingExecution?.started_at;
-  const updated = committedToolAnchor(state.toolCalls[execution.tool_call_id], "result_anchor")
-    ? releaseToolResult(execution) : execution;
+  const updated = releaseToolResult(execution, committedToolAnchor(state.toolCalls[execution.tool_call_id], "result_anchor"));
   state.toolExecutions = existingExecution
     ? state.toolExecutions.map((item) => item === existingExecution ? updated : item)
     : [...state.toolExecutions, updated];

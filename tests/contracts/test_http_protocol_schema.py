@@ -742,7 +742,7 @@ def test_context_http_structure_checks_preserve_identity_uri_budget_and_skill_ru
     "JobDTO", "ThreadExecutionControlRequest", "ThreadExecutionControlDTO", "PendingRequestListDTO",
     "SessionGoalDTO", "SessionGoalSetRequest", "SessionGoalClearRequest",
     "SessionGoalSnapshotDTO", "SessionGoalOperationResultDTO",
-    "SessionForkRequest", "SessionForkResultDTO", "ForkSourceCaptureDTO", "SessionForkOwnerReference",
+    "SessionForkRequest", "SessionForkResultDTO", "ForkSourceCaptureDTO", "SessionForkResourceChoice",
     "SessionCreateRequest", "SessionCreatedDTO", "SessionDTO", "SessionInformationSnapshotDTO",
     "ThreadSelectionDTO", "ThreadSelectionUpdateRequest",
     "SessionInformationResourceDTO",
@@ -805,9 +805,17 @@ def test_openapi_export_and_validation_only_use_isolated_output(
     descriptor_set = tmp_path / "fresh.binpb"
     descriptor_set.write_bytes(http_descriptor_bundle.SerializeToString())
     output = tmp_path / "generated"
+    # 校验还要比对派发索引。先生成隔离副本，再核对只读校验不创建快照或重写索引。
+    result = _export(output, "--descriptor-set", str(descriptor_set))
+    assert result.returncode == 0, result.stdout + result.stderr
+    indexes = [output / name for name in ("app/protocol/http_route_index.py", "src/shared/httpRouteIndex.js")]
+    before = [path.stat().st_mtime_ns for path in indexes]
+    for name in OPENAPI_SNAPSHOTS:
+        (output / name).unlink()
     result = _export(output, "--descriptor-set", str(descriptor_set), "--validate-only")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert not output.exists()
+    assert all(not (output / name).exists() for name in OPENAPI_SNAPSHOTS)
+    assert [path.stat().st_mtime_ns for path in indexes] == before
     result = _export(output, "--descriptor-set", str(descriptor_set))
     assert result.returncode == 0, result.stdout + result.stderr
     contents = [(output / name).read_bytes() for name in OPENAPI_SNAPSHOTS]

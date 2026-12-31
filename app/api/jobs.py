@@ -50,7 +50,7 @@ from app.schemas.internal_v2.tool_approval import (
 )
 from app.services.business.job.control_service import JobControlRuntimeError
 from app.services.infrastructure.artifact_service import ArtifactService
-from app.services.orchestration.execution_step.approval import ToolApprovalService
+from app.services.orchestration.execution.approval import ToolApprovalService
 from app.services.orchestration.session_stop import SessionStopService
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])

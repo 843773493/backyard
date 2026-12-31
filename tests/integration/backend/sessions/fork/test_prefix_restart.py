@@ -30,7 +30,11 @@ from app.services.infrastructure.rollout_context.fork.source_capture import (
     capture_directory,
     read_captured_snapshot,
 )
-from tests.integration.backend.sessions.fork.test_compacted_prefix import _agents_blocks
+from tests.integration.backend.sessions.fork.test_compacted_prefix import (
+    _agents_blocks,
+    _catalog_history,
+    _write_catalog,
+)
 from tests.integration.backend.sessions.fork.test_prefix_integrity import (
     _fork_exact_tool,
     _wire_tool_exchange,
@@ -185,7 +189,13 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
                                 "硬重启回收未发布本地分支")
             interrupted, = await asyncio.gather(operation, return_exceptions=True)
             assert isinstance(interrupted, httpx.TransportError), interrupted
-            assert resolver.catalog_store.get_creation_record(creation_key).state == "aborted"
+            # 工作区就绪只保证已登记恢复；独立 Thread 在原期限内异步结清。
+            async def wait_for_settlement() -> str:
+                while (state := resolver.catalog_store.get_creation_record(creation_key).state) == "preparing":
+                    await asyncio.sleep(0.05)
+                return state
+
+            assert await deadline.wait(wait_for_settlement(), "等待目标创建回执结清") == "aborted"
             assert resolver.catalog_store.get_fork_source_capture(creation_key=creation_key).state == "aborted"
             assert not staging.exists() and not final_path.exists()
             assert not (case.workspace / ".bkyd/orphaned/session-creation" / target_session).exists()
@@ -358,6 +368,7 @@ async def test_cold_tool_prefix_uses_retired_source_cut(
     session = await create_session(case.client, "退役工具切点")
     agents = case.workspace / "AGENTS.md"
     b, c, d = (f"# AGENTS\n\nretired-source-{v}\n" for v in "BCD")
+    _write_catalog(case.workspace, "B")
     agents.write_text(b, encoding="utf-8")
     (case.workspace / "evidence.txt").write_text("retired-tool-evidence", encoding="utf-8")
     tool, reply = await case.plan(session, [
@@ -367,6 +378,7 @@ async def test_cold_tool_prefix_uses_retired_source_cut(
     accepted = await _send(case, session, "retired-tool-question")
     thread = (await _job(case, accepted["job_id"]))["thread_id"]
     assert "retired-tool-evidence" in _wire_text(case.request(reply)["messages"])
+    _write_catalog(case.workspace, "C")
     agents.write_text(c, encoding="utf-8")
     later, = await case.plan(session, [{"content": "outside-later-answer"}])
     await _job(case, (await _send(case, session, "outside-later-question"))["job_id"])
@@ -383,6 +395,7 @@ async def test_cold_tool_prefix_uses_retired_source_cut(
     assert len(targets) == 4
 
     def change_source() -> None:
+        _write_catalog(case.workspace, "D")
         agents.write_text(d, encoding="utf-8")
 
     await case.restart(hard=True, while_stopped=change_source)
@@ -391,6 +404,7 @@ async def test_cold_tool_prefix_uses_retired_source_cut(
     main = case.request(resumed)
     prior = case.request(later)["messages"]
     assert main["messages"][:len(prior)] == prior
+    assert _catalog_history(main) == "BCD"
     baseline, first_delta, next_delta = _agents_blocks(main)
     assert baseline.body == b and apply_source_unified_diff(b, first_delta.body) == c
     assert apply_source_unified_diff(c, next_delta.body) == d
@@ -410,6 +424,7 @@ async def test_cold_tool_prefix_uses_retired_source_cut(
         call, = await case.plan(session, [{"content": "cold-answer"}], thread_id=target)
         await _job(case, (await _send_thread(case, session, target, "cold-question"))["job_id"])
         request = case.request(call)
+        assert _catalog_history(request) == "BD"
         baseline, update = _agents_blocks(request)
         assert (baseline.representation, baseline.body) == ("full", b)
         assert update.representation == "unified_diff" and apply_source_unified_diff(b, update.body) == d

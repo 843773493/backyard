@@ -11,19 +11,24 @@ import subprocess
 import sys
 from pathlib import Path
 from textwrap import dedent
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
 import pytest
+from deepagents.middleware.filesystem import FilesystemMiddleware
 from fastapi import FastAPI, HTTPException
 from langchain_core.messages import ToolMessage
 
 from app.abstractions.terminal.resources import TerminalRequestError
 from app.agents.tools.terminal import create_exec_command_tool, create_write_stdin_tool
+from app.agents.workspace_backend import build_workspace_backend
+from app.agents.workspace_filesystem_tools import configure_workspace_filesystem_tools
 from app.api.deps import get_terminal_resource_owner, verify_local_token
 from app.api.resources import router as resource_router
 from app.core.execution_admission_context import require_current_execution_admission
-from app.core.resource_uri import resource_display_uri
+from app.core.execution_identity import require_current_gateway_id
+from app.core.resource_uri import parse_resource_uri, resource_display_uri
 from app.core.trace_middleware import TraceMiddleware
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.main import workspace_http_exception_handler
@@ -100,7 +105,7 @@ async def test_real_terminal_http_failures_keep_native_details_in_server_diagnos
         )
     rejected_record, = owner._store.all()
     assert rejected_record.status == "deleted" and rejected_record.reconciliation_status == "verified"
-    assert rejected_record.thread_associations == []
+    assert rejected_record.source_thread.session_id == _session_id
     assert owner._leases.leases_for_resource(rejected_record.resource_id) == []
     assert await owner.list_resources() == []
     run = TestRunContext.from_test_file(Path(request.node.path))
@@ -246,10 +251,11 @@ async def test_short_command_finishes_in_create(
             assert owner._leases.leases_for_resource(rid)[0].status == "reconcile_required"
     else:
         assert result["exit_code"] == 7 and result["output"] == "尾部" and "session_id" not in result
+        assert "uri" not in result and "terminal_id" not in result
         assert not owner._leases.leases_for_resource(rid)
     terminal = await owner.get_resource(rid)
     assert terminal["status"] == "deleted" and terminal["reconciliation_status"] == "verified"
-    assert terminal["thread_associations"] == [] and terminal["last_command_exit_code"] == 7
+    assert "thread_associations" not in terminal and terminal["last_command_exit_code"] == 7
     assert not owner._leases.leases_for_resource(rid)
     assert marker.read_text().splitlines() == ["once"]
 
@@ -315,8 +321,8 @@ async def test_managed_shell_uses_pipes_by_default_and_native_exit(
             "yield_time_ms": 500, **({"tty": True} if tty else {}),
         })
         assert started["status"] == "running" and "exit_code" not in started
-        rid = started["session_id"]
-        reply = await write.ainvoke({"session_id": rid, "chars": "input" + ("\r" if tty else "\n")})
+        rid = parse_resource_uri(started["uri"]).logical_name
+        reply = await write.ainvoke({"uri": started["uri"], "chars": "input" + ("\r" if tty else "\n")})
         output = started["output"] + reply["output"]
         assert "__BACKYARD_CMD_DONE_cafe__:0" in output and "err-line" in output
         assert "received-input" in output and "尾部" in output
@@ -354,9 +360,28 @@ async def test_real_terminal_tool_preserves_native_external_workdir(
         external.rmdir()
 
 
+@pytest.fixture
+def read_terminal_uri(terminal_runtime: WorkspaceToolRuntime):
+    container, _, _ = terminal_runtime
+    middleware = FilesystemMiddleware(backend=build_workspace_backend(container.workspace_root))
+    configure_workspace_filesystem_tools(
+        middleware, workspace_root=container.workspace_root,
+        resource_navigation=container.resource_navigation, text_mutations=container.text_mutations,
+    )
+    tool = next(tool for tool in middleware.tools if tool.name == "read_file")
+
+    async def read(uri: str, *, synchronous: bool = False) -> ToolMessage:
+        call_id = f"read_{uuid4().hex}"
+        call = {"type": "tool_call", "name": "read_file", "id": call_id,
+                "args": {"path": uri, "runtime": SimpleNamespace(tool_call_id=call_id)}}
+        return await asyncio.to_thread(tool.invoke, call) if synchronous else await tool.ainvoke(call)
+
+    yield read
+
+
 @pytest.mark.asyncio
 async def test_real_terminal_tool_projects_plain_text_without_changing_pty_snapshot(
-    terminal_runtime: WorkspaceToolRuntime,
+    terminal_runtime: WorkspaceToolRuntime, read_terminal_uri,
 ) -> None:
     container, session_id, context = terminal_runtime
     execute = create_exec_command_tool(
@@ -376,7 +401,15 @@ async def test_real_terminal_tool_projects_plain_text_without_changing_pty_snaps
     assert "中文输出" in result["output"]
     assert "\x1b" not in result["output"]
     assert "BACKYARD_PROBE_TITLE" not in result["output"]
-    snapshot = await container.terminal_plugin_client.get_resource(result["terminal_id"])
+    rid = parse_resource_uri(result["uri"]).logical_name
+    assert result["uri"] == (
+        f"backyard://{require_current_gateway_id('终端测试')}/workspace/{container.terminal_resource_owner.workspace_id}/resources/terminal/{rid}"
+    )
+    for synchronous in (False, True):
+        read = await read_terminal_uri(result["uri"], synchronous=synchronous)
+        assert read.status == "success" and "中文输出" in read.content, read.content
+        assert "\x1b" not in read.content and "BACKYARD_PROBE_TITLE" not in read.content
+    snapshot = await container.terminal_plugin_client.get_resource(rid)
     assert re.search(r"\x1b\[[0-9;]*32m", snapshot["buffer"])
 
 
@@ -392,7 +425,7 @@ async def test_real_terminal_tool_uses_one_cwd_for_native_paths_and_directory_ur
     original.write_text("BACKYARD_SHARED_DIRECTORY_INPUT", encoding="utf-8")
     uri = resource_display_uri(
         scope="workspace", scope_id=owner.workspace_id, kind="files",
-        tail_segments=("root", directory.name),
+        tail_segments=("root", directory.name), gateway_authority=require_current_gateway_id("终端目录"),
     )
     execute = create_exec_command_tool(
         session_id, terminal_owner=owner, invocation_context=context,
@@ -408,6 +441,7 @@ async def test_real_terminal_tool_uses_one_cwd_for_native_paths_and_directory_ur
     )]
     command_text = subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
     receipts: list[dict[str, object]] = []
+    completed_ids: set[str] = set()
     for workdir in (directory.name, str(directory), None):
         result = await execute.ainvoke({
             "cmd": command_text,
@@ -421,12 +455,15 @@ async def test_real_terminal_tool_uses_one_cwd_for_native_paths_and_directory_ur
         assert str(owner.workspace_root) not in json.dumps(result)
         assert (directory / "output.txt").read_text() == "BACKYARD_DERIVED_OUTPUT"
         (directory / "output.txt").unlink()
-        record = await owner.get_resource(result["terminal_id"])
+        assert "uri" not in result and "terminal_id" not in result
+        rid, = set(owner._store.ids()) - completed_ids
+        completed_ids.add(rid)
+        record = await owner.get_resource(rid)
         assert record["status"] == "deleted"
         assert record["reconciliation_status"] == "verified"
-        assert owner._leases.leases_for_resource(result["terminal_id"]) == []
+        assert owner._leases.leases_for_resource(rid) == []
         receipts.append(result)
-    assert len({item["terminal_id"] for item in receipts}) == 3
+    assert len(completed_ids) == 3
     assert original.read_text(encoding="utf-8") == "BACKYARD_SHARED_DIRECTORY_INPUT"
     if os.name != "nt":
         native_directory = owner.workspace_root / "build:" / "debug"
@@ -438,8 +475,11 @@ async def test_real_terminal_tool_uses_one_cwd_for_native_paths_and_directory_ur
             assert "BACKYARD_NATIVE_COLON_DIRECTORY" in result["output"]
             assert result["cwd_relative"] == "build:/debug"
             assert str(owner.workspace_root) not in json.dumps(result)
-            assert (await owner.get_resource(result["terminal_id"]))["status"] == "deleted"
-            assert owner._leases.leases_for_resource(result["terminal_id"]) == []
+            assert "uri" not in result and "terminal_id" not in result
+            rid, = set(owner._store.ids()) - completed_ids
+            completed_ids.add(rid)
+            assert (await owner.get_resource(rid))["status"] == "deleted"
+            assert owner._leases.leases_for_resource(rid) == []
             receipts.append(result)
     state_files = [
         owner._store.path, owner.workspace_root / ".bkyd/resources.sqlite",
@@ -480,7 +520,7 @@ async def test_real_terminal_tool_uses_one_cwd_for_native_paths_and_directory_ur
             assert persisted_states() == before
         finally:
             loop.unlink()
-    assert set(owner._store.ids()) == {item["terminal_id"] for item in receipts}
+    assert set(owner._store.ids()) == completed_ids
     assert not (directory / "unexpected.txt").exists()
     artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
     (artifacts / f"directory-uri-cwd-{uuid4().hex}.json").write_text(
@@ -513,23 +553,24 @@ async def test_real_tool_acceptance_owner_lease_pty_and_final_receipt(
     )
     assert "exit_code" not in result
     assert result["status"] == "running"
-    assert result["session_id"] == result["terminal_id"]
+    rid = parse_resource_uri(result["uri"]).logical_name
+    assert result["uri"] == owner.terminal_uri(rid)
     assert (
         "BACKYARD_TERMINAL_OK" in result["output"]
         and "__BACKYARD_CMD_" not in result["output"]
     )
     assert str(Path.cwd() / "out/native/ripgrep/rg") in result["output"].splitlines()
-    resource = await owner.get_resource(result["terminal_id"])
+    resource = await owner.get_resource(rid)
     assert resource["source_thread"] == {
         "session_id": session_id,
         "thread_id": context.thread_binding.thread_id,
     }
-    assert resource["thread_associations"] == [resource["source_thread"]]
+    assert "thread_associations" not in resource
     assert resource["retention_scope"] == "thread"
     assert resource["last_command_exit_code"] is None
     completed = await write.ainvoke(
         {
-            "session_id": result["terminal_id"],
+            "uri": result["uri"],
             "chars": "backyard-input\r",
             "yield_time_ms": 1000,
         }
@@ -542,8 +583,8 @@ async def test_real_tool_acceptance_owner_lease_pty_and_final_receipt(
     assert completed["status"] == ("error" if exit_code else "success")
     assert isinstance(completed["exit_code"], int)
     assert completed["chunk_id"] != result["chunk_id"]
-    assert (await owner.get_resource(result["terminal_id"]))["status"] == "deleted"
-    assert owner._leases.leases_for_resource(result["terminal_id"]) == []
+    assert (await owner.get_resource(rid))["status"] == "deleted"
+    assert owner._leases.leases_for_resource(rid) == []
 
 
 @pytest.mark.asyncio
@@ -568,8 +609,8 @@ async def test_retained_command_keeps_same_pty_after_thread_idle_unload(
         "cmd": "while [ ! -f terminal-finish ]; do sleep 0.1; done; printf 'UNLOAD_KEPT_PTY\\n'; exit 9",
         "retention_scope": "workspace", "yield_time_ms": 250, "tty": True,
     })
-    rid = started["terminal_id"]
-    assert started["session_id"] == rid and started["status"] == "running"
+    rid = parse_resource_uri(started["uri"]).logical_name
+    assert started["uri"] == owner.terminal_uri(rid) and started["status"] == "running"
     before = await owner.get_resource(rid)
     pid = int(before["os_pid"])
     assert pid > 0 and pid == before["os_pid"]
@@ -583,7 +624,7 @@ async def test_retained_command_keeps_same_pty_after_thread_idle_unload(
     assert tracker.snapshot(session_id, thread_id).residency == "cold"
     assert (await owner.get_resource(temporary["resource_id"]))["status"] == "deleted"
     kept = await owner.get_resource(rid)
-    assert kept["thread_associations"] == [] and kept["status"] == "running" and kept["os_pid"] == pid
+    assert kept["source_thread"] == before["source_thread"] and kept["status"] == "running" and kept["os_pid"] == pid
     assert proc_stat.read_text().rsplit(") ", 1)[1].split()[19] == start_time
     release.touch()
     async with asyncio.timeout(10):
@@ -784,39 +825,47 @@ async def test_real_tracker_same_generation_retry_requires_confirmed_pty_termina
     assert await owner.list_resources() == []
 
 @pytest.mark.skipif(sys.platform != "linux", reason="核对真实 PTY、Shell 与持有者进程")
-async def test_handoff_by_id_keeps_distinct_readers_and_source_cleanup(terminal_runtime: WorkspaceToolRuntime) -> None:
+async def test_handoff_by_uri_keeps_distinct_readers_and_source_cleanup(terminal_runtime: WorkspaceToolRuntime, read_terminal_uri) -> None:
     container, sid, source = terminal_runtime
     owner = container.terminal_resource_owner
     execute = create_exec_command_tool(sid, terminal_owner=owner, invocation_context=source)
     original = await execute.ainvoke({
         "cmd": "echo HANDOFF_READY; read value; echo RECEIVED_$value; exit 7", "yield_time_ms": 250, "tty": True,
     })
-    rid = original["session_id"]
+    rid = parse_resource_uri(original["uri"]).logical_name
     read = create_write_stdin_tool(sid, terminal_owner=owner, invocation_context=source)
     output = original["output"]
     async with asyncio.timeout(10):
         while "HANDOFF_READY" not in output:
-            output += (await read.ainvoke({"session_id": rid, "yield_time_ms": 250}))["output"]
+            output += (await read.ainvoke({"uri": owner.terminal_uri(rid), "yield_time_ms": 250}))["output"]
     before = await owner.get_resource(rid)
     async with workspace_tool_session(container) as (_, peer_sid, peer):
         write = create_write_stdin_tool(peer_sid, terminal_owner=owner, invocation_context=peer)
         async with owner.operation(session_id=peer_sid, thread_id=peer.thread_binding.thread_id,
                                    holder_id="handoff", operation_id="discover") as operation:
             assert await operation.list_resources() == []
-        reply = await write.ainvoke({"session_id": rid, "chars": "FROM_B\r", "yield_time_ms": 1500})
+        uri = original["uri"]
+        preview = await read_terminal_uri(uri)
+        assert preview.status == "success" and "HANDOFF_READY" in preview.content, preview.content
+        reply = await write.ainvoke({"uri": uri, "chars": "FROM_B\r", "yield_time_ms": 1500})
+        assert reply["uri"] == uri
         assert "HANDOFF_READY" in reply["output"] and "RECEIVED_FROM_B" in reply["output"]
         assert reply["exit_code"] == 7
         async with asyncio.timeout(10):
             while (finished := await owner.get_resource(rid))["status"] == "running":
                 await asyncio.sleep(0.05)
+        retained = await read_terminal_uri(uri)
+        assert retained.status == "success" and "RECEIVED_FROM_B" in retained.content, retained.content
+        finished = await owner.get_resource(rid)
         assert finished["status"] == "completed" and not finished["completion_observed_by_model"]
-        assert finished["thread_associations"] == before["thread_associations"]
+        assert finished["source_thread"] == before["source_thread"]
         assert finished["owner_revision"] == before["owner_revision"]
-        assert (await write.ainvoke({"session_id": rid}))["output"] == ""
-    reply = await read.ainvoke({"session_id": rid})
+        assert (await write.ainvoke({"uri": owner.terminal_uri(rid)}))["output"] == ""
+    reply = await read.ainvoke({"uri": owner.terminal_uri(rid)})
     assert "RECEIVED_FROM_B" in reply["output"] and "HANDOFF_READY" not in reply["output"]
     assert reply["exit_code"] == 7
     assert (await owner.get_resource(rid))["status"] == "deleted"
+    assert (await read_terminal_uri(uri)).status == "error"
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="核对真实 PTY 和 Shell")
@@ -830,14 +879,14 @@ async def test_peer_promotes_without_joining_or_restarting(terminal_runtime: Wor
     rid = original["terminal_id"]
     async with workspace_tool_session(container) as (_, peer_sid, peer):
         write = create_write_stdin_tool(peer_sid, terminal_owner=owner, invocation_context=peer)
-        kept = await write.ainvoke({"session_id": rid, "keep_in_workspace": True})
+        kept = await write.ainvoke({"uri": owner.terminal_uri(rid), "keep_in_workspace": True})
         assert kept["retention_scope"] == "workspace"
         assert await owner.cleanup_session(peer_sid, action="stop") == 0
-        assert (await owner.get_resource(rid))["thread_associations"] == original["thread_associations"]
+        assert (await owner.get_resource(rid))["source_thread"] == original["source_thread"]
     await owner.cleanup_session(sid)
     after = await owner.get_resource(rid)
     assert after["os_pid"] == original["os_pid"] and after["status"] == "running"
-    assert after["thread_associations"] == [] and after["source_thread"] == original["source_thread"]
+    assert after["source_thread"] == original["source_thread"]
     async with (
         workspace_tool_session(container) as (_, peer_sid, peer),
         owner.operation(session_id=peer_sid, thread_id=peer.thread_binding.thread_id,
@@ -854,7 +903,6 @@ async def test_two_viewers_and_two_agents_share_one_output(
 
     import psutil
 
-    from app.services.business.workspace_resources.records import ThreadRef
     from tests.support.paths import chromium_temporary_environment
     from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
@@ -868,23 +916,21 @@ async def test_two_viewers_and_two_agents_share_one_output(
             backyard_home=run.backyard_home_for_node(request.node.nodeid), plugin_id="terminal",
             prepared_package_root=prepared_developer_tools_package,
         ) as gateway,
-        workspace_tool_runtime(root) as (container, sid, source),
+        workspace_tool_runtime(root, gateway_id=gateway.gateway_id) as (container, sid, source),
     ):
         owner = container.terminal_resource_owner
         tid = source.thread_binding.thread_id
         shell = await owner.create_terminal(session_id=sid, thread_id=tid, holder_id="views", operation_id="start")
         rid = shell["terminal_id"]
         grants = [await owner.transport_grant(
-            rid, expected_revision=shell["owner_revision"], thread=ThreadRef(sid, tid),
+            rid, expected_revision=shell["owner_revision"],
             holder_id="views", operation_id=f"grant-{i}",
         ) for i in range(3)]
         process = psutil.Process(int(gateway.instance["process_id"]))
-
         async def memory():
             snapshot = await owner.get_resource(rid)
             return {"owner_rss": psutil.Process().memory_info().rss, "plugin_rss": process.memory_info().rss,
                     "buffer_bytes": len(snapshot["buffer"].encode()), "client_count": snapshot["client_count"]}
-
         before = await memory()
         url = f"{gateway.websocket_url}&target_gateway_id={gateway.gateway_id}&token={gateway.client.headers['X-Local-Token']}"
         with chromium_temporary_environment(run.runtime_root_for_node(request.node.nodeid) / "chromium") as temporary:
@@ -898,31 +944,29 @@ async def test_two_viewers_and_two_agents_share_one_output(
                     "grants": [grant["grant_token"] for grant in grants]}) + "\n").encode())
                 attached = json.loads(await asyncio.wait_for(viewers.stdout.readline(), 15))
                 first = create_write_stdin_tool(sid, terminal_owner=owner, invocation_context=source)
-                assert "USER_" + marker in (await first.ainvoke({"session_id": rid}))["output"]
+                assert "USER_" + marker in (await first.ainvoke({"uri": owner.terminal_uri(rid)}))["output"]
                 async with workspace_tool_session(container) as (_, peer_sid, peer):
                     second = create_write_stdin_tool(peer_sid, terminal_owner=owner, invocation_context=peer)
-                    assert "USER_" + marker in (await second.ainvoke({"session_id": rid}))["output"]
+                    assert "USER_" + marker in (await second.ainvoke({"uri": owner.terminal_uri(rid)}))["output"]
                     after = await memory()
                     assert after["client_count"] == 2
                     ids, durations = [], []
-
                     async def observe(response: httpx.Response) -> None:
                         if response.request.url.path.endswith("/read"):
                             ids.append(response.headers["X-Request-ID"])
-
                     hooks = container.config_service.gateway_requests.client.event_hooks["response"]
                     hooks.append(observe)
                     try:
                         for index in range(20):
                             started = monotonic()
-                            reply = await second.ainvoke({"session_id": rid})
+                            reply = await second.ainvoke({"uri": owner.terminal_uri(rid)})
                             durations.append(round((monotonic() - started) * 1000, 2))
                             assert reply["status"] == "interactive" and reply["output"] == ""
                     finally:
                         hooks.remove(observe)
                     assert len(set(ids)) == len(ids) == len(durations)
                     assert after["buffer_bytes"] == (await memory())["buffer_bytes"]
-                    await second.ainvoke({"session_id": rid, "chars": f"printf 'AGENT_%s\\n' '{marker}'\r"})
+                    await second.ainvoke({"uri": owner.terminal_uri(rid), "chars": f"printf 'AGENT_%s\\n' '{marker}'\r"})
                     viewers.stdin.write(b"continue\n")
                     viewers.stdin.close()
                     reopened = json.loads(await asyncio.wait_for(viewers.stdout.readline(), 15))
@@ -931,9 +975,9 @@ async def test_two_viewers_and_two_agents_share_one_output(
                 assert await owner.cleanup_session(peer_sid) == 0
                 assert (await owner.get_resource(rid))["os_pid"] == shell["os_pid"]
                 assert (await memory())["client_count"] == 0
-                tail = (await first.ainvoke({"session_id": rid}))["output"]
+                tail = (await first.ainvoke({"uri": owner.terminal_uri(rid)}))["output"]
                 assert "PEER_" + marker in tail and "AGENT_" + marker in tail
-                assert (await owner.get_resource(rid))["thread_associations"] == shell["thread_associations"]
+                assert (await owner.get_resource(rid))["source_thread"] == shell["source_thread"]
                 ordered = sorted(durations)
                 report = {"before": before, "after": after, "request_ids": ids, "durations_ms": durations,
                           "p50": ordered[9], "p95": ordered[18], "max": ordered[19], **attached, **reopened,

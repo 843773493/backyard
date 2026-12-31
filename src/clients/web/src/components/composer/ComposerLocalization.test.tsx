@@ -31,7 +31,7 @@ const noop = () => {};
 const tool = {tool_id:'read_file', name:'用户工具', description:'原始工具说明', execution_enabled:true,
   model_visible:false, test_supported:false, execution_locked:false, model_visibility_locked:false};
 const actions = renderToStaticMarkup(React.createElement(Actions, {hasContent:true, sendBlocked:false, hasActiveJob:false,
-  stopPending:false, pausing:false, canResume:false, controlReady:true, defaultStopAction:'pause', defaultEnterAction:'queue',
+  stopPending:false, canResume:false, controlReady:true, defaultStopAction:'pause', defaultEnterAction:'queue',
   onControl:noop, onRefreshControl:noop, onSend:noop}));
 const model = renderToStaticMarkup(React.createElement(Model, {onOpen:noop, name:'模型原名',
   invalid:false, pending:false, unconfirmed:false, catalogError:"Cannot find module '/home/alice/missing.js'"}));

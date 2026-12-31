@@ -63,7 +63,13 @@ try {
   }
   page = pages[0];
   function observeControl(target, index) {
-    const monitor = observeRealtime(target, { data(request, frame, bytes) {
+    const monitor = observeRealtime(target, {
+      subscribe(request) {
+        if (!process.env.BACKYARD_STEERING_SCENARIO.endsWith('-overlap')) return;
+        const path = new URL(request.url).pathname;
+        (result.subscriptions ??= []).push({ client: index, path, phase: result.phase });
+      },
+      data(request, frame, bytes) {
       if (new URL(request.url).pathname.endsWith('/jobs/control/events') && frame.type === 'event' && frame.event === 'control') {
         controlEvents.push({ at: performance.timeOrigin + performance.now(), phase: result.phase, client: index,
           thread: frame.data.thread_id, state: frame.data.state, bytes });
@@ -200,7 +206,7 @@ try {
     const entry = workspace.locator('..').locator(`button[data-session-id="${session.session_id}"]`);
     await expect(entry).toBeVisible();
     const opening = performance.now();
-    await entry.dblclick({ timeout: 30_000 });
+    await target.evaluate(value => globalThis.workbench.commands.executeCommand('_workbench.open', value), uri);
     await expect(composer(target)).toBeEnabled({ timeout: 30_000 });
     openTimes.push(performance.now() - opening);
     await expect.poll(() => controlEvents.some(item => item.client === index && item.thread === thread))
@@ -235,7 +241,19 @@ try {
   if (process.env.BACKYARD_STEERING_SCENARIO.startsWith('control-')) {
     const { measureControls } = await import('./control_timing.mjs');
     await measureControls({ result, api, pages, section, session, threadRoot, control, responseAt, modelRequest,
-      chooseInterrupt, controlEvents, run, turnFor, endpoint: required('BACKYARD_STEER_MODEL_ENDPOINT') });
+      chooseInterrupt, controlEvents, run, turnFor, checkControlContrast, artifact, endpoint: required('BACKYARD_STEER_MODEL_ENDPOINT') });
+    if (process.env.BACKYARD_STEERING_SCENARIO.endsWith('-overlap')) {
+      await expect.poll(() => pendingBusiness.size).toBe(0);
+      result.phase = 'overlap-idle';
+      await new Promise(resolve => setTimeout(resolve, 3200));
+      expect(result.httpRequests.filter(request => request.phase === 'overlap-idle')).toEqual([]);
+      for (const client of [0, 1]) {
+        const control = result.subscriptions.filter(entry => entry.client === client && entry.path.endsWith('/jobs/control/events'));
+        const opens = client === 1 && result.controlMeasurement.action === 'pause' ? 2 : 1;
+        expect(control).toHaveLength(opens);
+        expect(result.subscriptions.filter(entry => entry.client === client && entry.path.includes('/transcript/'))).toHaveLength(opens);
+      }
+    }
     if (process.env.BACKYARD_STEERING_SCENARIO === 'control-interrupt-diagnostics') {
       result.phase = 'control-contrast';
       await contexts[1].close();
@@ -558,17 +576,30 @@ try {
     } else {
       expect(receipt.data).toMatchObject({ execution_id: next.execution_id, advancement_paused: true });
       const remoteSend = section(pages[1]).getByTestId('composer-send');
-      await expect(remoteSend).toHaveAttribute('aria-label', '正在暂停，等待当前步骤结束');
+      expect(receipt.data).toMatchObject({ state: 'pausing', model_in_flight: true, tools_in_flight: 0 });
+      for (const client of pages) {
+        await expect(section(client)).toContainText('正在暂停，等待模型响应结束');
+        await expect(section(client).getByTestId('composer-send')).toHaveAttribute('aria-label', '继续');
+      }
+      await remoteSend.press('Enter');
+      await expect.poll(async () => (await api(control)).state).toBe('running');
+      await expect(send).toHaveAttribute('aria-label', '暂停');
+      await send.click();
+      await expect(section(pages[1])).toContainText('正在暂停，等待模型响应结束');
+      const currentPause = await api(control);
+      expect(currentPause.pause_id).not.toBe(receipt.data.pause_id);
+      await checkControlContrast('thread-pausing', '.backyard-react-surface >> .composer .thread-status-row, .composer-actions');
       const following = await submit('暂停后继续排队。');
       expect(following.disposition).toBe('queued');
       await releaseFrame(nextCall);
       await expect(remoteSend).toHaveAttribute('aria-label', '继续', { timeout: 30_000 });
+      await expect.poll(async () => (await api(control)).state).toBe('paused');
       const paused = await api(control);
-      expect(paused).toMatchObject({ advancement_paused: true, state: 'paused' });
+      expect(paused.advancement_paused).toBe(true);
       const receiptPath = `${threadRoot}/message-submissions/${following.operation_id}`;
       expect((await api(receiptPath)).accepted).toMatchObject({ disposition: 'queued', execution_id: null });
       await checkControlContrast('thread-pause', '.backyard-react-surface >> .composer-actions');
-      expect(paused.pause_id).toBe(receipt.data.pause_id);
+      expect(paused.pause_id).toBe(currentPause.pause_id);
       // 当前执行可以在主题切换期间自然结束，暂停门仍是同一份。
       const beforeResume = await api(control);
       expect(beforeResume.pause_id).toBe(paused.pause_id);

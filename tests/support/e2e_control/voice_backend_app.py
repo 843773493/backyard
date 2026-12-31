@@ -13,7 +13,7 @@ exchange = VoiceExchange(**scenario)
 if desktop:
     from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
     from app.main import _model_stream_controller
-    from app.services.orchestration.execution_step import runner
+    from app.services.orchestration.execution import runner
     from app.testing.model_stream import matcher
     from tests.e2e.clients.web.cua_voice_inputs import desktop_inputs, desktop_response
     from tests.support.e2e_control.tool_observations import ObservedCanonicalItemSink

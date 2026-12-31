@@ -22,7 +22,6 @@ from langgraph.types import Command
 
 from app.abstractions.turn_terminal_status import failure_result
 from app.agents.builtin_tool_registry import builtin_tool_ids
-from app.agents.file_read_ahead import FileReadAhead
 from app.agents.policy.tool_policy import DEFAULT_AGENT_TOOL_NAMES
 from app.agents.tool_output_middleware import executed_tool_identity
 from app.agents.tool_result_text import (
@@ -32,7 +31,11 @@ from app.agents.tool_result_text import (
     tool_output_status,
     tool_result,
 )
-from app.core.execution_pause import current_execution_pause, execution_pause_boundary
+from app.core.execution_pause import (
+    current_execution_pause,
+    execution_pause_boundary,
+    execution_timeout,
+)
 from app.core.failures import tool_failure_detail
 from app.core.identifier import uuid7_datetime_from_hex, validate_thread_id
 from app.core.model_delta_context import (
@@ -331,13 +334,22 @@ class ToolInvocationContext:
         """按进入顺序领取。排在写入后的读取不能越过它，取消等待自动让位。"""
         parallel = not tool_requires_commit(tool) and (tool.metadata or {}).get("backyard_parallel_safe") is True
         condition = self._dispatch_condition
-        async with self._dispatch_order, condition:
-            while self._dispatch_writer or self._dispatch_readers >= (10 if parallel else 1):
-                await condition.wait()
-            if parallel:
-                self._dispatch_readers += 1
-            else:
-                self._dispatch_writer = True
+        pause = current_execution_pause()
+        async with self._dispatch_order:
+            while True:
+                if pause is not None:
+                    await pause.wait_until_resumed()
+                async with condition:
+                    if self._dispatch_writer or self._dispatch_readers >= (10 if parallel else 1):
+                        await condition.wait()
+                        continue
+                    if pause is not None and pause.requested:
+                        continue
+                    if parallel:
+                        self._dispatch_readers += 1
+                    else:
+                        self._dispatch_writer = True
+                    break
         try:
             yield
         finally:
@@ -352,9 +364,7 @@ class ToolInvocationContext:
 class ToolInvocationContextMiddleware(AgentMiddleware):
     """在统一执行层注入调用身份，业务工具通过闭包读取。"""
 
-    def __init__(self, context: ToolInvocationContext, hooks: WorkspacePluginHooks | None = None,
-                 *, read_ahead: FileReadAhead | None = None) -> None:
-        self._read_ahead = read_ahead
+    def __init__(self, context: ToolInvocationContext, hooks: WorkspacePluginHooks | None = None) -> None:
         self._hooks = hooks
         self._context = context
 
@@ -383,10 +393,8 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
         token = self._bind(request)
         parent_scope = get_current_turn_execution_scope()
         tool_scope = (
-            parent_scope.child(
-                f"tool-{request.tool_call.get('id')}",
-                timeout_seconds=self._context.tool_timeout_seconds,
-            )
+            # 局部超时由下方可暂停时钟监督，避免静止时另一个墙钟取消原调用。
+            parent_scope.child(f"tool-{request.tool_call.get('id')}")
             if parent_scope is not None
             else None
         )
@@ -434,24 +442,13 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
                 self._hooks.notify("tool.finished", thread.session_id, thread.thread_id, operation,
                                    tool_id=name, status=status)
 
-        async def dispatch_handler() -> ToolMessage | Command[object]:
+        async def dispatch() -> ToolMessage | Command[object]:
             # 准备和审批的收尾可屏蔽任务取消。局部超时仍由本工具处理。
             if parent_scope is not None:
                 parent_scope.cancellation_signal.raise_if_cancelled()
             nonlocal dispatched
             dispatched = True
-            if self._read_ahead is not None and self._read_ahead.pending:
-                async with self._read_ahead.invocation(request, self._context.require_model_call_id()):
-                    return await handler(request)
             return await handler(request)
-
-        async def dispatch() -> ToolMessage | Command[object]:
-            if (child or request.tool_call.get("name") == "run_code"
-                    or request.tool is not None
-                    and (request.tool.metadata or {}).get("backyard_independent_operation") is True):
-                return await dispatch_handler()
-            async with self._context.dispatch_boundary(request.tool):
-                return await dispatch_handler()
 
         async def dispatch_programmatic(name: str, arguments: dict[str, object]) -> dict[str, object]:
             nonlocal next_programmatic_sequence, first_flush
@@ -575,7 +572,7 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
             delta_sink = None if child else get_current_model_delta_sink()
             if delta_sink is not None:
                 await delta_sink.prepare_tool_execution(
-                    self._context.require_model_call_id()
+                    self._context.require_model_call_id(), self._context.require_tool_call_id(),
                 )
             try:
                 if delta_sink is None:
@@ -649,32 +646,36 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
                     await asyncio.gather(first_flush, return_exceptions=True)
 
         async def invoke_with_timeout() -> ToolMessage | Command[object]:
-            task = asyncio.create_task(invoke_tool())
+            seconds = self._context.tool_timeout_seconds
+            timer: asyncio.Timeout | None = None
+
+            async def run() -> ToolMessage | Command[object]:
+                nonlocal timer
+                # 先按公共入口的到达顺序排队，异步插件检查和模型登记不能让后读越过先写。
+                # 子调用已在编排入口领取，父编排本身不占用子调用的名额。
+                independent = child or request.tool_call.get("name") == "run_code" or (
+                    request.tool is not None and (request.tool.metadata or {}).get("backyard_independent_operation") is True
+                )
+                budget = execution_timeout(seconds) if seconds is not None else nullcontext()
+                slot = nullcontext() if independent else self._context.dispatch_boundary(request.tool)
+                async with budget as timer, slot:
+                    return await invoke_tool()
+
+            task = asyncio.create_task(run())
             abort_hook_id = (
                 tool_scope.register_abort(lambda _reason: _cancel_task(task))
                 if tool_scope is not None
                 else None
             )
             try:
-                if self._context.tool_timeout_seconds is None:
-                    return await task
-                try:
-                    with self._context.observe_wait(self._context.tool_timeout_seconds):
-                        return await asyncio.wait_for(task, self._context.tool_timeout_seconds)
-                except TimeoutError as error:
-                    if tool_scope is not None:
-                        await tool_scope.cancel("scope_deadline_exceeded")
-                    return _timeout_tool_message(
-                        request,
-                        error,
-                        dispatched=dispatched, timeout_ms=int(self._context.tool_timeout_seconds * 1000),
-                    )
+                return await task
             except TimeoutError as error:
-                # 终端/浏览器客户端的传输超时可能发生在工具自己的局部等待之外。
-                # 这类异常没有对应的 on_tool_end 时，LangGraph 会直接结束 AgentLoop，
-                # 前端只能看到笼统的 execution_error。转换成带 tool_call_id 的失败
-                # ToolMessage，模型可以先核实下游状态，且不会把整轮误报为用户中断。
-                return _timeout_tool_message(request, error, dispatched=dispatched)
+                # 下游传输也会抛出 TimeoutError，仅本地预算耗尽才取消整个工具作用域。
+                if seconds is None or timer is None or not timer.expired():
+                    return _timeout_tool_message(request, error, dispatched=dispatched)
+                if tool_scope is not None:
+                    await tool_scope.cancel("scope_deadline_exceeded")
+                return _timeout_tool_message(request, error, dispatched=dispatched, timeout_ms=int(seconds * 1000))
             except asyncio.CancelledError:
                 if tool_scope is not None:
                     tool_scope.raise_if_cancelled()

@@ -11,6 +11,7 @@ from typing import Literal
 
 from backyard.terminal.v1.terminal_pb2 import TerminalReadCursor
 
+from app.abstractions.terminal.execution_monitor import TerminalCommandSource
 from app.abstractions.terminal.resources import (
     IndependentTerminalCommand,
     ManagedTerminalCommand,
@@ -25,7 +26,10 @@ from app.abstractions.workspace_resources import (
     ResourceThreadResolver,
     RetentionScope,
 )
-from app.core.execution_identity import get_current_gateway_id
+from app.core.execution_identity import (
+    get_current_gateway_id,
+    require_current_gateway_id,
+)
 from app.core.failures import mark_public_failure, report_failure
 from app.core.resource_uri import (
     ResourceUriGrammarError,
@@ -33,12 +37,16 @@ from app.core.resource_uri import (
     resource_display_uri,
 )
 from app.core.shielded_cleanup import run_sync_shielded
-from app.services.business.terminal_resources.operations import TerminalOperations
+from app.services.business.terminal_resources.operations import (
+    TerminalOperations,
+    terminal_model_output,
+)
 from app.services.business.workspace_resources.creation import create_resource
 from app.services.business.workspace_resources.facts import (
     STOPPED_STATUSES,
     index_resources,
     resource_projection,
+    validate_runtime,
 )
 from app.services.business.workspace_resources.owner import (
     ResourceConflict,
@@ -58,6 +66,40 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
     kind = "terminal"
     lease_kind = "terminal"
     _transport: TerminalTransport
+
+    def command_source(self, terminal_id: str) -> TerminalCommandSource:
+        source = self._require_owned_resource_record(terminal_id).command_source
+        if source is None:
+            raise ResourceConflict(f"终端命令缺少已登记的发起执行: {terminal_id}")
+        return source
+
+    def terminal_uri(self, terminal_id: str) -> str:
+        return resource_display_uri(
+            scope="workspace", scope_id=self.workspace_id, kind="terminal",
+            tail_segments=(terminal_id,), gateway_authority=require_current_gateway_id("终端 URI"),
+        )
+
+    async def read_output_snapshot(self, terminal_id: str) -> str:
+        """精确读取保留窗口，沿插件的纯文本投影，不消费 Thread 游标或完成通知。"""
+        async with self.admit_resource_source(None, None, None):
+            try:
+                lock = self._resource_lock(terminal_id)
+            except KeyError as error:
+                raise FileNotFoundError(terminal_id) from error
+            await self.recover((terminal_id,))
+            async with lock:
+                record = self._require_owned_resource_record(terminal_id)
+                if record.status in {"deleted", "deleting"}:
+                    raise FileNotFoundError(terminal_id)
+                self._verified(record)
+                result = await self._transport.read_terminal(terminal_id, cursor=None, observe_completion=False)
+                terminal = result["terminal"]
+                if not isinstance(terminal, dict) or terminal.get("terminal_id") != terminal_id:
+                    raise ValueError("终端输出回执与目标资源不一致")
+                validate_runtime(terminal, self.workspace_id)
+                if terminal["transport_owner_revision"] != record.owner_revision or terminal.get("reconciliation_status") != "verified":
+                    raise ResourceConflict("终端输出回执的版本或运行状态尚未核实")
+                return terminal_model_output(result.get("output"), result)
 
     def tool_workdir(self, snapshot: TerminalSnapshot) -> TerminalSnapshot:
         relative = snapshot.get("cwd_relative")
@@ -177,7 +219,7 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
         session_id: str | None,
         thread_id: str | None = None,
         retention_scope: RetentionScope = "thread",
-        title: str = "Terminal",
+        title: str = "",
         agent_id: str | None = None,
         cwd: str | None = None,
         cols: int = 100,
@@ -247,6 +289,7 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
 
         return await create_resource(
             self, operation=operation, retention_scope=retention_scope, title=title, prepare=prepare,
+            command_source=operation.command_source() if managed is not None or independent is not None else None,
             create=lambda record: self._transport.create_terminal(
                 terminal_id=record.resource_id, owner_revision=record.owner_revision,
                 title=title, agent_id=agent_id, cwd=resolved_cwd, cols=cols, rows=rows,

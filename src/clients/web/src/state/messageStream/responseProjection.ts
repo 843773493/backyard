@@ -193,7 +193,8 @@ export function messageStreamToResponseItems(
       const status = toolExecutionDisplayStatus(execution);
       const outcomeUnknown = execution.outcome === "outcome_unknown";
       const tool_execution = toolExecutionSummary(state, execution);
-      const resultAnchor = committedToolAnchor(toolCall, "result_anchor");
+      const attempt = execution.tool_attempt_id ?? execution.tool_execution_id;
+      const resultAnchor = committedToolAnchor(toolCall, "result_anchor", attempt);
       parts.push({
         id: execution.tool_call_id,
         kind: "tool_call",
@@ -204,7 +205,7 @@ export function messageStreamToResponseItems(
         tool_call_id: execution.tool_call_id,
         tool_name: execution.tool_name,
         ui: execution.ui,
-        activity_timing: execution.activity_timing,
+        activity_timing: execution.status === "running" || execution.execution_completed_at ? execution.activity_timing : undefined,
         tool_execution,
         arguments: toolArgumentsText(argumentsValue),
         outcome_unknown: outcomeUnknown,
@@ -223,7 +224,7 @@ export function messageStreamToResponseItems(
           projection: resultAnchor ? "summary" : "streaming",
           ui: execution.ui,
           status,
-          source: toolItemSource(toolCall, "result_anchor"),
+          source: toolItemSource(toolCall, "result_anchor", attempt),
           carrier_type: resultAnchor?.carrier_type,
           text: execution.result ?? execution.error ?? "",
           result: execution.result ?? execution.error ?? "",
@@ -247,7 +248,7 @@ export function messageStreamToResponseItems(
       projection: inputProjection(toolCall),
       status: callStatus === "cancelled" ? "cancelled"
         : callStatus === "incomplete" ? "failed"
-          : toolCall.arguments_complete === true ? "pending" : "running",
+          : toolCall.adopted === true ? "pending" : "running",
       source: toolItemSource(toolCall, "arguments_anchor"),
       text: "",
       tool_call_id: toolCallId,
@@ -266,8 +267,9 @@ function inputProjection(call: Record<string, unknown> | undefined) {
   return committedToolAnchor(call, "arguments_anchor") ? "summary" : "streaming";
 }
 
-function toolItemSource(toolCall: Record<string, unknown> | undefined, field: "arguments_anchor" | "result_anchor"): TurnResponseItem["source"] {
-  const anchor = committedToolAnchor(toolCall, field);
+function toolItemSource(toolCall: Record<string, unknown> | undefined, field: "arguments_anchor" | "result_anchor",
+  attempt?: string): TurnResponseItem["source"] {
+  const anchor = committedToolAnchor(toolCall, field, attempt);
   const part = { message_sequence: 0, model_call_id: stringValue(toolCall?.model_call_id) ?? undefined };
   return anchor
     ? { ...part, item_id: anchor.item_id, fork_point: { view_id: anchor.view_id, view_revision: anchor.view_revision } }
@@ -281,8 +283,8 @@ export function messageStreamActivityItems(stream: MessageStreamState): import("
       .map(item => ({
         id: item.tool_attempt_id ?? item.tool_execution_id, kind: "tool" as const,
         toolName: item.tool_name, ui: item.ui, startedAt: item.started_at, elapsed: item.activity_timing,
-        sampleCurrent: item.last_event_seq === stream.lastEventSeq,
-        receivedAt: item.last_event_seq === stream.lastEventSeq ? stream.lastEventReceivedAt : undefined,
+        sampleCurrent: item.sampleReceivedAt !== undefined,
+        receivedAt: item.sampleReceivedAt,
         modelCall: typeof stream.toolCalls[item.tool_call_id]?.model_call_id === "string"
           ? String(stream.toolCalls[item.tool_call_id].model_call_id) : undefined,
         callId: item.tool_call_id,

@@ -63,20 +63,18 @@ def verify_runtime_logging_reload(gateway_url: str, token: str, home: Path, *, a
         target = next(item for item in targets
                       if {"gateway_id": item["gateway_id"], "workspace_id": item["workspace_id"]} == active_workspace)
         headers = {"X-Backyard-Workspace-Id": target["workspace_id"]}
-        session = client.post(f"{gateway_url}/api/v1/sessions", headers=headers, json={"title": "日志热应用资源保持"}).raise_for_status().json()["data"]
         for kind in ("terminal", "browser"):
             created = client.post(f"{gateway_url}/api/v1/resources/{kind}s", headers=headers, timeout=45, json={
-                "session_id": session["session_id"], "thread_id": session["thread_id"],
                 "retention_scope": "workspace", "title": f"logging-{kind}",
             }).raise_for_status().json()["data"]
             resources.append((target["workspace_id"], created))
 
         def resource_identity(resource):
             metadata = resource["metadata"]
-            fields = ("os_pid",) if resource["kind"] == "terminal" else ("page_id", "runtime_generation", "started_at")
+            fields = ("os_pid",) if resource["kind"] == "terminal" else ("active_page_id", "runtime_generation", "started_at")
             assert all(metadata[field] is not None for field in fields), resource
             assert resource["status"] == "running" and resource["reconciliation_status"] == "verified", resource
-            return {field: resource[field] for field in ("resource_id", "workspace_id", "owner_revision", "source_thread", "thread_associations")} | {field: metadata[field] for field in fields}
+            return {field: resource[field] for field in ("resource_id", "workspace_id", "owner_revision", "source_thread")} | {field: metadata[field] for field in fields}
 
         resource_identities = {resource["resource_id"]: resource_identity(resource) for _, resource in resources}
 

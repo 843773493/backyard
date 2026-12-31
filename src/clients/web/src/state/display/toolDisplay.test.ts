@@ -31,7 +31,6 @@ function toolItem(toolName: string): AggregatedToolItem {
     rawEnd: {
       result: {
         chunk_id: "08f1b4",
-        terminal_id: "term_exec_command",
         exit_code: 0,
         output: "/workspace",
         original_token_count: 2,
@@ -57,20 +56,20 @@ function newProtocolToolItem(
 
 test("统一结果保留终端命令输出与资源身份，不嵌套解包业务字段", () => {
   const item = newProtocolToolItem("exec_command", { cmd: "pwd" }, {
-    status: "success", result: { terminal_id: "term_wire", exit_code: 0, output: "/workspace", status: "success", result: "data" },
+    status: "success", result: { uri: "backyard://gateway_019b94653e71714b8d406f83ab3d2b3b/workspace/00000000-0000-4000-8000-000000000001/resources/terminal/term_0123456789abcdef0123456789abcdef", exit_code: 0, output: "/workspace", status: "success", result: "data" },
   });
   const display = deriveToolRowDisplay(item, true);
   expect(display.previewText).toBe("");
-  expect(display.detailsContent?.result).toContain("term_wire");
+  expect(display.detailsContent?.result).toContain("term_0123456789abcdef0123456789abcdef");
   expect(display.detailsContent?.result).toContain("/workspace");
 });
 
-test("单次命令结束后区分终端 ID 与输出块 ID，不承诺可以重开终端", () => {
+test("单次命令结束后区分终端 URI 与输出块 ID，不承诺可以重开终端", () => {
   const item = toolItem("exec_command");
   const display = deriveToolRowDisplay(item, true);
 
   expect(display.previewText).toBe("");
-  expect(display.detailsContent?.result).toContain("终端 ID：`term_exec_command`");
+  expect(display.detailsContent?.result).not.toContain("终端 URI");
   expect(display.detailsContent?.result).toContain("输出块 ID：08f1b4");
   expect(display.detailsContent?.result).not.toContain("重新打开终端");
   expect(display.detailsContent?.result).toContain("/workspace");
@@ -94,7 +93,7 @@ test("exec_command 优先使用新协议的参数和结果字段，并识别 exi
   expect(display.detailsContent?.input).toContain("ls -la");
   expect(display.detailsContent?.result).toContain("README.md");
   expect(display.detailsContent?.result).toContain("命令已结束");
-  expect(display.detailsContent?.result).not.toContain("终端 ID");
+  expect(display.detailsContent?.result).not.toContain("终端 URI");
 });
 
 test("展开终端工具行时预览和详情共用一次参数与结果解析", () => {
@@ -123,12 +122,12 @@ test("展开终端工具行时预览和详情共用一次参数与结果解析",
   expect(observation.display.detailsContent?.result).toContain("x".repeat(100_000));
 });
 
-test("后台 exec_command 只返回 session_id 时显示仍在运行", () => {
+test("后台 exec_command 返回运行状态与 URI 时显示仍在运行", () => {
   const item = newProtocolToolItem(
     "exec_command",
     { cmd: "bun run dev", yield_time_ms: 1000 },
     {
-      session_id: "term_background",
+      uri: "backyard://gateway_019b94653e71714b8d406f83ab3d2b3b/workspace/00000000-0000-4000-8000-000000000001/resources/terminal/term_0123456789abcdef0123456789abcdef", status: "running",
       output: "服务已启动",
     },
   );
@@ -136,7 +135,7 @@ test("后台 exec_command 只返回 session_id 时显示仍在运行", () => {
 
   expect(display.previewText).toBe("");
   expect(display.detailsContent?.result).toContain("命令运行中");
-  expect(display.detailsContent?.result).toContain("term_background");
+  expect(display.detailsContent?.result).toContain("term_0123456789abcdef0123456789abcdef");
 });
 
 test("终端失败显示退出码或拒绝原因，并保留结果详情", () => {
@@ -145,7 +144,7 @@ test("终端失败显示退出码或拒绝原因，并保留结果详情", () =>
     failed: true,
   };
   const rejected = {
-    ...newProtocolToolItem("write_stdin", { session_id: "closed" }, {}),
+    ...newProtocolToolItem("write_stdin", { uri: "closed" }, {}),
     failed: true,
     resultText: "终端插件不可用，命令尚未提交",
   };
@@ -181,27 +180,26 @@ test("直接投影的调试配置调用失败时不把旧状态快照当成本�
   });
 });
 
-test("write_stdin 的调用参数与回执引用同一终端时只展示一次终端 ID", () => {
+test("write_stdin 的调用参数与回执引用同一终端时只展示一次终端 URI", () => {
   const item = toolItem("write_stdin");
   item.rawStart.args = {
-    session_id: "term_running",
+    uri: "backyard://gateway_019b94653e71714b8d406f83ab3d2b3b/workspace/00000000-0000-4000-8000-000000000001/resources/terminal/term_0123456789abcdef0123456789abcdef",
     chars: "yes\r",
   };
   item.rawEnd.result = {
     chunk_id: "8f3e9d",
-    terminal_id: "term_running",
-    session_id: "term_running",
+    status: "running", uri: "backyard://gateway_019b94653e71714b8d406f83ab3d2b3b/workspace/00000000-0000-4000-8000-000000000001/resources/terminal/term_0123456789abcdef0123456789abcdef",
     output: "yes",
     wall_time_seconds: 0.25,
   };
   const display = deriveToolRowDisplay(item, true);
 
   expect(display.previewText).toBe("");
-  expect(display.detailsContent?.input).not.toContain("term_running");
-  expect(display.detailsContent?.result).toContain("终端 ID：`term_running`");
+  expect(display.detailsContent?.input).not.toContain("backyard://gateway_019b94653e71714b8d406f83ab3d2b3b/workspace/00000000-0000-4000-8000-000000000001/resources/terminal/term_0123456789abcdef0123456789abcdef");
+  expect(display.detailsContent?.result).toContain("终端 URI：`backyard://gateway_019b94653e71714b8d406f83ab3d2b3b/workspace/00000000-0000-4000-8000-000000000001/resources/terminal/term_0123456789abcdef0123456789abcdef`");
   expect(display.detailsContent?.result).toContain("yes");
-  const interactive = newProtocolToolItem("write_stdin", { session_id: "term_running", chars: "" }, {
-    terminal_id: "term_running", session_id: "term_running", status: "interactive",
+  const interactive = newProtocolToolItem("write_stdin", { uri: "backyard://gateway_019b94653e71714b8d406f83ab3d2b3b/workspace/00000000-0000-4000-8000-000000000001/resources/terminal/term_0123456789abcdef0123456789abcdef", chars: "" }, {
+    uri: "backyard://gateway_019b94653e71714b8d406f83ab3d2b3b/workspace/00000000-0000-4000-8000-000000000001/resources/terminal/term_0123456789abcdef0123456789abcdef", status: "interactive",
   });
   expect(deriveToolRowDisplay(interactive, false).previewText).toBe("");
 });

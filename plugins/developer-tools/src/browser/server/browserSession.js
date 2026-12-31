@@ -138,8 +138,6 @@ export class BrowserSession extends EventEmitter {
     this.startupPromise = null;
     this.startupCancellationPromise = null;
     this.startupCancellationRequested = false;
-    this.pendingDialog = null;
-    this.pendingFileChooser = null;
     this.refSelectors = new Map();
     this.documentRevision = Number(this.record.document_revision || 0);
     this.operationQueue = new BrowserOperationQueue({
@@ -354,8 +352,10 @@ export class BrowserSession extends EventEmitter {
     if (this.pendingAttachRequests > 0) reasons.push("user_attach_pending");
     if (this.pendingOperations > 0) reasons.push("operation_pending");
     if (this.inFlightOperations > 0) reasons.push("operation_in_flight");
-    if (this.pendingDialog) reasons.push("dialog_pending");
-    if (this.pendingFileChooser) reasons.push("file_chooser_pending");
+    for (const entry of this.pageEntries.values()) {
+      if (entry.pendingDialog) reasons.push("dialog_pending");
+      if (entry.pendingFileChooser) reasons.push("file_chooser_pending");
+    }
     if (this.activeDownloads > 0) reasons.push("download_active");
     if (this.recording?.phase === "recording") reasons.push("recording_active");
     if (this.activeAgentLock()) reasons.push("user_agent_lock");
@@ -840,8 +840,6 @@ export class BrowserSession extends EventEmitter {
     if (this.record.resource_state === "discarded") return this.snapshot();
     this.clients.clear();
     this.pendingAttachRequests = 0;
-    this.pendingDialog = null;
-    this.pendingFileChooser = null;
     this.record.agent_access_locked = false;
     this.record.agent_lock_owner_id = null;
     this.record.agent_lock_expires_at = null;
@@ -1031,7 +1029,7 @@ export class BrowserSession extends EventEmitter {
       this.assertStartupNotCancelled();
       const restored = this.persistent ? this.context.pages().filter(page => this.isWebPage(page)) : [];
       const initialPage = restored[0] ?? await this.createRuntimePage(this.id);
-      const initial = await this.registerPage(initialPage, this.persistent ? {} : { pageId: this.id, activate: true });
+      const initial = await this.registerPage(initialPage);
       for (const page of restored.slice(1)) await this.registerPage(page, { activate: false });
       if (!this.persistent && !deviceOptions.isMobile) {
         let browserDefaults;
@@ -1041,7 +1039,7 @@ export class BrowserSession extends EventEmitter {
             platform: navigator.platform,
           }));
         } catch (cause) {
-          throw browserRuntimeFailure({ browserId: this.id, pageId: this.id, stage: "read_browser_defaults", cause });
+          throw browserRuntimeFailure({ browserId: this.id, pageId: initial.pageId, stage: "read_browser_defaults", cause });
         }
         this.baseUserAgent = browserDefaults.userAgent;
         this.basePlatform = browserDefaults.platform;
@@ -1196,7 +1194,7 @@ export class BrowserSession extends EventEmitter {
 
   // 非 canonical 身份：Node 进程（无 crypto.randomUUIDv7）生成的 page_/* 本地 id
   // 允许继续使用 v4，不进入 canonical 校验器命名空间。
-  async registerPage(page, { pageId = `page_${randomUUID().replaceAll("-", "")}`, activate = true } = {}) {
+  async registerPage(page, { activate = true } = {}) {
     const pendingRegistration = this.pageRegistrationPromises.get(page);
     if (pendingRegistration) {
       const existing = await pendingRegistration;
@@ -1205,6 +1203,7 @@ export class BrowserSession extends EventEmitter {
       }
       return existing;
     }
+    const pageId = `page_${randomUUID().replaceAll("-", "")}`;
     const registration = this._registerPage(page, { pageId, activate }).catch((cause) => {
       const error = new Error(`注册浏览器标签页失败: browser_id=${this.id}, page_id=${pageId}, stage=register_page`, { cause });
       // 原有协议拒绝码与HTTP分类不因原生异常正文退出普通响应而改变。
@@ -1224,7 +1223,7 @@ export class BrowserSession extends EventEmitter {
     }
   }
 
-  async _registerPage(page, { pageId = `page_${randomUUID().replaceAll("-", "")}`, activate = true } = {}) {
+  async _registerPage(page, { pageId, activate }) {
     const existing = [...this.pageEntries.values()].find((entry) => entry.page === page);
     if (existing) {
       if (activate) {
@@ -1287,7 +1286,9 @@ export class BrowserSession extends EventEmitter {
       }
       const documentRevision = ++entry.documentRevision;
       entry.lastFrame = null;
-      entry.refSelectors.clear();
+      // 旧文档异步返回时只能写入旧索引。
+      entry.refSelectors = new Map();
+      if (this.activePageId === pageId) this.refSelectors = entry.refSelectors;
       if (this.persistent && this.isWebPage(page)) this.noteNativePageChange(entry, "page_navigation");
       if (this.persistent) void this.refreshPageStreams().catch(error => logger.error("更新标签页画面源失败", error));
       const active = this.activePageId === pageId;
@@ -1374,8 +1375,7 @@ export class BrowserSession extends EventEmitter {
       }
     });
     page.on("dialog", (dialog) => {
-      const modal = this.persistent ? entry : this;
-      modal.pendingDialog = {
+      entry.pendingDialog = {
         type: dialog.type(),
         message: dialog.message(),
         defaultValue: dialog.defaultValue(),
@@ -1392,8 +1392,7 @@ export class BrowserSession extends EventEmitter {
       });
     });
     page.on("filechooser", (fileChooser) => {
-      const modal = this.persistent ? entry : this;
-      modal.pendingFileChooser = fileChooser;
+      entry.pendingFileChooser = fileChooser;
       this.emit("browser-modal", { kind: "filechooser", pageId });
       if (this.persistent) { this.emit("state", this.snapshot()); return; }
       void this.activatePage(pageId).catch((error) => {
@@ -1519,13 +1518,13 @@ export class BrowserSession extends EventEmitter {
     return { ...(await this.syncAndEmitState({ entry: this.persistent ? entry : undefined })), created_page_id: entry.pageId };
   }
 
-  async closePage(pageId, { agent = false } = {}) {
+  async closePage(pageId) {
     this.assertRunning({ requirePage: !this.persistent });
     const entry = this.pageEntries.get(pageId);
     if (!entry) {
       throw new Error(`浏览器标签页不存在: ${pageId}`);
     }
-    if (agent && !this.persistent && ![...this.pageEntries.values()].some(other =>
+    if (!this.persistent && ![...this.pageEntries.values()].some(other =>
       other !== entry && !other.retiring && !other.page.isClosed())) {
       throw Object.assign(new Error("未关闭标签：这是普通浏览器的最后一页；如确需结束整个实例，请使用 closeBrowser 或请用户停止"), {
         code: "browser_last_tab_requires_stop", statusCode: 409,
@@ -1585,7 +1584,7 @@ export class BrowserSession extends EventEmitter {
   requireTab(pageId, generation) {
     const entry = this.pageEntries.get(pageId);
     if (generation !== this.chromiumInstanceGeneration || !entry || entry.retiring || entry.page.isClosed()
-      || !this.isWebPage(entry.page)) {
+      || (this.persistent && !this.isWebPage(entry.page))) {
       const error = new Error("浏览器标签页不存在、已关闭或运行代次已变化；请从标签列表重新选择");
       error.code = "browser_tab_stale";
       error.statusCode = 409;
@@ -1723,6 +1722,7 @@ export class BrowserSession extends EventEmitter {
   }
 
   snapshot() {
+    const active = this.pageEntries.get(this.activePageId);
     const agentLock = this.activeAgentLock();
     const frozen = this.record.resource_state === "frozen";
     const hardProtectionReasons = [...new Set([
@@ -1786,10 +1786,9 @@ export class BrowserSession extends EventEmitter {
       runtime_generation: this.chromiumInstanceGeneration ?? this.record.runtime_generation ?? null,
       active_page_id: this.persistent
         ? this.presentationEntry()?.pageId ?? null
-        : this.activePageId || this.record.discarded_pages?.find((page) => page.active)?.page_id || null,
-      pages: this.record.resource_state === "discarded"
-        ? (this.record.discarded_pages || [])
-        : [...this.pageEntries.values()].filter(entry => !this.persistent || this.isWebPage(entry.page)).map((entry) => ({
+        : this.pageEntries.has(this.activePageId) ? this.activePageId : null,
+      pages: [...this.pageEntries.values()].filter(entry => !entry.retiring && !entry.page.isClosed()
+        && (!this.persistent || this.isWebPage(entry.page))).map((entry) => ({
         page_id: entry.pageId,
         title: entry.title || "无标题",
         url: entry.url || "about:blank",
@@ -1804,14 +1803,14 @@ export class BrowserSession extends EventEmitter {
         kind: client.kind || "user",
         connected_at: client.connectedAt || null,
       })),
-      pending_dialog: this.pendingDialog
+      pending_dialog: active?.pendingDialog
         ? {
-            type: this.pendingDialog.type,
-            message: this.pendingDialog.message,
-            defaultValue: this.pendingDialog.defaultValue,
+            type: active.pendingDialog.type,
+            message: active.pendingDialog.message,
+            defaultValue: active.pendingDialog.defaultValue,
           }
         : null,
-      pending_file_chooser: this.pendingFileChooser ? true : false,
+      pending_file_chooser: Boolean(active?.pendingFileChooser),
     };
   }
 
@@ -1910,23 +1909,26 @@ export class BrowserSession extends EventEmitter {
     }
   }
 
-  async syncOwnerRevision(transportOwnerRevision, retained = null) {
+  assertCanDelete() {
+    // 撤权本身会结束录制，必须在变更版本或关闭传输之前拒绝。
+    if (this.persistent && this.recording && !["saved", "failed"].includes(this.recording.phase)) {
+      throw Object.assign(new Error("工作区 Chromium 正在录制，请先停止并保存录制再删除"), {
+        code: "browser_recording_blocks_delete", statusCode: 409, operationOutcome: "not_dispatched",
+        browser: this.snapshot(),
+      });
+    }
+  }
+
+  async syncOwnerRevision(transportOwnerRevision) {
     if (!Number.isSafeInteger(transportOwnerRevision) || transportOwnerRevision < this.transportOwnerRevision) {
       throw new Error("Browser 传输 owner revision 过期或无效");
     }
     if (transportOwnerRevision !== this.transportOwnerRevision) {
       this.transportOwnerRevision = transportOwnerRevision;
       this.record.transport_owner_revision = transportOwnerRevision;
-      for (const [client, grant] of this.transports) {
-        if (retained?.has(grant.association)) {
-          grant.transportOwnerRevision = transportOwnerRevision;
-        } else {
-          this.transports.delete(client);
-          client.close(4009, "browser owner changed");
-        }
-      }
+      for (const client of this.transports.keys()) client.close(4009, "browser owner changed");
+      this.transports.clear();
       this.record.updated_at = nowIso();
-      if (retained !== null) return;
       await this.finishRecording({ reason: "authorization_changed" });
       for (const entry of this.pageEntries.values()) {
         const preview = entry.htmlPreview;
@@ -2379,6 +2381,7 @@ export class BrowserSession extends EventEmitter {
           void this.finishRecording(outcome).catch(error => logger.error("浏览器录制结束后无法更新帧源", { browser_id: this.id }, error));
         },
       });
+      if (this.closingRequested || this.status !== "running") throw new Error("浏览器正在关闭，不能开始录制");
       this.recording = recording;
       this.emit("state", this.snapshot());
       try {
@@ -3197,8 +3200,8 @@ export class BrowserSession extends EventEmitter {
   }
 
   async runPageActionWithModalDetection(action, entry) {
-    const modal = entry ?? this;
-    if (modal.pendingDialog || modal.pendingFileChooser) {
+    const modal = entry ?? this.pageEntries.get(this.activePageId);
+    if (modal?.pendingDialog || modal?.pendingFileChooser) {
       throw new Error("当前页面已有待处理浏览器对话框，请先调用 handleDialog。");
     }
 
@@ -3206,7 +3209,7 @@ export class BrowserSession extends EventEmitter {
     let timer = null;
     const modalPromise = new Promise((resolve) => {
       onModal = (event) => {
-        if (!entry || entry.pageId === event.pageId) resolve({ source: "modal", kind: event.kind });
+        if (modal?.pageId === event.pageId) resolve({ source: "modal", kind: event.kind });
       };
       this.on("browser-modal", onModal);
       timer = setTimeout(
@@ -3288,7 +3291,9 @@ export class BrowserSession extends EventEmitter {
 
   async handleDialog(args, entry) {
     this.assertRunning({ requirePage: !entry });
-    const result = await handleDialog(this, args, entry ?? this);
+    const target = entry ?? this.pageEntries.get(this.activePageId);
+    if (!target) throw new Error("原对话框标签页已失效");
+    const result = await handleDialog(this, args, target);
     return { ...result, state: await this.syncAndEmitState({ entry }) };
   }
 
@@ -3506,10 +3511,6 @@ export class BrowserSession extends EventEmitter {
         if (this.activePageId !== replacementEntry.pageId) {
           await this.activatePage(replacementEntry.pageId);
         }
-        if (this.pendingDialog?.pageId === execution.pageId) {
-          this.pendingDialog = null;
-        }
-        this.pendingFileChooser = null;
         await execution.page.close();
         if (recoveryUrl !== "about:blank") {
           await this.goto(recoveryUrl);

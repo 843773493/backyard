@@ -122,45 +122,14 @@ test('错误owner运行清单拒绝为可操作目标，其余来源保留', asy
   expect(result.rows.some(row => row.label.includes('工作区或资源种类不匹配'))).toBe(true);
   expect(result.rows.filter(row => row.id.endsWith('terminal/terminal_same'))).toHaveLength(1);
 });
-for (const action of ['stop', 'promote', 'attach', 'detach', 'delete']) test(`${action}使用独立原端点、冻结revision及明确owner`, async () => {
+for (const action of ['stop', 'promote', 'delete']) test(`${action}使用独立原端点、冻结revision及明确owner`, async () => {
   const result = await exercise(action), post = writes(result);
   expect(result.errors).toEqual([]); expect(post).toHaveLength(1); expect(post[0].gateway).toBe(ownerB);
   expect(post[0].path).toBe(`/api/v1/resources/terminal_same/${action}`); expect(post[0].body.expected_revision).toBe(7);
   expect(result.result.owner_revision).toBe(8); expect(result.notices.at(-1)).toBe('pending-closed');
   if (action === 'stop') expect(result.result.status).toBe('terminated');
-  if (action === 'attach' || action === 'detach') expect(post[0].body.thread).toEqual({ session_id: 'ses_source', thread_id: 'thr_child' });
-  else expect(post[0].body.thread).toBeUndefined();
+  expect(post[0].body.thread).toBeUndefined();
   if (action === 'delete') expect(result.confirmations).toHaveLength(1);
-});
-test('picker attach固定发起child，不把导航A或来源Thread当接收者', async () => {
-  const result = await exercise('picker-attach'), post = writes(result);
-  expect(result.errors).toEqual([]); expect(post).toHaveLength(1); expect(post[0].gateway).toBe(ownerB);
-  expect(post[0].body.thread).toEqual({ session_id: 'ses_source', thread_id: 'thr_child' });
-});
-test('attach显式child优先于发起Thread，不再打开选择器', async () => {
-  const result = await exercise('attach-explicit');
-  expect(result.errors).toEqual([]); expect(writes(result)).toHaveLength(1);
-  expect(writes(result)[0]).toMatchObject({ gateway: ownerB,
-    body: { expected_revision: 7, thread: { session_id: 'ses_explicit', thread_id: 'thr_explicit_child' } } });
-  expect(result.threadSelections).toEqual([]); expect(result.choices).toEqual([]); expect(result.mcpOpened).toEqual([]);
-});
-test('attach未打开child沿原Thread只选择入口，保留owner和revision且不打开详情', async () => {
-  const result = await exercise('attach-unopened');
-  expect(result.errors).toEqual([]); expect(result.threadSelections).toHaveLength(1);
-  expect(result.threadSelections[0]).toMatchObject({ value: 'thread ', options: {
-    enabledProviderPrefixes: ['thread '], providerOptions: { resourceSelection: 'thread', searchOwners: [
-      { gatewayId: ownerB, workspaceId: '019a0000-0000-7000-8000-000000000001' },
-    ] },
-  } });
-  expect(writes(result)).toHaveLength(1);
-  expect(writes(result)[0]).toMatchObject({ path: '/api/v1/resources/terminal_same/attach', gateway: ownerB,
-    body: { expected_revision: 7, thread: { session_id: 'ses_unopened', thread_id: 'thr_unopened_child' } } });
-  expect(result.mcpOpened).toEqual([]); expect(result.choices).toEqual([]);
-});
-for (const mode of ['cancel', 'owner', 'identity', 'temporary']) test(`attach只选择${mode}在写入前结束或拒绝`, async () => {
-  const result = await exercise(`attach-selection-${mode}`);
-  expect(result.threadSelections).toHaveLength(1); expect(writes(result)).toEqual([]); expect(result.mcpOpened).toEqual([]);
-  expect(result.errors).toHaveLength(mode === 'cancel' ? 0 : 1);
 });
 test('资源picker二级取消返回原范围，零写入', async () => {
   const result = await exercise('action-cancel');
@@ -172,7 +141,7 @@ test('资源picker退出主列表后的动作选择仍拒绝Gateway离开后切�
   expect(result.errors).toEqual(['Error: Gateway 或访问凭据已改变，请重新选择目标']);
   expect(writes(result)).toEqual([]); expect(result.shows).toEqual([]); expect(result.sourceCalls).toEqual([]);
 });
-for (const mode of ['identity', 'delete-cancel', 'illegal-attach', 'source-mismatch']) test(`${mode}在副作用前拒绝或取消`, async () => {
+for (const mode of ['identity', 'delete-cancel', 'source-mismatch']) test(`${mode}在副作用前拒绝或取消`, async () => {
   const result = await exercise(mode); expect(writes(result)).toEqual([]); expect(result.sourceCalls).toEqual([]);
   if (mode !== 'delete-cancel') expect(result.errors).toHaveLength(1);
 });
@@ -216,18 +185,13 @@ test('Session资源投影交同一Command解析原owner，保留用户选中的r
   ]);
   expect(result.result.owner_revision).toBe(8);
 });
-for (const kind of ['terminal', 'browser']) test(`Session ${kind}停止投影保持关联范围并复用原stop写入`, async () => {
+for (const kind of ['terminal', 'browser']) test(`Session ${kind}停止投影保持原来源并复用原stop写入`, async () => {
   const result = await exercise(`reference-stop-${kind}`);
   expect(result.errors).toEqual([]); expect(writes(result)).toHaveLength(1);
   expect(writes(result)[0]).toMatchObject({ path: `/api/v1/resources/${kind}_same/stop`, gateway: ownerB,
     body: { expected_revision: 7 } });
   expect(writes(result)[0].body.thread).toBeUndefined();
-  expect(result.records[1].find(item => item.kind === kind).thread_associations).toEqual([{ session_id: 'ses_source', thread_id: 'thr_child' }]);
-});
-test('Session停止投影已失去原Thread关联时不能执行工作区stop', async () => {
-  const result = await exercise('reference-stop-unassociated');
-  expect(result.errors).toEqual(['Error: 所选 Thread 不属于该资源的现有关联']);
-  expect(writes(result)).toEqual([]); expect(result.records[1][0].status).toBe('running');
+  expect(result.records[1].find(item => item.kind === kind).source_thread).toEqual({ session_id: 'ses_old', thread_id: 'thr_old' });
 });
 test('Session停止回执丢失只回读原owner，保留已发生状态且不伪报确认', async () => {
   const result = await exercise('reference-stop-unknown');
@@ -239,6 +203,6 @@ test('Session停止回执丢失只回读原owner，保留已发生状态且不�
 for (const mode of ['reference-stale', 'reference-identity']) test(`${mode}解析Session投影后拒绝旧版本或失效身份，零写入`, async () => {
   const result = await exercise(mode);
   expect(writes(result)).toEqual([]); expect(result.errors).toHaveLength(1);
-  expect(result.errors[0]).toContain(mode === 'reference-stale' ? '资源版本已变化' : '访问凭据已改变');
+  expect(result.errors[0]).toContain(mode === 'reference-stale' ? '资源版本已变化' : 'Gateway 身份已变化');
   expect(result.requests.filter(item => item.path === '/api/v1/resources/terminal_same')).toHaveLength(1);
 });

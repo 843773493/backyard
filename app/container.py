@@ -627,8 +627,10 @@ class AppContainer:
             await self.session_service.recover_thread_archive(session_id, thread_id)
 
         async def prepare_execution(session_id: str, thread_id: str) -> None:
-            await self.checkpointer.recover_internal_interrupts(session_id, thread_id)
-            await self.runtime_service.reconcile_stale_executions(session_id, thread_id)
+            recovered = await self.checkpointer.recover_internal_interrupts(session_id, thread_id)
+            recovered += await self.runtime_service.reconcile_stale_executions(session_id, thread_id)
+            if recovered:
+                self.persistent_task_runtime.notify_recovered_terminal(session_id, thread_id)
 
         steps = RecoverySteps(
             fork=RecoveryStep(self.session_context_fork_service.has_pending_work, self.session_context_fork_service.recover_thread),
@@ -1233,6 +1235,13 @@ def _build_app_container(
             raise ValueError("产物读取必须指向附件或工具结果")
         return artifact_outputs.read(artifact.tail_segments[0], uri, max_bytes)
 
+    terminal_resource_owner = TerminalResourceOwner(
+        working_directories=attachment_blob_store,
+        file_paths=workspace_service.file_paths,
+        sessions=session_service, threads=session_path_resolver,
+        transport=terminal_plugin_client, leases=external_resource_leases,
+        thread_release_fence=thread_residency_tracker.is_unloading_generation,
+    )
     resource_platform = bootstrap_resource_platform(
         workspace_root=resolved_workspace_root,
         project_root=resolved_project_root,
@@ -1240,7 +1249,7 @@ def _build_app_container(
         workspace_id=workspace_id,
         gateway_requests=workspace_session_context_transport.requests,
         file_paths=workspace_service.file_paths,
-        artifact_reader=read_artifact,
+        artifact_reader=read_artifact, terminal_reader=terminal_resource_owner.read_output_snapshot,
         gateway_skill_updates=config_service.get_gateway_skill_update_policy(),
         workspace_proxy_routes=config_service.resolve_workspace_proxy_routes,
     )
@@ -1253,13 +1262,6 @@ def _build_app_container(
         workspace_id=workspace_id,
         requests=workspace_session_context_transport.requests,
     ))
-    terminal_resource_owner = TerminalResourceOwner(
-        working_directories=attachment_blob_store,
-        file_paths=workspace_service.file_paths,
-        sessions=session_service, threads=session_path_resolver,
-        transport=terminal_plugin_client, leases=external_resource_leases,
-        thread_release_fence=thread_residency_tracker.is_unloading_generation,
-    )
     browser_resource_owner = BrowserResourceOwner(
         workspace_root=resolved_workspace_root, workspace_id=workspace_id,
         sessions=session_service, threads=session_path_resolver,
@@ -1272,7 +1274,6 @@ def _build_app_container(
         checkpointer=checkpointer,
         thread_creation_factory=thread_creation_factory,
         goal_service=goal_service,
-        resource_owners={"terminal": terminal_resource_owner, "browser": browser_resource_owner},
         transport=workspace_session_context_transport,
         persistent_tasks=lambda: persistent_task_service,
         offer_published_name=lambda *args: session_title_service.fork_published(*args),
@@ -1506,6 +1507,7 @@ def _build_app_container(
         dispatch_guard=dispatch_guard,
         dispatch_waiting_reason=dispatch_waiting_reason,
         model_queue_wait=partial(queued_model_wait, config_service),
+        prepare_composer=agent_execution_service.prepare_composer,
     )
     executions.on_composer_adopted = job_service.notify_execution_input_changed
     session_service.bind_job_service(job_service)

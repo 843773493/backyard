@@ -15,7 +15,6 @@ import pytest
 
 from app.abstractions.workspace_resources import ResourceKind
 from app.services.business.workspace_resources.records import (
-    ForkAttachReceipt,
     OwnedResourceRecord,
     ResourceRecordStore,
     ThreadRef,
@@ -52,6 +51,8 @@ def offline_owner_record(
     record = OwnedResourceRecord(
         resource_id=("term_" if kind == "terminal" else "browser_") + "a" * 32,
         workspace_id=identity, source_thread=ThreadRef(backup_case.session_id, backup_case.thread_id),
+        browser_profile="isolated" if kind == "browser" else None,
+        creator_kind="user" if kind == "browser" else None,
         retention_scope="workspace", title="离线资源记录", created_at=stamp, updated_at=stamp,
         status="completed" if kind == "terminal" else "closed", reconciliation_status="verified",
     )
@@ -219,7 +220,8 @@ async def test_owner_creation_before_ledger_registration_blocks_offline_backup(
     ledger = case.workspace / ".bkyd/resources.sqlite"
     if ledger.exists():
         assert record["resource_id"] not in {row["resource_id"] for row in read_lease_snapshot(ledger)["records"]}
-    with pytest.raises(RuntimeError, match="外部资源 owner 尚未收敛"):
+    # 固定旧版的资源记录仍带 Fork 关联字段。现行 owner 必须在读取阶段明确拒绝，不吸收或改写旧原件。
+    with pytest.raises(ValueError, match="资源 owner 记录失败"):
         backup.prepare_backup(case.workspace, case.output)
     assert not case.output.exists()
     assert source.read_bytes() == original
@@ -243,11 +245,10 @@ async def test_owner_record_requires_both_terminal_and_verified(
     assert store.path.read_bytes() == original
 
 
-async def test_terminal_owner_record_is_preserved_without_mutating_associations(
+async def test_verified_owner_record_is_preserved_with_original_source(
     offline_owner_record: tuple[BackupCase, ResourceRecordStore, OwnedResourceRecord],
 ) -> None:
     case, store, record = offline_owner_record
-    record.thread_associations.append(record.source_thread)
     await store.save(record)
     original = store.path.read_bytes()
     response = backup.prepare_backup(case.workspace, case.output)
@@ -256,16 +257,13 @@ async def test_terminal_owner_record_is_preserved_without_mutating_associations(
     assert (case.output / "data" / store.path.name).read_bytes() == original
 
 
-async def test_terminal_owner_with_dispatching_fork_attach_is_rejected(
+async def test_owner_with_pending_creation_is_rejected(
     offline_owner_record: tuple[BackupCase, ResourceRecordStore, OwnedResourceRecord],
 ) -> None:
     case, store, record = offline_owner_record
-    record.fork_attachments["pending-fork"] = ForkAttachReceipt(
-        creation_key="pending-fork", target_thread=record.source_thread,
-        expected_revision=record.owner_revision, state="dispatching", lease_id="unsettled-lease",
-    )
+    record.pending_creation_lease_id = "unsettled-lease"
     await store.save(record)
-    with pytest.raises(RuntimeError, match="fork attach 尚未收敛"):
+    with pytest.raises(RuntimeError, match="pending_creation_lease=unsettled-lease"):
         backup.prepare_backup(case.workspace, case.output)
     assert not case.output.exists()
 

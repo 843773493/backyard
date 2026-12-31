@@ -337,7 +337,8 @@ Registry.as<IQuickAccessRegistry>(Extensions.Quickaccess).registerQuickAccessPro
   ctor: InstallExtensionQuickAccessProvider, prefix: InstallExtensionQuickAccessProvider.PREFIX,
   placeholder: '安装自有插件包 · ZIP、开发目录或已配置的自有来源', helpEntries: [{ description: '安装目标插件包' }]
 });
-registerWorkbenchContribution2(ExtensionsViewletViewsContribution.ID, ExtensionsViewletViewsContribution, WorkbenchPhase.AfterRestored);
+// 恢复的设置页可立即跳转，只提前登记视图描述符。实例和库存仍在首次打开时加载。
+registerWorkbenchContribution2(ExtensionsViewletViewsContribution.ID, ExtensionsViewletViewsContribution, WorkbenchPhase.BlockRestore);
 
 CommandsRegistry.registerCommand('workbench.extensions.search', (accessor: ServicesAccessor, query: string = '') =>
   accessor.get(IExtensionsWorkbenchService).openSearch(query));

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from app.core.identifier import create_uuid_hex
@@ -53,6 +54,7 @@ from app.services.infrastructure.resource_platform.virtual_resources.resolver im
 if TYPE_CHECKING:
     from app.gateway.federation.channel import FederationChannelSession
     from app.gateway.federation.rpc import FederationRpcService
+    from app.gateway.registry import WorkspaceTarget
 
 logger = logging.getLogger(__name__)
 
@@ -202,7 +204,9 @@ class GatewayUserSkillLink:
 class GatewaySkillSourcePort:
     """只暴露本 owner 的固定来源和本机 Workspace audience，不接受 endpoint。"""
 
-    def __init__(self, *, owner: GatewaySkillSourceOwner, registry: GatewayWorkspaceRegistry) -> None:
+    def __init__(self, *, owner: GatewaySkillSourceOwner, registry: GatewayWorkspaceRegistry,
+                 workspace_bindings: Callable[[WorkspaceTarget], object | None] | None = None) -> None:
+        self._workspace_bindings = workspace_bindings
         self.owner = owner
         self._registry = registry
         self.user_skills: GatewayUserSkillLink | None = None
@@ -233,6 +237,10 @@ class GatewaySkillSourcePort:
             await link.finish_read(read)
             if not self.accepts_workspace(workspace_id):
                 return {**identity, "status": 403, "detail": "Workspace is outside Gateway Skill source audience"}
+        if kind in {"snapshot", "metadata", "navigation"} and self._workspace_bindings is not None:
+            target = self._registry.resolve((gateway_id, workspace_id))
+            if self._workspace_bindings(target) is None:
+                return {**identity, "status": 503, "detail": "工作区插件配置尚未完成当前 Backend 的交接"}
         if kind == "publication":
             query = GatewaySkillPublicationRequest.model_validate(request.get("publication"))
             try:

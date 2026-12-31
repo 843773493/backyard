@@ -50,7 +50,7 @@ MEMORY_CONTEXT_SOURCE = ContextSourceDescriptor(
     description="当前工作区获准读取的长期偏好、约定与经验",
     internal_locator="agent-memory",
     replaces_retained_history=True,
-    inactive_revision=EMPTY_MEMORY_VIEW.revision, render_update=_memory_update,
+    inactive_revision=EMPTY_MEMORY_VIEW.revision, render_update=_memory_update, read_frozen="special",
 )
 
 

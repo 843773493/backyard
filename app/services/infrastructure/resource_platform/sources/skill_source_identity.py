@@ -6,7 +6,11 @@ import hashlib
 from collections.abc import Sequence
 from typing import Literal
 
-from app.core.resource_uri import parse_resource_uri, skill_display_uri
+from app.core.resource_uri import (
+    parse_resource_uri,
+    plugin_resource_key,
+    skill_display_uri,
+)
 from app.domain.itemized.hashing import canonical_json_bytes
 from app.schemas.gateway.skill_sources import (
     GatewaySkillSourceEntryDTO,
@@ -29,16 +33,10 @@ def user_skill_identity(gateway_id: str, name: str) -> tuple[str, str, str]:
 
 
 def plugin_skill_identity(gateway_id: str, source: PluginSkillSourceDTO) -> tuple[str, str, str]:
-    """沿原 skills URI 注册确切包来源，不把安装路径或实例代际写入引用。"""
-    identity = hashlib.sha256(canonical_json_bytes([
-        gateway_id, source.workspace_id, source.package_id, source.plugin_id,
-        source.package_version, source.package_digest, source.contribution_id,
-    ])).hexdigest()
+    """逻辑身份只含来源和贡献。确切版本与包摘要由冻结的 activation 保留。"""
+    identity = plugin_resource_key(gateway_id, source.workspace_id, source.package_id, source.plugin_id, source.contribution_id)
     return (
-        # 原 source_lineage 会封存此身份；卸载包后仍能核对原目标、包版本及贡献。
-        ":".join(("gateway-plugin-skill-source", gateway_id, source.workspace_id or "gateway",
-                  source.package_id, source.plugin_id, source.package_version,
-                  source.package_digest, source.contribution_id)),
+        f"gateway-plugin-skill-source:{identity}",
         f"skill-entry:plugin:{identity}",
         skill_display_uri(scope="gateway", scope_id=gateway_id, skill_name=f"plugin_{identity}"),
     )

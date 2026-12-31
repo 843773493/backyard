@@ -178,7 +178,7 @@ class RolloutModelCallsMixin:
         attempt: int,
         provider: str,
         provider_request_id: str | None = None,
-        retry_of_model_call_id: str | None = None,
+        previous_model_call_id: str | None = None,
         assembly_id: str | None = None,
         dispatch_state: str = "ready",
         checkpoint_ns: str = "",
@@ -193,8 +193,8 @@ class RolloutModelCallsMixin:
         provider_request_id = strict_optional_text(
             provider_request_id, field="model_call.provider_request_id"
         )
-        retry_of_model_call_id = strict_optional_text(
-            retry_of_model_call_id, field="model_call.retry_of_model_call_id"
+        previous_model_call_id = strict_optional_text(
+            previous_model_call_id, field="model_call.previous_model_call_id"
         )
         assembly_id = strict_text(assembly_id, field="model_call.assembly_id")
         dispatch_state = strict_text(
@@ -259,7 +259,7 @@ class RolloutModelCallsMixin:
                     attempt,
                     provider,
                     provider_request_id,
-                    retry_of_model_call_id,
+                    previous_model_call_id,
                     assembly_id,
                 ):
                     return bool(existing[8]) if existing[6] == "dispatched" else None
@@ -333,42 +333,42 @@ class RolloutModelCallsMixin:
             retry_assembly_id: str | None = None
             retry_outcome: str | None = None
             retry_dispatch_state: str | None = None
-            if retry_of_model_call_id is not None:
+            if previous_model_call_id is not None:
                 retry = connection.execute(
                     "SELECT execution_id, attempt, assembly_id, outcome, dispatch_state "
                     "FROM model_calls WHERE session_id = ? AND thread_id = ? AND model_call_id = ?",
-                    (session_id, owner_thread_id, retry_of_model_call_id),
+                    (session_id, owner_thread_id, previous_model_call_id),
                 ).fetchone()
                 if retry is None:
                     raise ValueError(
-                        "retry_of_model_call_id 不是同一 execution 的旧 attempt"
+                        "previous_model_call_id 不是同一 execution 的旧 attempt"
                     )
                 retry_execution_id = strict_text(
                     retry[0],
-                    field=f"model_calls.execution_id: {retry_of_model_call_id}",
+                    field=f"model_calls.execution_id: {previous_model_call_id}",
                 )
                 retry_attempt = strict_non_negative_int(
                     retry[1],
-                    field=f"model_calls.attempt: {retry_of_model_call_id}",
+                    field=f"model_calls.attempt: {previous_model_call_id}",
                 )
                 retry_assembly_id = strict_text(
                     retry[2],
-                    field=f"model_calls.assembly_id: {retry_of_model_call_id}",
+                    field=f"model_calls.assembly_id: {previous_model_call_id}",
                 )
                 retry_outcome = strict_text(
                     retry[3],
-                    field=f"model_calls.outcome: {retry_of_model_call_id}",
+                    field=f"model_calls.outcome: {previous_model_call_id}",
                 )
                 retry_dispatch_state = strict_text(
                     retry[4],
                     field=(
                         "model_calls.dispatch_state: "
-                        f"{retry_of_model_call_id}"
+                        f"{previous_model_call_id}"
                     ),
                 )
                 if retry_execution_id != execution_id or retry_attempt >= attempt:
                     raise ValueError(
-                        "retry_of_model_call_id 不是同一 execution 的旧 attempt"
+                        "previous_model_call_id 不是同一 execution 的旧 attempt"
                     )
             assembly = connection.execute(
                 "SELECT session_id, thread_id, turn_id, execution_id, status, model_call_id "
@@ -393,8 +393,8 @@ class RolloutModelCallsMixin:
                 assembly[5], field=f"context_assemblies.model_call_id: {assembly_id}"
             )
             reuses_failed_retry_assembly = (
-                retry_of_model_call_id is not None
-                and assembly_model_call_id == retry_of_model_call_id
+                previous_model_call_id is not None
+                and assembly_model_call_id == previous_model_call_id
                 and retry_assembly_id == assembly_id
                 and retry_outcome == "failed"
                 and retry_dispatch_state == "failed"
@@ -424,7 +424,7 @@ class RolloutModelCallsMixin:
                         attempt,
                         provider,
                         provider_request_id,
-                        retry_of_model_call_id,
+                        previous_model_call_id,
                         assembly_id,
                         dispatch_state,
                         timestamp,

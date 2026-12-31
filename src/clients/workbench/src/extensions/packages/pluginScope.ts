@@ -238,6 +238,10 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
     });
     actions.push(item);
   };
+  if (status?.binding_uri && !otherVersion) {
+    const uri = status.binding_uri;
+    action('plugin.copyUri', t('navigation.clipboard.copyUri'), () => copyTextToClipboard(uri), false);
+  }
   const themes = plugin.contributes?.themes ?? [];
   const configuration = plugin.contributes?.configuration;
   const canEditParameters = scope !== 'defaults' && !otherVersion;

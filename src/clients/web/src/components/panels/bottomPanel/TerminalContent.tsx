@@ -1,14 +1,13 @@
-import type { WorkspaceRequestSelection } from "../../../api/workspaceIdentity";
+import { workspaceRequestKey, workspaceOwnerFromKey, type WorkspaceRequestSelection } from "../../../api/workspaceIdentity";
+import TooltipButton from "../../overlays/TooltipButton";
 import type { PanelToolbarControl, RenderPanelToolbar } from "./PanelToolbar";
 import { useRef, useState, type CSSProperties } from "react";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import type { WorkspaceResourcesController } from "../../../hooks/workspace/useWorkspaceResources";
-import type { ResourceAction, ResourceThreadRef, WorkspaceResourceDTO } from "../../../api/workspaceResources";
+import type { ResourceAction, ResourceThreadRef, TerminalAppearanceChange, WorkspaceResourceDTO } from "../../../api/workspaceResources";
 import { isStoppedTerminal, terminalIcon, terminalName, terminalRetentionLabel, TerminalViewer, type TerminalConnectionIntent, type TerminalViewerHandle } from "./TerminalViewer";
-import { terminalActions, terminalDeleteReason, terminalKeepAction } from "./terminalActions";
+import { canEditTerminalAppearance, terminalActions, terminalCopyAction, terminalDeleteReason, terminalKeepAction, terminalStopActions } from "./terminalActions";
 import { statusLabel } from "../../../state/display/resourceDisplay";
-import { currentThreadAttachOption } from "../../../state/display/workspaceResourceDisplay";
-import { formatLocalTime } from "../../../utils/format";
 
 const terminalStatus = (status: string) => status === "completed" ? t("chat.tool.commandCompleted") : statusLabel(status);
 
@@ -16,9 +15,11 @@ interface TerminalContentProps {
   apiPort: number;
   controller: Omit<WorkspaceResourcesController, "openPersistentBrowser" | "isPersistentBrowserPending" | "setBrowserPolicy">;
   currentThread: ResourceThreadRef | null;
+  onSource?: (source: ResourceThreadRef) => void;
   threadTargetUnavailable: boolean;
   workspaceId: WorkspaceRequestSelection | null;
   workspaceName: string;
+  selectorItems?: WorkspaceResourceDTO[];
   selectedId: string | null;
   onSelect: (resourceId: string | null) => void;
   onReplaceSelection: (expectedId: string, replacementId: string | null) => void;
@@ -27,7 +28,7 @@ interface TerminalContentProps {
   onShowAll: (show: boolean) => void;
   renderToolbar: RenderPanelToolbar;
   showTerminalMenu: (anchor: { x: number; y: number }, actions: readonly Extract<PanelToolbarControl, { kind: "action" }>[]) => void;
-  inputTerminalName: (name: string) => Promise<string | undefined>;
+  renderNameInput: (name: string, finish: (title?: string) => void) => React.ReactNode;
   pickTerminalIcon: () => Promise<string | undefined>;
   active?: boolean;
   connectionIntent?: TerminalConnectionIntent;
@@ -37,34 +38,45 @@ interface TerminalContentProps {
 
 /** 终端产品内容；标签、停靠和关闭由所在工作台提供。 */
 export function TerminalContent({
-  apiPort, controller, currentThread, threadTargetUnavailable, workspaceId, workspaceName,
-  selectedId, onSelect, onReplaceSelection, onResourceOpened, showAll, onShowAll, renderToolbar, showTerminalMenu,
-  inputTerminalName, pickTerminalIcon, active = true, connectionIntent, onDragTerminal, onMoveToEditor,
+  apiPort, controller, currentThread, onSource, threadTargetUnavailable, workspaceId, workspaceName,
+  selectorItems, selectedId, onSelect, onReplaceSelection, onResourceOpened, showAll, onShowAll, renderToolbar, showTerminalMenu,
+  renderNameInput, pickTerminalIcon, active = true, connectionIntent, onDragTerminal, onMoveToEditor,
 }: TerminalContentProps) {
   const { items: entries, loading, isResourceBusy } = controller;
-  const emptyLabel = t(showAll ? "bottom.terminal.empty" : "bottom.terminal.emptyRetained");
+  const choices = selectorItems ?? entries;
+  const emptyLabel = t(choices.length ? "bottom.terminal.editorOnly" : showAll ? "bottom.terminal.empty" : "bottom.terminal.emptyRetained");
   const [outputReloadToken, setOutputReloadToken] = useState(0);
-  const onRefresh = () => {
-    setOutputReloadToken((token) => token + 1);
-    void controller.refresh();
-  };
+  const onRefresh = () => setOutputReloadToken(token => token + 1);
   const [terminalListWidth, setTerminalListWidth] = useState<number | null>(null);
+  const route = workspaceId && typeof workspaceId !== "string" ? workspaceRequestKey(workspaceId) : workspaceId;
+  const [rename, setRename] = useState<{ route: string; id: string; revision: number } | null>(null);
+  const editing = rename && active && rename.route === route && entries.find(entry =>
+    entry.resource_id === rename.id && entry.owner_revision === rename.revision && canEditTerminalAppearance(entry, isResourceBusy(entry)));
+  if (rename && !editing) setRename(null);
+  const startRename = (entry: WorkspaceResourceDTO) => {
+    if (route && canEditTerminalAppearance(entry, isResourceBusy(entry))) {
+      setRename({ route, id: entry.resource_id, revision: entry.owner_revision });
+    }
+  };
+  const changeAppearance = async (entry: WorkspaceResourceDTO, change: TerminalAppearanceChange) => {
+    try { await controller.changeTerminalAppearance(entry, change); }
+    catch { /* 控制器已显示修改错误并重读资源。 */ }
+  };
   const resizingRef = useRef(false);
   const viewer = useRef<TerminalViewerHandle>(null);
   const selectedEntry = (selectedId === null ? entries[0] : entries.find(entry => entry.resource_id === selectedId)) ?? null;
   const listRef = useRef({ entries, isResourceBusy });
   listRef.current = { entries, isResourceBusy };
-  const attachOption = selectedEntry && currentThreadAttachOption(selectedEntry, currentThread);
   const canRunTerminalAction = (resource: WorkspaceResourceDTO, action: ResourceAction) =>
     !threadTargetUnavailable && !isResourceBusy(resource) && resource.available_actions.includes(action);
   const deleteLabel = t("bottom.terminal.deleteTitle");
   const deleteBlockedReason = (resource: WorkspaceResourceDTO) =>
     terminalDeleteReason(resource, isResourceBusy(resource), threadTargetUnavailable);
   const selectedDeleteReason = selectedEntry ? deleteBlockedReason(selectedEntry) : undefined;
-  const runTerminalAction = async (resource: WorkspaceResourceDTO, action: ResourceAction, thread?: ResourceThreadRef) => {
+  const runTerminalAction = async (resource: WorkspaceResourceDTO, action: ResourceAction) => {
     if (action === "delete" ? deleteBlockedReason(resource) : !canRunTerminalAction(resource, action)) return;
     try {
-      const result = await controller.runResourceAction(resource, action, thread);
+      const result = await controller.runResourceAction(resource, action);
       if (action !== "delete" || result.status !== "deleted") return;
       connectionIntent?.setDisconnected(resource.resource_id, false);
       const index = entries.findIndex(entry => entry.resource_id === resource.resource_id);
@@ -80,30 +92,35 @@ export function TerminalContent({
   const createTerminal = async (scope: "thread" | "workspace") => {
     if (!workspaceId || threadTargetUnavailable || (scope === "thread" && !currentThread)) return;
     try {
-      onResourceOpened(await controller.createResource(currentThread, scope));
+      onResourceOpened(await controller.createResource(scope === "thread" ? currentThread : null, scope));
     }
     catch { /* controller 已显示创建错误并重新读取工作区清单。 */ }
   };
 
   const openTerminalMenu = (entry: WorkspaceResourceDTO, anchor: { x: number; y: number }) => {
     const actions = terminalActions(entry, {
+      workspace: workspaceId,
       viewer: selectedEntry?.resource_id === entry.resource_id ? viewer.current : null,
       runFrame: (id, action) => {
         const target = viewer.current;
         if (!target || target.workspace !== workspaceId) throw new Error(t("workbench.resource.sourceMismatch"));
         target.run(id, action);
       },
-      refresh: onRefresh, busy: isResourceBusy(entry), targetUnavailable: threadTargetUnavailable,
+      refresh: () => {
+        if (!listRef.current.entries.some(item => item.resource_id === entry.resource_id)) throw new Error(t("workbench.resource.referenceTargetMissing"));
+        onSelect(entry.resource_id);
+        onRefresh();
+      }, busy: isResourceBusy(entry), targetUnavailable: threadTargetUnavailable,
       runResource: action => runTerminalAction(entry, action),
-      changeAppearance: async change => {
-        try { await controller.changeTerminalAppearance(entry, change); }
-        catch { /* 控制器已显示修改错误并重读资源。 */ }
-      },
-      inputName: inputTerminalName, pickIcon: pickTerminalIcon,
+      changeAppearance: change => changeAppearance(entry, change),
+      rename: () => startRename(entry), pickIcon: pickTerminalIcon,
     });
-    if (onMoveToEditor) actions.push({ id: "moveToEditor", kind: "action", label: t("bottom.terminal.moveToEditor"),
+    const source = entry.source_thread;
+    if (source && onSource) actions.push({ id: "source", group: 2, kind: "action", label: t("bottom.browser.source"),
+      run: () => onSource(source) });
+    if (onMoveToEditor) actions.push({ id: "moveToEditor", group: 2, kind: "action", label: t("bottom.terminal.moveToEditor"),
       run: () => onMoveToEditor(entry) });
-    showTerminalMenu(anchor, actions);
+    showTerminalMenu(anchor, actions.sort((a, b) => (a.group ?? 0) - (b.group ?? 0)));
   };
 
   const startListResize = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -131,31 +148,27 @@ export function TerminalContent({
   return (
     <>
       {renderToolbar([
-        { id: 'terminal', kind: 'select', primary: true, label: t("bottom.terminal.list"), value: selectedEntry?.resource_id ?? '',
+        { id: 'terminal', kind: 'select', primary: true, label: selectedEntry ? terminalName(selectedEntry) : t("bottom.terminal.list"), value: selectedEntry?.resource_id ?? '',
           search: { label: t("bottom.terminal.searchList") },
-          options: entries.map(entry => ({ value: entry.resource_id, label: `${terminalName(entry)} · ${terminalStatus(entry.status)}` })),
-          disabled: entries.length === 0, onChange: onSelect },
+          options: choices.map((entry, index) => ({ value: entry.resource_id,
+            label: `${index + 1}. ${terminalName(entry)} · ${entries.includes(entry) ? terminalStatus(entry.status) : t("bottom.terminal.editorLocation")}` })),
+          disabled: choices.length === 0, onChange: onSelect },
         { id: 'create', kind: 'action', primary: true, label: t("bottom.terminal.create"), icon: 'add',
           tooltip: threadTargetUnavailable ? t("bottom.terminal.attach.threadTargetUnavailable") : undefined,
           disabled: controller.isCreatePending || !workspaceId || threadTargetUnavailable,
           run: () => createTerminal('workspace'),
           alternatives: currentThread && !threadTargetUnavailable
             ? [{ label: t("bottom.terminal.createThread"), run: () => createTerminal('thread') }] : undefined },
-        { id: 'refresh', kind: 'action', label: t("bottom.terminal.refresh"), icon: 'refresh', disabled: loading, run: onRefresh },
-        { id: 'terminalScope', kind: 'action', label: t(showAll ? "bottom.terminal.showRetained" : "bottom.terminal.showAll"),
+        ...(selectedEntry && route ? [terminalCopyAction(workspaceOwnerFromKey(route), selectedEntry)] : []),
+        { id: 'refresh', group: 1, kind: 'action', label: t("bottom.terminal.refresh"), icon: 'refresh', disabled: loading, run: () => controller.refresh() },
+        { id: 'terminalScope', group: 1, kind: 'action', label: t("bottom.terminal.showAll"), checked: showAll,
           run: () => onShowAll(!showAll) },
         ...(selectedEntry ? [
           ...(selectedEntry.retention_scope === 'thread' ? [keepTerminal(selectedEntry)] : []),
-          { id: 'attach', kind: 'action' as const, label: attachOption === "associated" ? t("bottom.terminal.alreadyAssociated") : t("bottom.terminal.associate"), icon: 'link',
-            disabled: attachOption !== "available" || threadTargetUnavailable || isResourceBusy(selectedEntry),
-            run: () => currentThread ? runTerminalAction(selectedEntry, 'attach', currentThread) : undefined },
-          { id: 'stop', kind: 'action' as const, label: t("bottom.terminal.stop"), icon: 'debug-stop',
-            disabled: !canRunTerminalAction(selectedEntry, 'stop'), run: () => runTerminalAction(selectedEntry, 'stop') },
+          ...terminalStopActions(selectedEntry, isResourceBusy(selectedEntry) || !!threadTargetUnavailable,
+            () => runTerminalAction(selectedEntry, 'stop')),
           { id: 'delete', kind: 'action' as const, primary: true, label: deleteLabel, icon: 'trash',
             tooltip: selectedDeleteReason, disabled: Boolean(selectedDeleteReason), run: () => runTerminalAction(selectedEntry, 'delete') },
-          ...selectedEntry.thread_associations.map(ref => ({ id: `detach-${ref.session_id}-${ref.thread_id}`, kind: 'action' as const,
-            label: `${t("bottom.terminal.detach")} · ${ref.session_id} / ${ref.thread_id}`, icon: 'unlink',
-            disabled: !canRunTerminalAction(selectedEntry, 'detach'), run: () => runTerminalAction(selectedEntry, 'detach', ref) })),
         ] : []),
       ])}
 
@@ -200,7 +213,7 @@ export function TerminalContent({
               return <div key={entry.resource_id} data-resource-id={entry.resource_id}
                 className={`terminal-panel-list-row${entry.resource_id === selectedEntry?.resource_id ? " active" : ""}`}
                 onContextMenu={event => { event.preventDefault(); openTerminalMenu(entry, { x: event.clientX, y: event.clientY }); }}>
-              <button
+              <TooltipButton
                 type="button"
                 className={`terminal-panel-list-item${entry.resource_id === selectedEntry?.resource_id ? " active" : ""}`}
                 aria-pressed={entry.resource_id === selectedEntry?.resource_id}
@@ -208,15 +221,19 @@ export function TerminalContent({
                 draggable={Boolean(onDragTerminal)}
                 onDragStart={onDragTerminal && (event => onDragTerminal(entry, event.dataTransfer))}
                 onKeyDown={event => {
+                  if (event.key === "F2") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    startRename(entry);
+                    return;
+                  }
                   if (event.key !== "Delete" || reason) return;
                   event.preventDefault();
                   void runTerminalAction(entry, "delete");
                 }}
-                title={[String(entry.metadata?.title ?? entry.resource_id), terminalStatus(entry.status),
+                tooltip={[terminalName(entry), terminalStatus(entry.status),
                   terminalRetentionLabel(entry.retention_scope),
                   ...(typeof entry.metadata?.exit_code === "number" ? [`${t("resources.metadata.exitCode")} ${entry.metadata.exit_code}`] : []),
-                  ...entry.thread_associations.map(ref => `${ref.session_id} / ${ref.thread_id}`),
-                  ...(entry.reclaim_at ? [t("bottom.terminal.reclaimAt", formatLocalTime(entry.reclaim_at))] : []),
                 ].join(' · ')}
               >
                 <span className={`codicon codicon-${defaultIcon}${icon === defaultIcon ? "" : " terminal-panel-list-custom-icon"}`} data-terminal-icon={icon}
@@ -230,27 +247,23 @@ export function TerminalContent({
                   </span>
                   <span className="terminal-panel-list-status">{terminalStatus(entry.status)}</span>
                 </span>
-              </button>
-              <button type="button" className="terminal-panel-list-action terminal-panel-list-more"
+              </TooltipButton>
+              {editing === entry ? renderNameInput(terminalName(entry), value => {
+                setRename(null);
+                const title = value?.trim();
+                if (title && title !== terminalName(entry)) void changeAppearance(entry, { title });
+              }) : <>
+              <TooltipButton type="button" className="terminal-panel-list-action terminal-panel-list-more"
                 aria-label={`${t("bottom.terminal.more")} · ${terminalName(entry)}`}
-                title={t("bottom.terminal.more")} aria-haspopup="menu" onClick={event => {
+                tooltip={t("bottom.terminal.more")} aria-haspopup="menu" onClick={event => {
                   const bounds = event.currentTarget.getBoundingClientRect();
                   openTerminalMenu(entry, { x: bounds.left, y: bounds.bottom });
                 }}>
                 <span className="codicon codicon-ellipsis" aria-hidden="true" />
-              </button>
-              <button type="button" className="terminal-panel-list-action"
-                aria-label={`${deleteLabel} · ${terminalName(entry)}`}
-                title={reason ?? deleteLabel} disabled={Boolean(reason)} onClick={() => void runTerminalAction(entry, "delete")}>
-                <span className="codicon codicon-trash" aria-hidden="true" />
-              </button>
+              </TooltipButton>
+              </>}
               </div>;
             })}
-            {entries.length === 0 ? (
-              <div className="terminal-panel-empty-list">
-              {emptyLabel}
-              </div>
-            ) : null}
           </div>
         </aside>
       </div>

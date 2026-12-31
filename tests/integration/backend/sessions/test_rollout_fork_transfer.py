@@ -44,7 +44,11 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 )
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
-from tests.integration.backend.sessions.fork.test_compacted_prefix import _agents_blocks
+from tests.integration.backend.sessions.fork.test_compacted_prefix import (
+    _agents_blocks,
+    _catalog_history,
+    _write_catalog,
+)
 from tests.integration.backend.sessions.fork.test_prefix_integrity import (
     _committed_tool_snapshot,
     _wire_tool_exchange,
@@ -61,6 +65,7 @@ from tests.support.communication.federation import (
     open_communication_triad,
 )
 from tests.support.communication.workspace import prepare_communication_workspace
+from tests.support.developer_tools import enable_developer_tools_plugins
 from tests.support.e2e_control.harness import E2ETestControlHarness
 from tests.support.fork_deadline import ForkDeadlineRegistry, ForkOperationDeadline
 from tests.support.goal_control import goal_control_payload
@@ -94,6 +99,7 @@ async def transfer_triad(request: pytest.FixtureRequest) -> AsyncIterator[
     def prepare_workspace(node_context: TestRunContext, model_port: int, gateway_port: int) -> Path:
         workspace = prepare_communication_workspace(node_context, model_port, gateway_port)
         if options.get("user_instructions"):
+            _write_catalog(workspace, workspace.parent.name)
             (workspace / "AGENTS.md").write_text(f"项目规则-{workspace.parent.name}", encoding="utf-8")
         if options.get("distinct_fork_agents"):
             config_path = workspace / ".bkyd/workspace.jsonc"
@@ -668,12 +674,15 @@ async def test_cross_workspace_fork_uses_target_user_and_project_instructions(tr
     assert "个人规则-b" not in wire
     assert wire.index("个人规则-c") < wire.index("项目规则-b") < wire.index("项目规则-c")
     assert wire.count("个人规则-c") == wire.count("项目规则-c") == 1
+    assert _catalog_history(first) == "b"
+    assert _catalog_history(next_request) == "bc"
     baseline, change = _agents_blocks(next_request)
     assert (baseline.representation, baseline.body) == ("full", "项目规则-b")
     assert change.representation == "unified_diff"
     assert apply_source_unified_diff(baseline.body, change.body) == "项目规则-c"
     await _send(target, child, "保持当前指令继续", model=model, reply="指令未变")
     _, _, following = _provider_requests(model)
+    assert _catalog_history(following) == "bc"
     assert _agents_blocks(following) == [baseline, change]
     assert json.dumps(following["messages"], ensure_ascii=False).count("个人规则-c") == 1
 
@@ -854,7 +863,15 @@ async def test_exact_tool_prefix_survives_remote_source_completion_and_target_re
             lifecycle["verified_target_start"] = await deadline.wait(
                 asyncio.to_thread(target.restart_backend, "start"), "重启接收端恢复原操作",
             )
-            recovered = _capture_record(target, copy_key)
+            # HTTP 就绪只表示后端可用。只读等待本项原操作，不能用重发请求驱动恢复。
+            async def wait_for_capture():
+                while True:
+                    current = _capture_record(target, copy_key)
+                    if current["state"] not in {"preparing", "source_captured"}:
+                        return current
+                    await asyncio.sleep(0.05)
+
+            recovered = await deadline.wait(wait_for_capture(), "等待接收端原切点完成恢复")
             assert recovered["state"] == "materialized"
             assert recovered["snapshot_sha256"] == exported["snapshot_sha256"]
             for field in ("target_session_id", "target_thread_id", "snapshot_id", "preimage_hash"):
@@ -960,12 +977,32 @@ def _read_goal_ledger(node: CommunicationNode, session_id: str):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("transfer_triad", [{"distinct_fork_agents": True}], indirect=True)
+@pytest.mark.parametrize("transfer_triad", [{"distinct_fork_agents": True, "browser_plugin_nodes": ("b",)}], indirect=True)
 @pytest.mark.parametrize("fork_mode", ["full_rollout_copy", "last_completed_turn_fork"])
-async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline(transfer_triad, fork_mode):
+async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline(
+    transfer_triad, fork_mode, prepared_developer_tools_package: Path,
+):
     nodes, model, artifacts, control, fork_deadlines = transfer_triad
     source, target = nodes["b"], nodes["c"]
-    original = "来源 B 冻结正文：跨 Gateway 原字节历史必须独立保留。"
+    await enable_developer_tools_plugins(
+        source.client, gateway_id=source.gateway_id, workspace_id=source.workspace_id,
+        package_version=prepared_developer_tools_package.name, plugin_ids=("terminal",),
+    )
+    instances = []
+    addresses = []
+    for kind in ("terminal", "browser"):
+        created = await source.client.post(f"/api/v1/resources/{kind}s", json={"retention_scope": "workspace"})
+        resource = created.raise_for_status().json()["data"]
+        assert resource["source_thread"] is None and resource["status"] == "running"
+        instances.append(resource)
+        address = resource_display_uri(
+            scope="workspace", scope_id=source.workspace_id, kind=kind, gateway_authority=source.gateway_id,
+            tail_segments=(resource["resource_id"],),
+        )
+        addresses.append(address)
+        if kind == "browser":
+            addresses.append(f"{address}/tabs/{resource['metadata']['active_page_id']}")
+    original = "来源 B 冻结正文：跨 Gateway 原字节历史必须独立保留。" + " ".join(addresses)
     successor = "目标 C 首次新输入：继续使用已经导入的本地历史。"
     reply_text = "确定性生产 Provider 回应"
     created = await source.client.post("/api/v1/sessions", json={"title": "跨端来源 B", "agent_id": "source_only"})
@@ -1014,7 +1051,7 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     (artifacts / "source-point.json").write_text(point_response.text)
     assert point_response.status_code == 200, point_response.text
     point = point_response.json()["data"]
-    assert point["source_agent_id"] == "source_only" and point["live_resources"] == []
+    assert point["source_agent_id"] == "source_only" and "live_resources" not in point
     assert point["goal_available"] is True
     assert len(point["resources"]) == 1
     attachment_source = point["resources"][0]
@@ -1240,6 +1277,20 @@ async def test_real_b_to_c_full_copy_cold_read_and_new_input_with_source_offline
     assert edited_goal["goal_id"] == target_goal["goal_id"] and edited_goal["objective"] == updated_objective
     (artifacts / "edited-target-goal.json").write_text(goal_response.text)
 
+    # URI 仅随原文传递，目标没有可控制的同名资源。关闭原实例也不能破坏附件。
+    for before in instances:
+        path = f"/api/v1/resources/{before['resource_id']}"
+        wrong = await target.client.post(f"{path}/stop", json={"expected_revision": before["owner_revision"]})
+        assert wrong.status_code == 404, wrong.text
+        after = (await source.client.get(path)).raise_for_status().json()["data"]
+        for field in ("source_thread", "owner_revision", "status", "retention_scope"):
+            assert after[field] == before[field]
+        keys = ("os_pid", "pty_worker_pid") if before["kind"] == "terminal" else ("runtime_generation", "active_page_id")
+        for field in keys:
+            assert after["metadata"][field] == before["metadata"][field]
+        deleted = await source.client.post(f"{path}/delete", json={"expected_revision": before["owner_revision"]})
+        assert deleted.raise_for_status().json()["data"]["status"] == "deleted"
+    (artifacts / "source-resource-uris.json").write_text(json.dumps(addresses))
     # 停止实际来源后端，再重启实际目标后端；只使用 harness 持有的进程。
     source_stop = source.restart_backend("kill")
     target_restart = target.restart_backend()

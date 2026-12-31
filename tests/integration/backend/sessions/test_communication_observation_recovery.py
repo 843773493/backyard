@@ -116,7 +116,13 @@ async def test_hard_restart_replays_original_observation_and_one_tool_result(
     finally:
         case.replay.control.release(source_call, phase)
 
+    # Backend 就绪早于各 Thread 恢复。等原身份续跑的实际请求，不能只凭进程健康查询 Job。
+    async with asyncio.timeout(60):
+        while not (case.replay.artifacts / (final + ".json")).exists():
+            await asyncio.sleep(0.05)
     recovered_job = await _completed(case.client, dispatch["job_id"])
+    assert [event["operation_id"] for event in case.replay.control.events
+            if event["phase"] == "model.request_received" and event["operation_id"] in {first, final}] == [first, final]
     assert recovered_job["thread_id"] == source_thread
     with closing(SessionControlStore(source_node / CONTROL_DATABASE_NAME)) as store:
         recovered, = store.list_remote_observations()

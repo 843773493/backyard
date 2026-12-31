@@ -13,16 +13,14 @@ from app.services.infrastructure.external_resource_leases import ResourceLease
 from tests.support.resource_owners.lease_storage import observe_lease_commits
 from tests.support.resource_owners.sessions import (
     SESSION_A,
-    SESSION_B,
     THREAD_A,
-    THREAD_B,
 )
 from tests.unit.services.business.workspace_resources.test_record_write_lifetime import (
     OwnerFixture,
 )
 
 
-@pytest.mark.parametrize("action", ["promote", "attach", "detach", "release-thread", "release-session", "stop", "delete"])
+@pytest.mark.parametrize("action", ["promote", "release-thread", "release-session", "stop", "delete"])
 @pytest.mark.parametrize("storage", ["ledger", "owner"])
 @pytest.mark.parametrize("restart", [False, True])
 async def test_unknown_write_failure_protects_exact_management_lease(
@@ -30,13 +28,10 @@ async def test_unknown_write_failure_protects_exact_management_lease(
     action: str, storage: str, restart: bool,
 ) -> None:
     bundle = resource_owner
-    rid = str((await bundle.create(scope="thread" if action == "promote" else "workspace"))["resource_id"])
+    rid = str((await bundle.create(scope="thread" if action in {"promote", "release-session", "release-thread"} else "workspace"))["resource_id"])
     owner, ledger_path = bundle.owner, bundle.leases._state_path
     assert owner is not None and ledger_path is not None
     revision = 1
-    if action == "delete":
-        await bundle.command(rid, action="detach", expected_revision=1, thread=ThreadRef(SESSION_A, THREAD_A))
-        revision = 2
     original_record = owner._store.get(rid)
     sync, replace = bundle.transport.sync_owner_revision, Path.replace
     failure, native = ConnectionError("原管理版本回执丢失"), OSError(28, "unknown原写盘失败")
@@ -73,7 +68,6 @@ async def test_unknown_write_failure_protects_exact_management_lease(
             else:
                 await bundle.command(
                     rid, action=action, expected_revision=revision,
-                    thread=ThreadRef(SESSION_B, THREAD_B) if action == "attach" else ThreadRef(SESSION_A, THREAD_A),
                 )
         assert caught.value.__cause__ is native and caught.value.__context__ is failure
         assert failures == 1, "管理finally不得再次写盘误释放或覆盖原失败"
@@ -85,7 +79,7 @@ async def test_unknown_write_failure_protects_exact_management_lease(
     saved = owner._store.get(rid)
     assert saved is not None and original_record is not None
     assert saved.owner_revision == revision + 1
-    assert saved.thread_associations == original_record.thread_associations
+    assert saved.source_thread == original_record.source_thread
     assert saved.retention_scope == original_record.retention_scope
     current_owner = bundle.restart() if restart else owner
     current = await current_owner.get_resource(rid)
@@ -111,13 +105,13 @@ async def test_unknown_write_failure_protects_exact_management_lease(
     assert bundle.transport.creates == 1
 
 
-@pytest.mark.parametrize("action", ["promote", "attach", "detach"])
+@pytest.mark.parametrize("action", ["promote"])
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_successful_management_confirmation_and_original_cancellation(
     resource_owner: OwnerFixture, monkeypatch: pytest.MonkeyPatch, action: str, cancel: bool,
 ) -> None:
     bundle = resource_owner
-    rid = str((await bundle.create(scope="thread" if action == "promote" else "workspace"))["resource_id"])
+    rid = str((await bundle.create(scope="thread" if action in {"promote", "release-session", "release-thread"} else "workspace"))["resource_id"])
     owner = bundle.owner
     assert owner is not None
     sync = bundle.transport.sync_owner_revision
@@ -133,17 +127,16 @@ async def test_successful_management_confirmation_and_original_cancellation(
             raise original
 
     monkeypatch.setattr(bundle.transport, "sync_owner_revision", checked)
-    target = ThreadRef(SESSION_B, THREAD_B) if action == "attach" else ThreadRef(SESSION_A, THREAD_A)
     if cancel:
         with pytest.raises(asyncio.CancelledError) as caught:
-            await bundle.command(rid, action=action, expected_revision=1, thread=target)
+            await bundle.command(rid, action=action, expected_revision=1)
         assert caught.value is original
     else:
-        result = await bundle.command(rid, action=action, expected_revision=1, thread=target)
+        result = await bundle.command(rid, action=action, expected_revision=1)
         assert result["owner_revision"] == 2 and result["reconciliation_status"] == "verified"
         assert result["retention_scope"] == "workspace"
         saved = owner._store.get(rid)
-        assert saved is not None and (target in saved.thread_associations) == (action != "detach")
+        assert saved is not None and saved.source_thread == ThreadRef(SESSION_A, THREAD_A)
     lease, = observed
     final = bundle.leases.get_lease(lease.lease_id)
     assert final is not None and final.status == ("reconcile_required" if cancel else "released")

@@ -32,7 +32,7 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 )
 from app.services.mapping.itemized.thread_seed import frozen_thread_seed
 from app.services.orchestration.event_stream.contracts import SuccessfulToolCall
-from app.services.orchestration.execution_step.ports import CompletionObligation
+from app.services.orchestration.execution.ports import CompletionObligation
 from app.services.orchestration.runtime_source_dispatcher import (
     RuntimeSourceDispatcher,
     background_result_identity,

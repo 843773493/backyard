@@ -21,7 +21,7 @@ const CONTROL_DECORATION = {
 } as const satisfies Record<ExecutionControlAction, NonNullable<ChatItemMenuAction["decoration"]>>;
 
 export default function ComposerActionButtons({
-  voice, writable, callBlocked, hasContent, sendBlocked, slashSubmitLabel, hasActiveJob, stopPending, pausing, canResume,
+  voice, writable, callBlocked, hasContent, sendBlocked, slashSubmitLabel, hasActiveJob, stopPending, canResume,
   controlReady, defaultStopAction, onSetDefaultStopAction, onControl, onRefreshControl,
   defaultEnterAction, onSetDefaultEnterAction, onSend, backendBlocked, blockedReason,
 }: {
@@ -35,7 +35,6 @@ export default function ComposerActionButtons({
   slashSubmitLabel?: string;
   hasActiveJob: boolean;
   stopPending: boolean;
-  pausing: boolean;
   canResume: boolean;
   controlReady: boolean;
   defaultStopAction: ComposerStopDefault;
@@ -50,10 +49,10 @@ export default function ComposerActionButtons({
   const [menuOpen, setMenuOpen] = useState(false);
   const controlDisabled = !controlReady || stopPending;
   const canSend = hasContent && !sendBlocked;
-  const busy = !backendBlocked && (stopPending || pausing);
-  const action = backendBlocked ? "send" : canResume && !pausing ? "resume" : hasActiveJob ? defaultStopAction : "send";
+  const busy = !backendBlocked && stopPending;
+  const action = backendBlocked ? "send" : canResume ? "resume" : hasActiveJob ? defaultStopAction : "send";
   const sendLabel = slashSubmitLabel ?? t("composer.actions.send");
-  const label = busy ? t(pausing ? "composer.execution.pausing" : "composer.execution.applying")
+  const label = busy ? t("composer.execution.applying")
     : action === "send" ? hasContent ? sendLabel : t("composer.actions.emptySend")
       : t(`composer.execution.${action}`);
   const primaryEnabled = !backendBlocked && !busy && (action === "send" ? canSend : !controlDisabled);
@@ -77,7 +76,7 @@ export default function ComposerActionButtons({
     }];
     if (hasExecutionMenu) {
       const controls: { value: ExecutionControlAction; available: boolean }[] = [
-        { value: canResume ? "resume" : "pause", available: canResume ? !pausing : hasActiveJob },
+        { value: canResume ? "resume" : "pause", available: canResume || hasActiveJob },
         { value: "interrupt", available: hasActiveJob },
       ];
       if (onSetDefaultStopAction) controls.push({ value: "stop", available: true });

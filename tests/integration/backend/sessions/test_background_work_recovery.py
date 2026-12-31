@@ -44,7 +44,7 @@ from app.services.orchestration.background_work.registry import BackgroundTaskRe
 from app.services.orchestration.background_work.system_time_emitter import (
     SystemTimeEmitterHandler,
 )
-from app.services.orchestration.execution_step.stream_bindings import CanonicalItemSink
+from app.services.orchestration.execution.stream_bindings import CanonicalItemSink
 from app.services.orchestration.thread_recovery import ThreadRecovery
 from app.services.orchestration.thread_residency import ThreadResidencyTracker
 from tests.harness.python.run_context import TestRunContext
@@ -83,7 +83,7 @@ with fixture_catalog_scope():
         from app.domain.itemized.mutation_intents import MutationIntentOwner
         from app.services.infrastructure.rollout_context.checkpoint.saver import RolloutCheckpointSaver
         from app.services.infrastructure.rollout_context.runtime.stream_accumulator import CanonicalBlockAccumulator
-        from app.services.orchestration.execution_step.stream_bindings import CanonicalItemSink
+        from app.services.orchestration.execution.stream_bindings import CanonicalItemSink
         async def commit_result():
             saver = RolloutCheckpointSaver(Path(root))
             admission = saver.execution_admission(session, thread_id=thread, execution_id="execution-consumer")

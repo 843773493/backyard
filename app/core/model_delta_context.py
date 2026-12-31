@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
@@ -10,14 +10,24 @@ from typing import Literal, Protocol
 
 from backyard_plugin_sdk.tool_ui import ToolCallUi
 from langchain_core.callbacks import AsyncCallbackHandler, BaseCallbackHandler
-from langchain_core.messages import AIMessageChunk, ToolMessage
+from langchain_core.messages import AIMessageChunk, ToolCall, ToolMessage
 
 from app.core.tool_activity import project_tool_ui
 
 ToolNonExecutionReason = Literal["user_approval", "policy_denied", "plugin_denied", "invalid_tool_call", "tool_timeout"]
 
 
+# 只接收协议明确封口的声明，绑定到本次真实模型尝试。
+confirmed_tool_receiver: ContextVar[Callable[[str, int, ToolCall], Awaitable[None]] | None] = ContextVar(
+    "confirmed_tool_receiver", default=None,
+)
+
+
 class ModelDeltaSink(Protocol):
+    def received_content(self, model_call_id: str) -> list[dict[str, object]]: ...
+
+    async def adopt_tool(self, model_call_id: str, call: ToolCall) -> None: ...
+
     async def reject_invalid_tool_call(self, model_call_id: str, tool_call_id: str, error: str) -> None: ...
 
     def register_tool_start(
@@ -32,7 +42,7 @@ class ModelDeltaSink(Protocol):
         self, message: ToolMessage, *, model_call_id: str, reason: ToolNonExecutionReason,
     ) -> None: ...
 
-    async def prepare_tool_execution(self, model_call_id: str) -> None: ...
+    async def prepare_tool_execution(self, model_call_id: str, tool_call_id: str | None = None) -> None: ...
 
     def is_resumed_tool_call(self, model_call_id: str, tool_call_id: str) -> bool: ...
 

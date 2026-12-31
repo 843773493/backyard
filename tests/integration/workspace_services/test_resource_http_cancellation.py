@@ -393,7 +393,6 @@ async def test_creation_failure_requires_a_receipt_for_the_exact_intent(
             record = bundle.owner._store.get(record.resource_id)
             if receipt_case == "not_created":
                 assert record.status == "deleted" and record.reconciliation_status == "verified"
-                assert record.thread_associations == []
                 assert bundle.leases.get_lease(original.lease_id).status == "settled"
                 assert await bundle.owner.list_resources() == []
                 bundle.restart()
@@ -473,14 +472,9 @@ async def test_stop_receipt_must_match_the_revision_published_by_this_operation(
     bundle: TerminalOwnerFixture | BrowserOwnerFixture, pending_http: PendingHTTP,
     monkeypatch: pytest.MonkeyPatch, action: str, revision_delta: int,
 ) -> None:
-    from app.services.business.workspace_resources.records import ThreadRef
-
     resource = await bundle.create()
     rid = str(resource["resource_id"])
     assert bundle.owner is not None
-    if action == "delete":
-        resource = await bundle.command(rid, action="detach", expected_revision=resource["owner_revision"],
-                                        thread=ThreadRef(SESSION_A, THREAD_A))
     kind = bundle.owner.kind
     async with pending_http.serve() as url:
         client = transport(bundle, url)

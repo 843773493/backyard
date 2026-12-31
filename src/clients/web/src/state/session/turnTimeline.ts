@@ -9,8 +9,8 @@ import type {
   TurnSummary,
   TurnResponseItem,
 } from "../../types/backend";
-import { mergeInternalExecutions, type InternalExecutionRecord } from "./internalExecutionHistory";
-import { compactTurnBodies, keepActivityWindow, mergeHistoryGaps, mergeTurnFragment, readableHistoryParts, type ActivityOutline, type ActivityPageDirection } from "./turnBodyRetention";
+import { mergeInternalExecutions, retainExecutionWindow, type InternalExecutionRecord } from "./internalExecutionHistory";
+import { compactTurnBodies, mergeHistoryGaps, mergeTurnFragment, readableHistoryParts, type ActivityOutline, type ActivityPageDirection } from "./turnBodyRetention";
 
 export type TurnRecord = (TurnSummary | TurnDetail) & { bodyEvicted?: true; activityOutline?: ActivityOutline };
 export type TurnTimelinePhase = "idle" | "bootstrapping" | "ready" | "error";
@@ -988,8 +988,7 @@ export function applyHistoryFragment(timeline: SessionTurnTimeline, page: TurnHi
     current.execution_id === execution.execution_id && current.sourceViewId === page.source_view_id && current.sourceViewRevision === page.source_view_revision));
   return { ...timeline, turnsById, internalExecutions: mergeInternalExecutions(timeline.internalExecutions, executions, page).map(execution => {
     const incoming = direction && executions.find(item => item.execution_id === execution.execution_id);
-    return direction && incoming ? { ...execution, ...keepActivityWindow(execution.activityOutline, page, direction,
-      incoming, execution.response_items) } : execution;
+    return direction && incoming ? retainExecutionWindow(execution, page, direction, incoming) : execution;
   }) };
 }
 

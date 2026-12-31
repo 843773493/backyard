@@ -23,7 +23,7 @@ T = TypeVar("T")
 
 @pytest.mark.parametrize("management_case", ["terminal-command", "terminal-grant", "browser-command", "browser-grant"], indirect=True)
 @pytest.mark.parametrize("interruption", ["cancel", "deadline"])
-async def test_queued_management_admission_keeps_holder_and_never_late_acquires(
+async def test_queued_management_admission_keeps_resource_lock_and_never_late_acquires(
     management_case: ManagementCase, monkeypatch: pytest.MonkeyPatch, interruption: str,
 ) -> None:
     case = management_case
@@ -62,7 +62,7 @@ async def test_queued_management_admission_keeps_holder_and_never_late_acquires(
         deletion: asyncio.Task[None] | None = None
 
         async def deleting() -> None:
-            async with owner.deletion_holder.lock_for(case.thread.session_id, exclusive=True):
+            async with owner._resource_lock(case.resource_id):
                 pass
 
         try:

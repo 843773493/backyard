@@ -11,6 +11,8 @@ import { IEditorService, ACTIVE_GROUP, SIDE_GROUP } from '../../upstream/src/vs/
 import { IEditorGroupsService } from '../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
 import { IEditorResolverService } from '../../upstream/src/vs/workbench/services/editor/common/editorResolverService.js';
 import type { GatewayResourceAddressDTO } from '@backyard/protocol/json/gateway/v2/public';
+import type { PluginRuntimeStatusDTO } from '@backyard/protocol/json/gateway/v2/service_plugin';
+import { PluginEditorInput } from '../extensions/packages/pluginEditor.js';
 import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
 import { inspectItem } from './itemDocuments.js';
 import { ThreadInput, threadOpenOptions } from '../sessions/threadInput.js';
@@ -74,6 +76,30 @@ export class ResourceOpener extends Disposable implements IOpener {
         method: 'POST', body: JSON.stringify({ uri, local_gateway_id: gatewayId, resource_gateway_id: resourceOwner?.gatewayId }),
       });
       assertAccess();
+      if (address.kind === 'plugins') {
+        const { scope, gateway_id, scope_id } = address;
+        if ((scope !== 'workspace' && scope !== 'gateway') || (scope === 'gateway' && scope_id !== gateway_id)
+          || (resourceOwner && (resourceOwner.gatewayId !== gateway_id
+            || (scope === 'workspace' && resourceOwner.workspaceId !== scope_id)))) {
+          throw new Error(t('quickAccess.resource.ownerMismatch'));
+        }
+        const target = { gateway_id, gateway_connection_id: sourceOwner?.gatewayId === gateway_id
+          ? sourceOwner.gatewayConnectionId : undefined };
+        const runtime = await gateway.request<PluginRuntimeStatusDTO>('/api/gateway/service-plugins/status', {
+          method: 'POST', target, body: JSON.stringify(target),
+        });
+        assertAccess();
+        const workspace = scope === 'workspace' ? { ...target, workspace_id: scope_id } : undefined;
+        const matches = runtime.plugins.filter(slot => slot.gateway_id === gateway_id
+          && slot.binding_uri === address.reference_uri && slot.instance_scope === scope
+          && (slot.binding?.workspace_id ?? undefined) === workspace?.workspace_id);
+        if (matches.length !== 1 || !matches[0].binding) throw new Error(t('plugins.bindingSourceMissing'));
+        const { package_id, package_version, plugin_id } = matches[0].binding;
+        if (!this.groups.getGroup(groupId)) throw new Error(t('quickAccess.resource.invokingGroupClosed'));
+        await this.editors.openEditor(new PluginEditorInput(target, workspace, scope, package_id, package_version,
+          plugin_id, plugin_id), editorOptions, openToSide ? SIDE_GROUP : ACTIVE_GROUP);
+        return true;
+      }
       if (address.kind === 'config' && address.gateway_id !== gatewayId && !resourceOwner) {
         // 远端 reference_uri 再交同一 grammar，以目标 Gateway 规范化 owner URI。
         address = await gateway.request<GatewayResourceAddressDTO>('/api/gateway/resource-addresses/parse', {

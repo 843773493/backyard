@@ -249,7 +249,7 @@ async def route_model_candidates(
             except Exception as error:
                 if payload := route.failure(candidate, error):
                     await failure(payload)
-                if control is not None and control.visible_text:
+                if control is not None and control.committed_output:
                     raise
         exhausted = route.exhausted()
         if not wait_for_cooldown or not isinstance(exhausted, ModelCandidateDeferred):
@@ -282,7 +282,7 @@ class CapabilityRoutingMiddleware(AgentMiddleware[Any, Any, Any]):
             except Exception as error:
                 if payload := route.failure(candidate, error):
                     dispatch_custom_event(MODEL_FAILED_CUSTOM_EVENT, payload)
-                if control is not None and control.visible_text:
+                if control is not None and control.committed_output:
                     raise
         raise route.exhausted()
 

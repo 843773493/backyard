@@ -11,21 +11,19 @@ from urllib.parse import urlencode
 
 import pytest
 from websockets.asyncio.client import connect
-from websockets.exceptions import ConnectionClosed
 
 from app.api import resources as resource_api_module
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.mounted_workspaces import MountedWorkspace
 from app.schemas.internal_v2.execution_control import ThreadStopControlRequest
-from app.schemas.internal_v2.session import SessionCreateRequest
 from app.services.business.workspace_resources import owner as owner_module
 from app.services.business.workspace_resources.owner import ResourceConflict
-from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.terminal_state import read_terminal_state
 from tests.support.browser_plugin_runtime import (
     resource_client as resource_client,  # noqa: PLC0414
 )
@@ -39,7 +37,7 @@ from tests.support.workspace_tool_runtime import workspace_tool_runtime
 
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
-async def test_session_stop_preserves_resource_and_thread_association(
+async def test_session_stop_preserves_resource_and_creation_source(
     resource_client: tuple[BrowserPluginClient, Path, TestRunContext],
     resource_owner_mount: MountedWorkspace, kind: str,
 ) -> None:
@@ -59,32 +57,24 @@ async def test_session_stop_preserves_resource_and_thread_association(
         stopped = await owner.get_resource(resource_id)
         assert stopped["status"] in {"terminated", "closed", "stopped", "exited"}
         assert stopped["reconciliation_status"] == "verified"
-        assert stopped["thread_associations"] == resource["thread_associations"]
+        assert stopped["source_thread"] == resource["source_thread"]
         assert (await container.session_service.get(session_id)).session_id == session_id
 
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
-async def test_session_stop_revokes_only_its_shared_resource_connections(
+async def test_session_stop_preserves_both_workspace_resource_connections(
     resource_client: tuple[BrowserPluginClient, Path, TestRunContext],
     resource_owner_mount: MountedWorkspace, resource_api, kind: str,
 ) -> None:
     _client, root, _run = resource_client
     async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, session_id, _context):
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
-        peer = await container.session_service.create(SessionCreateRequest(title="共享资源的另一会话"))
         thread_id = container.session_catalog.resolver.main_thread_id(session_id)
-        peer_thread_id = container.session_catalog.resolver.main_thread_id(peer.session_id)
         arguments = {"session_id": session_id, "retention_scope": "workspace",
                      "holder_id": "request:shared-create", "operation_id": "shared-create"}
         resource = await (owner.create_terminal(**arguments) if kind == "terminal"
                           else owner.create_browser(**arguments, url="about:blank"))
         resource_id = str(resource["resource_id"])
-        resource = await owner.command(
-            resource_id, action="attach", expected_revision=resource["owner_revision"],
-            thread=ThreadRef(peer.session_id, peer_thread_id),
-            holder_id="request:shared-attach", operation_id="shared-attach",
-        )
-
         async def receive(socket, expected: str):
             while True:
                 raw = await socket.recv()
@@ -96,9 +86,9 @@ async def test_session_stop_revokes_only_its_shared_resource_connections(
 
         async with resource_api(container, kind) as client, AsyncExitStack() as sockets, asyncio.timeout(20):
             connections = []
-            for sid, tid in ((session_id, thread_id), (peer.session_id, peer_thread_id)):
+            for _ in range(2):
                 response = await client.post(f"/api/v1/resources/{resource_id}/transport-grant", json={
-                    "expected_revision": resource["owner_revision"], "thread": {"session_id": sid, "thread_id": tid},
+                    "expected_revision": resource["owner_revision"],
                 })
                 assert response.status_code == 200, response.text
                 grant = response.json()["data"]
@@ -118,33 +108,29 @@ async def test_session_stop_revokes_only_its_shared_resource_connections(
                 await socket.send(json.dumps(attach))
                 await receive(socket, "attached")
                 connections.append(socket)
-            stopped_socket, peer_socket = connections
             result = await container.session_stop_service.control_execution(
                 session_id, thread_id, ThreadStopControlRequest(action="stop", expected_execution_id=None),
             )
             assert result.state == "idle"
-            with pytest.raises(ConnectionClosed):
-                while True:
-                    await stopped_socket.recv()
-            assert stopped_socket.close_code == 4009
-
             kept = await owner.get_resource(resource_id)
             assert kept["status"] == "running" and kept["reconciliation_status"] == "verified"
-            assert kept["thread_associations"] == [{"session_id": peer.session_id, "thread_id": peer_thread_id}]
+            assert kept["source_thread"] == resource["source_thread"]
+            assert kept["owner_revision"] == resource["owner_revision"]
             identity = "os_pid" if kind == "terminal" else "runtime_generation"
             assert resource[identity] is not None and kept[identity] == resource[identity]
             denied = await client.post(f"/api/v1/resources/{resource_id}/transport-grant", json={
                 "expected_revision": kept["owner_revision"],
                 "thread": {"session_id": session_id, "thread_id": thread_id},
             })
-            assert denied.status_code == 409, denied.text
-            if kind == "terminal":
-                await peer_socket.send(json.dumps({"type": "resize", "cols": 103, "rows": 31}))
-                while (await owner._transport.get_resource(resource_id))["cols"] != 103:
-                    await asyncio.sleep(0.05)
-            else:
-                await peer_socket.send(json.dumps({"type": "readClipboard", "browserId": resource_id}))
-                await receive(peer_socket, "clipboardText")
+            assert denied.status_code == 422, denied.text
+            for cols, socket in enumerate(connections, 103):
+                if kind == "terminal":
+                    await socket.send(json.dumps({"type": "resize", "cols": cols, "rows": 31}))
+                    while (await owner._transport.get_resource(resource_id))["cols"] != cols:
+                        await asyncio.sleep(0.05)
+                else:
+                    await socket.send(json.dumps({"type": "readClipboard", "browserId": resource_id}))
+                    await receive(socket, "clipboardText")
 
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
@@ -176,7 +162,7 @@ async def test_real_release_preflights_then_unlocks_peer_and_reconciles_original
             if kind == "terminal":
                 await operation.read_terminal(peer)
             else:
-                await operation.perform(peer, "navigate", {"url": "about:blank"})
+                await operation.perform(peer, "navigate", {"url": "about:blank", "tab_id": resources[1]["active_page_id"]})
             before = [owner._store.get(resource_id) for resource_id in (rid, peer)]
             ledger = owner._leases._state_path.read_bytes()
             with pytest.raises(ResourceConflict, match="未结清"):
@@ -228,9 +214,9 @@ async def test_real_release_preflights_then_unlocks_peer_and_reconciles_original
             await asyncio.wait_for(delete_entered.wait(), 5)
             assert len(deadlines) == 1 and deadlines[0].when() == deadline
             pending, = owner._leases.leases_for_resource(rid)
-            assert pending.status == "active"
+            assert pending.status == "dispatching"
             deadlines[0].reschedule(asyncio.get_running_loop().time())
-            with pytest.raises(TimeoutError, match="关联释放等待超过 30 秒"):
+            with pytest.raises(TimeoutError, match="外部资源释放等待超过 30 秒"):
                 await asyncio.wait_for(sweeping, 5)
             saved, = owner._leases.leases_for_resource(rid)
             record = owner._store.get(rid)
@@ -240,7 +226,11 @@ async def test_real_release_preflights_then_unlocks_peer_and_reconciles_original
             external = await owner._transport.get_resource(rid)
             assert external["status"] == "deleted" and external["reconciliation_status"] == "verified"
             assert external["transport_owner_revision"] == 2
-            stored = json.loads((root / f".bkyd/{kind}-manager/{kind}s.json").read_text())
+            stored = (
+                read_terminal_state(root / ".bkyd/terminal-manager/terminals.sqlite")
+                if kind == "terminal"
+                else json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
+            )
             persisted = {item[f"{kind}_id"]: item for item in stored[f"{kind}s"]}
             assert set(persisted) == {rid, peer}
             assert all(item["status"] == "deleted" and item["reconciliation_status"] == "verified"
@@ -256,7 +246,7 @@ async def test_real_release_preflights_then_unlocks_peer_and_reconciles_original
             run.write_result("passed", {
                 "kind": kind, "resource_id": rid, "peer_id": peer, "owner_revision": 2, "entry": "session-resource-drain",
                 "lease_id": pending.lease_id, "delete_calls": deletes, "budget_seconds": 30,
-                "scope": "正式Session/创建/operation及原Session关联释放重试，真实Node/PTY或Chromium/HTTP；外置推进原截止并暂停真实回执，不代表不合作进程终止、Gateway/Web/Windows或完整shutdown",
+                "scope": "正式Session/创建/operation及原Session资源释放重试，真实Node/PTY或Chromium/HTTP；外置推进原截止并暂停真实回执，不代表不合作进程终止、Gateway/Web/Windows或完整shutdown",
             })
         finally:
             revision_release.set()
@@ -273,12 +263,15 @@ async def test_real_operation_close_deadline_preserves_live_resource_and_origina
     async with workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, context):
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         resources = []
+        tabs = {}
         for index in range(2):
             options = {"session_id": sid, "retention_scope": "thread",
                        "holder_id": f"request:close-budget-create:{index}", "operation_id": f"close-budget-create:{index}"}
             resource = (await owner.create_terminal(**options) if kind == "terminal"
                         else await owner.create_browser(**options, url="about:blank"))
             resources.append(str(resource["resource_id"]))
+            if kind == "browser":
+                tabs[resources[-1]] = resource["active_page_id"]
         rid, peer = resources
         async with owner.operation(session_id=sid, thread_id=context.thread_binding.thread_id,
                                    holder_id="request:real-close-budget", operation_id="real-close-budget") as operation:
@@ -286,23 +279,32 @@ async def test_real_operation_close_deadline_preserves_live_resource_and_origina
                 if kind == "terminal":
                     await operation.read_terminal(resource_id)
                 else:
-                    await operation.perform(resource_id, "navigate", {"url": "about:blank"})
+                    await operation.perform(resource_id, "navigate", {"url": "about:blank", "tab_id": tabs[resource_id]})
             leases = {resource_id: owner._leases.leases_for_resource(resource_id)[0] for resource_id in resources}
             records = {resource_id: owner._store.get(resource_id) for resource_id in resources}
             external = {resource_id: await owner._transport.get_resource(resource_id) for resource_id in resources}
             loop = asyncio.get_running_loop()
-            original_time = loop.time
-            offset = 0
+            original_timeout = asyncio.timeout
+            budgets: list[asyncio.Timeout] = []
+
+            def capture_close(seconds: float | None) -> asyncio.Timeout:
+                budget = original_timeout(seconds)
+                if asyncio.current_task().get_name() == "resource-close-under-test":
+                    assert seconds == 30
+                    budgets.append(budget)
+                return budget
+
             async with owner._resource_lock(rid):
                 with monkeypatch.context() as patch:
-                    patch.setattr(loop, "time", lambda: original_time() + offset)
-                    closing = asyncio.create_task(operation.close())
+                    patch.setattr(asyncio, "timeout", capture_close)
+                    closing = asyncio.create_task(operation.close(), name="resource-close-under-test")
                     try:
                         async with asyncio.timeout(5):
                             while owner._leases.get_lease(leases[peer].lease_id).status != "released":
                                 await asyncio.sleep(0)
                         assert not closing.done()
-                        offset = 31
+                        budget, = budgets
+                        budget.reschedule(loop.time())
                         with pytest.raises(TimeoutError, match="总截止时间") as caught:
                             await asyncio.wait_for(asyncio.shield(closing), 5)
                         assert "operation_id=real-close-budget" in str(caught.value)

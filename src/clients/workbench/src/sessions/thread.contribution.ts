@@ -13,7 +13,7 @@ import { KeyCode, KeyMod } from '../../upstream/src/vs/base/common/keyCodes.js';
 import { EditorContextKeys } from '../../upstream/src/vs/editor/common/editorContextKeys.js';
 import { KeybindingWeight } from '../../upstream/src/vs/platform/keybinding/common/keybindingsRegistry.js';
 import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
-import type { ServicesAccessor } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
+import { IInstantiationService, type ServicesAccessor } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { Registry } from '../../upstream/src/vs/platform/registry/common/platform.js';
@@ -69,9 +69,9 @@ class ThreadAttentionContribution extends Disposable {
   constructor(@IEditorService editors: IEditorService, @ILogService log: ILogService,
     @IConfigurationService configuration: IConfigurationService, @IWorkbenchThemeService themes: IWorkbenchThemeService,
     @IUserDataProfileService profiles: IUserDataProfileService, @INotificationService notifications: INotificationService,
-    @ICommandService commands: ICommandService) {
+    @ICommandService commands: ICommandService, @IInstantiationService instantiation: IInstantiationService) {
     super();
-    this._register(toDisposable(registerWorkbenchUi(configuration, notifications, commands)));
+    this._register(toDisposable(registerWorkbenchUi(instantiation, configuration, notifications, commands)));
     this._register(toDisposable(registerWorkbenchSettings(configuration, themes, profiles)));
     const observations = new Map<string, { editor: ThreadInput; route: string; stop: () => void }>();
     let stopActions: (() => void) | undefined;

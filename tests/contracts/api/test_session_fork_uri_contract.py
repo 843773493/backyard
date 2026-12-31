@@ -131,14 +131,14 @@ def test_fork_source_rejects_invalid_output_address(fork_source_output, location
     assert [(item["loc"], item["input"]) for item in caught.value.errors()] == [(location, address)]
 
 
-def test_fork_output_preserves_opaque_uris_nullable_references_and_text(fork_output, fork_source_output):
+def test_fork_output_preserves_uris_and_rejects_missing_source(fork_output, fork_source_output):
     result = SessionForkResultDTO.model_validate(fork_output)
     assert result.model_dump(mode="json") == fork_output
     assert result.resources[0].resource_uri == FILE_URI and result.resources[0].target_uri == FILE_URI
-    assert SessionForkSourcePointDTO.model_validate(fork_source_output).model_dump(mode="json", exclude={"live_resources"}) == fork_source_output
+    assert SessionForkSourcePointDTO.model_validate(fork_source_output).model_dump(mode="json") == fork_source_output
     nullable = {"resource_uri": None, "target_uri": None, "action": "omit", "availability": "unavailable"}
-    resource = SessionForkResourceResult.model_validate(nullable)
-    assert resource.resource_uri is None and resource.target_uri is None
+    with pytest.raises(ValidationError, match="resource_uri"):
+        SessionForkResourceResult.model_validate(nullable)
 
 
 @pytest.fixture
@@ -182,7 +182,9 @@ async def test_internal_output_validation_is_safe_server_failure(
     assert response.json()["request_id"] == "req_fork_output_error"
     assert "ValidationError" in response.json()["message"]
     assert address not in response.text and "private" not in response.text
-    assert any(record.exc_info and record.exc_info[1] is invalid.value for record in caplog.records)
+    assert any("ValidationError" in record.getMessage() and "resource_uri" in record.getMessage()
+               for record in caplog.records)
+    assert address not in caplog.text
     assert invalid.value.errors()[0]["input"] == address
     assert operation.await_count == 1
 

@@ -200,7 +200,7 @@ async def test_late_approval_respects_pause_and_current_authorization(
         assert not path.exists()
         assert not _tool_results(database, first + ":tool-call:pending-write")
         assert not any(event["phase"] == "agent.tool.before_invoke" for event in case.replay.control.events)
-        assert "结果未知，可能已执行" in result["content"], result
+        assert json.loads(result["content"])["error"]["code"] == "tool_not_started", result
         assert all(tool["function"]["name"] != "write_file" for tool in case.request(last)["tools"])
     elif action == "revoke":
         assert not path.exists(), result
@@ -308,7 +308,7 @@ async def test_pause_hard_restart_preserves_inputs_and_results(communication_cas
     target_uri = thread_resource_uri(case.backend.workspace_id, target, target_job["thread_id"])
     batch = _tool("wait_for_thread", {"target_thread_uri": target_uri, "job_id": target_job["job_id"]}, "wait")
     if window == "inflight":
-        # 在业务准入之前拦住同批发送。即使准备完成或进程重启，目标也不应收到它。
+        # 同批写操作必须等前一项结束。无论暂停还是重启，目标都不应收到它。
         send = _tool("send_message_to_thread", {
             "target_thread_uri": target_uri, "delivery": "queue", "content": "禁止误发",
         }, "unstarted")
@@ -328,20 +328,18 @@ async def test_pause_hard_restart_preserves_inputs_and_results(communication_cas
     control = case.replay.control
     inflight = (operation, "observation.source.response_received")
     pending = (wait_call, "canonical.tool_result.before_commit")
-    unstarted = (first + ":tool-call:unstarted", "agent.tool.before_invoke")
+    unstarted = first + ":tool-call:unstarted"
 
     async def receipt() -> dict:
         response = await case.client.get(f"{owner}/message-submissions/pause-steer")
         return response.raise_for_status().json()["data"]["accepted"]
 
     with ExitStack() as barriers:
-        for barrier in (inflight, pending, unstarted):
+        for barrier in (inflight, pending):
             control.arm(*barrier)
             barriers.callback(control.release, *barrier)
         original = await _send(case, session, "只观察一次")
         await asyncio.to_thread(control.acknowledged, *inflight, 40)
-        if window == "inflight":
-            await asyncio.to_thread(control.acknowledged, *unstarted, 20)
         queued_response = await case.client.post(f"{owner}/messages", json={
             "operation_id": "queued-before-crash", "message": {"content": "原队首输入"},
             "run": {"delivery": "after_execution"},
@@ -362,7 +360,13 @@ async def test_pause_hard_restart_preserves_inputs_and_results(communication_cas
         }))).raise_for_status().json()["data"]["goal"]
         assert goal["status"] == "active"
         if window == "inflight":
-            control.release(*unstarted)
+            # 真实读写屏障已经拦住发送，不能另设会放行越序执行的测试屏障。
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
+                assert connection.execute(
+                    "SELECT COUNT(*) FROM item_catalog WHERE semantic_kind='tool_call' AND tool_call_id IN (?,?) "
+                    "AND json_extract(projection_manifest_json,'$.projection_identity.model_call_id')=?",
+                    ("unstarted", unstarted, first),
+                ).fetchone() == (1,)
             state = (await case.client.get(_CONTROL, params=query)).raise_for_status().json()["data"]
             assert state["state"] == "pausing"
         else:
@@ -454,7 +458,9 @@ async def test_pause_hard_restart_preserves_inputs_and_results(communication_cas
         assert connection.execute("SELECT COUNT(*) FROM execution_queue_pause").fetchone() == (0,)
     assert _received(case) == [target_call, first, continued, queued_call, goal_call, goal_final]
     assert [event["operation_id"] for event in control.events if event["phase"] == "observation.source.before_request"] == [operation]
-    assert not _tool_results(database, unstarted[0])
+    assert not _tool_results(database, unstarted)
+    assert not any(event["operation_id"] == unstarted and event["phase"] == "agent.tool.before_invoke"
+                   for event in control.events)
     if results:
         assert _tool_results(database, wait_call) == results
     messages = case.request(continued)["messages"]
@@ -472,8 +478,9 @@ async def test_pause_hard_restart_preserves_inputs_and_results(communication_cas
             assert wait["content"].startswith("{"), (call, wait)
             assert json.loads(wait["content"])["result"] == observation
     if window == "inflight":
-        # 发送操作可能有副作用，重启仅凭缺失的结果不能判定为已中止。
-        assert "结果未知，可能已执行" in tools[1]["content"]
+        # 等待已启动，发送尚未准入。原流的逐项证据不能把两者混为同一结局。
+        assert json.loads(tools[1]["content"])["error"]["code"] == "tool_not_started"
+        assert "结果未知" in tools[0]["content"]
         destination = await case.session_node(target) / CONTROL_DATABASE_NAME
         with closing(sqlite3.connect(destination.as_uri() + "?mode=ro", uri=True)) as connection:
             assert connection.execute("SELECT COUNT(*) FROM communication_inbox").fetchone() == (0,)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
 import pytest
@@ -165,7 +166,7 @@ async def test_workspace_mount_watches_only_registered_source_parents(tmp_path: 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("parent_starting", [False, True])
-async def test_late_skill_directory_registers_one_watch_batch_and_rechecks_each_file_once(
+async def test_late_skill_directory_rechecks_only_changed_body_after_watch_ready(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parent_starting: bool,
 ) -> None:
     workspace = tmp_path / "workspace"
@@ -178,7 +179,8 @@ async def test_late_skill_directory_registers_one_watch_batch_and_rechecks_each_
     batches = []
     reads = []
     notify = registry._watch_paths_changed
-    read = registry._read_via_reconciler
+    reader = registry._reconciler._reader
+    read = reader._read_all
     wait = watcher.wait_until_ready
     parent_ready = asyncio.Event()
     registered = asyncio.Event()
@@ -196,12 +198,13 @@ async def test_late_skill_directory_registers_one_watch_batch_and_rechecks_each_
         batches.append(len(reads))
         notify()
 
-    def record_read(uri):
-        reads.append(uri)
-        return read(uri)
+    def record_read(fd, size):
+        body = read(fd, size)
+        reads.append(body.decode())
+        return body
 
     monkeypatch.setattr(registry, "_watch_paths_changed", record_batch)
-    monkeypatch.setattr(registry, "_read_via_reconciler", record_read)
+    monkeypatch.setattr(reader, "_read_all", record_read)
     monkeypatch.setattr(watcher, "wait_until_ready", ready)
     await registry.start()
     try:
@@ -218,14 +221,80 @@ async def test_late_skill_directory_registers_one_watch_batch_and_rechecks_each_
         assert len(uris) == 3
         # 初次登记后、让出事件循环建立监听前发生的变更必须由 ready 后的对账捕获。
         directory.entries[0].path.write_text("监听建立前的正文", encoding="utf-8")
+        # 大小和时间都保留的原子替换也必须按真实文件身份识别。
+        replaced = directory.entries[1].path
+        old = replaced.stat()
+        temp = replaced.with_name("incoming.md")
+        temp.write_bytes("登记后的正文".encode())
+        assert temp.stat().st_size == old.st_size
+        os.utime(temp, ns=(old.st_atime_ns, old.st_mtime_ns))
+        temp.replace(replaced)
         registered.set()
         async with asyncio.timeout(5):
             await children_ready.wait()
             while registry.snapshot(uris[0]).content != "监听建立前的正文":
                 registry.check_running()
                 await asyncio.sleep(0.01)
-        assert batches == [3]
-        assert [uri for uri in reads if uri in uris] == uris * 2
+        assert batches == [6]
+        assert registry.snapshot(uris[1]).content == "登记后的正文"
+        assert reads == ["登记时的正文"] * 6 + ["监听建立前的正文"] * 2 + ["登记后的正文"] * 2
+    finally:
+        await registry.stop()
+        await watcher.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_thousand_skills_share_shallow_watch_and_change_only_one_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / ".bkyd" / "skills"
+    for index in range(1000):
+        folder = root / f"item-{index:04}"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_bytes(b"x" * 10240)
+    watcher = WorkspaceFileWatchService(workspace_root=tmp_path)
+    registry = WorkspaceFileResourceRegistry(workspace_root=tmp_path, watch_service=watcher)
+    reader = registry._reconciler._reader
+    read = reader._read_all
+    sizes: list[int] = []
+
+    def count_bytes(fd: int, size: int) -> bytes:
+        content = read(fd, size)
+        sizes.append(len(content))
+        return content
+
+    monkeypatch.setattr(reader, "_read_all", count_bytes)
+    directory = registry.register_skill_directory(root=root, scope="workspace", scope_id="test")
+    try:
+        await registry.start()
+        assert len(directory.entries) == 1000
+        assert sizes == [10240] * 2000
+        assert len(watcher._watchers) == 4
+        assert len(watcher._runtime._queues) == 4
+        sizes.clear()
+        entry = directory.entries[500]
+        entry.path.write_bytes(b"y" * 10240)
+        async with asyncio.timeout(10):
+            while registry.snapshot(entry.uri).content != "y" * 10240:
+                registry.check_running()
+                await asyncio.sleep(0.02)
+        assert sizes == [10240, 10240]
+        sizes.clear()
+        extra = root / "extra"
+        extra.mkdir()
+        (extra / "SKILL.md").write_bytes(b"extra")
+        async with asyncio.timeout(10):
+            while len(registry.skill_directory_snapshot(directory.directory_id).entries) != 1001:
+                registry.check_running()
+                await asyncio.sleep(0.02)
+        assert sizes == [5, 5]
+        (extra / "SKILL.md").unlink()
+        extra.rmdir()
+        async with asyncio.timeout(10):
+            while len(registry.skill_directory_snapshot(directory.directory_id).entries) != 1000:
+                registry.check_running()
+                await asyncio.sleep(0.02)
+        assert sizes == [5, 5]
     finally:
         await registry.stop()
         await watcher.shutdown()
@@ -357,10 +426,10 @@ async def test_gateway_skills_root_creation_update_delete_and_rebuild_use_shallo
         gap_update_applied = False
         reconcile = registry._reconcile_skill_directory
 
-        def record_reconcile(directory_id: str, handle):
+        def record_reconcile(directory_id: str, handle, **options):
             nonlocal gap_update_applied
             reconciled_directories.append(directory_id)
-            snapshot = reconcile(directory_id, handle)
+            snapshot = reconcile(directory_id, handle, **options)
             entry_watcher = watcher._watchers.get(entry_key)
             if entry_watcher is not None and entry_watcher.ready.is_set():
                 entry_ready_reconciliations.append(directory_id)

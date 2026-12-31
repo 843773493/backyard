@@ -23,6 +23,7 @@ export const terminalIcon = (entry: WorkspaceResourceDTO) => {
 export interface TerminalViewerHandle {
   workspace: WorkspaceRequestSelection | null;
   hasFrame: boolean;
+  readonly connected: boolean;
   ready: boolean;
   run: (resourceId: string, action: TerminalFrameAction) => void;
 }
@@ -66,9 +67,6 @@ export const TerminalViewer = forwardRef<TerminalViewerHandle, TerminalViewerPro
     if (threadTargetUnavailable) return { error: t("bottom.terminal.attach.threadTargetUnavailable") };
     if (entry.reconciliation_status !== "verified") return { error: t("bottom.terminal.attach.unverified") };
     if (entry.status !== "running") return { error: t("bottom.terminal.attach.stopped") };
-    if (entry.retention_scope === "thread" && entry.thread_associations.length === 0) {
-      return { error: t("bottom.terminal.attach.noAssociation") };
-    }
     try {
       return {
         url: buildGatewayAttachUrl(
@@ -76,13 +74,12 @@ export const TerminalViewer = forwardRef<TerminalViewerHandle, TerminalViewerPro
           workspaceId ?? "",
           entry.resource_id,
           true,
-          entry.retention_scope === "thread" ? entry.source_thread : undefined,
         ),
       };
     } catch (error) {
       return { error: errorMessage(error) };
     }
-  }, [entry?.resource_id, entry?.owner_revision, entry?.status, entry?.reconciliation_status, entry?.retention_scope, entry?.source_thread, entry?.thread_associations, stopped, threadTargetUnavailable, workspaceId]);
+  }, [entry?.resource_id, entry?.owner_revision, entry?.status, entry?.reconciliation_status, stopped, threadTargetUnavailable, workspaceId]);
 
   const targetUrl = attach && "url" in attach ? attach.url : null;
   const attachError = attach && "error" in attach ? attach.error : null;
@@ -93,7 +90,7 @@ export const TerminalViewer = forwardRef<TerminalViewerHandle, TerminalViewerPro
     const url = new URL(targetUrl);
     url.searchParams.set("autoAttach", "0");
     return url.href;
-  }, [targetUrl, resourceId, connectionIntent, frameReloadToken]);
+  }, [targetUrl, resourceId, entry?.owner_revision, connectionIntent, frameReloadToken]);
   const frameTitle = entry && `${String(entry.metadata?.title ?? entry.resource_id)} · ${terminalRetentionLabel(entry.retention_scope)}`;
   const attachSlot = useCallback((slot: HTMLDivElement | null) => {
     // React 在移除挂载节点前撤掉 ref。父组件的 effect cleanup 此时可能已经晚于 DOM 移除。
@@ -106,15 +103,16 @@ export const TerminalViewer = forwardRef<TerminalViewerHandle, TerminalViewerPro
       if (status === "ready") ready.current?.(node);
     });
     mountedRef.current = { ...display, source: display.frame.src };
-  }, [frameUrl, frameReloadToken, placement]);
+  }, [frameUrl, entry?.owner_revision, frameReloadToken, placement]);
   useLayoutEffect(() => {
     if (!frameUrl) setFrameStatus("stalled");
     if (mountedRef.current && frameTitle) mountedRef.current.frame.title = frameTitle;
-  }, [frameUrl, frameReloadToken, frameTitle]);
+  }, [frameUrl, entry?.owner_revision, frameReloadToken, frameTitle]);
 
   useImperativeHandle(ref, () => ({
     workspace: workspaceId,
     hasFrame: Boolean(frameUrl),
+    get connected() { return mountedRef.current?.frame.contentDocument?.documentElement.dataset.connected === "true"; },
     ready: frameStatus === "ready",
     run(resourceId, action) {
       const mounted = mountedRef.current;

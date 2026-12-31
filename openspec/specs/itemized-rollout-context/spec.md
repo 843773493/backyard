@@ -1487,7 +1487,7 @@ ContextRequestPlan MUST先完成tool协议收敛：assistant同一group声明的
 
 #### Scenario: 内部 execution 缺少显式 binding
 
-- **WHEN** StepRunner 或 provider/checkpoint/failure-finalization 路径无法取得目标 `(session_id, thread_id)` 的 internal `ExecutionAdmission`
+- **WHEN** ExecutionRunner 或 provider/checkpoint/failure-finalization 路径无法取得目标 `(session_id, thread_id)` 的 internal `ExecutionAdmission`
 - **THEN** 系统显式 fail closed，不启动 Provider、不创建 placeholder Turn/root，也不从 source Turn、物理邻接或调用栈推断 admission
 
 ### Requirement: 上下文标记复用封存内容和精确正文引用

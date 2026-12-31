@@ -21,6 +21,7 @@ import psutil
 import pytest
 
 from app.core.filesystem import atomic_write_private
+from app.core.resource_uri import parse_resource_uri
 from app.testing.model_stream import chat_completion_frames, get_protocol_codec
 from tests.harness.performance.report import distribution
 from tests.harness.python.run_context import TestRunContext
@@ -394,7 +395,9 @@ def test_independent_full_launcher(
                     if message["role"] == "tool"
                     and message["tool_call_id"] == call_name
                 ]
-                receipt = json.loads(result)
+                envelope = json.loads(result)
+                assert envelope['status'] == 'success', envelope
+                receipt = envelope['result']
                 if samples is not None:
                     tool_ms = receipt["wall_time_seconds"] * 1000
                     samples.append(
@@ -439,7 +442,7 @@ def test_independent_full_launcher(
                     "exec_command",
                     before,
                 )
-                independent_id = independent["terminal_id"]
+                independent_id = parse_resource_uri(independent["uri"]).logical_name
                 independent_pid = int((workspace / "independent.pid").read_text())
                 assert independent["output"].strip() == "before", independent
                 managed = tool(
@@ -453,7 +456,7 @@ def test_independent_full_launcher(
                     before,
                 )
                 assert (
-                    managed["terminal_id"] != independent_id and "session_id" in managed
+                    parse_resource_uri(managed["uri"]).logical_name != independent_id and "session_id" not in managed
                 )
                 managed_pid = int((workspace / "managed.pid").read_text())
                 assert psutil.pid_exists(independent_pid) and psutil.pid_exists(
@@ -478,24 +481,17 @@ def test_independent_full_launcher(
                 resource_path = f"/api/v1/resources/{independent_id}"
                 resource = get(resource_path)
                 assert resource["status"] == "running", resource
-                # 整组停机会释放 Thread 关联。用户从工作区资源重新关联后，工具才能操作。
-                assert resource["thread_associations"] == []
-                thread = {key: session[key] for key in ("session_id", "thread_id")}
-                attached = post(
-                    f"{resource_path}/attach",
-                    {"thread": thread, "expected_revision": resource["owner_revision"]},
-                )
-                assert attached["thread_associations"] == [thread], attached
+                assert resource["source_thread"] == {key: session[key] for key in ("session_id", "thread_id")}
                 (workspace / "resume").touch()
                 reread = tool(
                     session,
-                    {"session_id": independent_id, "chars": "", "yield_time_ms": 700},
+                    {"uri": independent["uri"], "chars": "", "yield_time_ms": 700},
                     "write_stdin",
                     after,
                 )
                 assert (
-                    reread.get("terminal_id") == independent_id
-                    # 整组关闭已释放 Thread 阅读游标。重绑后用冷快照明确报告重放窗口缺口。
+                    reread.get("uri") == independent["uri"]
+                    # 整组关闭已释放 Thread 阅读游标。重开后用冷快照明确报告重放窗口缺口。
                     and reread.get("output", "").strip().splitlines() == [
                         "[... 早期终端输出已超出重放窗口，以下为当前缓冲区快照 ...]", "before", "after",
                     ]

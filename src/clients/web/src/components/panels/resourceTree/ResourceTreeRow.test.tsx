@@ -1,31 +1,38 @@
 import { expect, test } from "bun:test";
 import React from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
-import type { ResourceThreadRef } from "../../../api/workspaceResources";
+import { ChatItemMenuContext, type ChatItemMenuAction } from "../../chat/itemContextMenu";
 import { workspaceResourceDisplay } from "../../../state/display/workspaceResourceDisplay";
 import ResourceTreeRow from "./ResourceTreeRow";
 
-test("工作区 Browser 展示全部跨会话关联，并解除用户指定的精确 Thread", () => {
-  const source = { session_id: "ses_source", thread_id: "thr_source" };
-  const other = { session_id: "ses_other", thread_id: "thr_other" };
-  const detached: ResourceThreadRef[] = [];
+test("浏览器标签行只交付该页 URI，点击和复制不冒泡到实例", () => {
+  const browserId = "browser_" + "1".repeat(32);
+  const pageId = "page_" + "2".repeat(32);
+  const opened: Array<[string, string | undefined]> = [];
+  const copied: string[] = [];
+  let actions: readonly ChatItemMenuAction[] = [];
   let renderer!: ReactTestRenderer;
-  act(() => { renderer = create(<ResourceTreeRow previewContext="workspace" selected={false} busy={false}
-    resource={workspaceResourceDisplay({ resource_id: "browser_shared", workspace_id: "workspace", kind: "browser",
-      retention_scope: "workspace", source_thread: source, thread_associations: [source, other],
-      owner_revision: 3, status: "running", reconciliation_status: "verified", available_actions: ["detach"],
-      metadata: { title: "共享浏览器" }, created_at: "2026-10-30T00:00:00Z", updated_at: "2026-10-30T00:00:00Z" })}
-    onControl={() => {}} onCopy={() => {}} onOpenTerminal={() => {}} onOpenBrowser={() => {}}
-    onOwnerControl={(_, action, thread) => {
-      expect(action).toBe("detach");
-      if (!thread) throw new Error("解除关联必须携带精确 Thread");
-      detached.push(thread);
-    }} />); });
+  act(() => { renderer = create(<ChatItemMenuContext.Provider value={menu => { actions = menu.actions; }}>
+    <ResourceTreeRow previewContext="thread" selected={false} busy={false} workspace={JSON.stringify(["gw", "ws"])}
+      resource={workspaceResourceDisplay({ resource_id: browserId, workspace_id: "ws", kind: "browser",
+        retention_scope: "workspace", source_thread: null, owner_revision: 3, status: "running",
+        reconciliation_status: "verified", available_actions: ["stop", "delete"],
+        metadata: { title: "浏览器", pages: [{page_id: pageId, title: "标签"}, {page_id: "invalid"}] },
+        created_at: "2026-10-30T00:00:00Z", updated_at: "2026-10-30T00:00:00Z" })}
+      onControl={() => { throw new Error("不能调用实例操作"); }} onCopy={uri => copied.push(uri)}
+      onOpenTerminal={() => {}} onOpenBrowser={(id, page) => opened.push([id, page])} />
+  </ChatItemMenuContext.Provider>); });
   try {
-    act(() => renderer.root.findByProps({ className: "resource-tree-chevron" }).props.onClick());
-    const button = renderer.root.findByProps({ tooltip: `${other.session_id} / ${other.thread_id}` }).parent!.findByType("button");
-    expect(button.children).toEqual(["解除关联"]);
-    act(() => button.props.onClick());
-    expect(detached).toEqual([other]);
+    const buttons = () => renderer.root.findAllByType("button");
+    act(() => buttons().find(button => button.props.className === "resource-tree-chevron")!.props.onClick());
+    const tab = renderer.root.findByProps({className: "resource-tree-row resource-tree-tab"});
+    const [open, copy, menu] = tab.findAllByType("button");
+    act(() => copy!.props.onClick());
+    expect(copied).toEqual([`backyard://gw/workspace/ws/resources/browser/${browserId}/tabs/${pageId}`]);
+    expect(opened).toEqual([]);
+    act(() => menu!.props.onClick({ currentTarget: {} }));
+    expect(actions.map(action => action.id)).toEqual(["open", "copyUri"]);
+    act(() => open!.props.onClick());
+    expect(opened).toEqual([[browserId, pageId]]);
   } finally { act(() => renderer.unmount()); }
 });

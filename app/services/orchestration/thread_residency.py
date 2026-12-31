@@ -27,6 +27,7 @@ from app.core.thread_residency_contracts import (
     ThreadResidencyStateName,
 )
 from app.domain.itemized.execution_admission import ExecutionAdmission
+from app.domain.itemized.execution_queue import ComposerPendingRecord
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.services.orchestration.thread_residency_state import (
     RuntimeValue_co,
@@ -166,17 +167,22 @@ class ThreadResidencyTracker:
     async def acquire(
         self,
         pair: MutationIntentOwner,
-        admission: ExecutionAdmission,
+        admission: ExecutionAdmission | ComposerPendingRecord,
         generation_key: Hashable,
         builder: ThreadRuntimeBuilder[RuntimeValue_co],
     ) -> ThreadRuntimeLease[RuntimeValue_co]:
-        """从真实 committed admission 取得 lease，slot 不保留任何 execution 身份。"""
+        """仅持久队首准备或已准入执行可取得租约，驻留代不保存输入身份。"""
         if not isinstance(pair, MutationIntentOwner) or not isinstance(
-            admission, ExecutionAdmission
+            admission, (ExecutionAdmission, ComposerPendingRecord)
         ):
             raise TypeError(
-                "ThreadRuntime acquire 要求 typed pair 与真实 ExecutionAdmission"
+                "ThreadRuntime acquire 要求 typed pair 与真实队首或 ExecutionAdmission"
             )
+        if isinstance(admission, ComposerPendingRecord) and (
+            admission.projection_input is None or admission.source != "user" or admission.background_result
+            or admission.steering_not_applied
+        ):
+            raise ValueError("ThreadRuntime 准备要求含冻结输入的待发用户队首")
         if (pair.session_id, pair.thread_id) != (
             admission.session_id,
             admission.thread_id,

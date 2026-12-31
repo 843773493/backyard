@@ -8,12 +8,10 @@ from threading import Event, get_ident
 
 import pytest
 
-from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from tests.support.resource_owners.lease_storage import observe_lease_commits
-from tests.support.resource_owners.sessions import SESSION_A, THREAD_A
 from tests.unit.services.business.workspace_resources.test_record_write_lifetime import (
     OwnerFixture,
 )
@@ -30,15 +28,15 @@ async def test_stop_keeps_original_lock_until_old_lease_settlement_finishes(
     assert owner is not None and ledger._state_path is not None
     grant = bundle.transport.issue_transport_grant
 
-    async def lost(resource_id: str, *, owner_revision: int, association: str | None) -> dict[str, object]:
-        await grant(resource_id, owner_revision=owner_revision, association=association)
+    async def lost(resource_id: str, *, owner_revision: int) -> dict[str, object]:
+        await grant(resource_id, owner_revision=owner_revision)
         raise ConnectionError("原授权回执丢失")
 
     with monkeypatch.context() as fault:
         fault.setattr(bundle.transport, "issue_transport_grant", lost)
         with pytest.raises(ConnectionError, match="原授权回执丢失"):
             await owner.transport_grant(
-                rid, expected_revision=1, thread=ThreadRef(SESSION_A, THREAD_A),
+                rid, expected_revision=1,
                 holder_id="request:lost-grant", operation_id="lost-grant",
             )
     pending_lease, = ledger.leases_for_resource(rid)

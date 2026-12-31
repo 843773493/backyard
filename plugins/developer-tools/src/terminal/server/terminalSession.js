@@ -76,8 +76,8 @@ export class TerminalSession {
     this.transportGrantIssued = false;
     this.reconciliationStatus = record.reconciliation_status;
     this.ownerAgentId = record.owner_agent_id || null;
-    this.title = record.title || "Persistent Terminal";
     this.command = record.command || resolveShell();
+    this.title = record.title || path.basename(this.command);
     this.args = Array.isArray(record.args) ? record.args : shellArgs();
     this.cwdRelative = record.cwd_relative;
     this.cwd = path.resolve(manager.workspaceRoot, record.cwd_relative);
@@ -108,7 +108,6 @@ export class TerminalSession {
     /** @type {number|null} 当前命令写入前最后已有的输出序号；null表示尚无命令基线。 */
     this.commandOutputBaselineSequence = record.command_start_sequence ?? null;
     this.modelBackgrounded = record.model_backgrounded || false;
-    this.backgroundSourceExecutionId = record.background_source_execution_id ?? null;
     this.completionObservedByModel = record.completion_observed_by_model || false;
     this.completionNotificationDispatching = record.completion_notification_dispatching || false;
     this.completionNotificationDispatched = record.completion_notification_dispatched || false;
@@ -414,23 +413,16 @@ export class TerminalSession {
     return true;
   }
 
-  syncOwnerRevision(transportOwnerRevision, retainedAssociations = []) {
+  syncOwnerRevision(transportOwnerRevision) {
     if (!Number.isSafeInteger(transportOwnerRevision) || transportOwnerRevision < this.transportOwnerRevision) {
       throw new Error(`终端传输 owner revision 过期或无效: terminal_id=${this.id}, revision=${transportOwnerRevision}`);
     }
     const changed = transportOwnerRevision !== this.transportOwnerRevision;
     this.transportOwnerRevision = transportOwnerRevision;
-    const retained = new Set(retainedAssociations);
-    for (const [client, grant] of this.transports) {
-      if (retained.has(grant.association)) {
-        // 原grant不变；owner重新确认的现有连接取得新版本资格。
-        this.transports.set(client, { ...grant, transportOwnerRevision });
-      } else {
-        this.transports.delete(client);
-        client.close(4009, "terminal owner changed");
-      }
+    if (changed) {
+      this.closeTransports("terminal owner changed");
+      this.touch();
     }
-    if (changed) this.touch();
   }
 
   closeTransports(reason) {
@@ -535,14 +527,7 @@ export class TerminalSession {
     this.updatedAt = this.lastUsedAt;
   }
 
-  markModelBackgrounded(sourceExecutionId = null) {
-    if (sourceExecutionId !== null && (typeof sourceExecutionId !== "string" || !sourceExecutionId)) {
-      throw new TypeError("后台命令的来源执行 ID 必须是非空字符串");
-    }
-    if (this.backgroundSourceExecutionId !== null && this.backgroundSourceExecutionId !== sourceExecutionId) {
-      throw new Error("后台命令的来源执行与已提交的来源不一致");
-    }
-    this.backgroundSourceExecutionId = sourceExecutionId;
+  markModelBackgrounded() {
     this.modelBackgrounded = true;
     this.touchUsage();
   }
@@ -562,24 +547,23 @@ export class TerminalSession {
     }
   }
 
+  get hasPendingCompletion() {
+    return this.completionNotificationDispatching || (
+      this.modelBackgrounded && this.lastCommandStatus === "completed"
+      && !this.completionObservedByModel && !this.completionNotificationDispatched
+    );
+  }
+
   /** @param {TerminalCompletionComparison} identity */
   claimCompletionNotification(identity) {
     this.assertCompletionNotificationIdentity(identity);
     if (this.reconciliationStatus !== "verified"
-        || (this.status !== "running" && this.status !== "completed")) {
+        || !["running", "completed", "deleted"].includes(this.status)
+        || !this.hasPendingCompletion) {
       return false;
     }
-    // 未结清的持久claim只恢复同一个完成事件与输出基线。
-    if (this.completionNotificationDispatching) {
-      return true;
-    }
-    const claimable = this.modelBackgrounded
-      && this.lastCommandStatus === "completed"
-      && !this.completionObservedByModel
-      && !this.completionNotificationDispatched;
-    if (!claimable) {
-      return false;
-    }
+    // 已删除的实例只保留原命令通知，不再接纳终端输入或查看。
+    if (this.completionNotificationDispatching) return true;
     this.completionNotificationDispatching = true;
     this.touch();
     return true;
@@ -638,8 +622,6 @@ export class TerminalSession {
       sequence: this.outputSequence,
       command_start_sequence: this.commandOutputBaselineSequence,
       model_backgrounded: this.modelBackgrounded,
-      ...(this.backgroundSourceExecutionId !== null
-        ? { background_source_execution_id: this.backgroundSourceExecutionId } : {}),
       completion_observed_by_model: this.completionObservedByModel,
       completion_notification_dispatching: this.completionNotificationDispatching,
       completion_notification_dispatched: this.completionNotificationDispatched,
@@ -666,7 +648,6 @@ export class TerminalSession {
 
   summary() {
     const record = this.toRecord();
-    delete record.background_source_execution_id;
     delete record.buffer;
     delete record.buffer_dimensions;
     delete record.independent;

@@ -1309,6 +1309,10 @@ async def test_tool_interrupt_reaps_real_subprocess_and_projects_unknown_result(
         assert process.returncode is not None
 
         await runtime.finalize_interruption_facts()
+        closing = (await writer.snapshot())["payload"]
+        active = closing["active_state"]
+        assert active["tool_execution_id"] == closing["tool_executions"][0]["tool_execution_id"]
+        assert (active["status"], active["outcome"]) == ("completed", "outcome_unknown")
         await writer.commit("stream.interrupted", {"interrupt_request_id": command.command_id, "status": "interrupted"})
         events = await store.list_events(
             session_id=session_id,
@@ -1432,11 +1436,16 @@ async def test_provider_pending_read_crash_recovers_execution_lost(
         with RolloutCheckpointSaver(resolver.sessions_root) as cold:
             terminal = cold.execution_terminal_result(admission)
             assert terminal is not None and (terminal.commit_id, terminal.outcome) == (commit_id, "execution_lost")
+            first_item, notice = cold.read_canonical_items(session_id, thread_id)
+            assert first_item == original
+            assert notice.item_id == f"item-checkpoint:execution_lost:{admission.execution_id}"
+            assert (notice.semantic_kind, notice.turn_scope, notice.turn_id) == ("runtime_notice", "pending_next_turn", None)
+            assert "上一次执行异常中止" in str(notice.payload)
             assert await restarted.reconcile_thread(session_id, thread_id, terminal_status_writer=cold) == 1
             assert await restarted.reconcile_thread(session_id, thread_id, terminal_status_writer=cold) == 0
             assert cold.execution_terminal_result(admission) == terminal
             assert_attempt_absent(cold)
-            assert tuple(cold.read_canonical_items(session_id, thread_id)) == (original,)
+            assert tuple(cold.read_canonical_items(session_id, thread_id)) == (original, notice)
         assert server.connection_count == len(server.requests) == 2
         recovered_writer = await restarted.open_existing(
             thread_id=restarted._path_resolver.main_thread_id(session_id), session_id=session_id,

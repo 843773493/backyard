@@ -350,7 +350,8 @@ try {
     assert.equal(slot.instance, null);
     assert.equal(slot.log_id, null);
     (result.declarativeSkillVersions ??= []).push(version);
-    return entry;
+    assert(content.binding_revision && slot.binding_uri);
+    return { ...entry, bindingRevision: content.binding_revision, bindingUri: slot.binding_uri };
   };
   assert.deepEqual(await guideEntries(), []);
   assert.equal(await runtimeSlot('workspace-guide', active.workspace_id), undefined);
@@ -871,9 +872,11 @@ try {
   assert.equal(result.declarativeVersionSave.binding?.package_version, '1.1.0');
   await expect(details.getByLabel('插件配置与运行版本')).toHaveAttribute('title', /配置：启用 @1\.1\.0/);
   const updatedGuide = await readGuide('1.1.0');
-  assert.notEqual(firstGuide.display_uri, updatedGuide.display_uri);
+  assert.equal(firstGuide.display_uri, updatedGuide.display_uri);
+  assert.equal(firstGuide.bindingUri, updatedGuide.bindingUri);
+  assert.notEqual(firstGuide.bindingRevision, updatedGuide.bindingRevision);
   await api(`${skillSourcePath}/navigation`, { method: 'POST',
-    body: { uri: firstGuide.display_uri, operation: 'read' } }, true, 404);
+    body: { uri: firstGuide.display_uri, binding_revision: firstGuide.bindingRevision, operation: 'read' } }, true, 404);
   await details.getByRole('button', { name: '停用此范围', exact: true }).click();
   await selectPluginSource(page, 'workspace_root_mutable_override'); await pick('确认保存工作区插件绑定');
   await expect(details.getByRole('button', { name: '启用此范围', exact: true })).toBeVisible();
@@ -881,6 +884,18 @@ try {
   const stoppedGuide = await runtimeSlot('workspace-guide', active.workspace_id);
   assert.equal(stoppedGuide.binding.enabled, false);
   assert.equal(stoppedGuide.instance, null);
+  assert.equal(stoppedGuide.binding_uri, firstGuide.bindingUri);
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeAllEditors'));
+  await page.evaluate(uri => globalThis.workbench.commands.executeCommand('workbench.action.quickOpen', uri), firstGuide.bindingUri);
+  const guideLink = quick.locator(`[data-quick-input-id="link:${firstGuide.bindingUri}"]`);
+  await expect(guideLink).toBeVisible();
+  await guideLink.click();
+  await expect(details).toHaveAttribute('data-plugin-id', 'workspace-guide');
+  await expect(details.locator('.title .version')).toHaveText('1.1.0');
+  await expect(details.getByRole('button', { name: '启用此范围', exact: true })).toBeVisible();
+  await (await pluginDetailAction(page, details, '复制 URI')).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(firstGuide.bindingUri);
+  result.stableBindingUri = firstGuide.bindingUri;
   await api(`${skillSourcePath}/navigation`, { method: 'POST',
     body: { uri: updatedGuide.display_uri, operation: 'read' } }, true, 404);
   const guideUninstall = page.waitForResponse(response => response.request().method() === 'POST'

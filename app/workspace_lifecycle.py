@@ -691,10 +691,6 @@ class WorkspaceLifespan:
                             container.checkpointer, container.session_service.message_stream_retirement_admission,
                         ),
                     ),
-                    MaintenanceTask(
-                        "browser-orphan-sweep", 1000, True,
-                        container.browser_resource_owner.sweep_orphans,
-                    ),
                 ],
                 scope=self._maintenance_scope,
                 identity=container.workspace_id,

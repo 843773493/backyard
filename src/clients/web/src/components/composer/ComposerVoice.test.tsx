@@ -21,7 +21,7 @@ test("语音快捷操作只替换空闲空发送，执行、附件与命令仍�
     current: undefined, insert: async () => {}, dismiss: noop };
     return <ChatItemMenuContext.Provider value={request => { menu = request; }}>
       <ComposerActionButtons voice={voice} writable hasContent={false} sendBlocked={false} hasActiveJob={false}
-        stopPending={false} pausing={false} canResume={false} controlReady defaultStopAction="pause"
+        stopPending={false} canResume={false} controlReady defaultStopAction="pause"
         defaultEnterAction="queue" onControl={action => actions.push(action)} onRefreshControl={noop}
         onSend={() => actions.push("send")} {...props} />
     </ChatItemMenuContext.Provider>;

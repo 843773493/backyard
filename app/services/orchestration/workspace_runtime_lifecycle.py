@@ -233,9 +233,9 @@ class WorkspaceRuntimeLifecycleService:
                             admission=admission, terminal_status_writer=self._terminal_status_writer,
                         )
                         if verified_stream is not None:
-                            # 所有已登记尝试均已有配对结果。只对该次执行中仍缺结果的完整声明有效。
+                            # 保留流核对范围和仍需通信 owner 复核的调用；其它缺结果的完整声明可确认未启动。
                             failure = failure or {"code": "execution_lost", "message": loss_message}
-                            failure.setdefault("details", {})["verified_tool_stream"] = verified_stream
+                            failure.setdefault("details", {}).update(verified_stream)
                         if not self._terminal_status_writer.mark_job_terminal_status(
                             session_id=admission.session_id, thread_id=admission.thread_id,
                             job_id=job.job_id, status="execution_lost", failure=failure,

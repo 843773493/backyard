@@ -47,6 +47,13 @@ async def test_release_completes_and_unlocks_peer_while_first_revision_waits(
 ) -> None:
     first, second = await bundle.create(scope=scope), await bundle.create(scope=scope)
     rid, peer = str(first["resource_id"]), str(second["resource_id"])
+    if scope == "workspace":
+        await releasing()
+        for item in (first, second):
+            current = await bundle.owner.get_resource(str(item["resource_id"]))
+            assert current["source_thread"] == item["source_thread"]
+            assert current["owner_revision"] == 1 and current["status"] == "running"
+        return
     entered, release, peer_done = asyncio.Event(), asyncio.Event(), asyncio.Event()
     original = bundle.transport.sync_owner_revision
 
@@ -64,7 +71,7 @@ async def test_release_completes_and_unlocks_peer_while_first_revision_waits(
         await asyncio.wait_for(entered.wait(), 2)
         await asyncio.wait_for(peer_done.wait(), 2)
         current = await asyncio.wait_for(bundle.owner.get_resource(peer), 2)
-        assert current["owner_revision"] == 2 and current["thread_associations"] == []
+        assert current["owner_revision"] == 2 and current["source_thread"] == second["source_thread"]
         assert current["reconciliation_status"] == "verified"
         assert current["status"] == ("deleted" if scope == "thread" else second["status"])
         assert not bundle.leases.leases_for_resource(peer) and not task.done()
@@ -78,7 +85,7 @@ async def test_release_completes_and_unlocks_peer_while_first_revision_waits(
 async def test_release_conflict_checks_entire_set_without_partial_detach(
     bundle: TerminalOwnerFixture | BrowserOwnerFixture, releasing: Callable[[], Awaitable[int | None]],
 ) -> None:
-    first, second = await bundle.create(scope="workspace"), await bundle.create(scope="workspace")
+    first, second = await bundle.create(), await bundle.create()
     rid, peer = str(first["resource_id"]), str(second["resource_id"])
     async with bundle.owner.operation(
         session_id=SESSION_A, thread_id=THREAD_A, holder_id="product-operation", operation_id="hold-peer",
@@ -172,7 +179,7 @@ async def test_release_preserves_completed_errors_when_another_receipt_is_interr
             assert list(caught.value.exceptions[:2]) == errors
             deadline_error, = caught.value.exceptions[2:]
             assert isinstance(deadline_error, TimeoutError)
-            assert "关联释放等待超过 30 秒" in str(deadline_error)
+            assert "外部资源释放等待超过 30 秒" in str(deadline_error)
             assert isinstance(deadline_error.__cause__, TimeoutError)
         else:
             task.cancel("原调用取消")
@@ -280,7 +287,7 @@ async def test_release_deadline_covers_preflight_and_dispatch_without_false_rele
         assert len(deadlines) == 1
         pending = bundle.leases.leases_for_resource(rid)
         deadlines[0].reschedule(asyncio.get_running_loop().time())
-        with pytest.raises(TimeoutError, match="关联释放等待超过 30 秒"):
+        with pytest.raises(TimeoutError, match="外部资源释放等待超过 30 秒"):
             await asyncio.wait_for(task, 2)
         if phase in {"revision", "delete"}:
             lease, = bundle.leases.leases_for_resource(rid)
@@ -294,7 +301,7 @@ async def test_release_deadline_covers_preflight_and_dispatch_without_false_rele
             # 冷恢复以停止意图撤权，不等待旧执行；其它资源已通过preflight可独立完成。
             assert phase == "recovery" and not bundle.leases.leases_for_resource(rid)
             assert owner._store.get(rid).reconciliation_status == "unknown"
-            assert owner._store.get(rid).thread_associations == before[0].thread_associations
+            assert owner._store.get(rid).source_thread == before[0].source_thread
             assert (await owner.get_resource(peer))["status"] == "deleted"
         assert not any(owner._resource_lock(item).locked() for item in ids if held is not owner._resource_lock(item))
     finally:
@@ -381,7 +388,7 @@ async def test_unknown_observation_does_not_lock_peer_or_detach_before_preflight
     try:
         await asyncio.wait_for(entered.wait(), 2)
         current = await asyncio.wait_for(bundle.owner.get_resource(peer), 2)
-        assert current["thread_associations"] == [{"session_id": SESSION_A, "thread_id": THREAD_A}]
+        assert current["source_thread"] == {"session_id": SESSION_A, "thread_id": THREAD_A}
         assert [bundle.owner._store.get(item) for item in (rid, peer)] == before
         assert not task.done()
     finally:
@@ -433,6 +440,6 @@ async def test_cleanup_uses_management_stop_to_verify_old_exited_resource(
         await releasing()
     record = bundle.owner._store.get(rid)
     assert record.status == "deleted" and record.reconciliation_status == "verified"
-    assert record.thread_associations == []
+    assert record.source_thread is not None
     assert bundle.leases.get_lease(old.lease_id).status == "settled"
     assert bundle.leases.leases_for_resource(rid) == []

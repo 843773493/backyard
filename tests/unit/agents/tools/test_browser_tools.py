@@ -30,6 +30,7 @@ from app.agents.tools.browser import (
     create_screenshot_page_tool,
 )
 from app.core.execution_admission_context import execution_admission_scope
+from app.core.execution_identity import reset_current_gateway_id, set_current_gateway_id
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.turn_execution_scope import (
     TurnExecutionScope,
@@ -40,7 +41,6 @@ from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.schemas.gateway.service_plugin import PluginBinding
 from app.services.business.workspace_resources import operations as resource_operations
-from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.config_service import ConfigService
 from tests.support.resource_owners.browser import (
@@ -54,6 +54,16 @@ from tests.support.resource_owners.sessions import (
     WORKSPACE_ID,
 )
 
+GATEWAY = "gateway_0123456789abcdef0123456789abcdef"
+
+
+def _instance(rid: str) -> str:
+    return f"backyard://{GATEWAY}/workspace/{WORKSPACE_ID}/resources/browser/{rid}"
+
+
+def _tab(rid: str) -> str:
+    return _instance(rid) + "/tabs/page_" + rid.removeprefix("browser_")
+
 
 @pytest.fixture
 def browser_owner_fixture(tmp_path: Path) -> BrowserOwnerFixture:
@@ -66,6 +76,7 @@ def browser_tool_context(
 ) -> Iterator[SimpleNamespace]:
     invocation = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(SESSION_A, THREAD_A))
     token = invocation.set_tool_call_id("tool-browser-test")
+    gateway_token = set_current_gateway_id(GATEWAY)
     scope_token = set_current_turn_execution_scope(TurnExecutionScope("execution-browser-test"))
     admission = ExecutionAdmission(
         session_id=SESSION_A, thread_id=THREAD_A, execution_id="execution-browser-test",
@@ -82,6 +93,7 @@ def browser_tool_context(
         finally:
             invocation.reset_tool_call_id(token)
             reset_current_turn_execution_scope(scope_token)
+            reset_current_gateway_id(gateway_token)
 
 
 def test_browser_schema_keeps_default_timeout_and_explicit_retention_scope() -> None:
@@ -139,10 +151,10 @@ async def test_run_playwright_code_forwards_default_timeout_with_real_owner_leas
 ) -> None:
     browser = await browser_owner_fixture.create()
     tool = create_run_playwright_code_tool(browser_tool_context)
-    result = json.loads(await tool.ainvoke({"pageId": browser["resource_id"], "code": "return 'ok';"}))
+    result = json.loads(await tool.ainvoke({"uri": _tab(browser["resource_id"]), "code": "return 'ok';"}))
     assert result["result"] == "ok"
     assert browser_owner_fixture.transport.calls[-1] == (
-        browser["resource_id"], "run", {"code": "return 'ok';", "timeoutMs": 10000}, "agent",
+        browser["resource_id"], "run", {"code": "return 'ok';", "timeoutMs": 10000, "tab_id": browser["active_page_id"]}, "agent",
     )
     assert browser_owner_fixture.leases.leases_for_resource(browser["resource_id"]) == []
 
@@ -161,15 +173,12 @@ async def test_page_results_separate_browser_identity_from_internal_tabs(
     browser_owner_fixture.transport.records[browser_resource_id]["recent_activity"] = ["large history" * 2000]
     result = json.loads(
         await factory(browser_tool_context).ainvoke(
-            {"pageId": browser_resource_id, **payload}
+            {"uri": _tab(browser_resource_id), **payload}
         )
     )
-    assert result["pageId"] == result["browserId"] == browser_resource_id
-    assert result["activePageId"] == "page_internal"
-    assert result["pages"][0]["tabId"] == "page_internal"
-    assert "page_id" not in result
-    assert "active_page_id" not in result
-    assert "browser" not in result
+    assert result["uri"] == _tab(browser_resource_id)
+    assert result["browser"] == {"uri": _instance(browser_resource_id)}
+    assert not {"pageId", "browserId", "activePageId", "pages", "tabs", "page_id", "active_page_id"} & result.keys()
     assert "recent_activity" not in json.dumps(result)
     assert "refs" not in result
     assert len(json.dumps(result)) < 1024
@@ -184,16 +193,15 @@ async def test_persistent_action_reports_only_its_selected_tab_modal(
     assert owner is not None
     browser = await owner.open_persistent(holder_id="request:persistent-test", operation_id="persistent-test")
     browser_id = browser["resource_id"]
-    await browser_owner_fixture.command(
-        browser_id, action="attach", expected_revision=browser["owner_revision"], thread=ThreadRef(SESSION_A, THREAD_A),
-    )
+    selected = "page_" + "a" * 32
+    target = _instance(browser_id) + "/tabs/" + selected
     perform = browser_owner_fixture.transport.perform
 
     async def selected_receipt(*args, **kwargs):
         receipt = await perform(*args, **kwargs)
         receipt["browser"]["runtime_generation"] = "generation_one"
         receipt["page_observation"] = {
-            "page_id": "page_selected", "url": "https://selected.test", "title": "Selected",
+            "page_id": selected, "url": "https://selected.test", "title": "Selected",
             "pending_dialog": {"type": "prompt", "message": "selected only" * 1000, "defaultValue": "value"},
             "pending_file_chooser": False,
         }
@@ -201,13 +209,12 @@ async def test_persistent_action_reports_only_its_selected_tab_modal(
 
     monkeypatch.setattr(browser_owner_fixture.transport, "perform", selected_receipt)
     raw = await create_click_element_tool(browser_tool_context).ainvoke({
-        "pageId": browser_id, "tabId": "page_selected", "runtimeGeneration": "generation_one", "selector": "#open",
+        "uri": target, "selector": "#open",
     })
     result = json.loads(raw)
-    assert result["pageId"] == browser_id
-    assert result["activePageId"] == "page_internal"
-    assert result["tabId"] == "page_selected"
-    assert result["runtimeGeneration"] == "generation_one"
+    assert result["uri"] == target
+    assert result["browser"]["uri"] == _instance(browser_id)
+    assert not {"runtimeGeneration", "tabId", "pageId", "activePageId"} & result.keys()
     assert result["url"] == "https://selected.test"
     assert result["pending_dialog"]["message"].endswith("[已截断]")
     assert result["pending_dialog"]["defaultValue"] == "value"
@@ -234,7 +241,7 @@ async def test_timeout_without_owner_proof_does_not_authorize_replay(
     dispatched = adapt_agent_tool_node(ToolNode([tool])).tools_by_name[tool.name]
     message = await dispatched.ainvoke({
         "name": tool.name, "id": "uncertain-browser-tool", "type": "tool_call",
-        "args": {"pageId": browser["resource_id"], **arguments},
+        "args": {"uri": _tab(browser["resource_id"]), **arguments},
     })
     assert isinstance(message, ToolMessage) and message.status == "error"
     result = json.loads(message.content)
@@ -261,11 +268,11 @@ async def test_browser_timeout_waiting_for_a_resource_is_not_dispatched(
     dispatch = adapt_agent_tool_node(ToolNode([read])).tools_by_name[read.name]
     async with owner._resource_lock(rid):
         result = await dispatch.ainvoke({
-            "name": read.name, "id": "admission-timeout", "type": "tool_call", "args": {"pageId": rid},
+            "name": read.name, "id": "admission-timeout", "type": "tool_call", "args": {"uri": _tab(rid)},
         })
     assert isinstance(result, ToolMessage) and result.status == "error"
     receipt = json.loads(result.content)
-    assert (receipt["stage"], receipt["outcome"], receipt["resource_id"]) == ("read", "not_dispatched", rid)
+    assert (receipt["stage"], receipt["outcome"], receipt["uri"]) == ("read", "not_dispatched", _tab(rid))
     assert (await owner.get_resource(rid))["reconciliation_status"] == "verified"
     assert not owner._leases.leases_for_resource(rid)
 
@@ -290,7 +297,7 @@ async def test_transport_timeout_uses_real_client_error_contract(
     resource_http(timeout)
     monkeypatch.setattr(browser_owner_fixture.transport, "perform", client.perform)
     with pytest.raises(ToolException) as rejected:
-        await create_read_page_tool(browser_tool_context).ainvoke({"pageId": browser["resource_id"]})
+        await create_read_page_tool(browser_tool_context).ainvoke({"uri": _tab(browser["resource_id"])})
     result = json.loads(str(rejected.value))
     assert result["code"] == "browser_tool_timeout"
     assert result["timeoutMs"] == 30000
@@ -306,7 +313,13 @@ async def test_list_is_exact_thread_read_only_and_summary_contains_no_paths(
     await browser_owner_fixture.create(thread=CHILD_THREAD_A)
     result = json.loads(await create_list_browser_page_tool(browser_tool_context).ainvoke({}))
     assert result["count"] == 1
-    assert result["pages"][0]["pageId"] == browser["resource_id"]
+    assert result["browsers"][0]["uri"] == _instance(browser["resource_id"])
+    assert result["browsers"][0]["tabs"][0]["uri"] == _tab(browser["resource_id"])
+    listing = create_list_browser_page_tool(browser_tool_context)
+    assert json.loads(await listing.ainvoke({"scope": "workspace"}))["count"] == 2
+    assert json.loads(await listing.ainvoke({"uri": _instance(browser["resource_id"])})) == result
+    with pytest.raises(ToolException, match="不能同时指定"):
+        await listing.ainvoke({"scope": "thread", "uri": _instance(browser["resource_id"])})
     assert "workspace_root" not in json.dumps(result)
     assert "checkpoint" not in json.dumps(result)
     assert "attach_url" not in json.dumps(result)
@@ -317,15 +330,18 @@ async def test_list_is_exact_thread_read_only_and_summary_contains_no_paths(
 async def test_open_reuses_only_current_thread_and_explicit_workspace_promotes(
     browser_owner_fixture: BrowserOwnerFixture, browser_tool_context: SimpleNamespace,
 ) -> None:
-    browser = await browser_owner_fixture.create()
+    user = await browser_owner_fixture.create()
     await browser_owner_fixture.create(thread=CHILD_THREAD_A)
-    result = json.loads(await create_open_browser_page_tool(browser_tool_context).ainvoke({
-        "url": "https://example.test", "retention_scope": "workspace",
-    }))
-    assert result["pageId"] == browser["resource_id"]
+    open_page = create_open_browser_page_tool(browser_tool_context)
+    first = json.loads(await open_page.ainvoke({"url": "https://example.test"}))
+    assert not first["reused"] and first["browser"]["uri"] != _instance(user["resource_id"])
+    assert browser_owner_fixture.transport.calls == []
+    browser_tool_context.browser_resource_owner = browser_owner_fixture.restart()
+    result = json.loads(await open_page.ainvoke({"url": "https://example.test", "retention_scope": "workspace"}))
+    assert result["uri"] == first["uri"]
     assert result["reused"] is True
     assert result["retention_scope"] == "workspace"
-    assert browser_owner_fixture.transport.creates == 2
+    assert browser_owner_fixture.transport.creates == 3
     assert "summary" not in result
     assert [call[1] for call in browser_owner_fixture.transport.calls] == ["navigate"]
 

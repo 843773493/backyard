@@ -31,6 +31,7 @@ BROWSER_SUITE_TIMEOUT_SECONDS = 300
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("bundled_workspace_team")
 async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureRequest,
     theme_preview_backend: tuple[Path, str, ModelStreamReplay], theme_workbench_assets: Path,
 ) -> None:
@@ -175,5 +176,52 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
                     values.append({"x": x, "y": y, "expected": expected, "actual": mask.getpixel((x, y))})
         (context.artifacts_dir / "mask-strength-pixels.json").write_text(json.dumps(values))
         assert max(abs(sample["actual"] - sample["expected"]) for sample in values) <= 2, values
+    finally:
+        close_gateway_process(server)
+
+
+@pytest.mark.parametrize("host", ["web", "electron"])
+def test_public_panel_entrypoints(request: pytest.FixtureRequest, host: str,
+    theme_preview_backend: tuple[Path, str, ModelStreamReplay],
+) -> None:
+    """仅测试入口加载示例贡献，正式工作台不登记任何测试命令或面板。"""
+    context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
+    ports = integration_ports_for_file(Path(request.node.path))
+    workspace, backend_url, _ = theme_preview_backend
+    home = context.backyard_home_for_node(request.node.nodeid)
+    folder = Path(request.node.path).parent
+    version = json.loads((Path.cwd() / "plugins/alpine-lake/plugin.jsonc").read_text())["version"]
+    archive = context.artifacts_dir / f"backyard.alpine-lake-{version}.zip"
+    subprocess.run(["bun", "scripts/plugins/pack-alpine-lake.mjs", "--output", str(archive)], timeout=60, check=True)
+    install_bundled_plugins(backyard_home=home, packages=[{
+        "package_id": "backyard.alpine-lake", "package_version": version, "archive": str(archive),
+    }])
+    chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
+    assert chromium, "面板产品验收需要 Chromium"
+    runtime = context.runtime_root_for_node("example")
+    assets = runtime / "dist"
+    with (context.artifacts_dir / "build.log").open("w") as log:
+        subprocess.run(["bun", "--no-env-file", "src/clients/workbench/scripts/build.mjs",
+            "--entry", str(folder / "entry.ts"), "--outdir", str(assets)],
+            check=True, stdout=log, stderr=subprocess.STDOUT, timeout=240)
+    shutil.copyfile(folder / "embedded.html", assets / "embedded.html")
+    server = start_gateway_process(workspace_root=workspace, default_backend_url=backend_url, port=ports.port(20),
+        backyard_home=home, artifacts_dir=context.artifacts_dir / "gateway",
+        extra_env={"BACKYARD_WEB_ASSETS": str(assets)})
+    try:
+        if host == "electron":
+            from tests.support.workbench.electron_package import run_electron_process
+
+            shutil.copytree(assets, runtime / "app/renderer")
+            assert run_electron_process(["bun", "packaging/electron/build-app.mjs", "--prepared-renderer",
+                "--output-root", str(runtime)], cwd=Path.cwd(), log=context.artifacts_dir / "native-build.log", timeout=90) == 0
+            assert run_electron_process(["xvfb-run", "-a", "node", "tests/integration/clients/electron/panel_controls.mjs",
+                str(runtime), f"http://127.0.0.1:{server.port}", str(context.artifacts_dir)],
+                cwd=Path.cwd(), log=context.artifacts_dir / "native.log", timeout=150) == 0
+            return
+        with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
+            subprocess.run(["node", str(folder / "panel_entrypoints.mjs"), f"http://127.0.0.1:{server.port}",
+                str(context.artifacts_dir), str(ports.port(21))], env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium}, check=True,
+                timeout=BROWSER_SUITE_TIMEOUT_SECONDS)
     finally:
         close_gateway_process(server)

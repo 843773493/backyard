@@ -182,7 +182,7 @@ from app.services.infrastructure.session_trace.trace_page import (
     TracePageBudgetExceededError,
 )
 from app.services.infrastructure.session_trace.trace_search import TraceSearchError
-from app.services.orchestration.execution_step.approval import ToolApprovalService
+from app.services.orchestration.execution.approval import ToolApprovalService
 from app.services.orchestration.persistent_tasks.goal_control import (
     clear_goal,
     set_goal,

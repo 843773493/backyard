@@ -51,7 +51,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
 )
-from app.services.orchestration.execution_step.model_call import StepModelCallAdapter
+from app.services.orchestration.execution.model_call import ExecutionModelCallAdapter
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 from tests.support.model_stream.frozen_provider import create_frozen_provider_activation
 from tests.support.model_stream.replay_provider import replay_provider
@@ -211,7 +211,7 @@ async def _run_with_catalog_owner(args: argparse.Namespace) -> None:
                 assert await saver.aget_tuple(build_checkpoint_config(thread_id)) is not None
                 # 先让接收端真正接收一份前驱，再阻塞后继的登记与采用。
                 first = await asyncio.to_thread(prepare, f"{plan_key}:first")
-                step = StepModelCallAdapter(
+                step = ExecutionModelCallAdapter(
                     checkpointer=saver, session_id=args.session_id, thread_id=thread_id,
                     job_id=job_id, checkpoint_ns="",
                 )

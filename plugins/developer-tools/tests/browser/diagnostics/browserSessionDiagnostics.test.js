@@ -6,6 +6,7 @@ import { BrowserSession } from "../../../src/browser/server/browserSession.js";
 
 async function registeredPage(existingBrowser = null) {
   const page = new EventEmitter();
+  page.isClosed = () => false;
   page.url = () => "about:blank";
   page.mainFrame = () => page;
   const cdpSession = new EventEmitter();
@@ -70,8 +71,8 @@ describe("标签页事件失败的恢复记录", () => {
       expect(logged.mock.calls.some(args => args[0].includes("[cause]:") && args[0].replace(/^\s+/gm, "").includes(cause.stack.replace(/^\s+/gm, "")))).toBe(true);
       expect(browser.activePageId).toBe(targetEntry.pageId);
       expect(browser.pageEntries.has(activeEntry.pageId)).toBe(event !== "close");
-      if (event === "dialog") expect(browser.pendingDialog.message).toBe("等待处理");
-      if (event === "filechooser") expect(browser.pendingFileChooser).not.toBeNull();
+      if (event === "dialog") expect(targetEntry.pendingDialog.message).toBe("等待处理");
+      if (event === "filechooser") expect(targetEntry.pendingFileChooser).toBeDefined();
     } finally { logged.mockRestore(); }
   });
 });

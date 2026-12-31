@@ -1,4 +1,3 @@
-import actionButton from '@backyard/ui/action-button.css?text';
 import dialogs from '../../../web/src/components/overlays/dialogs.css?text';
 import product from '../../../web/src/index.css?text';
 import panel from '../../../web/src/styles/foundation/panelShared.css?text';
@@ -30,5 +29,5 @@ import composerOrnament from '../../../web/src/styles/session/composerOrnament.c
 import surfaces from '../../../web/src/styles/foundation/themeSurfaces.css?text';
 
 /** 原 Web 的完整产品样式，统一限制在各个 React ShadowRoot 内。 */
-export const productStyles = [product, composer, dialogs, actionButton, panel, agentState, eventQueue, requestLog, resources, tasks, childThread, sessionTeams,
+export const productStyles = [product, composer, dialogs, panel, agentState, eventQueue, requestLog, resources, tasks, childThread, sessionTeams,
   workspace, sessions, sessionStatusIcon, explorer, layout, fileTree, preview, composerPickers, threadStatus, chat, diagnostics, connections, channels, gateway, surfaces, composerOrnament, contextInspection, resourceAppearance];

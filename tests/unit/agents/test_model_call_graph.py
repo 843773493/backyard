@@ -367,7 +367,8 @@ def paused_tool_graph():
 
     async def execute_tool():
         scope = get_current_turn_execution_scope()
-        assert scope is not None and scope.deadline is not None
+        assert scope is not None
+        assert pause.latest_operation_deadline is not None and pause.latest_operation_deadline > pause.clock()
         scope.raise_if_cancelled()
         tool_started.set()
         return "结果"

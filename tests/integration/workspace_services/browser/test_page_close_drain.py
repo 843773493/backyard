@@ -20,8 +20,10 @@ async def test_close_waits_for_native_page_close_replacement_and_its_failure_rec
     client, root, run = browser_client
     target, peer = (f"browser_{uuid4().hex}" for _ in range(2))
     key = json.dumps("page_close_" + uuid4().hex)
+    tabs = {}
     for rid in (target, peer):
-        await client.create_browser(browser_id=rid, owner_revision=1, title="页面关闭排空", url="about:blank")
+        created = await client.create_browser(browser_id=rid, owner_revision=1, title="页面关闭排空", url="about:blank")
+        tabs[rid] = created["active_page_id"]
     receipts: dict[str, object] = {}
     try:
         await client.perform(target, "navigate", {"type": "new_tab", "url": "about:blank"}, actor="agent")
@@ -29,11 +31,10 @@ async def test_close_waits_for_native_page_close_replacement_and_its_failure_rec
         assert isinstance(original["pages"], list) and len(original["pages"]) == 2
         closing_page_id = original["active_page_id"]
         # 原生reset先真实完成，仅暂停回执；页面关闭和资源事实仍由原产品链生成。
-        installed = await client.perform(target, "run", {"code": (
+        installed = await client.perform(target, "run", {"tab_id": closing_page_id, "code": (
             "const { pathToFileURL } = await import('node:url');"
-            "const { join } = await import('node:path');"
-            "const { BrowserPointerController } = await import(pathToFileURL(join(process.env.BACKYARD_PROJECT_ROOT,"
-            " 'plugins/developer-tools/src/browser/server/operations/browserInput.js')));"
+            "const { BrowserPointerController } = await import(new URL("
+            " './operations/browserInput.js', pathToFileURL(process.argv[1])));"
             "const entered = Promise.withResolvers(), resume = Promise.withResolvers();"
             f"const state = globalThis[{key}] = {{ page, entered, resume, settled: false }};"
             "const original = BrowserPointerController.prototype.reset;"
@@ -43,7 +44,7 @@ async def test_close_waits_for_native_page_close_replacement_and_its_failure_rec
             " try { await resume.promise; } finally { state.settled = true; } }; return 'installed';"
         )}, actor="agent")
         assert installed["result"] == "installed"
-        closed = await client.perform(peer, "run", {"code": (
+        closed = await client.perform(peer, "run", {"tab_id": tabs[peer], "code": (
             f"const state = globalThis[{key}]; await state.page.close(); await state.entered.promise;"
             "return { closed: state.page.isClosed(), settled: state.settled };"
         )}, actor="agent")
@@ -58,7 +59,7 @@ async def test_close_waits_for_native_page_close_replacement_and_its_failure_rec
         rows = json.loads(record_path.read_text())["browsers"]
         saved_unknown, = [row for row in rows if row["browser_id"] == target]
         assert saved_unknown["status"] == "running" and saved_unknown["reconciliation_status"] == "unknown"
-        released = await client.perform(peer, "run", {"code": (
+        released = await client.perform(peer, "run", {"tab_id": tabs[peer], "code": (
             f"globalThis[{key}].resume.resolve(); await page.setContent('<title>page close peer</title>');"
             "return await page.title();"
         )}, actor="agent")
@@ -76,7 +77,7 @@ async def test_close_waits_for_native_page_close_replacement_and_its_failure_rec
         receipts = {"original": original, "native_close": closed, "failed_stop": caught.value.payload,
             "pending": pending, "saved_unknown": saved_unknown, "stopped": stopped, "saved_final": saved_final}
     finally:
-        await client.perform(peer, "run", {"code": (
+        await client.perform(peer, "run", {"tab_id": tabs[peer], "code": (
             f"const state = globalThis[{key}]; state?.restore(); state?.resume.resolve();"
             f"delete globalThis[{key}]; return 'released';"
         )}, actor="agent")

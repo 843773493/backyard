@@ -41,7 +41,8 @@ class WorkspaceFileChangeBatch:
 
 
 WorkspaceFileChangeFilter = Callable[[WorkspaceFileChange], bool]
-_WatcherKey = tuple[Path, int | None]
+_WatchRoot = Path | tuple[Path, ...]
+_WatcherKey = tuple[_WatchRoot, int | None]
 
 
 @dataclass(slots=True)
@@ -85,12 +86,14 @@ class WorkspaceFileWatchService:
         *,
         change_filter: WorkspaceFileChangeFilter | None = None,
         ready: asyncio.Event | None = None,
+        grouped: bool = False,
     ) -> AsyncGenerator[WorkspaceFileChangeBatch, None]:
         queue: asyncio.Queue[WorkspaceFileChangeBatch] = asyncio.Queue(
             maxsize=FILE_WATCH_QUEUE_SIZE,
         )
+        targets = self._targets(roots, grouped)
         await self._acquire(
-            roots,
+            targets,
             queue,
             change_filter=change_filter,
         )
@@ -105,7 +108,7 @@ class WorkspaceFileWatchService:
             # 永久泄漏。
             await run_cleanup_shielded(
                 lambda: self._release(
-                    roots, queue, change_filter=change_filter,
+                    targets, queue, change_filter=change_filter,
                 )
             )
 
@@ -134,10 +137,10 @@ class WorkspaceFileWatchService:
         roots: tuple[Path, ...],
         *,
         change_filter: WorkspaceFileChangeFilter | None = None,
+        grouped: bool = False,
     ) -> None:
         """等待指定共享 watcher 已完成首次底层监听初始化。"""
-        resolved_roots = tuple(path.resolve() for path in roots)
-        for root in resolved_roots:
+        for root in self._targets(roots, grouped):
             key = self._watcher_key(root, change_filter)
             while True:
                 async with self._lock:
@@ -150,6 +153,16 @@ class WorkspaceFileWatchService:
                 if watcher.task.done():
                     watcher.task.result()
                 break
+
+    @staticmethod
+    def _targets(roots: tuple[Path, ...], grouped: bool) -> tuple[_WatchRoot, ...]:
+        # 共同增删的浅层目录共用一次原生注册。独立订阅仍按单个根共享。
+        if grouped:
+            # 原 owner 已核验并冻结实际路径，建立和等待就绪必须使用同一个键。
+            if not all(path.is_absolute() for path in roots):
+                raise ValueError("分组监听需要已核验的绝对目录")
+            return (tuple(sorted(set(roots))),) if len(roots) > 1 else roots
+        return tuple(dict.fromkeys(path.resolve() for path in roots))
 
     async def shutdown(self) -> None:
         async with self._lock:
@@ -194,12 +207,12 @@ class WorkspaceFileWatchService:
 
     async def _acquire(
         self,
-        roots: tuple[Path, ...],
+        roots: tuple[_WatchRoot, ...],
         queue: asyncio.Queue[WorkspaceFileChangeBatch],
         *,
         change_filter: WorkspaceFileChangeFilter | None = None,
     ) -> None:
-        keys = tuple(dict.fromkeys(self._watcher_key(root.resolve(), change_filter)
+        keys = tuple(dict.fromkeys(self._watcher_key(root, change_filter)
                                   for root in roots))
         while True:
             async with self._lock:
@@ -218,12 +231,13 @@ class WorkspaceFileWatchService:
                         if watcher is None or watcher.task.done():
                             subscribers = {queue}
                             ready = asyncio.Event()
+                            label = key[0] if isinstance(key[0], Path) else f"{key[0][0]}:{len(key[0])}"
                             task = asyncio.create_task(
                                 self._watch_root(
                                     key[0], subscribers, ready,
                                     change_filter=change_filter,
                                 ),
-                                name=f"backyard-file-watch:{key[0]}",
+                                name=f"backyard-file-watch:{label}",
                             )
                             watcher = _SharedWatcher(task=task, subscribers=subscribers, ready=ready)
                             self._watchers[key] = watcher
@@ -250,7 +264,7 @@ class WorkspaceFileWatchService:
 
     async def _release(
         self,
-        roots: tuple[Path, ...],
+        roots: tuple[_WatchRoot, ...],
         queue: asyncio.Queue[WorkspaceFileChangeBatch],
         *,
         change_filter: WorkspaceFileChangeFilter | None = None,
@@ -258,7 +272,7 @@ class WorkspaceFileWatchService:
         watchers_to_stop: dict[_WatcherKey, _SharedWatcher] = {}
         async with self._lock:
             for root in roots:
-                key = self._watcher_key(root.resolve(), change_filter)
+                key = self._watcher_key(root, change_filter)
                 watcher = self._watchers.get(key)
                 if watcher is None:
                     continue
@@ -271,7 +285,7 @@ class WorkspaceFileWatchService:
 
     async def _watch_root(
         self,
-        root: Path,
+        root: _WatchRoot,
         subscribers: set[asyncio.Queue[WorkspaceFileChangeBatch]],
         ready: asyncio.Event,
         *,
@@ -279,8 +293,9 @@ class WorkspaceFileWatchService:
     ) -> None:
         try:
             first_iteration = True
+            roots = (root,) if isinstance(root, Path) else root
             async for raw_changes in self._runtime.watch(
-                root,
+                roots[0], *roots[1:],
                 recursive=False,
                 watch_filter=None,
                 debounce=FILE_WATCH_DEBOUNCE_MS,
@@ -326,7 +341,7 @@ class WorkspaceFileWatchService:
 
     def _watcher_key(
         self,
-        root: Path,
+        root: _WatchRoot,
         change_filter: WorkspaceFileChangeFilter | None,
     ) -> _WatcherKey:
         return (root, id(change_filter) if change_filter is not None else None)

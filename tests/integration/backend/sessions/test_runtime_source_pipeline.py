@@ -42,14 +42,21 @@ from app.agents.providers.request_budget import estimate_wire_input
 from app.container import AppContainer
 from app.core import identifier, phase_observer
 from app.core.checkpoint_config import build_checkpoint_config
-from app.core.execution_admission_context import execution_admission_scope
+from app.core.execution_admission_context import (
+    execution_admission_scope,
+    require_current_execution_admission,
+)
 from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.path_utils import get_backyard_home, get_session_path_resolver
-from app.core.resource_uri import thread_resource_uri
+from app.core.resource_uri import (
+    parse_resource_uri,
+    resource_display_uri,
+    thread_resource_uri,
+)
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import CommunicationInboxRecord, SessionControlStore
 from app.core.session_subtree_delete import session_delete_isolation_directory
@@ -147,7 +154,7 @@ from app.services.infrastructure.rollout_context.storage.catalog.context_notices
     context_notice_metadata,
 )
 from app.services.mapping.itemized.carrier_dedup import superseded_item_ids
-from app.services.orchestration.execution_step import runner
+from app.services.orchestration.execution import runner
 from app.services.orchestration.initial_execution_binding_worker import (
     InitialExecutionBindingWorker,
 )
@@ -791,7 +798,7 @@ async def test_thread_steering_replaces_sealed_request_until_response_is_accepte
     else:
         from threading import Event
 
-        from app.services.orchestration.execution_step import runner
+        from app.services.orchestration.execution import runner
 
         loop = asyncio.get_running_loop()
         release_finalization = Event()
@@ -849,6 +856,249 @@ async def test_thread_steering_replaces_sealed_request_until_response_is_accepte
 
 
 @pytest.mark.asyncio
+async def test_user_preparation_failure_does_not_consume_queue_or_previous_history(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = source_case
+    session = await create_session(case.client, "准备失败保留原队首")
+    thread = await case.container.session_service.resolve_main_thread(session)
+    params = {"session_id": session, "thread_id": thread}
+    controls = "/api/v1/jobs/control"
+    root = f"/api/v1/sessions/{session}"
+    first, second = await case.plan(session, [{"content": "先前回复"}, {"content": "继续成功"}])
+
+    async def resume() -> None:
+        paused = (await case.client.get(controls, params=params)).raise_for_status().json()["data"]
+        assert paused["state"] == "paused" and paused["execution_id"] is None
+        (await case.client.post(controls, params=params, json={
+            "action": "resume", "expected_execution_id": None, "expected_pause_id": paused["pause_id"],
+        })).raise_for_status()
+
+    def reject_build(**kwargs):
+        raise RuntimeError("测试首次 Agent 装配失败")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(case.container.agent_execution_service, "_assemble_agent", reject_build)
+        original = await _send(case, session, "原始输入")
+        assert original["disposition"] == "queued"
+        assert case.sql(session, thread, "SELECT count(*) FROM turn_records") == [(0,)]
+        assert case.call_count(session, thread) == 0
+    await resume()
+    await _composer_job(case, original)
+    assert _wire_text(case.request(first)["messages"]).count("原始输入") == 1
+
+    async def reject_credentials(*args, **kwargs):
+        raise RuntimeError("测试下一轮凭据解析失败")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(case.container.config_service, "prepare_llm_credentials", reject_credentials)
+        held = await _send(case, session, "撤回这条消息")
+        later = await _send(case, session, "保留这条消息")
+        assert case.sql(session, thread, "SELECT count(*) FROM turn_records") == [(1,)]
+        assert case.call_count(session, thread) == 1
+        queue = await case.client.get(f"{root}/pending-requests", params={"thread_id": thread})
+        assert [row["message_id"] for row in queue.raise_for_status().json()["data"]["requests"]] == [
+            held["message_id"], later["message_id"],
+        ]
+        result = await case.client.post(f"{root}/threads/{thread}/pending-requests/withdraw?for_edit=true",
+                                        json={"message_ids": [held["message_id"]]})
+        assert result.raise_for_status().json()["data"]["outcomes"][held["message_id"]] == "withdrawn"
+    await resume()
+    await _composer_job(case, later)
+    wire = _wire_text(case.request(second)["messages"])
+    assert "先前回复" in wire and "撤回这条消息" not in wire and wire.count("保留这条消息") == 1
+    assert case.call_count(session, thread) == 2
+
+
+@pytest.mark.asyncio
+async def test_user_preparation_timeout_keeps_idle_steering_editable(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = source_case
+    session = await create_session(case.client, "冷却检查超时")
+    thread = await case.container.session_service.resolve_main_thread(session)
+    root = f"/api/v1/sessions/{session}"
+    target = f"{root}/threads/{thread}"
+
+    async def hang(_queued):
+        await asyncio.Event().wait()
+
+    jobs = case.container.job_service
+    monkeypatch.setattr(jobs, "_model_queue_wait", hang)
+    monkeypatch.setattr(jobs, "_job_startup_timeout_seconds", 0.05)
+    async with asyncio.timeout(5):
+        receipt = (await case.client.post(f"{target}/messages", json={
+            "operation_id": "idle-steering", "message": {"content": "超时后取回"},
+            "run": {"delivery": "start_or_steer_turn"},
+        })).raise_for_status().json()["data"]
+    assert receipt["disposition"] == "pending_steering"
+    assert jobs.advancement_paused(session, thread)
+    row, = (await case.client.get(f"{root}/pending-requests", params={"thread_id": thread})).raise_for_status().json()["data"]["requests"]
+    assert row["editable"] and row["pending_steering"] and row["waiting_reason"]
+    message = receipt["message_id"]
+    result = await case.client.post(f"{target}/pending-requests/withdraw?for_edit=true", json={"message_ids": [message]})
+    assert result.raise_for_status().json()["data"]["outcomes"][message] == "withdrawn"
+    assert case.sql(session, thread, "SELECT count(*) FROM turn_records") == [(0,)]
+    assert case.call_count(session, thread) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["reorder", "withdraw", "resume", "tools", "config"])
+async def test_user_preparation_rechecks_concurrent_changes(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch, change: str,
+) -> None:
+    case = source_case
+    session = await create_session(case.client, "准备期间变更")
+    thread = await case.container.session_service.resolve_main_thread(session)
+    params = {"session_id": session, "thread_id": thread}
+    root = f"/api/v1/sessions/{session}"
+    jobs = case.container.job_service
+    started, release = asyncio.Event(), asyncio.Event()
+    service = case.container.agent_execution_service
+    acquire = service._acquire_execution_agent
+    attempts = []
+
+    async def delay(**kwargs):
+        attempts.append(kwargs["execution_overrides"])
+        if len(attempts) == 1:
+            started.set()
+            await release.wait()
+            if change not in {"tools", "withdraw"}:
+                raise RuntimeError("原队首准备迟到的失败")
+        return await acquire(**kwargs)
+
+    async def control(pause_id=None):
+        body = ({"action": "pause", "operation_id": uuid4().hex} if pause_id is None else
+                {"action": "resume", "expected_execution_id": None, "expected_pause_id": pause_id})
+        return (await case.client.post("/api/v1/jobs/control", params=params, json=body)).raise_for_status().json()["data"]
+
+    monkeypatch.setattr(service, "_acquire_execution_agent", delay)
+    paused = await control()
+    messages = [await _send(case, session, "原始输入")]
+    if change in {"reorder", "withdraw"}:
+        messages.append(await _send(case, session, "变更后优先发送"))
+    tasks = [asyncio.create_task(control(paused["pause_id"]))]
+    try:
+        async with asyncio.timeout(10):
+            await started.wait()
+            if change == "reorder":
+                messages.reverse()
+                ordered_ids = [item["message_id"] for item in messages]
+                snapshot = await jobs.list_pending(session, thread_id=thread)
+                result = await case.client.put(f"{root}/threads/{thread}/pending-requests/order", json={
+                    "message_ids": ordered_ids, "expected_thread_revision": snapshot.thread_revision,
+                })
+                assert [row["message_id"] for row in result.raise_for_status().json()["data"]["requests"]] == ordered_ids
+            elif change == "withdraw":
+                withdrawn = messages.pop(0)["message_id"]
+                result = await case.client.post(f"{root}/threads/{thread}/pending-requests/withdraw?for_edit=true",
+                                                json={"message_ids": [withdrawn]})
+                assert result.raise_for_status().json()["data"]["outcomes"][withdrawn] == "withdrawn"
+            elif change == "resume":
+                paused = await control()
+                tasks.append(asyncio.create_task(control(paused["pause_id"])))
+                await _wait_until(lambda: not jobs.advancement_paused(session, thread))
+            elif change == "tools":
+                case.container.tool_selection_store.apply_changes(agent_id="default", changes={"read_file": (False, False)})
+            else:
+                config_path = case.workspace / ".bkyd/workspace.jsonc"
+                config = commentjson.loads(config_path.read_text(encoding="utf-8"))
+                before = case.container.config_service.get_active_snapshot().revision
+                config["settings"]["workspace"]["llm"]["providers"]["primary"]["models"]["default"]["model"] = "e2e-updated"
+                config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+                await _wait_until(lambda: case.container.config_service.get_active_snapshot().revision != before)
+            calls = await case.plan(session, [{"content": "已处理"} for _ in messages])
+            assert case.sql(session, thread, "SELECT count(*) FROM turn_records") == [(0,)]
+    finally:
+        release.set()
+        await asyncio.gather(*tasks)
+    assert not jobs.advancement_paused(session, thread)
+    for message in messages:
+        await _composer_job(case, message)
+    assert case.call_count(session, thread) == len(messages)
+    assert len(attempts) == len(messages) + 1
+    if change == "config":
+        assert case.request(calls[0])["model"] == "e2e-updated"
+    if change == "tools":
+        assert attempts[-1]["read_file"] is False
+    if change in {"reorder", "withdraw"}:
+        wire = _wire_text(case.request(calls[0])["messages"])
+        assert "变更后优先发送" in wire and "原始输入" not in wire
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+async def test_steer_before_first_tool_adoption_preserves_step_and_usage(
+    source_case: RuntimeSourceCase, observed_inferences,
+) -> None:
+    case = source_case
+    session = await create_session(case.client, "首个工具采用前替换")
+    thread = await case.container.session_service.resolve_main_thread(session)
+    first, replacement, following = await case.plan(session, [
+        {"content": "旧的流式说明", **_tool_reply("test_tool", {}, "obsolete")},
+        _tool_reply("test_tool", {}, "accepted"),
+        {"content": "已按新指令完成"},
+    ], usage={"prompt_tokens": 19, "completion_tokens": 5, "total_tokens": 24})
+    # 第一帧已返回文本和工具参数，结束标记及用量尚未放行。
+    phase = "model.response_frame/1"
+    case.control.arm(first, phase)
+    tool = replacement + ":tool-call:accepted"
+    case.control.arm(tool, "agent.tool.before_invoke")
+    try:
+        job = await _send(case, session, "先检查")
+        await asyncio.to_thread(case.control.acknowledged, first, phase, 20)
+        # 不建立观察者，直接读取与重连相同的快照。流有独立的展示交付队列。
+        store = case.container.message_stream_store
+        stream, = [key for key, state in store._states.items() if state["session_id"] == session]
+
+        async def snapshot_with(call_id: str, field: str):
+            async with asyncio.timeout(10):
+                while True:
+                    frame = await store.snapshot_event(stream)
+                    selected = [item for item in frame["payload"]["tool_calls"] if item["tool_call_id"] == call_id]
+                    if selected and selected[0].get(field):
+                        assert len(selected) == 1
+                        return frame, selected[0]
+                    await asyncio.sleep(0.02)
+
+        before, obsolete = await snapshot_with(first + ":tool-call:obsolete", "arguments_complete")
+        assert not obsolete.get("adopted") and not before["payload"]["tool_executions"]
+        target = f"/api/v1/sessions/{session}/threads/{thread}"
+        response = await case.client.post(f"{target}/messages", json={
+            "operation_id": "before-tool", "message": {"content": "只按新的要求检查"},
+            "run": {"delivery": "start_or_steer_turn"},
+        })
+        assert response.raise_for_status().json()["data"]["disposition"] == "pending_steering"
+        await asyncio.to_thread(case.control.acknowledged, tool, "agent.tool.before_invoke", 20)
+        after, adopted = await snapshot_with(tool, "adopted")
+        assert adopted["model_call_id"] == replacement and adopted["arguments_complete"]
+        assert before["event_seq"] < after["event_seq"] and before["payload"]["stream_epoch"] == after["payload"]["stream_epoch"]
+        assert not any(item.get("adopted") for item in after["payload"]["tool_calls"] if item["model_call_id"] == first)
+        case.control.release(tool, "agent.tool.before_invoke")
+        await _job(case, job["job_id"])
+        receipt = (await case.client.get(f"{target}/message-submissions/before-tool")).raise_for_status().json()["data"]["accepted"]
+        assert (receipt["turn_id"], receipt["model_call_id"]) == (job["turn_id"], replacement)
+        assert [step for step, _, _ in observed_inferences] == [1, 1, 2]
+        _assert_model_predecessors(case, session, thread, observed_inferences)
+        assert [event["operation_id"] for event in case.control.events if event["phase"] == "model.request_received"] == [
+            first, replacement, following,
+        ]
+        for call in (replacement, following):
+            wire = _wire_text(case.request(call)["messages"])
+            assert "旧的流式说明" not in wire and "obsolete" not in wire and wire.count("只按新的要求检查") == 1
+        assert [msg["tool_call_id"] for msg in case.request(following)["messages"] if msg["role"] == "tool"] == ["accepted"]
+        invoked = [event["operation_id"] for event in case.control.events if event["phase"] == "agent.tool.before_invoke"]
+        assert invoked == [replacement + ":tool-call:accepted"]
+        # 本地回放只验证 Thread 收到的真实协议用量，不得计入 Provider 账单。
+        assert _reported_usage(case, session, thread) == [(replacement, 19, 5), (following, 19, 5)]
+        day = datetime.now(UTC).date().isoformat()
+        assert not case.container.provider_usage.store.details(start_day=day, end_day=day)
+    finally:
+        case.control.release(tool, "agent.tool.before_invoke")
+        case.control.release(first, phase)
+
+
+@pytest.mark.asyncio
 async def test_paused_steering_wakes_inflight_model_on_resume(source_case: RuntimeSourceCase) -> None:
     case = source_case
     session = await create_session(case.client, "暂停期间引导在恢复后替换在途模型")
@@ -869,6 +1119,8 @@ async def test_paused_steering_wakes_inflight_model_on_resume(source_case: Runti
             "run": {"delivery": "start_or_steer_turn"},
         })).raise_for_status().json()["data"]
         assert receipt["disposition"] == "pending_steering"
+        pending, = (await case.container.job_service.list_pending(session, thread_id=thread)).requests
+        assert not pending.editable
         assert not (case.model.artifacts / (following + ".json")).exists()
         (await case.client.post("/api/v1/jobs/control", params=params, json={
             "action": "resume", "expected_execution_id": paused["execution_id"],
@@ -945,7 +1197,7 @@ async def test_thread_steering_keeps_an_already_claimed_ordinary_slot(
 @pytest.mark.parametrize("control_action", [None, "pause", "pause_during_prepare", "interrupt"])
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True, "idle_compaction": "next_activity"}], indirect=True)
 async def test_thread_steering_waits_for_entire_tool_batch(
-    source_case: RuntimeSourceCase, control_action: str | None, monkeypatch: pytest.MonkeyPatch,
+    source_case: RuntimeSourceCase, control_action: str | None, monkeypatch: pytest.MonkeyPatch, observed_inferences,
 ) -> None:
     case = source_case
     session_id = await create_session(case.client, "整批工具后引导")
@@ -954,7 +1206,7 @@ async def test_thread_steering_waits_for_entire_tool_batch(
     slow = _tool_reply("read_file", {"path": "README.md"}, "slow-read")
     first, following = await case.plan(session_id, [
         {"tool_calls": [*fast["tool_calls"], *slow["tool_calls"]]}, {"content": "整批收尾完成"},
-    ])
+    ], usage={"prompt_tokens": 19, "completion_tokens": 5, "total_tokens": 24})
     fast_tool, slow_tool = first + ":tool-call:fast-read", first + ":tool-call:slow-read"
     periods = case.container.workspace_activity_service.store
 
@@ -1060,11 +1312,22 @@ async def test_thread_steering_waits_for_entire_tool_batch(
             ]
             case.control.release(following, "model.response_ready")
         await _job(case, accepted["job_id"], "cancelled" if control_action == "interrupt" else "completed")
+        expected_steps = [1] if control_action == "interrupt" else [1, 2]
+        assert [step for step, _, _ in observed_inferences] == expected_steps
+        assert case.call_count(session_id, thread_id) == len(expected_steps)
+        _assert_model_predecessors(case, session_id, thread_id, observed_inferences)
+        sent = [first] if control_action == "interrupt" else [first, following]
+        assert [event["operation_id"] for event in case.control.events if event["phase"] == "model.request_received"] == sent
+        assert sorted(event["operation_id"] for event in case.control.events
+                      if event["phase"] == "agent.tool.before_invoke") == [fast_tool, slow_tool]
+        assert _reported_usage(case, session_id, thread_id) == [(call, 19, 5) for call in sent]
         if control_action != "interrupt":
             await _wait_until(lambda: idle_boundary() == accepted["job_id"])
         final = (await case.client.get(receipt_path)).raise_for_status().json()["data"]["accepted"]
         assert final["disposition"] == ("not_applied" if control_action == "interrupt" else "applied")
         if control_action != "interrupt":
+            assert (final["turn_id"], final["model_call_id"]) == (accepted["turn_id"], following)
+            assert "必须等完整工具批次" not in _wire_text(case.request(first)["messages"])
             messages = case.request(following)["messages"]
             wire_protocol = [
                 (index, kind, call_id) for index, message in enumerate(messages)
@@ -1300,7 +1563,7 @@ async def test_goal_claim_and_thread_pause_follow_commit_order(source_case: Runt
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
 async def test_late_execution_callbacks_keep_original_owner(
-    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch, observed_inferences,
 ) -> None:
     case = source_case
     created = (await case.client.post("/api/v1/sessions", json={})).raise_for_status().json()["data"]
@@ -1315,13 +1578,15 @@ async def test_late_execution_callbacks_keep_original_owner(
     commit = saver.commit_tool_result
     delivered = {}
 
-    def record_completion(**kwargs):
-        item = commit(**kwargs)
-        if kwargs["completion"].model_call_id == tool_a:
-            delivered.update(kwargs)
-        return item
+    class CapturedSink(ObservedCanonicalItemSink):
+        async def complete_tool_result(self, completion):
+            item = await super().complete_tool_result(completion)
+            if completion.model_call_id == tool_a:
+                admission = require_current_execution_admission(langgraph_thread_id=thread)
+                delivered.update(session_id=session, thread_id=thread, job_id=admission.job_id, completion=completion)
+            return item
 
-    monkeypatch.setattr(saver, "commit_tool_result", record_completion)
+    monkeypatch.setattr(runner, "CanonicalItemSink", CapturedSink)
     first = await _send(case, session, "第一轮调用工具。")
     await _composer_job(case, first)
     assert delivered["job_id"] == first["job_id"]
@@ -1352,6 +1617,8 @@ async def test_late_execution_callbacks_keep_original_owner(
     finally:
         case.control.release(tool_b, phase)
     await _composer_job(case, second)
+    assert [step for step, _, _ in observed_inferences] == [1, 2, 1, 2]
+    assert case.call_count(session, thread) == 4
     assert source_id not in _wire_text(case.request(finish_b)["messages"])
     previous_pairs = [item for item in case.request(finish_a)["messages"] if item["role"] == "tool"]
     current_pairs = [item for item in case.request(finish_b)["messages"] if item["role"] == "tool"]
@@ -2582,7 +2849,7 @@ async def test_fork_freezes_only_idle_timing_and_replays_the_published_anchor(
     (child_id,) = missing_receipt
     assert period(source, child_id) is None
     assert (await case.client.get(path + f"/threads/{child_id}/selection")).status_code == 200
-    await forks.recover_prepared_forks()
+    await forks.recover_thread(source, child_id)
     recovered = tuple(period(source, child_id))
     branch = (await case.client.post(path + "/fork-context", json=req)).raise_for_status().json()["data"]
     thread = branch["thread_id"]
@@ -2603,7 +2870,7 @@ async def test_fork_freezes_only_idle_timing_and_replays_the_published_anchor(
     })).raise_for_status().json()["data"]
     assert restored["idle_timing_source"] == "agent"
     assert period(source, thread) is None
-    await forks.recover_prepared_forks()
+    await forks.recover_thread(source, child_id)
     assert store.thread_idle_periods.fork_timing(source, thread) is None
     assert period(source, thread) is None
 
@@ -4956,7 +5223,7 @@ async def test_h2_goal_terminal_and_interrupt_sources_keep_real_execution(source
         terminal = case.tool_result(terminal_tool)
         await case.plan(session_id, [
             {"content": "H2-terminal-backgrounded"},
-            _tool_reply("write_stdin", {"session_id": terminal["session_id"], "chars": "", "yield_time_ms": 1000}, "call_h2_stdin"),
+            _tool_reply("write_stdin", {"uri": terminal["uri"], "chars": "", "yield_time_ms": 1000}, "call_h2_stdin"),
             {"content": "H2-terminal-result-ack"},
         ])
     finally:
@@ -4982,7 +5249,7 @@ async def test_h2_goal_terminal_and_interrupt_sources_keep_real_execution(source
     )
     origin = notice.extensions["backyard.checkpoint.annotations"]["value"]
     assert origin["source_execution_id"] == source_execution.execution_id
-    assert origin["terminal_id"] == terminal["session_id"] and origin["terminal_completion_event_id"]
+    assert origin["terminal_id"] == parse_resource_uri(terminal["uri"]).logical_name and origin["terminal_completion_event_id"]
     assert tracker.snapshot(session_id, thread_id).generation == source_generation
     before_repeat = case.sql(session_id, thread_id, result_sql)
     await case.container.terminal_completion_notification_service.scan_once()
@@ -5235,8 +5502,64 @@ async def test_parallel_delegation_reports_share_one_model_boundary(
     })
 
 
+def _reported_usage(case: RuntimeSourceCase, session: str, thread: str) -> list[tuple[str, int, int]]:
+    return [
+        (item.projection_identity.model_call_id, usage["input_tokens"], usage["output_tokens"])
+        for item in case.container.checkpointer._storage.storage.read_items(session, thread)
+        if (usage := item.extensions.get("backyard.checkpoint.annotations", {}).get("value", {}).get("token_usage"))
+    ]
+
+
+def _assert_model_predecessors(case, session, thread, observed):
+    rows = case.sql(session, thread, "SELECT model_call_id,retry_of_model_call_id,assembly_id FROM model_calls "
+                                    "ORDER BY attempt_ordinal")
+    calls = [call for _, _, call in observed]
+    assert rows == [(call, calls[index - 1] if index else None, assembly)
+                    for index, (_, assembly, call) in enumerate(observed)]
+
+
+@pytest.fixture
+def observed_inferences(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, str, str]]:
+    from app.core.turn_execution_scope import get_current_turn_execution_scope
+
+    observed: list[tuple[int, str, str]] = []
+    invoke = ModelCallExecution._ainvoke
+
+    async def record(instance, prepared, *args, **kwargs):
+        scope = get_current_turn_execution_scope()
+        assert scope is not None
+        step = scope.loop_step
+        assert step.boundary is not None and step.assembly_id == prepared["assembly_id"]
+        assert step.boundary.model_call_id == prepared["callback_model_call_id"]
+        observed.append((step.loop_step_index, step.assembly_id, step.boundary.model_call_id))
+        return await invoke(instance, prepared, *args, **kwargs)
+
+    monkeypatch.setattr(ModelCallExecution, "_ainvoke", record)
+    return observed
+
+
 @pytest.mark.asyncio
-async def test_development_tool_returns_result_to_next_model_request(source_case: RuntimeSourceCase) -> None:
+@pytest.mark.parametrize("extra_nodes", [False, True])
+async def test_development_tool_returns_result_to_next_model_request(
+    source_case: RuntimeSourceCase, observed_inferences, monkeypatch: pytest.MonkeyPatch, extra_nodes: bool,
+) -> None:
+    from langchain.agents.middleware import AgentMiddleware
+
+    from app.agents import agent_factory
+
+    visits = []
+    if extra_nodes:
+        # 只改变实际 LangGraph 的节点数，不改变请求、工具与上游回包。
+        class ObserveGraph(AgentMiddleware):
+            async def abefore_model(self, state, runtime):
+                visits.append("before")
+
+            async def aafter_model(self, state, runtime):
+                visits.append("after")
+
+        assemble = agent_factory.build_deep_agent_middleware
+        monkeypatch.setattr(agent_factory, "build_deep_agent_middleware",
+                            lambda **options: [*assemble(**options), ObserveGraph()])
     case = source_case
     session = await create_session(case.client, "开发工具调用")
     _, following = await case.plan(session, [
@@ -5244,16 +5567,73 @@ async def test_development_tool_returns_result_to_next_model_request(source_case
         {"content": "工具测试完成"},
     ])
     accepted = await _send(case, session, "测试下你的工具")
-    await _job(case, accepted["job_id"])
+    job = await _job(case, accepted["job_id"])
     messages = case.request(following)["messages"]
     results = [(m["tool_call_id"], _wire_text(m["content"])) for m in messages if m["role"] == "tool"]
-    assert results == [("call_dev_test", "2333")]
+    assert [(key, json.loads(value)) for key, value in results] == [
+        ("call_dev_test", {"status": "success", "result": "2333"}),
+    ]
+    assert visits == (["before", "after"] * 2 if extra_nodes else [])
+    assert [index for index, _, _ in observed_inferences] == [1, 2]
+    _assert_model_predecessors(case, session, job["thread_id"], observed_inferences)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"fallback_protocol": "responses"}], indirect=True)
+@pytest.mark.parametrize("drop_observation", [False, True])
+async def test_fallback_tool_batch_advances_once(
+    source_case: RuntimeSourceCase, observed_inferences, monkeypatch, drop_observation,
+) -> None:
+    from app.services.infrastructure.message_stream_store import MessageStreamWriter
+
+    case = source_case
+    ranges = []
+    handoff = MessageStreamWriter.handoff
+    resolve = RolloutCheckpointSaver.transcript_item_anchors
+
+    def observe(writer, candidates, transcript, resolver):
+        handoff(writer, candidates, None if drop_observation else transcript, resolver)
+
+    def measured(saver, *args, **kwargs):
+        if pending := kwargs.get("pending"):
+            ranges.append(pending["models"])
+        return resolve(saver, *args, **kwargs)
+
+    monkeypatch.setattr(MessageStreamWriter, "handoff", observe)
+    monkeypatch.setattr(RolloutCheckpointSaver, "transcript_item_anchors", measured)
+    session = await create_session(case.client, "回退后的并行工具")
+    calls = [dict(_tool_reply("test_tool", {}, f"batch_{i}")["tool_calls"][0], index=i) for i in range(3)]
+    first, backup, following = await case.plan(session, [
+        {"tool_calls": calls}, {"content": "工具批次完成"},
+    ], first_attempt_failure=503)
+    job = await _job(case, (await _send(case, session, "并发测试三个工具"))["job_id"])
+    _assert_model_predecessors(case, session, job["thread_id"], observed_inferences)
+    assert len(case.requests()) == 3
+    assert "messages" in case.request(first) and "input" in case.request(backup)
+    results = [item for item in case.request(following)["input"] if item.get("type") == "function_call_output"]
+    assert sorted(item["call_id"] for item in results) == [call["id"] for call in calls]
+    assert [index for index, _, _ in observed_inferences] == [1, 1, 2]
+    assert len({call for _, _, call in observed_inferences}) == 3
+    streams = case.container.message_stream_store
+    stream, = [key for key, state in streams._states.items() if state["session_id"] == session]
+    snapshot = await streams.get_state(stream)
+    assert not snapshot["tool_calls"] and not snapshot["tool_executions"], (
+        snapshot["stream_status"], ranges,
+        [(item["tool_call_id"], item.get("completed_seq"), bool(item.get("arguments_anchor")),
+          bool(item.get("result_anchor"))) for item in snapshot["tool_calls"]],
+        [(item["tool_call_id"], item.get("completed_seq")) for item in snapshot["tool_executions"]],
+    )
+    assert snapshot["history_handoff"]["tool_count"] == 3
+    assert bool(ranges) == drop_observation
+    assert all(set(models) <= {request for _, _, request in observed_inferences} for models in ranges)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_case", [{"delegated_report": True}], indirect=True)
 @pytest.mark.parametrize("retry_kind", ["empty", "custom", "delegated", "question"])
-async def test_h3_four_retries_share_one_real_execution(source_case: RuntimeSourceCase, retry_kind: str) -> None:
+async def test_h3_four_retries_share_one_real_execution(
+    source_case: RuntimeSourceCase, retry_kind: str, observed_inferences,
+) -> None:
     case = source_case
     calls = 4 if retry_kind == "custom" else 3
     session_id = await create_session(case.client, f"H3-{retry_kind}")
@@ -5303,6 +5683,8 @@ async def test_h3_four_retries_share_one_real_execution(source_case: RuntimeSour
     assert len(retry_items) == 2 and all(row[1] == execution_id for row in retry_items)
     model_calls = case.sql(session_id, thread_id, "SELECT execution_id,attempt,attempt_ordinal,outcome FROM model_calls ORDER BY created_at")
     assert len(model_calls) == calls and all(row[0] == execution_id for row in model_calls)
+    assert [index for index, _, _ in observed_inferences] == ([1, 1, 1, 2] if retry_kind == "custom" else [1, 1, 1])
+    _assert_model_predecessors(case, session_id, thread_id, observed_inferences)
     assert model_calls[-1][3] == expected_outcome
     assemblies = case.sql(session_id, thread_id,
         "SELECT a.assembly_id,a.status,a.outcome FROM context_assemblies a "
@@ -5694,7 +6076,9 @@ async def test_e07_job_timeout_entry_publishes_pending_source_for_next_real_turn
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_case", [{"terminal": True, "managed_gateway": True}], indirect=True)
-async def test_parallel_shell_results_skip_completion_already_read_by_model(source_case: RuntimeSourceCase) -> None:
+async def test_parallel_shell_results_skip_completion_already_read_by_model(
+    source_case: RuntimeSourceCase, observed_inferences,
+) -> None:
     case = source_case
     session_id = await create_session(case.client, "同轮后台终端结果")
     thread_id = await case.container.session_service.resolve_main_thread(session_id)
@@ -5707,14 +6091,18 @@ async def test_parallel_shell_results_skip_completion_already_read_by_model(sour
         reply = _tool_reply("exec_command", {"cmd": cmd, "yield_time_ms": 250}, f"shell-{index}")
         calls.append({**reply["tool_calls"][0], "index": index})
     dispatch, = await case.plan(session_id, [{"tool_calls": calls}])
-    first_result = (f"{dispatch}:tool-call:shell-0", "test.tool_result.accepted")
-    case.control.arm(*first_result)
+    # 写操作可能串行执行。阻塞最后一个回执，不能用第一个回执挡住后两次真实启动。
+    last_result = (f"{dispatch}:tool-call:shell-2", "test.tool_result.accepted")
+    case.control.arm(*last_result)
     try:
         accepted = await _send(case, session_id, "并行启动三个后台命令")
-        await asyncio.to_thread(case.control.acknowledged, *first_result, 45)
-        observed_id = case.tool_result(first_result[0])["session_id"]
+        await asyncio.to_thread(case.control.acknowledged, *last_result, 45)
+        await _wait_until(lambda: any(event["operation_id"] == f"{dispatch}:tool-call:shell-0"
+                                      and event["phase"] == "test.tool_result.accepted" for event in case.control.events))
+        observed_uri = case.tool_result(f"{dispatch}:tool-call:shell-0")["uri"]
+        observed_id = parse_resource_uri(observed_uri).logical_name
         read_call, final_call = await case.plan(session_id, [
-            _tool_reply("write_stdin", {"session_id": observed_id, "chars": ""}, "read-one-completion"),
+            _tool_reply("write_stdin", {"uri": observed_uri, "chars": ""}, "read-one-completion"),
             {"content": "同轮处理另外两项后台结果。"},
         ])
         observed = (f"{read_call}:tool-call:read-one-completion", "test.tool_result.accepted")
@@ -5733,7 +6121,7 @@ async def test_parallel_shell_results_skip_completion_already_read_by_model(sour
                 if len(terminals) == 3 and all(terminal["last_command_status"] == "completed" for terminal in terminals):
                     break
                 await asyncio.sleep(0.05)
-        case.control.release(*first_result)
+        case.control.release(*last_result)
         try:
             await asyncio.to_thread(case.control.acknowledged, *observed, 45)
             await steering.scan_once()
@@ -5753,11 +6141,92 @@ async def test_parallel_shell_results_skip_completion_already_read_by_model(sour
         execution, = case.sql(session_id, thread_id, "SELECT execution_id FROM executions")
         assert case.sql(session_id, thread_id, "SELECT composer_result,composer_target_execution_id "
                         "FROM execution_queue WHERE result_batch IS NOT NULL") == [("applied", execution[0])] * 2
+        assert [step for step, _, _ in observed_inferences] == [1, 2, 3]
+        assert case.call_count(session_id, thread_id) == 3
         case.write_actual("parallel-shell-same-execution", {"observed": observed_id, "delivered": sorted(other_ids),
                           "model_call_id": final_call, "execution_id": execution[0]})
     finally:
         marker.touch()
-        case.control.release(*first_result)
+        case.control.release(*last_result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"terminal": True, "managed_gateway": True}], indirect=True)
+@pytest.mark.parametrize("window", ["before_claim", "claimed", "committed"])
+async def test_deleted_terminal_keeps_exact_pending_completion(
+    source_case: RuntimeSourceCase, window: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = source_case
+    session_id = await create_session(case.client, "后台完成与清理交接")
+    tid = await case.container.session_service.resolve_main_thread(session_id)
+    monitor = case.container.terminal_completion_notification_service
+    await monitor.shutdown()
+    owner = case.container.terminal_resource_owner
+    marker = case.workspace / "allow-completion"
+    output = case.workspace / "command-runs"
+    first, _, follow_up = await case.plan(session_id, [
+        _tool_reply("exec_command", {
+            "cmd": "while [ ! -f allow-completion ]; do sleep 0.05; done; echo once >> command-runs",
+            "yield_time_ms": 250,
+        }, "background"),
+        {"content": "原执行结束。"},
+        {"content": "已经收到原命令的完成通知。"},
+    ])
+    try:
+        accepted = await _send(case, session_id, "后台启动一次命令")
+        await _composer_job(case, accepted)
+        uri = case.tool_result(first + ":tool-call:background")["uri"]
+        rid = parse_resource_uri(uri).logical_name
+        source = owner.command_source(rid)
+        assert source.execution_id == case.container.checkpointer.execution_admission_for_job(
+            session_id, thread_id=tid, job_id=accepted["job_id"],
+        ).execution_id
+    finally:
+        marker.touch()
+    async with asyncio.timeout(15):
+        while (await owner.get_resource(rid))["last_command_status"] != "completed":
+            await asyncio.sleep(0.05)
+    original = await owner.get_resource(rid)
+    event = original["completion_event_id"]
+    dispatcher = monitor._result_dispatcher
+    submit = dispatcher.submit_background_result
+    if window == "before_claim":
+        await owner.cleanup_session(session_id)
+    else:
+        async def interrupted(*args, **kwargs):
+            if window == "committed":
+                await submit(*args, **kwargs)
+            await owner.cleanup_session(session_id)
+            raise ConnectionError("交接窗口原回执中断")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(dispatcher, "submit_background_result", interrupted)
+            with pytest.raises(ExceptionGroup, match="未收敛"):
+                await monitor.scan_once()
+    assert (await owner.get_resource(rid))["status"] == "deleted"
+    assert not await owner.list_resources()
+    assert not owner._leases.leases_for_resource(rid)
+    await monitor.scan_once()
+    await monitor.scan_once()
+    receipt = dispatcher.background_result_receipt(session_id, tid, idempotency_key=event)
+    assert receipt is not None and receipt.job_id
+    await _job(case, receipt.job_id)
+    final = await owner._transport.get_resource(rid)
+    assert final["status"] == "deleted" and final["completion_notification_dispatched"]
+    assert final["completion_event_id"] == event and not final["completion_notification_dispatching"]
+    assert owner.command_source(rid) == source
+    assert output.read_text().splitlines() == ["once"]
+    assert case.call_count(session_id, tid) == 3
+    wire = _wire_text(case.request(follow_up)["messages"])
+    assert uri in wire
+    if window == "committed":
+        assert "使用 write_stdin 读取 uri=" + uri in wire
+    else:
+        assert "终端已删除，无法再读取输出" in wire and "退出码为 0" in wire
+        assert "使用 write_stdin 读取 uri=" + uri not in wire
+    assert case.sql(session_id, tid, "SELECT COUNT(*) FROM execution_queue WHERE result_batch IS NOT NULL") == [(1,)]
+    case.write_actual("cleanup-" + window, {"uri": uri, "source_execution": source.execution_id,
+                      "event": event, "job": receipt.job_id, "model_call": follow_up})
 
 
 @pytest.mark.asyncio
@@ -5780,7 +6249,7 @@ async def test_e05_terminal_completion_rehydrates_exact_cold_child_owner(source_
     main_count = case.sql(session_id, main_thread, "SELECT COUNT(*) FROM executions")[0][0]
     client = steering._terminal_client
     async with client.operation(session_id=session_id, thread_id=thread_id,
-        holder_id="e05-cold-terminal", operation_id="e05-command") as operation:
+        holder_id="e05-cold-terminal", operation_id="e05-command", source_execution_id=intent.execution_id) as operation:
         created = await operation.create_terminal(
             retention_scope="workspace", title="E05 精确 cold child",
             managed={"command": "printf E05-final", "shell": None, "login": True, "tty": False},
@@ -5797,7 +6266,7 @@ async def test_e05_terminal_completion_rehydrates_exact_cold_child_owner(source_
     assert terminal["source_thread_id"] == thread_id and terminal["completion_event_id"]
 
     async with client.operation(session_id=session_id, thread_id=thread_id,
-        holder_id="e05-stale-notification", operation_id="e05-stale-notification") as operation:
+        holder_id="e05-stale-notification", operation_id=terminal["completion_event_id"], source_execution_id=intent.execution_id) as operation:
         stale = {
             "completion_event_id": terminal["completion_event_id"],
             "command_start_sequence": terminal["command_start_sequence"] + 1,
@@ -5810,8 +6279,11 @@ async def test_e05_terminal_completion_rehydrates_exact_cold_child_owner(source_
     assert current["reconciliation_status"] == "verified"
     assert current["completion_notification_dispatched"] is False
 
+    assert case.gateway_id
+    uri = resource_display_uri(scope="workspace", scope_id=case.container.workspace_id, kind="terminal",
+                               tail_segments=(terminal_id,), gateway_authority=case.gateway_id)
     _read_call, final_call = await case.plan(session_id, [
-        _tool_reply("write_stdin", {"session_id": terminal_id, "chars": "", "yield_time_ms": 1000}, "call_e05_stdin"),
+        _tool_reply("write_stdin", {"uri": uri, "chars": "", "yield_time_ms": 1000}, "call_e05_stdin"),
         {"content": "E05 cold child 已读取真实终端输出"},
     ], thread_id=thread_id)
     await steering.scan_once()
@@ -7207,3 +7679,104 @@ async def test_replay_and_manual_compaction_http_keep_catalog_main_owner(
             "source_revisions": [source.source_id for source in snapshot.seal_binding.source_revisions],
         } for snapshot in assemblies],
     })
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"terminal": True, "browser": True, "managed_gateway": True}], indirect=True)
+@pytest.mark.parametrize("program", [False, True], ids=["ordinary", "program"])
+async def test_tool_resource_roundtrip_with_dynamic_addresses(source_case: RuntimeSourceCase, program: bool) -> None:
+    case = source_case
+    sid = await create_session(case.client, "终端续读与多页交接")
+    thread = await case.container.session_service.resolve_main_thread(sid)
+    await case.container.terminal_completion_notification_service.shutdown()
+    message = "启动等待输入的终端，写入 HELLO 并核实回复。打开两个标签页，读第二个页面。"
+    launch = {"cmd": "read value; printf 'SEEN_%s\\n' \"$value\"", "tty": True, "yield_time_ms": 250}
+    first_page = {"url": "data:text/html,<title>FIRST</title>first"}
+    second_page = {"type": "new_tab", "url": "data:text/html,<title>SECOND</title>second-marker"}
+    keys = ["openBrowserPage", "navigatePage", "readPage"]
+    search = _tool_reply("search_tools", {"tool_ids": keys}, "discover")
+    answer = {"content": "终端回复 SEEN_HELLO，第二页包含 second-marker。"}
+    start = time.perf_counter()
+    if program:
+        code = f'''async def ext(name, args):
+    r = await call("invoke_extension_tool", {{"tool_name": name, "arguments": args}})
+    return r["result"]
+shell = (await call("exec_command", {launch!r}))["result"]
+reply = (await call("write_stdin", {{"uri": shell["uri"], "chars": "HELLO\\r", "yield_time_ms": 1000}}))["result"]
+page = await ext("openBrowserPage", {first_page!r})
+second = await ext("navigatePage", {{"uri": page["browser"]["uri"], **{second_page!r}}})
+read = await ext("readPage", {{"uri": second["uri"]}})
+{{"output": reply["output"], "summary": read["summary"]}}'''
+        calls = await case.plan(sid, [search, _tool_reply("run_code", {"code": code}, "program"), answer])
+        accepted = await _send(case, sid, message)
+    else:
+        calls = list(await case.plan(sid, [search, _tool_reply("exec_command", launch, "shell")]))
+        previous = None
+        for step in ("shell", "open", "navigate"):
+            operation = f"{calls[-1]}:tool-call:{step}"
+            barrier = operation, "test.tool_result.accepted"
+            case.control.arm(*barrier)
+            try:
+                if previous is None:
+                    accepted = await _send(case, sid, message)
+                else:
+                    case.control.release(*previous)
+                await asyncio.to_thread(case.control.acknowledged, *barrier, 35)
+                receipt = case.tool_result(operation)
+                if step == "shell":
+                    batch = [_tool_reply("write_stdin", {"uri": receipt["uri"], "chars": "HELLO\r", "yield_time_ms": 1000}, "write"),
+                             _team_tool_reply("openBrowserPage", first_page, "open")]
+                elif step == "open":
+                    batch = [_team_tool_reply("navigatePage", {"uri": receipt["browser"]["uri"], **second_page}, "navigate")]
+                else:
+                    batch = [_team_tool_reply("readPage", {"uri": receipt["uri"]}, "read"), answer]
+                calls.extend(await case.plan(sid, batch))
+            except BaseException:
+                case.control.release(*barrier)
+                raise
+            previous = barrier
+        assert previous is not None
+        case.control.release(*previous)
+    await _composer_job(case, accepted)
+    elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
+    requests = [case.request(call) for call in calls]
+    outputs = [item for item in requests[-1]["messages"] if item["role"] == "tool"]
+    case.write_actual("resource-roundtrip", {
+        "program": program, "elapsed_ms": elapsed_ms, "model_calls": calls, "requests": requests,
+        "receipt_ids": [event["operation_id"] for event in case.control.events if event["phase"] == "test.tool_result.accepted"],
+    })
+    assert len(requests) == case.call_count(sid, thread) == (3 if program else 7)
+    assert len(outputs) == (2 if program else 6)
+    assert all(key in _wire_text(outputs[0]) for key in keys)
+    assert "SEEN_HELLO" in _wire_text(outputs) and "second-marker" in _wire_text(outputs[-1]), outputs[-1]
+    browsers = await case.container.browser_resource_owner.list_resources()
+    assert len(browsers) == 1 and len(browsers[0]["pages"]) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"browser": True, "managed_gateway": True}], indirect=True)
+async def test_agent_lists_current_browser_website_through_documented_tool(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    sid = await create_session(case.client, "识别当前浏览器网站")
+    first = await case.plan(sid, [
+        _tool_reply("search_tools", {"tool_ids": ["openBrowserPage"]}, "discover-open"),
+        _team_tool_reply("openBrowserPage", {
+            "url": "data:text/html,<title>BACKYARD_BROWSER_DISCOVERY_E2E</title><main>browser-discovery.example</main>",
+        }, "open"),
+        {"content": "已打开。"},
+    ])
+    await _composer_job(case, await _send(case, sid, "打开演示页面。"))
+    opened = case.tool_result(f"{first[1]}:tool-call:open")
+    second = await case.plan(sid, [
+        _tool_reply("search_tools", {"tool_ids": ["listBrowserPage"]}, "discover-list"),
+        _team_tool_reply("listBrowserPage", {}, "list"),
+        {"content": "BACKYARD_BROWSER_DISCOVERY_E2E"},
+    ])
+    await _composer_job(case, await _send(case, sid, "你看看当前后台连接的浏览器网站是什么。"))
+    listed = case.tool_result(f"{second[1]}:tool-call:list")
+    item, = listed["browsers"]
+    assert item["uri"] == opened["browser"]["uri"] and item["tabs"][0]["uri"] == opened["uri"]
+    messages = case.request(second[-1])["messages"]
+    receipt = [entry for entry in messages if entry["role"] == "tool"][-1]
+    assert "BACKYARD_BROWSER_DISCOVERY_E2E" in _wire_text(receipt) and opened["uri"] in _wire_text(receipt)
+    assert "browser-manager/browsers.json" not in _wire_text(receipt)

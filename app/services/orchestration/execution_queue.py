@@ -251,9 +251,11 @@ class ExecutionQueueService:
 
     async def pause(
         self, session_id: str, thread_id: str, *, execution_id: str | None, operation_id: str | None = None,
+        expected_head: str | None = None, completed_execution_id: str | None = None,
     ) -> ExecutionQueuePause | None:
         return await run_sync_shielded(
             self._owner.pause_execution_queue, session_id, thread_id, execution_id=execution_id, operation_id=operation_id,
+            expected_head=expected_head, completed_execution_id=completed_execution_id,
         )
 
     async def resume(self, session_id: str, thread_id: str, *, pause_id: str, continuation_job_id: str | None = None) -> None:
@@ -319,7 +321,7 @@ class ExecutionQueueService:
         })
 
     def _project_composer(self, entry: ComposerPendingRecord, *, position: int, version: int,
-                          waiting_reason: str | None = None, paused: bool = False) -> PendingRequestDTO:
+                          waiting_reason: str | None = None, paused: bool = False, idle_pause: bool = False) -> PendingRequestDTO:
         frozen = entry.projection_input
         assert frozen is not None  # 只有完整展示快照读取待发正文。
         payload = frozen.payload
@@ -343,7 +345,7 @@ class ExecutionQueueService:
             queue_dispatch_policy=entry.queue_dispatch_policy, enqueue_sequence=entry.received_commit_id,
             reorderable=ordinary and not entry.background_result,
             withdrawable=user_input or entry.source == "persistent_task" or (entry.source == "collaboration" and ordinary),
-            editable=user_input and not entry.pending_steering,
+            editable=user_input and (not entry.pending_steering or idle_pause),
             steerable=(user_input or entry.source_steerable) and ordinary and not paused,
             pending_steering=entry.pending_steering, steering_not_applied=entry.steering_not_applied,
             position=position, snapshot_version=version, agent_id=frozen.agent_id,
@@ -418,7 +420,7 @@ class ExecutionQueueService:
             version, snapshots = await run_sync_shielded(self._read_scope, session_id, include_composer_payloads=True)
             entries = tuple(entry for _owner, snapshot in snapshots for entry in snapshot.entries)
             recoverable = tuple(entry for _owner, snapshot in snapshots for entry in snapshot.recoverable_inputs)
-            paused_threads = frozenset(owner.thread_id for owner, snapshot in snapshots if snapshot.pause is not None)
+            pauses = {owner.thread_id: snapshot.pause for owner, snapshot in snapshots if snapshot.pause is not None}
             revision = None
             active_job_id = self._active_job(entries)
         else:
@@ -430,7 +432,7 @@ class ExecutionQueueService:
             entries = page.snapshot.entries
             recoverable = page.snapshot.recoverable_inputs
             version = revision = page.snapshot.revision
-            paused_threads = frozenset({thread_id} if page.snapshot.pause is not None else ())
+            pauses = {thread_id: page.snapshot.pause} if page.snapshot.pause is not None else {}
             active_job_id = page.active_job_id
         active = ({thread_id} if active_job_id is not None else set()) if thread_id is not None else {
             entry.cursor.admission.thread_id for entry in entries
@@ -441,12 +443,16 @@ class ExecutionQueueService:
         visible = (entry for entry in entries if self._pending(entry))
         for position, entry in enumerate(visible):
             if isinstance(entry, ComposerPendingRecord):
-                paused = entry.thread_id in paused_threads
+                pause = pauses.get(entry.thread_id)
+                paused = pause is not None
                 reason = ("Thread 已暂停" if paused else
                           "等待可用的请求准备点" if entry.pending_steering and entry.thread_id in active else
                           "等待前方队首" if entry.thread_id in queued_threads else
                           "等待当前执行结清" if entry.thread_id in active else None)
-                request = self._project_composer(entry, position=position, version=version, waiting_reason=reason, paused=paused)
+                request = self._project_composer(
+                    entry, position=position, version=version, waiting_reason=reason, paused=paused,
+                    idle_pause=pause is not None and pause.execution_id is None and entry.thread_id not in active,
+                )
             else:
                 request = await self.project(entry, position=position, snapshot_version=version)
             requests.append(request)

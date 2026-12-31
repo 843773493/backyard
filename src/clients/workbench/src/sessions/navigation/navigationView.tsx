@@ -1,3 +1,4 @@
+import type { IInstantiationService } from '../../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import TooltipButton from "../../../../web/src/components/overlays/TooltipButton.js";
 import { workspaceLabels } from '../../../../web/src/components/workspace/workspaceOptions.js';
 import PanelFeedback from '../../../../web/src/components/feedback/PanelFeedback.js';
@@ -35,7 +36,7 @@ import type { IEditorGroupsService } from '../../../upstream/src/vs/workbench/se
 import type { INotificationService } from '../../../upstream/src/vs/platform/notification/common/notification.js';
 import { IStorageService, WillSaveStateReason } from '../../../upstream/src/vs/platform/storage/common/storage.js';
 import type { ICommandService } from '../../../upstream/src/vs/platform/commands/common/commands.js';
-import type { ILayoutService } from '../../../upstream/src/vs/platform/layout/browser/layoutService.js';
+import { ILayoutService } from '../../../upstream/src/vs/platform/layout/browser/layoutService.js';
 import { DeferredPromise } from '../../../upstream/src/vs/base/common/async.js';
 import { threadOpenOptions, ThreadInput } from '../threadInput.js';
 import { threadAttention } from '../threadAttention.js';
@@ -538,9 +539,9 @@ export class NavigationSurface {
   private sessionActions?: SessionActionHandlers;
   private sessionActionsReady?: DeferredPromise<SessionActionHandlers>;
   constructor(container: HTMLElement, editors: IEditorService, groups: IEditorGroupsService, notifications: INotificationService, storage: IStorageService, commands: ICommandService,
-    layout: ILayoutService, onDiagnostic?: (message: string) => void) {
-    this.archiveMenu = new SearchDropdown(layout);
-    this.surface = new ReactSurface(container, [...productStyles, style], onDiagnostic, layout);
+    instantiation: IInstantiationService, onDiagnostic?: (message: string) => void) {
+    this.archiveMenu = new SearchDropdown(instantiation.invokeFunction(accessor => accessor.get(ILayoutService)));
+    this.surface = instantiation.createInstance(ReactSurface, container, [...productStyles, style], onDiagnostic);
     const showForkWorkspaceMenu: ShowForkWorkspaceMenu = (anchor, options) =>
       this.surface.openSearchDropdown<(typeof options.items)[number]>(anchor, { ...options, searchLabel: t('workbench.workspace.search') });
     const bindWorkspaceActions = (actions?: WorkspaceActionHandlers) => {

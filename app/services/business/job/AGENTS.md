@@ -48,6 +48,7 @@ Job业务
 - 持久化能力通过 abstractions 协议注入。
 - 调度状态只保留查询、控制和准入所需字段，不缓存最终回复正文；完整回复沿原消息历史和Session Trace读取，JobExecutionService的完成事件仍携带原结果。
 - 所有队列状态变更必须在调度锁内完成。
+- 独立开轮的用户队首在领取前用原操作身份准备模型方案、凭据和 Agent，冷却查询与装配共用启动预算，等待期间不持调度锁、Thread 输入锁或 Session 写锁。撤回、调序及时返回，旧准备不得消费新队首。准备失败由持久队列在事务中核对原队首和前序执行边界后暂停，继续时重新准备。领取后交给原执行和终态流程，不能依据 Checkpoint 是否存在退回输入。
 - 原队列确认未直接派发后继时，Job owner 等待任务 worker 给出接力决定，并核对同一结束 Job 和活动槽后沿原 Thread 实时流发布调度收敛。Job 终态无需等待接力决定。
 - 用户暂停沿 `control_service.py` 的精确 Thread 门关闭后续推进，活动执行共享同一个 `ExecutionPause`；进程内继续原任务。暂停意图由 rollout execution queue owner 持久化，重启先恢复门；原执行丢失时，显式继续经原 runtime source 准入创建 internal execution，并先于保留的排队输入推进，不盲重放旧工具。控制快照的 execution_id 取原 durable queue admission，不能从用户 Turn identity 推造。继续时同时核对观察到的 execution_id（可为空）与 pause_id；空闲时再次暂停也要拒绝上一次的继续。停止须先结算执行；keep 策略仅保留用户排队输入并保持暂停，内部待执行任务一并取消；continue 策略保留队列并释放暂停门，discard 或删除也释放门。运行时关闭保留暂停 Thread 的排队输入，将被迫结束的活动执行结算为 execution_lost。
 - bootstrap 的精确 Thread Job 摘要由外层 Session 读准入保护，rollout 在同一只读快照查询版本、数量和有限引用；已准入历史允许在 catalog deleting 后、原 guard 释放前完成。

@@ -28,7 +28,7 @@ from app.domain.itemized.selection import ContextSelectionEntry
 from app.domain.itemized.validation import _non_empty_string
 
 _SOURCE_BINDING_FIELDS = frozenset(
-    {"source_ref", "overlay_ref", "overlay_id", "overlay_role", "source_overlay_epoch", "summary_result_ref"}
+    {"source_ref", "overlay_ref", "overlay_id", "overlay_role", "source_overlay_epoch", "summary_result_ref", "rendered_revision"}
 )
 _CONTRIBUTION_BINDING_MANIFEST_FIELDS = frozenset(
     {"root_placement", "source_binding", "extensions"}
@@ -52,8 +52,14 @@ class SourceBinding:
     source_overlay_epoch: int | None = None
     # 合并摘要沿原 contribution 保存直接结果依赖，供冷读、fork 与清理使用。
     summary_result_ref: DetailRef | None = None
+    # 原 owner 的版本可能包含投影以外的事实，单独绑定本次真正采用的完整正文。
+    rendered_revision: str | None = None
 
     def __post_init__(self) -> None:
+        if self.rendered_revision is not None:
+            validate_hash_token(self.rendered_revision, "SourceBinding.rendered_revision")
+            if self.source_ref is None:
+                raise ItemSchemaError("冻结正文缺少来源身份")
         if self.summary_result_ref is not None and not isinstance(self.summary_result_ref, DetailRef):
             raise ItemSchemaError("SourceBinding.summary_result_ref 必须是 typed DetailRef")
         for name in ("source_ref", "overlay_ref", "overlay_id"):
@@ -86,7 +92,7 @@ class SourceBinding:
 
     def to_dict(self) -> dict[str, object]:
         result = {name: value for name in (
-            "source_ref", "overlay_ref", "overlay_id", "overlay_role", "source_overlay_epoch"
+            "source_ref", "overlay_ref", "overlay_id", "overlay_role", "source_overlay_epoch", "rendered_revision"
         ) if (value := getattr(self, name)) is not None}
         if self.summary_result_ref is not None:
             result["summary_result_ref"] = self.summary_result_ref.to_dict()

@@ -60,6 +60,7 @@ FILESYSTEM_SYSTEM_PROMPT = (
 FILESYSTEM_TOOL_DESCRIPTIONS = {
     "read_file": (
         "Read one file, not a directory. Use a file path or a resource URI for a file, including exact attachment/tool-output URIs. "
+        "A terminal URI reads retained output without consuming the write_stdin cursor or sending input. "
         "Text uses 1-indexed line_offset and optional max_lines. "
         "Images, audio, video and PDFs return multimodal content without pagination; media must fit both byte budgets. "
         "Images return a bounded first-frame preview with EXIF orientation applied; the original file is preserved. "

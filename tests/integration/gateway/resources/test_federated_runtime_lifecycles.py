@@ -78,7 +78,7 @@ async def test_federated_retained_resources_survive_disconnect(
 
         for resource in (terminal, browser):
             assert resource["workspace_id"] == target.workspace_id
-            assert resource["source_thread"] is None and resource["thread_associations"] == []
+            assert resource["source_thread"] is None and "thread_associations" not in resource
             assert resource["status"] == "running"
         assert browser["metadata"]["persistent"] is False
         catalog = (await entry.client.get("/api/gateway/resources")).raise_for_status().json()["data"]
@@ -87,12 +87,12 @@ async def test_federated_retained_resources_survive_disconnect(
             item = by_id[resource["resource_id"]]
             assert item["gateway_id"] == target.gateway_id and item["workspace_id"] == target.workspace_id
             assert item["session_id"] is None and item["session_title"] is None
-        browser = await call(resource_path(browser) + "/attach", {
-            "thread": thread, "expected_revision": browser["owner_revision"],
-        })
-        terminal = await call(resource_path(terminal) + "/attach", {
-            "thread": thread, "expected_revision": terminal["owner_revision"],
-        })
+        for resource in (terminal, browser):
+            obsolete = await entry.client.post(resource_path(resource) + "/attach", headers=headers, json={
+                "thread": thread, "expected_revision": resource["owner_revision"],
+            })
+            assert obsolete.status_code == 422, obsolete.text
+            assert obsolete.json()["detail"][0]["loc"] == ["path", "action"]
 
         policy = await call(resource_path(browser) + "/browser-operation", {
             "action": "resource-policy", "expected_revision": browser["owner_revision"],
@@ -175,8 +175,8 @@ async def test_federated_retained_resources_survive_disconnect(
         assert (await residency("before-expiry"))["unloaded"] == 0
         assert await residency("expire") == {"unloaded": 1, "clock": 1800., "residency": "cold"}
         after_unload = await call(resource_path(browser))
-        assert after_unload["owner_revision"] > browser["owner_revision"]
-        assert after_unload["thread_associations"] == []
+        assert after_unload["owner_revision"] == browser["owner_revision"]
+        assert after_unload["source_thread"] is None
         assert after_unload["metadata"]["active_page_id"] == original["metadata"]["active_page_id"]
         assert after_unload["metadata"]["resource_policy"] == "keep_alive"
         browser = after_unload
@@ -185,14 +185,14 @@ async def test_federated_retained_resources_survive_disconnect(
             await viewer.send(json.dumps({"type": "attach", "browserId": browser["resource_id"], "grantToken": token}))
             assert (await receive(viewer, "attached"))["browserId"] == browser["resource_id"]
         terminal_after_unload = await call(resource_path(terminal))
-        assert terminal_after_unload["owner_revision"] > terminal["owner_revision"]
+        assert terminal_after_unload["owner_revision"] == terminal["owner_revision"]
         assert terminal_after_unload["metadata"]["os_pid"] == terminal["metadata"]["os_pid"]
         terminal = terminal_after_unload
         (target.workspace / "ssh-continue").touch()
         second = await terminal_pid("""printf 'AFTER=%s:%s\\n' "$$" "$BKYD_CONTINUITY" """, "AFTER")
         assert first > 0 and first == second
         observed = await call(resource_path(terminal))
-        assert observed["thread_associations"] == [] and observed["status"] == "running"
+        assert observed["source_thread"] is None and observed["status"] == "running"
         assert observed["metadata"]["os_pid"] == terminal["metadata"]["os_pid"]
         (run.artifacts_dir / "runtime-continuity.json").write_text(json.dumps({
             "entry": entry.gateway_id, "target": target.gateway_id, "requests": requests,

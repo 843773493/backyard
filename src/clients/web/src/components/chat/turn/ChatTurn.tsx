@@ -186,6 +186,10 @@ export function areChatTurnPropsEqual(
     && left.threadId === right.threadId
     && left.sourceViewId === right.sourceViewId
     && left.sourceViewRevision === right.sourceViewRevision
+    && left.activityStats?.item_count === right.activityStats?.item_count
+    && left.activityStats?.duration_ms === right.activityStats?.duration_ms
+    && left.activityStats?.counts === right.activityStats?.counts
+    && left.activityStats?.groups === right.activityStats?.groups
     && left.activityOutline === right.activityOutline
     && left.historyTruncated === right.historyTruncated
     && left.historyGaps === right.historyGaps

@@ -63,6 +63,13 @@ test.each([
   if (methodName === 'addAccountsFromProvider') expect(subject.problematicProviders.has('test-provider')).toBe(true);
 });
 
+test('恢复设置编辑器前已登记插件包视图，跳转不依赖空闲阶段', async () => {
+  const root = resolve('src/clients/workbench');
+  const path = join(root, 'upstream/src/vs/workbench/contrib/extensions/browser/extensions.contribution.ts');
+  const output = await sourceTransform(root, { commit: pinnedUpstreamCommit }, [])(path, await readFile(path, 'utf8'));
+  expect(output).toContain('registerWorkbenchContribution2(ExtensionsViewletViewsContribution.ID, ExtensionsViewletViewsContribution, WorkbenchPhase.BlockRestore)');
+});
+
 test('原生输出过滤原始进程日志时保留结尾空行，避免无匹配反而显示全部', async () => {
   const root = resolve('src/clients/workbench');
   const path = join(root, 'upstream/src/vs/workbench/contrib/output/browser/outputView.ts');

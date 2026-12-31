@@ -526,6 +526,7 @@ async def test_user_interrupt_submits_reminder_without_existing_checkpoint(
         claim_owner="interrupt-test", claim_generation=claim.claim_generation)
     started_at = saver.execution_queue_record(session_id, binding.thread_id, job_id).turn_started_at
     assert started_at is not None
+    original_execution_id = admission.execution_id
     previous = None
     if resume:
         previous = await message_stream_store.open(session_id=session_id, thread_id=binding.thread_id,
@@ -592,12 +593,20 @@ async def test_user_interrupt_submits_reminder_without_existing_checkpoint(
         for projection in projections
         if projection["semantic_kind"] == "runtime_notice"
     ]
-    assert len(reminders) == 1
-    assert reminders[0]["turn_id"] is None
-    assert reminders[0]["turn_scope"] == "pending_next_turn"
-    assert reminders[0]["wire_role"] == "user"
-    assert "<system_reminder>" in str(reminders[0]["content"])
-    assert "文本生成" in str(reminders[0]["content"])
+    assert len(reminders) == (2 if resume else 1)
+    with saver._storage.storage.read_connection(session_id, binding.thread_id) as connection:
+        identities = connection.execute(
+            "SELECT execution_id FROM item_catalog WHERE semantic_kind='runtime_notice' ORDER BY item_sequence",
+        ).fetchall()
+    assert identities == ([(original_execution_id,)] if resume else []) + [(admission.execution_id,)]
+    if resume:
+        assert "上一次执行异常中止" in str(reminders[0]["content"])
+    for reminder in reminders:
+        assert reminder["turn_id"] is None
+        assert reminder["turn_scope"] == "pending_next_turn"
+        assert reminder["wire_role"] == "user"
+        assert "<system_reminder>" in str(reminder["content"])
+    assert "文本生成" in str(reminders[-1]["content"])
     SessionInterruptState.clear(session_id, thread_id=binding.thread_id)
 
 
@@ -1098,7 +1107,7 @@ async def test_internal_failure_after_accepted_interrupt_keeps_real_outcome(
 ):
     from app.core.failures import public_error
     from app.core.turn_execution_scope import ScopeCancelledError
-    from app.services.orchestration.execution_step.failures import handle_step_failure
+    from app.services.orchestration.execution.failures import handle_execution_failure
 
     case = internal_interrupt_case
     await case.service.interrupt(case.session_id)
@@ -1107,7 +1116,7 @@ async def test_internal_failure_after_accepted_interrupt_keeps_real_outcome(
     error = (RuntimeError("中断接受后发生真实执行异常") if failure_kind == "execution_error"
              else ScopeCancelledError("scope_deadline_exceeded"))
     runtime, writer, publish = AsyncMock(), AsyncMock(), AsyncMock()
-    await handle_step_failure(
+    await handle_execution_failure(
         error=error,
         interrupt_state=SimpleNamespace(tool_name=None),
         message_stream_runtime=runtime, message_stream_writer=writer,

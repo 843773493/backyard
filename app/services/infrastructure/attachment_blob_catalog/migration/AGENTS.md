@@ -16,7 +16,7 @@
 # 规范
 
 - `prepare --preview` 只读执行与备份相同的来源校验。实际备份、安装、撤销与 schema 4 转换同时取得附件维护锁及 Workspace state 的 owner 锁，覆盖 Backend 尚未打开附件的阶段。SQL 结构仍由现有 SQL 文件负责，此处只保留读取和执行协调。
-- 外部占用同时核对通用 lease 账本和 Terminal/Browser 领域记录；复用原 owner 的格式与终态闭集，不调用恢复或修改关联。已核实终态的领域记录必须逐字进入备份，创建中、待核实及 dispatching fork attach 明确拒绝。
+- 外部占用同时核对通用 lease 账本和 Terminal/Browser 领域记录；复用原 owner 的格式与终态闭集，不调用恢复或修改来源。已核实终态的领域记录必须逐字进入备份，创建中、待核实或原创建租约未结时明确拒绝。
 - prepare 仅准备 schema 3 备份；convert/verify-directories 只处理备份内独立目录。prepare-catalog/verify-catalog 在 `converted/catalog.sqlite` 准备 schema 5 的目录、文件版本、关联及不可变来源绑定，DDL 唯一定义在 `../migrations/managed_directory_schema.sql`。线上 owner 只读写 schema 5；install/rollback 负责 schema 3 离线目录根发布，catalog_prepared 不能代替真实启动、上传与历史恢复验收。
 - prepare 和 install 要求线上会话目录、会话控制库和 rollout 索引符合各自当前格式；旧会话格式在预检中拒绝。已生成的 schema 3 冻结备份仍可独立转换附件目录和 catalog，转换产物不能绕过安装时的线上预检。
 - `upgrade-schema4 --preview` 只读核验原库；停写后使用 `upgrade-schema4 --backup <备份文件>`，持原 owner 独占锁在同目录私有临时区准备和核验含 WAL 的备份，发布并同步目录项后再在事务内转换。备份发布前中断可沿同一目标重试。存在同一备份时仅在核对库内容后继续。显式 `upgrade-schema4 --restore <原备份文件>` 同样取锁，只有当前库与备份的转换结果一致时才恢复。拒绝改写尚未结算的清理状态，须由旧 owner 先处理。

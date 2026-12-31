@@ -2,6 +2,8 @@
 
 存放 Browser Manager 使用测试页面服务、受控网络条件或其他替身边界的集成测试。
 
+直接使用浏览器传输客户端模拟 Agent 时，从真实创建或打开回执取得具体的 `tab_id`。超时后的页面替换是异步的，使用新页面前检查原页面已被替换。为冷恢复验证显式唤醒实例并取得新身份，保留原地址失效的断言。需要控制原生调用的回执时从实际插件入口定位运行模块。
+
 `test_browser_creation_intent.py`的创建取消场景经真实Node／HTTP／Chromium，分别暂扣context交付和已完成页面注册的原回执，核管理版本、原创建与取消共同结算、磁盘failed/verified、真实context只关闭一次及peer继续执行。原close/delete拒绝与SIGKILL后无身份unknown场景保持；临时preload仅观察和暂停原回执，不改写业务事实。定向pytest须用进程外超时／4GiB和原集成闸门；不代Python lease、Backend／Gateway／Web重启或Windows验收。
 
 同文件另以正式Session/资源创建生成Python记录与原dispatching lease，真实强杀Python，再由独立冷owner恢复并管理stop仍在原Node执行的创建。分别暂停context交付/页面注册，核领域creating、原身份与精确lease、取消前未结清、原取消及停止顺序、真实context只关闭一次与最终冷账本settled；不代完整Backend服务进程、Gateway/Web、Node硬重启或Windows。

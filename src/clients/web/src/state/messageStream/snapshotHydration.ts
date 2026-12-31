@@ -50,6 +50,7 @@ export function applySnapshotState(
   next.startedAt = snapshot.started_at;
   next.workspaceId = snapshot.workspace_id ?? identity.workspace_id ?? current.workspaceId;
   next.lastEventSeq = snapshot.snapshot_seq;
+  next.historyHandoff = snapshot.history_handoff;
   next.terminalCommitId = snapshot.terminal_commit_id ?? null;
   next.terminalOutcome = snapshot.terminal_outcome ?? null;
   next.streamStatus = snapshot.stream_status;
@@ -60,9 +61,17 @@ export function applySnapshotState(
     snapshot.blocks.map(blockFromSnapshot),
   );
   next.toolCalls = toolCallsFromSnapshot(snapshot.tool_calls);
+  const active = new Map(current.toolExecutions.filter(tool => tool.status === "running" && tool.sampleReceivedAt != null)
+    .map(tool => [tool.tool_execution_id, tool]));
   next.toolExecutions = sortToolExecutions(snapshot.tool_executions.map(value => {
     const tool = toolFromSnapshot(value);
-    return committedToolAnchor(next.toolCalls[tool.tool_call_id], "result_anchor") ? releaseToolResult(tool) : tool;
+    const previous = active.get(tool.tool_execution_id);
+    if (tool.status === "running" && previous && previous.tool_attempt_id === tool.tool_attempt_id
+      && previous.tool_call_id === tool.tool_call_id && previous.started_at === tool.started_at) {
+      tool.activity_timing = previous.activity_timing;
+      tool.sampleReceivedAt = previous.sampleReceivedAt;
+    }
+    return releaseToolResult(tool, committedToolAnchor(next.toolCalls[tool.tool_call_id], "result_anchor"));
   }));
   next.activeState = activeStateFromSnapshot(snapshot.active_state);
   next.activities = sortActivities(snapshot.activities.map(activityFromSnapshot));
@@ -124,7 +133,9 @@ function blockFromSnapshot(value: SnapshotBlock): MessageStreamBlock {
     ...lifecycleFromSnapshot(value),
   };
   const historySource = committedBlockSource(block, committedItemAnchor(value.history_anchor));
-  return historySource ? { ...block, text: "", items: [], historySource } : block;
+  if (!historySource) return block;
+  return block.status === "running" ? { ...block, pendingAnchor: historySource }
+    : { ...block, text: "", items: [], historySource };
 }
 
 /**
@@ -188,6 +199,7 @@ function activeStateFromSnapshot(value: SnapshotActiveState | undefined): Messag
     activity_id: value.activity_id,
     activity_kind: value.activity_kind,
     status: value.status,
+    outcome: toolExecutionOutcomeValue(value.outcome),
     last_kind: value.last_kind,
     last_phase: value.last_phase,
     reason: value.reason,

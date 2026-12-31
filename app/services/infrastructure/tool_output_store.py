@@ -141,7 +141,9 @@ def store_program_calls(
     return {**summary, "key": key, "byte_count": len(data), "sha256": digest}
 
 
-def program_dependencies(payload: Mapping) -> Iterator[HistoricalToolOutput]:
+def program_dependencies(payload: object) -> Iterator[HistoricalToolOutput]:
+    if not isinstance(payload, Mapping):
+        return
     artifact = payload.get("artifact")
     calls = artifact.get("calls") if isinstance(artifact, Mapping) else None
     if payload.get("name") != "run_code" or not isinstance(calls, Mapping) or calls.get("version") != 1:

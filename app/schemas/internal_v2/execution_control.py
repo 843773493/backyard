@@ -47,3 +47,7 @@ class ThreadExecutionControlDTO(BaseModel):
     can_resume: bool
     pause_id: str | None = None
     interrupt_receipt: ThreadInterruptReceiptDTO | None = None
+    model_in_flight: bool | None = None
+    tools_in_flight: int | None = Field(default=None, ge=0)
+    paused_duration_ms: int | None = Field(default=None, ge=0)
+    paused_at: str | None = None

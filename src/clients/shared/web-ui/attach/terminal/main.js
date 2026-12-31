@@ -84,6 +84,7 @@ function setAttachButtonMode(mode) {
     attached: "断开终端",
   };
   const label = labels[mode] || labels.detached;
+  document.documentElement.dataset.connected = String(mode === "attached");
   attachToggle.classList.toggle("is-attached", mode === "attached");
   attachToggle.title = label;
   attachToggle.setAttribute("aria-label", label);
@@ -431,14 +432,7 @@ async function requestTransportGrant() {
   let grant;
   try {
     if (ownerResource === null) acceptOwnerResource(await ownerRequest("?include_output=false"));
-    const querySession = params.get("sessionId");
-    const queryThread = params.get("threadId");
-    if (Boolean(querySession) !== Boolean(queryThread)) throw new Error("Terminal 传输 Thread 参数不完整");
-    if (ownerResource.retention_scope === "thread" && !queryThread) {
-      throw new Error("临时终端连接缺少明确的 Thread；请从会话资源或工作区终端面板打开");
-    }
-    const thread = querySession ? { session_id: querySession, thread_id: queryThread } : undefined;
-    grant = await ownerRequest("/transport-grant", { expected_revision: ownerResource.owner_revision, thread });
+    grant = await ownerRequest("/transport-grant", { expected_revision: ownerResource.owner_revision });
     confirmRun(grant);
     acceptOwnerResource(grant.resource);
     lastActionError = null;
@@ -530,7 +524,7 @@ const connection = new TerminalConnection({
   },
   onStatus: setStatus,
   onRevoked() {
-    lastActionError = "终端资源关联或版本已变化，请刷新后重新连接";
+    lastActionError = "终端权限或版本已变化，请刷新后重新连接";
     setStatus(lastActionError, true);
     void syncTerminalState().catch(error => setStatus(error.message, true));
   },

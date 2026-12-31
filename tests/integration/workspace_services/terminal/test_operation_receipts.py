@@ -281,7 +281,7 @@ async def _assert_workspace_completion(
         async with owner.operation(session_id=sid, thread_id=tid, holder_id="request:complete-proof", operation_id="complete-proof") as operation:
             result = await operation.complete_terminal(rid)
             assert result["status"] == "terminated" and result["owner_revision"] == 2
-            assert result["retention_scope"] == "workspace" and result["thread_associations"]
+            assert result["retention_scope"] == "workspace" and result["source_thread"] is not None
             assert owner._store.get(rid).status == "terminated"
             assert leases.get_lease(directory_lease.lease_id).status == "settled"
             original, = leases.leases_for_resource(rid)

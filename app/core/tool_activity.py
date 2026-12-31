@@ -20,6 +20,7 @@ from backyard_plugin_sdk.tool_ui import (
 from pydantic import Field
 
 from app.core.path_utils import current_workspace_root
+from app.core.resource_uri import ResourceUriGrammarError, parse_resource_uri
 from app.core.secret_values import looks_like_secret_value
 
 _FIELDS = {
@@ -128,10 +129,16 @@ def _resource_action(kind: str, value: object, *, failed: bool) -> dict:
     else:
         result = result_record(value)
     if kind in {"command", "input"}:
-        resource_id = result.get("terminal_id")
-        if isinstance(resource_id, str) and regex.fullmatch(r"term_[a-zA-Z0-9_-]+", resource_id):
+        uri = result.get("uri")
+        if not isinstance(uri, str):
+            return {}
+        try:
+            target = parse_resource_uri(uri)
+        except ResourceUriGrammarError:
+            return {}
+        if target.kind == "terminal" and target.gateway_authority:
             return {"terminal": TerminalAction(
-                resource_id=resource_id,
+                resource_id=target.tail_segments[0],
                 single_command=kind == "command" or result.get("status") == "running" or type(result.get("exit_code")) is int,
             )}
     elif kind == "download" and result.get("state") == "awaiting_user_confirmation":

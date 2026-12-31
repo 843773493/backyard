@@ -249,7 +249,7 @@ async def test_remote_user_files_are_independent_of_source_selection_plugins_and
         owner = GatewaySkillSourceOwner(gateway_id=remote, skills_root=root, sources=(config,), external_http_client=client)
         async with owner.lifespan():
             first = await owner.wait_for_user_publication(GatewaySkillPublicationRequest())
-            owner.publish_plugin(remote_binding, case.packages)
+            owner.publish_plugin_bindings([remote_binding], case.packages, workspace_id=remote_binding.workspace_id)
             owner.bind_user_skills(gateway_id="gateway_" + "c" * 32, generation="to-c")
             own = owner.user_snapshot()
             assert [entry.name for entry in own.entries] == ["remote-guide"]

@@ -190,7 +190,7 @@ async def test_tool_result_search_uses_full_output_and_exact_original_details(
         "direction": "around", "anchor_turn_id": inline_hit["turn_id"], "anchor_message": inline_hit["reference"],
     })
     assert inline_details.status_code == 200, inline_details.text
-    assert inline_details.json()["data"]["located_message"]["content"] == "4568"
+    assert json.loads(inline_details.json()["data"]["located_message"]["content"]) == {"status": "success", "result": "4568"}
     assert inline_details.json()["data"]["located_message"]["tool_call_id"] == inline_hit["tool_call_id"]
     assert len(runtime_case.model_requests) == 2
 

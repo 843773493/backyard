@@ -35,6 +35,7 @@ from app.abstractions.job_event_bus import JobEventBusProtocol
 from app.abstractions.job_executor import (
     JobExecutorProtocol,
     JobInputOwnerProtocol,
+    JobPreparation,
 )
 from app.abstractions.job_service import ThreadNotIdleError
 from app.abstractions.state_conflict import SessionArchiveConflictError
@@ -200,6 +201,15 @@ class JobState:
     cancellation_reason: str | None = None
     preserve_pause_on_exit: bool = False
     started_dispatch: JobDispatchSnapshotDTO | None = None
+    preparation: JobPreparation | None = None
+
+    async def close_claim(self) -> None:
+        if self.preparation is not None:
+            self.preparation.release()
+            self.preparation = None
+        if self.queue_claim is not None:
+            await self.queue_claim.close()
+            self.queue_claim = None
 
 
 class JobService:
@@ -224,6 +234,7 @@ class JobService:
         input_owner: JobInputOwnerProtocol | None = None,
         dispatch_guard: Callable[[PendingJob, ExecutionQueueRecord], Awaitable[str | None]] | None = None,
         dispatch_waiting_reason: Callable[[ExecutionQueueRecord | ComposerPendingRecord], str | None] | None = None,
+        prepare_composer: Callable[[ComposerPendingRecord], Awaitable[JobPreparation | None]] | None = None,
         model_queue_wait: Callable[[ExecutionQueueInput | ComposerQueueInput], Awaitable[QueuedModelWait | None]] | None = None,
     ):
         if (
@@ -264,6 +275,7 @@ class JobService:
         self._pending_restore_locks = KeyLockPool()
         self._pending_refreshes: dict[str, asyncio.Event] = {}
         self._pending_dispatch_locks = KeyLockPool()
+        self._preparing_heads: set[tuple[str, str]] = set()
         self._preparations: dict[tuple[str, str | None], int] = {}
         self._closed_scopes: set[tuple[str, str | None]] = set()
         self._admission_state: Literal["open", "draining", "stopping"] = "open"
@@ -293,6 +305,7 @@ class JobService:
         self._dispatch_guard = dispatch_guard
         self._dispatch_waiting_reason = dispatch_waiting_reason
         self._deferred_dispatches: set[tuple[str, str]] = set()
+        self._prepare_composer = prepare_composer
         self._model_queue_wait = model_queue_wait
         self._thread_settlements: dict[tuple[str, str], tuple[str, bool, str | None]] = {}
         self._settle_communication_withdrawal: Callable[[str, str, tuple[str, ...]], Awaitable[None]] | None = None
@@ -525,8 +538,7 @@ class JobService:
                 ):
                     continue
                 if preserve_pending and job.queue_claim is not None and self._pending_dispatch_unstarted(job):
-                    await job.queue_claim.close()
-                    job.queue_claim = None
+                    await job.close_claim()
                     self._thread_current_job.pop((job.session_id, job.thread_id))
                     self._jobs.pop(job.job_id)
                     continue
@@ -1075,17 +1087,25 @@ class JobService:
         if action not in {"pause", "resume"}:
             raise ValueError(f"不是推进控制动作: {action}")
 
-        return await self._control_service.change_advancement(
-            session_id, thread_id, action=action, expected_execution_id=expected_execution_id,
-            expected_pause_id=expected_pause_id, operation_id=operation_id,
-            admit=lambda: self._execution_write_admission(session_id, thread_id), resume_execution=resume_execution,
-        )
+        # 原暂停门校验与丢失执行的续跑登记仍串行。后续模型准备不能阻塞新的输入或暂停。
+        async with self.thread_input_admission(session_id, thread_id):
+            paused = await self._control_service.change_advancement(
+                session_id, thread_id, action=action, expected_execution_id=expected_execution_id,
+                expected_pause_id=expected_pause_id, operation_id=operation_id,
+                admit=lambda: self._execution_write_admission(session_id, thread_id), resume_execution=resume_execution,
+            )
+        if paused is not None:
+            return paused
+        await self._resume_thread_dispatch(session_id, thread_id)
+        return await self._control_service.snapshot(session_id, thread_id)
 
     def restore_paused_threads(self, pauses: tuple[ExecutionQueuePause, ...]) -> None:
         self._control_service.restore_pauses(pauses)
         self._checked_pauses.update((pause.session_id, pause.thread_id) for pause in pauses)
 
     async def _resume_thread_dispatch(self, session_id: str, thread_id: str) -> None:
+        # 原准备尚未返回时，已提交的继续必须重新准备，不能被旧结果再次暂停。
+        self._preparing_heads.discard((session_id, thread_id))
         await self._refresh_pending(session_id, thread_id)
         await self._dispatch_next_queued_execution(session_id, thread_id=thread_id)
 
@@ -1198,21 +1218,21 @@ class JobService:
     async def reorder_pending(self, session_id: str, thread_id: str, *, message_ids: tuple[str, ...],
                               expected_thread_revision: int) -> PendingRequestListDTO:
         async def reorder_and_publish() -> PendingRequestListDTO:
-            async with self._pending_dispatch_locks.lock_for(f"{session_id}/{thread_id}"):
-                async with self._queue_write_admission(session_id):
-                    if self._new_execution_guard is not None:
-                        self._new_execution_guard(session_id, thread_id)
-                    ordered = await self._pending_requests.execution_queue.reorder(session_id, thread_id,
-                        message_ids=message_ids, expected_revision=expected_thread_revision)
-                async with self._dispatch_lock:
-                    self._pending_queue.reorder(session_id, thread_id, tuple(
-                        record.cursor.admission.job_id for record in ordered.records if record.phase == "queued"
-                    ))
-                    if ordered.revision != expected_thread_revision:
-                        refreshing = self._pending_refreshes.get(session_id)
-                        if refreshing is not None:
-                            refreshing.set()
-            await self._dispatch_next_queued_execution(session_id, thread_id=thread_id)
+            # 调序与最终领取串行，不排在可能跨网络的队首准备之后。
+            async with self._queue_write_admission(session_id, thread_id=thread_id), self._dispatch_lock:
+                if self._new_execution_guard is not None:
+                    self._new_execution_guard(session_id, thread_id)
+                ordered = await self._pending_requests.execution_queue.reorder(session_id, thread_id,
+                    message_ids=message_ids, expected_revision=expected_thread_revision)
+                self._pending_queue.reorder(session_id, thread_id, tuple(
+                    record.cursor.admission.job_id for record in ordered.records if record.phase == "queued"
+                ))
+                if ordered.revision != expected_thread_revision:
+                    refreshing = self._pending_refreshes.get(session_id)
+                    if refreshing is not None:
+                        refreshing.set()
+            if (session_id, thread_id) not in self._preparing_heads:
+                await self._dispatch_next_queued_execution(session_id, thread_id=thread_id)
             snapshot = await self._pending_requests.list(session_id, thread_id=thread_id)
             await self._publish_pending(snapshot, "pending_order_updated")
             return snapshot
@@ -1281,8 +1301,7 @@ class JobService:
             if job.status == JobStatus.cancelling:
                 await self._finalize_cancelled_job(job)
             elif job.queue_claim is not None:
-                await job.queue_claim.close()
-                job.queue_claim = None
+                await job.close_claim()
         if thread_deletion:
             assert thread_id is not None
             # 冷记录直到物理回收前仍存在，普通目录读不到；直接结算，无需装载正文或替换兄弟队列。
@@ -1809,9 +1828,7 @@ class JobService:
         if finished_job.status not in TERMINAL_JOB_STATUSES:
             return
 
-        if finished_job.queue_claim is not None:
-            await finished_job.queue_claim.close()
-            finished_job.queue_claim = None
+        await finished_job.close_claim()
         key = (finished_job.session_id, finished_job.thread_id)
         job_id = finished_job.job_id
         dispatching = (job_id, False, None)
@@ -1981,7 +1998,7 @@ class JobService:
                 self._touch_active_job(job, runtime_state),
             )
 
-            execution_context = contextvars.Context()
+            execution_context = job.preparation.context if job.preparation is not None else contextvars.Context()
             execution_context.run(current_job_interrupt.set, job.user_interrupt)
             execution_task = asyncio.create_task(
                 self._job_executor.run(runtime_state),
@@ -2314,7 +2331,8 @@ class JobService:
                 if owner_session_id == session_id and self._pending_dispatch_unstarted(self._jobs[job_id]):
                     targets.setdefault(owner_thread_id, None)
         for target in targets:
-            if thread_id is None or target == thread_id:
+            # 在途的用户队首准备会复核队列并推进后继。撤回不等待旧的凭据请求。
+            if (thread_id is None or target == thread_id) and (session_id, target) not in self._preparing_heads:
                 await self._dispatch_next_queued_execution(session_id, thread_id=target)
 
     @staticmethod
@@ -2488,11 +2506,15 @@ class JobService:
         self, session_id: str, *, thread_id: str, completed_execution_id: str | None,
     ) -> ExecutionQueueStart | None:
         key = (session_id, thread_id)
-        async with self._pending_dispatch_locks.lock_for(f"{session_id}/{thread_id}"):
+        async with self._pending_dispatch_locks.lock_for(f"{session_id}/{thread_id}"), AsyncExitStack() as resources:
             self._deferred_dispatches.discard(key)
             if retry_handle := self._queue_retry_handles.pop(key, None):
                 retry_handle.cancel()
             while True:
+                await resources.aclose()
+                preparation = None
+                preparation_failed = False
+                user_head = False
                 if self._admission_state == "stopping":
                     return None
                 current_job = self._jobs.get(self._thread_current_job.get(key, ""))
@@ -2504,15 +2526,35 @@ class JobService:
                     head = await queue.head(session_id, thread_id)
                 # 命名密钥解析可能跨 Gateway；不持工作区调度锁或 Session 写锁等待。
                 model_wait = None
-                if head is not None and self._model_queue_wait is not None:
+                if head is not None:
                     frozen = head.projection_input if isinstance(head, ComposerPendingRecord) else head.input
                     assert frozen is not None
-                    # 本地无冷却时预检同步完成。只有确实挂起等待外部事实时才需要中间投影。
+                    # 仅在冷却检查或准备实际挂起时发布待发投影。
                     pending = asyncio.get_running_loop().call_soon(
                         self._control_service.notify_changed, session_id, thread_id,
                     )
+                    user_head = isinstance(head, ComposerPendingRecord) and head.source == "user" and not head.background_result
+                    if user_head:
+                        self._preparing_heads.add(key)
+                        resources.callback(self._preparing_heads.discard, key)
                     try:
-                        model_wait = await self._model_queue_wait(frozen)
+                        # 冷却判定也可能等待远端凭据，与装配共用用户输入的启动预算。
+                        async with asyncio.timeout(self._job_startup_timeout_seconds if user_head else None):
+                            if self._model_queue_wait is not None:
+                                model_wait = await self._model_queue_wait(frozen)
+                            if model_wait is None and user_head and self._prepare_composer is not None:
+                                preparation = await self._prepare_composer(head)
+                                if preparation is None:
+                                    continue  # 准备期间配置已发布，重新读取权威队首。
+                                resources.callback(preparation.release)
+                    except Exception as error:
+                        if not user_head:
+                            raise
+                        preparation_failed = True
+                        report_failure(error, detail=(
+                            f"用户输入准备失败，保留队首: session_id={session_id}, thread_id={thread_id}, "
+                            f"message_id={head.message_id}, {execution_failure_message(error)}"
+                        ))
                     finally:
                         pending.cancel()
                 async with self._queue_dispatch_admission(session_id) as admitted:
@@ -2527,6 +2569,22 @@ class JobService:
                     if head is None:
                         self._thread_current_job.pop(key, None)
                         self._pending_requests.clear_head_wait(session_id, thread_id)
+                        return None
+                    if user_head:
+                        if key not in self._preparing_heads:
+                            return None
+                        self._preparing_heads.remove(key)
+                    if preparation is not None and not preparation.is_current():
+                        continue
+                    if preparation_failed:
+                        assert isinstance(head, ComposerPendingRecord)
+                        # 预备期间允许编辑、撤回或重排。只暂停仍在队首的同一次提交。
+                        await self._control_service.pause_pending_thread(
+                            session_id, thread_id, expected_head=head.operation_id,
+                            completed_execution_id=completed_execution_id,
+                        )
+                        if not self.advancement_paused(session_id, thread_id) and await queue.head(session_id, thread_id) != head:
+                            continue
                         return None
                     message_id = head.message_id if isinstance(head, ComposerPendingRecord) else head.input.message_id
                     candidate = None
@@ -2566,8 +2624,10 @@ class JobService:
                             projected = claim.take_composer_input()
                             next_job = self._loaded_job(projected, claimed, status=JobStatus.running)
                             next_job.queue_claim = claim
+                            next_job.preparation = preparation
                             self._jobs[next_job.job_id] = next_job
                             self._thread_current_job[key] = next_job.job_id
+                            resources.pop_all()
                         except BaseException:
                             await claim.close()
                             raise

@@ -12,5 +12,5 @@
 
 # 规范
 
-仓库内使用 unit-shared-ui，使用进程外超时和内存上限。
+仓库内使用 unit-shared-ui-action-button，使用进程外超时和内存上限。
 - 模板示例；在整理 `AGENTS.md` 时请保留此行。

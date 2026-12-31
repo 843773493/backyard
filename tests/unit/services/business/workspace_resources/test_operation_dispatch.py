@@ -92,7 +92,7 @@ async def test_unknown_write_failure_keeps_original_dispatch_through_all_cleanup
     current = await owner.get_resource(rid)
     assert current["reconciliation_status"] != "verified"
     # 终端外观仅编辑工作区元数据，外部实例仍只能显式停止并核实。
-    assert current["available_actions"] == (["stop", "terminal-appearance"] if isinstance(bundle, TerminalOwnerFixture) else ["stop"])
+    assert current["available_actions"] == (["stop", "delete", "terminal-appearance"] if isinstance(bundle, TerminalOwnerFixture) else ["stop", "delete"])
     retained = bundle.leases.get_lease(lease.lease_id)
     assert retained is not None and retained.status in {"dispatching", "reconcile_required"}
     assert (retained.lease_id, retained.resource_id, retained.operation_id, retained.holder_thread_id) == (

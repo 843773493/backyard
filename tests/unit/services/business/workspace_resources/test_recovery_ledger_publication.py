@@ -10,14 +10,8 @@ from threading import get_ident
 
 import pytest
 
-from app.services.business.workspace_resources import owner as owner_module
 from app.services.business.workspace_resources.owner import WorkspaceResourceOwner
-from app.services.business.workspace_resources.records import (
-    ForkAttachReceipt,
-    ThreadRef,
-)
 from app.services.business.workspace_resources.recovery import RecoveryVersion
-from app.services.infrastructure.external_resource_leases import ResourceLease
 from tests.support.resource_owners.browser import BrowserOwnerFixture
 from tests.support.resource_owners.lease_storage import observe_lease_commits
 from tests.support.resource_owners.operation_fixtures import (
@@ -26,7 +20,6 @@ from tests.support.resource_owners.operation_fixtures import (
 from tests.support.resource_owners.operation_fixtures import (
     bundle as bundle,  # noqa: PLC0414
 )
-from tests.support.resource_owners.sessions import SESSION_B, THREAD_B
 from tests.support.resource_owners.terminal import TerminalOwnerFixture
 from tests.unit.services.business.workspace_resources.test_operation_release_io import (
     ReleaseWrite,
@@ -151,47 +144,15 @@ class ColdPreparation:
     gate: ReleaseWrite
     calls: list[tuple[str, int]]
     writers: list[int]
-    receipt: ForkAttachReceipt | None
-    lease: ResourceLease | None
 
 
-@pytest.fixture(params=["reconcile", "fork-receipt"])
+@pytest.fixture
 async def cold_preparation(
     bundle: TerminalOwnerFixture | BrowserOwnerFixture, monkeypatch: pytest.MonkeyPatch,
-    request: pytest.FixtureRequest,
 ) -> AsyncIterator[ColdPreparation]:
     rid = str((await bundle.create("workspace"))["resource_id"])
     owner = bundle.owner
     assert owner is not None
-    committed_phase = f"fork.live.committed.{owner.kind}"
-    receipt, lease = None, None
-    if request.param == "fork-receipt":
-        original = asyncio.CancelledError("原fork已提交但确认中断")
-        failure = OSError(28, "原fork回执确认未落盘")
-        observe, finish = owner_module.observe_phase, bundle.leases.finish_operation_dispatch
-
-        async def committed(operation_id: str, phase: str, *, details: dict[str, object] | None = None) -> None:
-            if operation_id == "cold-preparation-fork" and phase == committed_phase:
-                raise original
-            await observe(operation_id, phase, details=details)
-
-        def unconfirmed(lease_id: str, *, release_lease: bool = False) -> None:
-            if release_lease:
-                raise failure
-            finish(lease_id, release_lease=release_lease)
-
-        with monkeypatch.context() as fault:
-            fault.setattr(owner_module, "observe_phase", committed)
-            fault.setattr(bundle.leases, "finish_operation_dispatch", unconfirmed)
-            with pytest.raises(asyncio.CancelledError) as caught:
-                await owner.attach_for_fork(rid, creation_key="cold-preparation-fork", expected_revision=1,
-                                            thread=ThreadRef(SESSION_B, THREAD_B))
-            assert caught.value is original and caught.value.__cause__ is failure
-        receipt = owner.fork_attach_receipt(rid, creation_key="cold-preparation-fork", expected_revision=1,
-                                             thread=ThreadRef(SESSION_B, THREAD_B))
-        assert receipt is not None and receipt.state == "committed" and receipt.lease_id is not None
-        lease = bundle.leases.get_lease(receipt.lease_id)
-        assert lease is not None and lease.status == "dispatching"
     record = owner._store.get(rid)
     assert record is not None
     revision = record.owner_revision + 1
@@ -214,12 +175,7 @@ async def cold_preparation(
         nonlocal armed
         if target == path:
             writers.append(get_ident())
-            candidate = changes
-            selected = request.param == "reconcile" or any(
-                item["lease_id"] == (lease.lease_id if lease is not None else None) and item["status"] == "released"
-                for item in candidate["leases"]
-            )
-            if armed and selected:
+            if armed:
                 armed = False
                 loop.call_soon_threadsafe(gate.entered.set)
                 if not gate.release.wait(5):
@@ -229,14 +185,14 @@ async def cold_preparation(
 
     observe_lease_commits(monkeypatch, publish)
     try:
-        yield ColdPreparation(owner, bundle, rid, revision, gate, calls, writers, receipt, lease)
+        yield ColdPreparation(owner, bundle, rid, revision, gate, calls, writers)
     finally:
         gate.release.set()
 
 
 @pytest.mark.parametrize("ending", ["complete", "cancel"])
 @pytest.mark.parametrize("write_fails", [False, True])
-async def test_native_preparation_preserves_loop_original_cancellation_and_frozen_fork_receipt(
+async def test_native_preparation_preserves_loop_original_cancellation_and_frozen_revision(
     cold_preparation: ColdPreparation, ending: str, write_fails: bool,
 ) -> None:
     case = cold_preparation
@@ -284,16 +240,6 @@ async def test_native_preparation_preserves_loop_original_cancellation_and_froze
         current = owner._store.get(rid)
         assert current is not None and current.owner_revision == case.revision and current.reconciliation_status == "verified"
         assert bundle.transport.creates == 1 and bundle.transport.deleted == []
-        if case.receipt is not None:
-            assert case.lease is not None
-            result, receipt = await owner.attach_for_fork(
-                rid, creation_key="cold-preparation-fork", expected_revision=1, thread=ThreadRef(SESSION_B, THREAD_B),
-            )
-            assert receipt == case.receipt and result["owner_revision"] == case.revision
-            assert current.thread_associations.count(ThreadRef(SESSION_B, THREAD_B)) == 1
-            released = type(bundle.leases)(state_path=path).get_lease(case.lease.lease_id)
-            assert released is not None and released.status == "released"
-            assert released == replace(case.lease, status="released", updated_at=released.updated_at)
         assert case.calls == [(rid, case.revision)]
         assert all(writer != get_ident() for writer in case.writers)
     finally:

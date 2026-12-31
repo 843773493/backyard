@@ -13,12 +13,12 @@ orchestration/
 ├── resource_activation/ 资源快照冻结、binding 与 epoch 边界
 ├── test_session_messages.py 用户消息准入、幂等提交、精确 Thread 派发与消息事件
 ├── test_session_turn_replay_service.py Message/Turn 回退、替换输入与重新派发顺序
-├── test_execution_step_retry.py 最终回答与工具原文精确匹配时的引号还原
+├── test_execution_retry.py 最终回答与工具原文精确匹配时的引号还原
 ├── test_workspace_runtime_lifecycle.py 工作区准入排空、强制中断与启动恢复
 └── test_<service>.py    app/services/orchestration 下单个服务的流程行为
 ```
 
-优先让单个服务的测试文件与 `app/services/orchestration/` 同名模块对应；只有多个测试共同验证一个稳定子域、且该子域拥有独立依赖与规则时，才下沉到子目录并为其保留自己的 `AGENTS.md`。事件流、step 执行和 Session/Thread 生命周期等仍按各自服务文件组织，不因测试数量相近而混放。
+优先让单个服务的测试文件与 `app/services/orchestration/` 同名模块对应；只有多个测试共同验证一个稳定子域、且该子域拥有独立依赖与规则时，才下沉到子目录并为其保留自己的 `AGENTS.md`。事件流、Agent 执行和 Session/Thread 生命周期等仍按各自服务文件组织，不因测试数量相近而混放。
 
 ## 可修改内容
 

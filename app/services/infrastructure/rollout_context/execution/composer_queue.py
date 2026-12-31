@@ -55,7 +55,10 @@ _RESULTS_PER_BOUNDARY = 32
 _STEERING_INPUTS_PER_BOUNDARY = 32
 _USER_INPUT = "composer_source='user' AND result_batch IS NULL"
 _WITHDRAWABLE_INPUT = (
-    "((composer_result IS NULL AND phase='queued' AND (?=0 OR steering_commit_id IS NULL)) "
+    # 独立开轮前暂停的真人引导仍可取回编辑；活动执行正在等待采用的引导不可抢走。
+    "((composer_result IS NULL AND phase='queued' AND (?=0 OR steering_commit_id IS NULL OR ("
+    "EXISTS(SELECT 1 FROM execution_queue_pause WHERE checkpoint_ns='' AND execution_id IS NULL) "
+    "AND NOT EXISTS(SELECT 1 FROM execution_queue WHERE checkpoint_ns='' AND phase IN ('claimed','started'))))) "
     "OR (steering_stopped_by IS NOT NULL AND composer_source='user' AND EXISTS("
     "SELECT 1 FROM composer_input_payloads WHERE received_commit_id=composer_received_commit_id)))"
 )

@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import asdict, replace
 from typing import TYPE_CHECKING
@@ -80,9 +80,6 @@ from app.schemas.internal_v2.session_fork_transfer import (
     SessionForkTransferRequest,
     SessionForkTransferResultDTO,
 )
-from app.schemas.internal_v2.workspace_resource import (
-    WorkspaceResourceDTO,
-)
 from app.services.business.persistent_tasks.goal import normalize_objective
 from app.services.business.session_goal_service import SessionGoalService
 from app.services.business.session_navigation.copy_target import (
@@ -90,10 +87,6 @@ from app.services.business.session_navigation.copy_target import (
 )
 from app.services.business.session_service import SessionService
 from app.services.business.thread_idle_compaction import ForkIdleTiming
-from app.services.business.workspace_resources.owner import (
-    WorkspaceResourceOwner,
-)
-from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
     parse_session_context_ref,
     workspace_session_inventory_uri,
@@ -135,7 +128,6 @@ class SessionContextForkService:
     def __init__(
         self, *, session_service: SessionService, checkpointer: RolloutCheckpointSaver,
         thread_creation_factory: OwnerThreadCreationFactory, goal_service: SessionGoalService,
-        resource_owners: Mapping[str, WorkspaceResourceOwner],
         transport: SessionForkTransportProtocol | None = None,
         persistent_tasks: Callable[[], PersistentTaskService] | None = None,
         offer_published_name: Callable[[str, str, str, str, str], Awaitable[None]] | None = None,
@@ -151,7 +143,6 @@ class SessionContextForkService:
         self._offer_published_name = offer_published_name
         self._idle = idle
         self._recovery = recovery
-        self._resource_owners = resource_owners
         self._key_locks = KeyLockPool()
         self._source_reads: dict[
             tuple[str | int | None, ...], asyncio.Task[SessionForkSourcePointDTO]
@@ -160,23 +151,6 @@ class SessionContextForkService:
         self.workspace_copy = WorkspaceSessionCopyOwner(
             session_service, thread_creation_factory, checkpointer.forks, transport,
         )
-
-    async def _preflight_live_choices(self, request: SessionForkRequest) -> None:
-        for choice in request.resources:
-            reference = choice.owner_reference
-            if reference is not None and choice.action != "omit":
-                await self._resource_owners[reference.kind].preflight_fork_attachment(reference, choice.action)
-
-    async def _settle_live_resources(
-        self, request: SessionForkRequest, *, key: str, session_id: str, thread_id: str,
-    ) -> list[SessionForkResourceResult]:
-        target = ThreadRef(session_id, thread_id)
-        return [
-            await self._resource_owners[choice.owner_reference.kind].settle_fork_attachment(
-                choice.owner_reference, action=choice.action, creation_key=key, thread=target,
-            )
-            for choice in request.resources if choice.owner_reference is not None
-        ]
 
     @staticmethod
     def _creation_key(idempotency_key: str) -> str:
@@ -274,9 +248,6 @@ class SessionContextForkService:
             source_agent_id=source_agent_id,
             resources=list(resources), resource_mode=mode, resource_anchor_mode=point.anchor_mode,
             anchor_kind=anchor_kind, anchor_preview=anchor_preview,
-            live_resources=[] if quick else [WorkspaceResourceDTO.from_owner(snapshot)
-                            for owner in self._resource_owners.values()
-                            for snapshot in await owner.list_resources()],
         )
 
     async def fork(self, request: SessionForkRequest) -> SessionForkResultDTO:
@@ -294,11 +265,6 @@ class SessionContextForkService:
             raise ValueError("Fork 自动命名只针对同一工作区的 Transcript 快捷创建")
         if request.persistent_task_ids:
             self._task_service().validate_fork_copy_scope(request.source_uri, request.target_container_uri)
-        for choice in request.resources:
-            if choice.owner_reference is not None and choice.action != "omit":
-                self._resource_owners[choice.owner_reference.kind].validate_fork_attachment_scope(
-                    choice.owner_reference, source, target, gateway_id=gateway_id,
-                )
         if target.gateway_authority is not None or target.scope_id != self._session_service.workspace_id:
             if self._transport is None:
                 raise RuntimeError("fork_transport_unavailable: 指定目标未装配资源导入 owner")
@@ -451,7 +417,7 @@ class SessionContextForkService:
                 "mode": payload.request.mode, "anchor_mode": payload.request.anchor_mode,
                 "relationship": payload.request.relationship or "detached", "checkpoint_ns": "",
                 "creation_kind": payload.request.creation_kind,
-                "resources": [choice.model_dump(mode="json") for choice in payload.request.resources if choice.owner_reference is None],
+                "resources": [choice.model_dump(mode="json") for choice in payload.request.resources],
                 "source_storage_domain_id": source_domain,
                 "target_storage_domain_id": target_domain,
                 "target_gateway_id": destination.gateway_authority,
@@ -609,7 +575,6 @@ class SessionContextForkService:
         self, request: SessionForkRequest, source_session_id: str, source_thread_id: str | None, *,
         freeze_idle: bool = False,
     ) -> dict[str, object]:
-        await self._preflight_live_choices(request)
         source = parse_resource_uri(request.source_uri, local_gateway_id=get_current_gateway_id())
         if source.gateway_authority is not None or source.scope_id != self._session_service.workspace_id:
             if self._transport is None:
@@ -1096,7 +1061,6 @@ class SessionContextForkService:
             await self._checkpointer.forks.finalize_published_fork(creation)
         else:
             await self._checkpointer.forks.finalize_published_child_fork(session_id, creation)
-        resources.extend(await self._settle_live_resources(request, key=key, session_id=session_id, thread_id=thread_id))
         if capture is not None:
             await self._finish_remote_export(intent, key)
         goal = intent["goal_snapshot"]
@@ -1354,26 +1318,17 @@ class SessionContextForkService:
         thread_id: str, key: str, settlement=None,
     ) -> bool:
         intent = json.loads(record.request_intent_json)
+        if (self._idle is not None and intent.get("idle_fork") is not None
+                and not self._idle.has_fork_receipt(session_id, thread_id, key)):
+            return True
         if settlement is None:
             with self._threads.for_owner_session(session_id, read_only=True) as owner:
                 settlement = get_copy_attachment_settlement(owner.control_store, key)
         if settlement is not None and settlement.state not in {"committed", "aborted", "target_deleted"}:
             return True
-        attachments_settled = settlement is not None and settlement.state == "committed"
         definitions = intent.get("persistent_task_definitions")
         if definitions and self._task_service().pending_fork_copy_names(key, definitions):
             return True
-        if not attachments_settled:
-            for choice in SessionForkRequest.model_validate(intent["request"]).resources:
-                reference = choice.owner_reference
-                if reference is None or choice.action == "omit":
-                    continue
-                receipt = self._resource_owners[reference.kind].fork_attach_receipt(
-                    reference.resource_id, creation_key=key,
-                    thread=ThreadRef(session_id, thread_id), expected_revision=reference.expected_revision,
-                )
-                if receipt is None or receipt.state != "committed":
-                    return True
         if isinstance(record, SessionCreationRecord):
             capture = self._session_service.path_resolver.catalog_store.get_fork_source_capture(
                 copy_operation_id=key,
@@ -1395,7 +1350,7 @@ class SessionContextForkService:
                     if self._recovery is not None:
                         self._recovery.changed(session_id, thread_id)
                     return False
-            else:
+            elif main_record.state == "published":
                 await self.recover_published_session(session_id)
             if self._recovery is not None:
                 self._recovery.changed(session_id, thread_id)
@@ -1441,16 +1396,13 @@ class SessionContextForkService:
             )
         if settlement is not None and settlement.state not in {"committed", "aborted", "target_deleted"}:
             await self._checkpointer.forks.finalize_published_child_fork(session_id, record)
+        await self._register_fork_idle(session_id, record, live=False)
         await self._copy_persistent_tasks(
             intent, record.thread_creation_idempotency_key,
             thread_resource_uri(
                 self._session_service.workspace_id, session_id, record.child_thread_id,
                 gateway_authority=intent["target_gateway_id"],
             ),
-        )
-        await self._settle_live_resources(
-            SessionForkRequest.model_validate(intent["request"]),
-            key=record.thread_creation_idempotency_key, session_id=session_id, thread_id=thread_id,
         )
         if self._recovery is not None:
             self._recovery.changed(session_id, thread_id)
@@ -1497,12 +1449,8 @@ class SessionContextForkService:
         target_uri = thread_resource_uri(
             record.workspace_id, session_id, thread_id, gateway_authority=intent["target_gateway_id"],
         )
+        await self._register_fork_idle(session_id, record, live=False)
         await self._copy_persistent_tasks(intent, record.session_creation_idempotency_key, target_uri)
-        if not attachments_pending and settlement is None:
-            await self._settle_live_resources(
-                SessionForkRequest.model_validate(intent["request"]),
-                key=record.session_creation_idempotency_key, session_id=session_id, thread_id=thread_id,
-            )
         export_release_state, _ = self._session_service.path_resolver.catalog_store.get_fork_export_release(
             record.session_creation_idempotency_key,
         )

@@ -15,13 +15,18 @@ from app.abstractions.browser_resources import (
 )
 from app.abstractions.workspace_resources import (
     ResourceAdmissionTimeout,
-    ResourceAssociationMissing,
     ResourceRequestNotDispatched,
     RetentionScope,
 )
 from app.agents.custom_tools import CustomToolFactoryContext
 from app.core.execution_admission_context import require_current_execution_admission
+from app.core.execution_identity import require_current_gateway_id
 from app.core.failures import bounded_failure_text
+from app.core.resource_uri import (
+    ResourceUriGrammarError,
+    parse_resource_uri,
+    resource_display_uri,
+)
 from app.core.turn_execution_scope import get_current_turn_execution_scope
 from app.services.business.browser_resources.operations import BrowserOperations
 from app.services.infrastructure.tool_output_store import ToolOutputStore
@@ -46,14 +51,32 @@ def _json_result(payload: dict[str, object]) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
-def _page_id(value: str) -> str:
-    resolved = value.strip()
-    if not resolved:
-        raise ToolException("pageId 不能为空")
-    return resolved
+def _browser_target(context: CustomToolFactoryContext, uri: str, *, tab: bool) -> tuple[str, str | None]:
+    try:
+        parsed = parse_resource_uri(uri)
+    except ResourceUriGrammarError as error:
+        raise ToolException(str(error)) from error
+    if (parsed.kind != "browser" or parsed.scope_id != context.browser_resource_owner.workspace_id
+            or parsed.gateway_authority != require_current_gateway_id("浏览器工具")
+            or len(parsed.tail_segments) != (3 if tab else 1)):
+        raise ToolException("请提供当前工作区的完整" + ("标签页 URI" if tab else "浏览器实例 URI"))
+    return parsed.tail_segments[0], parsed.tail_segments[-1] if tab else None
 
 
-class OpenBrowserPageInput(BaseModel):
+def _browser_uri(context: CustomToolFactoryContext, browser_id: str, page_id: str | None = None) -> str:
+    return resource_display_uri(
+        scope="workspace", scope_id=context.browser_resource_owner.workspace_id, kind="browser",
+        tail_segments=(browser_id, "tabs", page_id) if page_id else (browser_id,),
+        gateway_authority=require_current_gateway_id("浏览器工具"),
+    )
+
+
+def _check_url(url: str | None) -> None:
+    if url and url.strip().lower().startswith("backyard:"):
+        raise ToolException("资源 URI 不能作为网页 URL。请将已有目标传给 uri。")
+
+
+class OpenBrowserPageInput(BaseModel, extra="forbid"):
     url: str = Field(
         description=(
             "要打开的完整 URL 或裸域名，按目标 Gateway 所在机器解析。"
@@ -62,7 +85,7 @@ class OpenBrowserPageInput(BaseModel):
     )
     forceNew: bool = Field(
         default=False,
-        description="false 优先复用当前 Thread 已关联的普通实例并导航；true 强制新建。只查询请用 listBrowserPage。",
+        description="false 优先复用当前 Thread 由 Agent 创建的普通实例并导航；true 强制新建。只查询请用 listBrowserPage。",
     )
     retention_scope: RetentionScope = Field(
         default="thread",
@@ -70,27 +93,21 @@ class OpenBrowserPageInput(BaseModel):
     )
 
 
-class ListBrowserPageInput(BaseModel):
-    """只读浏览器页面列表无需调用参数。"""
+class ListBrowserPageInput(BaseModel, extra="forbid"):
+    uri: str | None = Field(default=None, description="只读查询一个浏览器实例，不能同时指定 scope。")
+    scope: RetentionScope | None = Field(default=None, description="默认仅查当前 Thread 创建的实例，workspace 查询整个工作区。")
 
 
-class CloseBrowserInput(BaseModel):
-    resource_id: str = Field(description="整个浏览器的精确 browserId，不是 tabId、URL 或当前焦点。")
+class CloseBrowserInput(BaseModel, extra="forbid"):
+    uri: str = Field(description="浏览器实例 URI，取自 browser.uri 或浏览器列表。")
 
 
-class PageIdInput(BaseModel):
-    pageId: str = Field(
-        description=(
-            "同一工作区的浏览器实例 ID，无需关联。可使用 openBrowserPage 的 pageId 或 listBrowserPage 的 pages[].pageId。"
-            "改变标签页不改变 pageId；不要填写 activePageId、tabId 或底层 page_id。"
-        )
-    )
-
-    tabId: str | None = Field(default=None, description="目标标签 ID：活动标签用最近回执的 activePageId，其他标签用 pages[].tabId。")
-    runtimeGeneration: str | None = Field(default=None, description="持久 Chromium 的运行代次，复用该浏览器最近回执的 runtimeGeneration。")
+class BrowserTabInput(BaseModel, extra="forbid"):
+    uri: str = Field(description="目标标签页的完整 URI，取自打开回执的 uri 或列表的 tabs[].uri。")
 
 
-class NavigatePageInput(PageIdInput):
+class NavigatePageInput(BaseModel, extra="forbid"):
+    uri: str = Field(description="new_tab 仅用浏览器实例 URI，其余动作仅用目标标签页 URI。")
     type: NavigatePageType = Field(
         default="url",
         description="new_tab 新开标签；activate_tab 切换已有标签；url 导航目标标签；close_tab 不可关闭普通实例的最后一页。",
@@ -98,7 +115,7 @@ class NavigatePageInput(PageIdInput):
     url: str | None = Field(default=None, description="type=url 时必填；new_tab 时可选，省略将打开空白页。")
 
 
-class ElementInput(PageIdInput):
+class ElementInput(BrowserTabInput):
     ref: str | None = Field(default=None, description="从目标标签页最近一次 readPage 的 summary 复制元素 ref；失效时重新读取。")
     selector: str | None = Field(default=None, description="Playwright selector。")
     element: str | None = Field(default=None, description="可选的元素说明，不是定位器；仍需提供 ref 或 selector。")
@@ -115,7 +132,7 @@ class TypeInPageInput(ElementInput):
     key: str | None = Field(default=None, description="要按下的键或组合键。")
 
 
-class DragElementInput(PageIdInput):
+class DragElementInput(BrowserTabInput):
     fromRef: str | None = Field(default=None, description="拖拽来源元素 ref。")
     fromSelector: str | None = Field(default=None, description="拖拽来源 Playwright selector。")
     fromElement: str | None = Field(default=None, description="拖拽来源的人类可读说明。")
@@ -124,7 +141,7 @@ class DragElementInput(PageIdInput):
     toElement: str | None = Field(default=None, description="释放目标的人类可读说明。")
 
 
-class HandleDialogInput(PageIdInput):
+class HandleDialogInput(BrowserTabInput):
     acceptModal: bool | None = Field(default=None, description="是否接受 modal 对话框。")
     promptText: str | None = Field(default=None, description="prompt 对话框输入文本。")
     selectFiles: list[str] | None = Field(default=None, description="文件选择对话框要选择的绝对路径。")
@@ -134,7 +151,7 @@ class ScreenshotPageInput(ElementInput):
     scrollIntoViewIfNeeded: bool = Field(default=False, description="截图前是否滚动目标元素到可见区域。")
 
 
-class RunPlaywrightCodeInput(PageIdInput):
+class RunPlaywrightCodeInput(BrowserTabInput):
     code: str = Field(
         description="通过 page 操作目标页面的 Playwright JS；只返回任务需要的字段。"
     )
@@ -161,37 +178,33 @@ def _page_label(page: dict[str, object]) -> dict[str, object]:
     }
 
 
-def _browser_page_summary(
-    browser: dict[str, object], *, include_tabs: bool = False,
-    observation: dict[str, object] | None = None,
+def _browser_summary(
+    context: CustomToolFactoryContext, browser: dict[str, object], *,
+    page_id: str | None = None, observation: dict[str, object] | None = None,
 ) -> dict[str, object]:
     browser_id = browser["browser_id"]
-    page = observation if observation is not None else browser
+    uri = _browser_uri(context, browser_id)
     result = {
-        "pageId": browser_id,
-        "browserId": browser_id,
-        **_page_label(page),
-        "status": browser["status"],
-        "resourceState": browser.get("resource_state"),
-        "activePageId": browser.get("active_page_id"),
+        "uri": uri, "status": browser["status"], "resourceState": browser.get("resource_state"),
+        "persistent": browser["persistent"], "retention_scope": browser["retention_scope"],
     }
-    if browser.get("persistent") is True:
-        result["runtimeGeneration"] = browser["runtime_generation"]
-        if observation is not None:
-            result["tabId"] = observation["page_id"]
-    if include_tabs:
+    if page_id is None:
         result["reconciliationStatus"] = browser["reconciliation_status"]
-        result["pages"] = [
-            {"tabId": tab["page_id"], **_page_label(tab), "active": tab.get("active") is True}
+        result["tabs"] = [
+            {"uri": _browser_uri(context, browser_id, tab["page_id"]), **_page_label(tab), "active": tab.get("active") is True}
             for tab in (browser.get("pages") or [])
         ]
+        page = browser
+    else:
+        page = observation or next((tab for tab in browser.get("pages", []) if tab["page_id"] == page_id), {})
+        result.update(uri=_browser_uri(context, browser_id, page_id), browser={"uri": uri}, **_page_label(page))
     if browser.get("agent_access_locked") is True:
         result["agentAccessLocked"] = True
     dialog = page.get("pending_dialog")
     if isinstance(dialog, dict):
         result["pending_dialog"] = {
             "type": dialog["type"],
-            "message": _preview_text(dialog.get("message"), 512),
+            "message": _preview_text(dialog.get("message"), 384),
             "defaultValue": _preview_text(dialog.get("defaultValue"), 160),
         }
     if page.get("pending_file_chooser") is True:
@@ -199,7 +212,7 @@ def _browser_page_summary(
     return result
 
 
-def _browser_failure(error: BrowserRequestError | ConnectionError | TimeoutError, stage: str) -> dict[str, object]:
+def _browser_failure(context: CustomToolFactoryContext, error: BrowserRequestError | ConnectionError | TimeoutError, stage: str) -> dict[str, object]:
     remote = error if isinstance(error, BrowserRequestError) else None
     payload: dict[str, object] = {
         "status": "error",
@@ -223,7 +236,7 @@ def _browser_failure(error: BrowserRequestError | ConnectionError | TimeoutError
     if stage == "create" and isinstance(remote.creation_receipt, dict):
         payload["outcome"] = remote.creation_receipt["outcome"]
         if payload["outcome"] == "failed":
-            payload["resource_id"] = remote.creation_receipt["resource_id"]
+            payload["uri"] = _browser_uri(context, remote.creation_receipt["resource_id"])
     code = remote.code
     if isinstance(code, str):
         payload["code"] = code
@@ -271,39 +284,39 @@ async def _browser_operation(context: CustomToolFactoryContext) -> AsyncIterator
                              "session_id": admission.session_id, "thread_id": admission.thread_id},
         ) as operations:
             yield operations
-    except (ResourceAssociationMissing, ResourceRequestNotDispatched) as error:
+    except ResourceRequestNotDispatched as error:
         raise ToolException(bounded_failure_text(str(error), max_bytes=_MODEL_ERROR_BYTES)) from error
 
 
 async def _run_browser_action(
-    context: CustomToolFactoryContext, browser_id: str,
+    context: CustomToolFactoryContext, uri: str,
     action: BrowserAction, payload: dict[str, object] | None = None,
-    *, tab_id: str | None = None, generation: str | None = None,
 ) -> str:
     values = dict(payload or {})
+    new_tab = action == "navigate" and values["type"] == "new_tab"
+    browser_id, tab_id = _browser_target(context, uri, tab=not new_tab)
     if tab_id is not None:
         values["tab_id"] = tab_id
-    if generation is not None:
-        values["runtime_generation"] = generation
     try:
         async with _browser_operation(context) as operations:
             receipt = await operations.perform(browser_id, action, values)
     except (BrowserRequestError, ConnectionError, TimeoutError) as error:
-        result = _browser_failure(error, action)
-        raise ToolException(_json_result({**result, "resource_id": browser_id})) from error
+        result = _browser_failure(context, error, action)
+        if result.get("code") == "browser_tab_stale":
+            result["browser"] = {"uri": _browser_uri(context, browser_id)}
+        raise ToolException(_json_result({**result, "uri": uri})) from error
     except ToolException as error:
         raise ToolException(_json_result({"status": "error", "stage": action, "outcome": "not_dispatched",
-                                         "resource_id": browser_id, "error": str(error)})) from error
+                                         "uri": uri, "error": str(error)})) from error
 
-    # 完整回执已由资源 owner 核验并发布；这里只投影本次操作需要的模型观察数据。
-    result = _browser_page_summary(
-        receipt["browser"], include_tabs=action in {"read", "navigate"},
+    if action == "navigate" and values["type"] == "close_tab":
+        return _json_result({"uri": uri, "status": "closed", "browser": {"uri": _browser_uri(context, browser_id)}})
+    result = _browser_summary(
+        context, receipt["browser"], page_id=receipt["created_page_id"] if new_tab else tab_id,
         observation=receipt.get("page_observation"),
     )
     if action == "read":
         result["summary"] = receipt["summary"]
-    elif action == "navigate" and "created_page_id" in receipt:
-        result["created_page_id"] = receipt["created_page_id"]
     elif action == "screenshot":
         result.update({key: receipt[key] for key in ("screenshot_uri", "mime_type", "byte_length")})
     elif action == "run":
@@ -331,17 +344,20 @@ async def _run_browser_action(
 
 
 def create_list_browser_page_tool(context: CustomToolFactoryContext) -> BaseTool:
-    async def list_browser_page() -> str:
+    async def list_browser_page(uri: str | None = None, scope: RetentionScope | None = None) -> str:
+        if uri is not None and scope is not None:
+            raise ToolException("uri 和 scope 不能同时指定")
+        browser_id = _browser_target(context, uri, tab=False)[0] if uri is not None else None
         async with _browser_operation(context) as operations:
-            browsers = await operations.list_resources()
-            pages = [_browser_page_summary(browser, include_tabs=True) for browser in browsers]
-            return _json_result({"count": len(pages), "pages": pages})
+            browsers = await operations.list_resources(scope=scope or "thread", browser_id=browser_id)
+            entries = [_browser_summary(context, browser) for browser in browsers[:64]]
+            return _json_result({"count": len(entries), "browsers": entries, "truncated": len(browsers) > len(entries)})
 
     return StructuredTool.from_function(
         coroutine=list_browser_page, name="listBrowserPage",
         metadata={"product_tool_contract": ("listBrowserPage", 1),
                   "ui": context.config_service.get_plugin_tool_ui("listBrowserPage", plugin_id="browser", service_id="http")},
-        description="只读列出当前精确 Thread 已关联的浏览器，返回稳定 pageId 和标签页摘要。未列出仍可凭同一工作区的 pageId 操作。",
+        description="只读列出浏览器及现存标签页 URI。默认按当前 Thread 的创建来源查询，已知 URI 可直接操作。",
         args_schema=ListBrowserPageInput,
     )
 
@@ -350,40 +366,42 @@ def create_open_browser_page_tool(context: CustomToolFactoryContext) -> BaseTool
     async def open_browser_page(
         url: str, forceNew: bool = False, retention_scope: RetentionScope = "thread",
     ) -> str:
+        _check_url(url)
         stage = "discover"
         browser = None
+        page_id = None
+        observation = None
         promoted = False
         try:
             async with _browser_operation(context) as operations:
-                browser = None if forceNew else next((
-                    candidate for candidate in await operations.list_resources()
-                    if candidate["persistent"] is False
-                    and candidate["status"] == "running" and candidate["reconciliation_status"] == "verified"
-                ), None)
+                browser = None if forceNew else await operations.reusable_browser()
                 reused = browser is not None
                 if browser is None:
                     stage = "create"
                     browser = await operations.create_browser(url=url, retention_scope=retention_scope)
+                    page_id = browser["active_page_id"]
                 else:
+                    page_id = browser["active_page_id"]
                     browser_id = str(browser["browser_id"])
                     if retention_scope == "workspace" and browser["retention_scope"] == "thread":
                         stage = "promote"
                         browser = await operations.promote(browser_id)
                         promoted = True
                     stage = "navigate"
-                    receipt = await operations.perform(browser_id, "navigate", {"type": "url", "url": url})
+                    receipt = await operations.perform(browser_id, "navigate", {"type": "url", "url": url, "tab_id": page_id})
+                    observation = receipt.get("page_observation")
                     browser = receipt["browser"]
                 return _json_result({
-                    **_browser_page_summary(browser), "forceNew": forceNew, "reused": reused,
-                    "retention_scope": browser["retention_scope"],
+                    **_browser_summary(context, browser, page_id=page_id, observation=observation), "forceNew": forceNew, "reused": reused,
                 })
         except (BrowserRequestError, ConnectionError, TimeoutError, ToolException) as error:
             result = (
                 {"status": "error", "stage": stage, "outcome": "not_dispatched", "error": str(error)}
-                if isinstance(error, ToolException) else _browser_failure(error, stage)
+                if isinstance(error, ToolException) else _browser_failure(context, error, stage)
             )
             if browser is not None:
-                result["resource_id"] = browser["browser_id"]
+                result["browser"] = {"uri": _browser_uri(context, browser["browser_id"])}
+                result["uri"] = _browser_uri(context, browser["browser_id"], page_id)
             if promoted and browser is not None:
                 result.update(status="partial", retention_scope=browser["retention_scope"], promoted=True)
             raise ToolException(_json_result(result)) from error
@@ -393,7 +411,7 @@ def create_open_browser_page_tool(context: CustomToolFactoryContext) -> BaseTool
         metadata={"product_tool_contract": ("openBrowserPage", 1),
                   "ui": context.config_service.get_plugin_tool_ui("openBrowserPage", plugin_id="browser", service_id="http")},
         description=(
-            "打开 URL；默认复用当前 Thread 已关联的普通浏览器并导航，不是只读发现。"
+            "打开 URL；默认复用当前 Thread 由 Agent 创建的普通浏览器并导航，不是只读发现。"
             "只查找请用 listBrowserPage；forceNew=true 强制新建。普通浏览器可跨轮复用。"
             "retention_scope=workspace 保留到工作区，不开启保活或原生 Chromium profile。"
             "返回页面身份，不自动读取正文；使用任务提供的地址，不猜测端口。"
@@ -403,26 +421,24 @@ def create_open_browser_page_tool(context: CustomToolFactoryContext) -> BaseTool
 
 
 def create_close_browser_tool(context: CustomToolFactoryContext) -> BaseTool:
-    async def close_browser(resource_id: str) -> str:
-        # TODO：仅在明确模型删除权限、用户协作与历史保留语义后评估删除；本入口只停止。
-        browser_id = resource_id.strip()
-        if not browser_id:
-            raise ToolException("resource_id 不能为空")
+    async def close_browser(uri: str) -> str:
+        browser_id, _ = _browser_target(context, uri, tab=False)
         try:
             async with _browser_operation(context) as operations:
-                return _json_result(await operations.stop_browser(browser_id))
+                stopped = await operations.stop_browser(browser_id)
+                return _json_result({"uri": uri, "status": stopped["status"]})
         except (BrowserRequestError, ConnectionError, TimeoutError) as error:
-            raise ToolException(_json_result({**_browser_failure(error, "stop"), "resource_id": browser_id})) from error
+            raise ToolException(_json_result({**_browser_failure(context, error, "stop"), "uri": uri})) from error
         except ToolException as error:
             raise ToolException(_json_result({"status": "error", "stage": "stop", "outcome": "not_dispatched",
-                                             "resource_id": browser_id, "error": str(error)})) from error
+                                             "uri": uri, "error": str(error)})) from error
 
     return StructuredTool.from_function(
         coroutine=close_browser, name="closeBrowser",
         metadata={"product_tool_contract": ("closeBrowser", 1),
                   "ui": context.config_service.get_plugin_tool_ui("closeBrowser", plugin_id="browser", service_id="http")},
         description=(
-            "按 ID 停止同一工作区内 Thread 范围的普通浏览器及其所有标签，保留记录，不删除。"
+            "按实例 URI 停止同一工作区内 Thread 范围的普通浏览器及其所有标签，保留记录，不删除。"
             "不要停止工作区资源、原生持久浏览器或用户正在连接的实例；保护拒绝后等待或与用户协调。"
         ),
         args_schema=CloseBrowserInput,
@@ -430,9 +446,9 @@ def create_close_browser_tool(context: CustomToolFactoryContext) -> BaseTool:
 
 
 def create_read_page_tool(context: CustomToolFactoryContext) -> BaseTool:
-    async def read_page(pageId: str, tabId: str | None = None, runtimeGeneration: str | None = None) -> str:
+    async def read_page(uri: str) -> str:
         return await _run_browser_action(
-            context, _page_id(pageId), "read", tab_id=tabId, generation=runtimeGeneration,
+            context, uri, "read",
         )
 
     return StructuredTool.from_function(
@@ -440,22 +456,22 @@ def create_read_page_tool(context: CustomToolFactoryContext) -> BaseTool:
         name="readPage",
         metadata={"product_tool_contract": ("readPage", 1),
                   "ui": context.config_service.get_plugin_tool_ui("readPage", plugin_id="browser", service_id="http")},
-        description="读取标签页（普通实例默认活动标签；持久 Chromium 必须指定 tabId 和 runtimeGeneration）。冻结或冷回收后可按原入口恢复，不保证连接和网页内存续跑；失效时先核对原目标。",
-        args_schema=PageIdInput,
+        description="读取指定标签页的页面摘要和元素 ref。标签页已失效时用 listBrowserPage 查询原实例。",
+        args_schema=BrowserTabInput,
     )
 
 
 def create_navigate_page_tool(context: CustomToolFactoryContext) -> BaseTool:
     async def navigate_page(
-        pageId: str,
+        uri: str,
         type: NavigatePageType = "url",
         url: str | None = None,
-        tabId: str | None = None,
-        runtimeGeneration: str | None = None,
     ) -> str:
+        _check_url(url)
+        if type == "url" and not url:
+            raise ToolException("导航网页必须提供 url")
         return await _run_browser_action(
-            context, _page_id(pageId), "navigate", {"type": type, "url": url},
-            tab_id=tabId, generation=runtimeGeneration,
+            context, uri, "navigate", {"type": type, "url": url},
         )
 
     return StructuredTool.from_function(
@@ -470,17 +486,15 @@ def create_navigate_page_tool(context: CustomToolFactoryContext) -> BaseTool:
 
 def create_click_element_tool(context: CustomToolFactoryContext) -> BaseTool:
     async def click_element(
-        pageId: str,
+        uri: str,
         ref: str | None = None,
         selector: str | None = None,
         element: str | None = None,
         dblClick: bool = False,
         button: MouseButton = "left",
-        tabId: str | None = None,
-        runtimeGeneration: str | None = None,
     ) -> str:
         return await _run_browser_action(
-            context, _page_id(pageId), "click",
+            context, uri, "click",
                 {
                     "ref": ref,
                     "selector": selector,
@@ -488,7 +502,6 @@ def create_click_element_tool(context: CustomToolFactoryContext) -> BaseTool:
                     "dblClick": dblClick,
                     "button": button,
                 },
-            tab_id=tabId, generation=runtimeGeneration,
         )
 
     return StructuredTool.from_function(
@@ -506,18 +519,16 @@ def create_click_element_tool(context: CustomToolFactoryContext) -> BaseTool:
 
 def create_type_in_page_tool(context: CustomToolFactoryContext) -> BaseTool:
     async def type_in_page(
-        pageId: str,
+        uri: str,
         text: str | None = None,
         submit: bool = False,
         key: str | None = None,
         ref: str | None = None,
         selector: str | None = None,
         element: str | None = None,
-        tabId: str | None = None,
-        runtimeGeneration: str | None = None,
     ) -> str:
         return await _run_browser_action(
-            context, _page_id(pageId), "type",
+            context, uri, "type",
                 {
                     "text": text,
                     "submit": submit,
@@ -526,7 +537,6 @@ def create_type_in_page_tool(context: CustomToolFactoryContext) -> BaseTool:
                     "selector": selector,
                     "element": element,
                 },
-            tab_id=tabId, generation=runtimeGeneration,
         )
 
     return StructuredTool.from_function(
@@ -541,17 +551,14 @@ def create_type_in_page_tool(context: CustomToolFactoryContext) -> BaseTool:
 
 def create_hover_element_tool(context: CustomToolFactoryContext) -> BaseTool:
     async def hover_element(
-        pageId: str,
+        uri: str,
         ref: str | None = None,
         selector: str | None = None,
         element: str | None = None,
-        tabId: str | None = None,
-        runtimeGeneration: str | None = None,
     ) -> str:
         return await _run_browser_action(
-            context, _page_id(pageId), "hover",
+            context, uri, "hover",
                 {"ref": ref, "selector": selector, "element": element},
-            tab_id=tabId, generation=runtimeGeneration,
         )
 
     return StructuredTool.from_function(
@@ -566,18 +573,16 @@ def create_hover_element_tool(context: CustomToolFactoryContext) -> BaseTool:
 
 def create_drag_element_tool(context: CustomToolFactoryContext) -> BaseTool:
     async def drag_element(
-        pageId: str,
+        uri: str,
         fromRef: str | None = None,
         fromSelector: str | None = None,
         fromElement: str | None = None,
         toRef: str | None = None,
         toSelector: str | None = None,
         toElement: str | None = None,
-        tabId: str | None = None,
-        runtimeGeneration: str | None = None,
     ) -> str:
         return await _run_browser_action(
-            context, _page_id(pageId), "drag",
+            context, uri, "drag",
                 {
                     "fromRef": fromRef,
                     "fromSelector": fromSelector,
@@ -586,7 +591,6 @@ def create_drag_element_tool(context: CustomToolFactoryContext) -> BaseTool:
                     "toSelector": toSelector,
                     "toElement": toElement,
                 },
-            tab_id=tabId, generation=runtimeGeneration,
         )
 
     return StructuredTool.from_function(
@@ -601,21 +605,18 @@ def create_drag_element_tool(context: CustomToolFactoryContext) -> BaseTool:
 
 def create_handle_dialog_tool(context: CustomToolFactoryContext) -> BaseTool:
     async def handle_dialog(
-        pageId: str,
+        uri: str,
         acceptModal: bool | None = None,
         promptText: str | None = None,
         selectFiles: list[str] | None = None,
-        tabId: str | None = None,
-        runtimeGeneration: str | None = None,
     ) -> str:
         return await _run_browser_action(
-            context, _page_id(pageId), "dialog",
+            context, uri, "dialog",
                 {
                     "acceptModal": acceptModal,
                     "promptText": promptText,
                     "selectFiles": selectFiles,
                 },
-            tab_id=tabId, generation=runtimeGeneration,
         )
 
     return StructuredTool.from_function(
@@ -630,23 +631,20 @@ def create_handle_dialog_tool(context: CustomToolFactoryContext) -> BaseTool:
 
 def create_screenshot_page_tool(context: CustomToolFactoryContext) -> BaseTool:
     async def screenshot_page(
-        pageId: str,
+        uri: str,
         ref: str | None = None,
         selector: str | None = None,
         element: str | None = None,
         scrollIntoViewIfNeeded: bool = False,
-        tabId: str | None = None,
-        runtimeGeneration: str | None = None,
     ) -> str:
         return await _run_browser_action(
-            context, _page_id(pageId), "screenshot",
+            context, uri, "screenshot",
                 {
                     "ref": ref,
                     "selector": selector,
                     "element": element,
                     "scrollIntoViewIfNeeded": scrollIntoViewIfNeeded,
                 },
-            tab_id=tabId, generation=runtimeGeneration,
         )
 
     return StructuredTool.from_function(
@@ -663,13 +661,11 @@ def create_screenshot_page_tool(context: CustomToolFactoryContext) -> BaseTool:
 
 def create_run_playwright_code_tool(context: CustomToolFactoryContext) -> BaseTool:
     async def run_playwright_code(
-        pageId: str, code: str, timeoutMs: int = 10000,
-        tabId: str | None = None, runtimeGeneration: str | None = None,
+        uri: str, code: str, timeoutMs: int = 10000,
     ) -> str:
         return await _run_browser_action(
-            context, _page_id(pageId), "run",
+            context, uri, "run",
                 {"code": code, "timeoutMs": timeoutMs},
-            tab_id=tabId, generation=runtimeGeneration,
         )
 
     return StructuredTool.from_function(

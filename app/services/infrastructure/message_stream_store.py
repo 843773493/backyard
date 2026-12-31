@@ -101,6 +101,9 @@ _ReadError = TypeVar("_ReadError", bound=RuntimeError)
 _Frame = TypeVar("_Frame")
 
 if TYPE_CHECKING:
+    from app.services.infrastructure.rollout_context.execution.item_commits import (
+        TranscriptCommit,
+    )
     from app.services.orchestration.thread_recovery import ThreadRecovery
 
 
@@ -572,6 +575,11 @@ class MessageStreamWriter:
         self._display_gap_at: int | None = None
         self._queued_interrupt: str | None = None
         self._delivery_finished = False
+        self._handoff_task: asyncio.Task[None] | None = None
+        self._handoffs: list[dict[str, dict[str, object]]] = []
+        self._handoff_bytes = 0
+        self._recheck_handoff = False
+        self._handoff_resolver: Callable[..., dict[str, dict[str, object]]] | None = None
         self._tool_starts = ExitStack()
         self._register_tool: RegisterToolStart | None = None
         self._wait_registration: Callable[[str], Awaitable[bool]] | None = None
@@ -597,8 +605,101 @@ class MessageStreamWriter:
             if active and active.stream_id == self.turn_stream_id and not active.available:
                 self._mark_display_gap(self._reserved_seq + 1)
 
+    def handoff(
+        self, candidates: dict[str, tuple[str, dict[str, object]]], transcript: TranscriptCommit | None,
+        resolve: Callable[..., dict[str, dict[str, object]]],
+    ) -> None:
+        """业务已提交。只冻结精确定位，合并同一流上迟到的通知，不占用模型派发名额。"""
+        if not candidates:
+            return
+        queue = self._display
+        # 正常提交的水位和可见成员已齐全，沿原收据原地取坐标，无需串行打开历史。
+        anchors = resolve(candidates, transcript=transcript) if transcript is not None else None
+        if anchors == {}:
+            return
+        size = self._store._cached_stream_size_bytes(anchors) if anchors else 0
+        if (not anchors or queue is None or self._delivery_finished or size > queue.remaining_bytes
+                or not self._store._make_delivery_room(self.turn_stream_id, size)):
+            self._recheck_handoff = True
+        else:
+            queue.budget.used += size
+            self._handoff_bytes += size
+            self._handoffs.append(anchors)
+        if self._handoff_task is None:
+            self._handoff_resolver = resolve
+            self._handoff_task = asyncio.create_task(self._deliver_handoffs(resolve), name="message-stream-handoff")
+
+    async def _deliver_handoffs(self, resolve: Callable[..., dict[str, dict[str, object]]]) -> None:
+        queue = self._display
+        try:
+            while self._handoffs or self._recheck_handoff:
+                pending, self._handoffs = self._handoffs, []
+                size, self._handoff_bytes = self._handoff_bytes, 0
+                recheck, self._recheck_handoff = self._recheck_handoff, False
+                try:
+                    if not recheck and queue is not None:
+                        missing = {(i, kind) for i, anchors in enumerate(pending) for kind in anchors}
+                        for i, anchors in enumerate(pending):
+                            async def confirmed(kind: str, _payload: Mapping[str, object], *, index=i, batch=missing) -> None:
+                                batch.discard((index, kind))
+
+                            for kind, payload in anchors.items():
+                                await self.emit(kind, payload, on_committed=confirmed)
+                        if missing:
+                            await queue.drain()
+                        if not missing:
+                            continue
+                    recheck = True
+                    await self._reconcile_handoff(resolve)
+                except asyncio.CancelledError:
+                    self._recheck_handoff = True
+                    raise
+                except Exception as error:  # noqa: BLE001 — 展示失败须报告并复核，不能撤销业务提交。
+                    self._mark_display_gap(self._reserved_seq + 1)
+                    report_failure(error, detail="消息流历史交接失败，请核对已提交历史", diagnostic_logger=logger)
+                    if not recheck:
+                        self._recheck_handoff = True
+                finally:
+                    if queue is not None:
+                        queue.budget.used -= size
+        finally:
+            if queue is not None:
+                queue.budget.used -= self._handoff_bytes
+            self._handoff_bytes = 0
+            self._handoffs.clear()
+            self._handoff_task = None
+            self._handoff_resolver = None
+
+    async def _reconcile_handoff(self, resolve: Callable[..., dict[str, dict[str, object]]]) -> None:
+        # 不占用模型或工具准入。新提交另进下一批，旧核对只能结清身份和闭合都匹配的实体。
+        if self._display is not None:
+            await self._display.drain()
+        stream = self.turn_stream_id
+        state = self._store._states.get(stream)
+        if not state or not state.get("execution_id"):
+            return
+        models = {item["model_call_id"] for key in ("blocks", "tool_calls")
+                  for item in state.get(key, ()) if item.get("model_call_id")}
+        if not models:
+            return
+        pending = {
+            "models": sorted(models), "execution_id": state["execution_id"], "turn_id": self.turn_id,
+            "blocks": [(item["model_call_id"], item["block_id"], item["block_index"], item["carrier_type"])
+                       for item in state.get("blocks", ()) if item.get("model_call_id")],
+        }
+        anchors = await run_sync_shielded(resolve, {}, pending=pending)
+        if anchors:
+            await self._store._reconcile_history(stream, anchors, state["execution_id"])
+
     async def finish_delivery(self) -> None:
         if (queue := self._display) is not None:
+            resolve = self._handoff_resolver
+            if (task := self._handoff_task) is not None:
+                done, _ = await asyncio.wait((task,), timeout=MESSAGE_STREAM_DRAIN_SECONDS)
+                if not done:
+                    self._recheck_handoff = True
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
             async with queue.admission:
                 if self._delivery_finished:
                     return
@@ -614,6 +715,13 @@ class MessageStreamWriter:
                     if self._register_tool is not None:
                         self._register_tool = None
                         await run_sync_shielded(self._tool_starts.close)
+            if resolve is not None and self._recheck_handoff and self._handoff_task is None:
+                self._recheck_handoff = False
+                try:
+                    await self._reconcile_handoff(resolve)
+                except Exception as error:  # noqa: BLE001 — 关停复核失败沿同一展示缺口报告。
+                    self._mark_display_gap(self._reserved_seq + 1)
+                    report_failure(error, detail="消息流关停复核失败", diagnostic_logger=logger)
 
     def _begin_attempt(self, attempt: Mapping[str, Any], sequence: int) -> None:
         # 入队和结束共用 queue.admission。连接只在工作线程上串行使用，结果确认走独立事务。
@@ -2188,6 +2296,8 @@ class MessageStreamStore:
         if execution_id is not None:
             event["execution_id"] = execution_id
         next_state = apply_event(state, event)
+        if (handoff := next_state.get("history_handoff")) and handoff["snapshot_seq"] == next_seq:
+            event["history_handoff"] = handoff
         if event_type == "stream.completed":
             self._validate_completed_state(next_state)
         if resolved_job_id is not None:
@@ -2230,7 +2340,7 @@ class MessageStreamStore:
         if self._is_terminal_event(event):
             thread_key = (session_id, str(state["thread_id"]))
             if (active := self._active_thread_streams.get(thread_key)) and active.stream_id == turn_stream_id:
-                if any(has_reply(block) for block in next_state["blocks"]):
+                if next_state.get("_had_committed_reply") or any(has_reply(block) for block in next_state["blocks"]):
                     self._thread_replies.add(thread_key)
                 self._set_active_thread_stream(*thread_key, None)
         for subscription in tuple(self._subscriptions.get(turn_stream_id, ())):
@@ -2293,6 +2403,33 @@ class MessageStreamStore:
                 self._projection_room[turn_stream_id] = room
             size = self._cached_stream_size_bytes(updated, self._event_ids.get(turn_stream_id)) if terminal else None
             self._touch_cached_state(turn_stream_id, updated, size_bytes=size)
+
+    async def _reconcile_history(
+        self, stream: str, anchors: Mapping[str, dict[str, object]], execution_id: str,
+    ) -> None:
+        async with self._ordered_write(stream):
+            state = self._states.get(stream)
+            if not state or state.get("execution_id") != execution_id:
+                return
+            if not self._is_terminal_snapshot(state):
+                for kind, payload in anchors.items():
+                    await self._commit_locked(stream, kind, payload)
+                return
+            # 终态不追加事件。替换同序快照时让旧代游标失效，原终态回执及未读事实保持不变。
+            for kind, payload in anchors.items():
+                state = apply_event(state, {"type": kind, "payload": payload, "event_seq": state["snapshot_seq"]})
+            state, _ = self._fit_projection(state, terminal=True)
+            self._epochs[stream] = uuid4().hex
+            for observer in self._subscriptions.pop(stream, ()):
+                observer.invalidate()
+            self._replay_events[stream] = {}
+            self._replay_sizes[stream] = {}
+            self._event_ids[stream] = {}
+            self._touch_cached_state(stream, state, size_bytes=self._cached_stream_size_bytes(state))
+            key = (state["session_id"], state["thread_id"])
+            if (active := self._active_thread_streams.get(key)) and active.stream_id == stream:
+                self._set_active_thread_stream(*key, stream)
+            self.publish_history_changed(*key)
 
     async def snapshot_event(self, turn_stream_id: str) -> dict[str, Any]:
         """构造与当前展示代水位一致的控制帧，不分配新的事件序号。"""
@@ -2591,8 +2728,8 @@ class MessageStreamStore:
 
     async def reconcile_job_tools(
         self, *, admission: ExecutionAdmission, terminal_status_writer: TurnTerminalStatusWriter,
-    ) -> str | None:
-        """先持久化原 attempt 的真实终态，再闭合它的消息流镜像。"""
+    ) -> dict[str, object] | None:
+        """复核已启动的调用。只有未被原业务持有的结果才按通用未知结算。"""
         if admission.turn_id is None:
             return None
         session_id, thread_id, job_id = admission.session_id, admission.thread_id, admission.job_id
@@ -2610,8 +2747,13 @@ class MessageStreamStore:
         if state["stream_status"] in TERMINAL_STREAM_STATUSES:
             return None
         stream_verified = True
+        observations = []
         for attempt in state["tool_executions"]:
             if attempt["status"] != "running":
+                continue
+            if attempt.get("tool_name") == "wait_for_thread":
+                # 等待页由通信 owner 保管，下一次请求有权时才可读取。通用未知结果会遮蔽这个入口。
+                observations.append(attempt["tool_call_id"])
                 continue
             program = calls = None
             if attempt.get("tool_name") in {"run_code", "apply_settings"}:
@@ -2676,7 +2818,9 @@ class MessageStreamStore:
                 tool_attempt_id=completion.tool_attempt_id, job_id=job_id,
                 event_id=f"tool-terminal:{item.item_id}",
             )
-        return stream_id if stream_verified else None
+        if not stream_verified:
+            return None
+        return {"verified_tool_stream": stream_id, **({"interrupted_observations": observations} if observations else {})}
 
     def _process_paths(self, session_id: str, stream_id: str) -> tuple[Path, Path, Path]:
         events = native_io_path(self._stream_path(session_id, stream_id))

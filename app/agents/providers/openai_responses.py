@@ -26,7 +26,6 @@ from openai._models import construct_type_unchecked
 from openai.types.responses import Response
 from pydantic import Field
 
-from app.agents.file_read_ahead import confirmed_function
 from app.agents.model_retry_policy import (
     asend_model_request,
     record_visible_model_text,
@@ -77,6 +76,7 @@ from app.agents.upstream_attempts import (
 from app.core.cancelable_stream import CancelableStream, close_async_stream
 from app.core.failures import mark_provider_failure, mark_public_failure
 from app.core.model_delta_context import (
+    confirmed_tool_receiver,
     get_current_model_delta_sink,
     resolve_model_run_id,
 )
@@ -404,19 +404,21 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
                 raise RuntimeError(
                     f"Responses 流协议错误: {event_type} terminal event 缺少 response"
                 )
-            unfinished = [call.call_id for call in part_state.responses_tool_calls.values() if not call.completed]
+            unfinished = [
+                call.call_id for call in part_state.responses_tool_calls.values()
+                if not call.completed or (event_type == "response.incomplete" and not call.item_confirmed)
+            ]
             if unfinished:
                 raise RuntimeError(f"Responses 流协议错误: terminal event 到达时工具参数未完成: {unfinished}")
             output = getattr(response, "output", None)
-            if output:
+            if output is not None:
                 for index, call in part_state.responses_tool_calls.items():
-                    if not call.item_confirmed:
-                        continue
                     item = _as_mapping(output[index]) if index < len(output) else {}
                     if (item.get("type") != "function_call" or item.get("id") != call.item_id
                             or item.get("call_id") != call.call_id or item.get("name") != call.name
-                            or item.get("arguments") != call.arguments):
+                            or item.get("arguments") != call.arguments or item.get("status", "completed") != "completed"):
                         raise RuntimeError(f"Responses function_call 最终声明冲突: output_index={index}")
+            part_state.responses_terminal = True
             record_upstream_response(response)
             usage = getattr(response, "usage", None)
             metadata = {
@@ -447,6 +449,8 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
             event_type == "response.output_item.added"
             and event_item_dict.get("type") == "function_call"
         ):
+            if part_state.responses_terminal:
+                raise RuntimeError("Responses 流协议错误: terminal event 后收到新的工具声明")
             output_index = getattr(event, "output_index", None)
             if isinstance(output_index, bool) or not isinstance(output_index, int) or output_index < 0:
                 raise RuntimeError("Responses function_call 缺少有效 output_index")
@@ -511,13 +515,12 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
                 raise RuntimeError(f"Responses function_call 参数必须是字符串: call_id={call.call_id}")
             delta = call.append(value) if event_type.endswith(".delta") else call.finish(value)
             # arguments.done 可以已补齐全部参数；项终态即使没有新分片也要独立交接。
+            if event_type == "response.output_item.done" and event_item_dict.get("status", "completed") != "completed":
+                raise RuntimeError(f"Responses function_call 项未正常完成: call_id={call.call_id}")
             if (event_type == "response.output_item.done" and not call.item_confirmed
                     and event_item_dict.get("id") == call.item_id and event_item_dict.get("call_id") == call.call_id
-                    and event_item_dict.get("name") == call.name and event_item_dict.get("arguments") == call.arguments
-                    and event_item_dict.get("status", "completed") == "completed"):
+                    and event_item_dict.get("name") == call.name and event_item_dict.get("arguments") == call.arguments):
                 call.item_confirmed = True
-                confirmed_function(output_index, part_state.responses_tool_calls)
-                call.parsed = None
             if not delta:
                 return current_index, current_output_index, current_sub_index, None
             tool_chunk: dict[str, Any] = {
@@ -791,13 +794,12 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
                 except Exception as error:
                     self._record_responses_error(error, payload)
                     raise
-                terminal_received = False
                 while True:
                     try:
                         with meter.sending():
                             event = next(iterator)
                     except StopIteration:
-                        if not terminal_received:
+                        if not part_state.responses_terminal:
                             error = RuntimeError(
                                 "Responses 流协议错误: EOF 前未收到 "
                                 "response.completed/response.incomplete terminal event"
@@ -829,8 +831,6 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
                     except Exception as error:
                         self._record_responses_error(error, payload)
                         raise
-                    if getattr(event, "type", None) in {"response.completed", "response.incomplete"}:
-                        terminal_received = True
                     if generation_chunk is None:
                         continue
                     if (
@@ -911,6 +911,9 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
             original_schema = kwargs.get("response_format")
             current_index = current_output_index = current_sub_index = -1
             part_state = _StreamPartState()
+            # 只交接连续确认的输出前缀。未知位置可能是排他工具，后项不能越过。
+            ready: set[int] = set()
+            next_output = 0
             scope = get_current_turn_execution_scope()
             signal = scope.effective_cancellation_signal if scope else None
 
@@ -932,7 +935,6 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
             except Exception as error:
                 self._record_responses_error(error, raw_payload)
                 raise
-            terminal_received = False
             async with cancelable_stream:
                 iterator = aiter(cancelable_stream)
                 while True:
@@ -940,7 +942,7 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
                         with meter.sending():
                             event = await anext(iterator)
                     except StopAsyncIteration:
-                        if not terminal_received:
+                        if not part_state.responses_terminal:
                             error = RuntimeError(
                                 "Responses 流协议错误: EOF 前未收到 "
                                 "response.completed/response.incomplete terminal event"
@@ -974,11 +976,7 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
                     except Exception as error:
                         self._record_responses_error(error, raw_payload)
                         raise
-                    if getattr(event, "type", None) in {"response.completed", "response.incomplete"}:
-                        terminal_received = True
-                    if generation_chunk is None:
-                        continue
-                    if (
+                    if generation_chunk is not None and (
                         message_chunk_has_semantic_delta(generation_chunk.message)
                         and delta_sink is not None
                     ):
@@ -989,6 +987,25 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
                                 generation_chunk.message,
                                 model_call_id=model_call_id,
                             )
+                    # 先把最后的参数增量交给原消息流。即使本帧没有增量也要处理项终态。
+                    if getattr(event, "type", None) == "response.output_item.done":
+                        receiver = confirmed_tool_receiver.get()
+                        if receiver is not None and model_call_id is not None and not part_state.responses_terminal:
+                            index = event.output_index
+                            call = part_state.responses_tool_calls.get(index)
+                            if index >= next_output and (call is None or call.item_confirmed):
+                                ready.add(index)
+                            while next_output in ready:
+                                ready.remove(next_output)
+                                call = part_state.responses_tool_calls.get(next_output)
+                                if call is not None:
+                                    await receiver(model_call_id, next_output, {
+                                        "type": "tool_call", "name": call.name, "id": call.call_id, "args": call.parsed,
+                                    })
+                                    call.parsed = None
+                                next_output += 1
+                    if generation_chunk is None:
+                        continue
                     if delta_sink is not None:
                         record_visible_model_text(generation_chunk.message.text)
                     if run_manager:

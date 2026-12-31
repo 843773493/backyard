@@ -37,7 +37,7 @@ from app.services.orchestration.background_work.compaction import (
     CompactionTaskHandler,
 )
 from app.services.orchestration.background_work.registry import BackgroundTaskRegistry
-from app.services.orchestration.execution_step.stream_bindings import CanonicalItemSink
+from app.services.orchestration.execution.stream_bindings import CanonicalItemSink
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.rollout_context.test_compaction_preparation import (
     compaction_runtime_case as compaction_runtime_case,  # noqa: PLC0414

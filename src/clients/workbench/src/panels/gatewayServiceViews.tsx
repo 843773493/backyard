@@ -1,4 +1,4 @@
-import GatewayChannelsPanel from '../../../web/src/components/workspace/gateway/channels/GatewayChannelsPanel.js';
+import ChannelMonitorPanel from '../../../web/src/components/workspace/gateway/channels/ChannelMonitorPanel.js';
 import WarmConfirmProvider from '../../../web/src/components/shell/WarmConfirmProvider.js';
 import PanelFeedback from '../../../web/src/components/feedback/PanelFeedback.js';
 import ListFeedback from '../../../web/src/components/feedback/ListFeedback.js';
@@ -13,7 +13,6 @@ import { IHoverService } from '../../upstream/src/vs/platform/hover/browser/hove
 import { IInstantiationService, type ServicesAccessor } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { SyncDescriptor } from '../../upstream/src/vs/platform/instantiation/common/descriptors.js';
 import { IKeybindingService } from '../../upstream/src/vs/platform/keybinding/common/keybinding.js';
-import { ILayoutService } from '../../upstream/src/vs/platform/layout/browser/layoutService.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
 import { INotificationService, Severity } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { IOpenerService } from '../../upstream/src/vs/platform/opener/common/opener.js';
@@ -58,7 +57,6 @@ class GatewayServiceView extends ViewPane {
     @IThemeService themes: IThemeService,
     @IHoverService hover: IHoverService,
     @ICommandService private readonly commands: ICommandService,
-    @ILayoutService private readonly workbenchLayout: ILayoutService,
     @ILogService private readonly log: ILogService,
     @INotificationService private readonly notifications: INotificationService,
   ) {
@@ -72,7 +70,7 @@ class GatewayServiceView extends ViewPane {
   protected override renderBody(container: HTMLElement): void {
     super.renderBody(container);
     container.style.height = '100%';
-    this.surface = this._register(new ReactSurface(container, [...productStyles, styles], message => this.log.error(message), this.workbenchLayout));
+    this.surface = this._register(this.instantiationService.createInstance(ReactSurface, container, [...productStyles, styles], message => this.log.error(message)));
     this.renderContent();
   }
 
@@ -106,12 +104,10 @@ class GatewayServiceView extends ViewPane {
         : <ListFeedback kind="loading" message={t('gateway.control.loadingPage')} />;
       const scopeKey = JSON.stringify([target.gateway_id, target.gateway_connection_id]);
       if (this.id === channelsViewId) {
-        body = visible && <WarmConfirmProvider><GatewayChannelsPanel key={scopeKey}
+        body = visible && <WarmConfirmProvider><ChannelMonitorPanel key={scopeKey}
           target={{ gateway_id: target.gateway_id, gateway_connection_id: target.gateway_connection_id }}
           revision={0} workspaces={snapshot.workspaces}
           onOpenAccount={id => void this.commands.executeCommand('backyard.settings.channels', target, id)
-            .catch(error => this.notifications.error(error))}
-          onInstallPlugins={() => void this.commands.executeCommand('backyard.plugins.openGateway', target)
             .catch(error => this.notifications.error(error))}
           onShowActions={(anchor, items) => this.menus.showContextMenu({ getAnchor: () => anchor,
             getActions: () => items.map(item => toAction({ id: item.id, label: item.label, enabled: item.enabled,

@@ -1,3 +1,5 @@
+import type { ThreadExecutionControlDTO } from "../../types/backend";
+import type { ConversationView } from "../../types/frontend";
 import { t } from "../../../../shared/core/i18n/index.js";
 import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { DEFAULT_BACKEND_PORT } from "../../api";
@@ -71,9 +73,10 @@ interface ComposerUserPreferences {
 
 export const ComposerUserPreferencesContext = React.createContext<ComposerUserPreferences | undefined>(undefined);
 
-function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, historyReadBlocked,
+function Composer({ threadId, onControlChange, onDraftReady, onReplayTurn, status, accessDenied, historyReadBlocked,
   predictionEvent, tabMovesFocus }: Pick<ChatTurnHandlers, "onReplayTurn"> & {
   accessDenied?: boolean; threadId?: string; onDraftReady?: (controller: ComposerEditorController | undefined) => void;
+  onControlChange?: (control: ThreadExecutionControlDTO | null) => void;
   historyReadBlocked?: boolean;
   predictionEvent?: string;
   tabMovesFocus?: () => boolean;
@@ -249,7 +252,12 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     sessionId: currentSessionId, threadId: threadId ?? state.currentSession?.thread_id ?? null,
     active: (status?.active ?? true) && !accessDenied && !historyReadBlocked, requireWrite: threadWrite?.require,
   });
-  const hasActiveJob = Boolean(executionControls.snapshot?.job_id);
+  const control = executionControls.snapshot;
+  useLayoutEffect(() => { onControlChange?.(control); }, [control, onControlChange]);
+  const hasActiveJob = Boolean(control?.job_id);
+  const pausedTurn = control?.execution_id && control.pause_id
+    ? observedConversations?.find(item => item.executionId === control.execution_id) : undefined;
+  const pauseText = pauseDescription(control, pausedTurn);
   useEffect(() => { if (executionControls.error) reportDiagnostic(executionControls.error); }, [executionControls.error, reportDiagnostic]);
   const refreshExecutionControls = () => {
     if (!backendBlocked) void executionControls.refresh().catch(() => {});
@@ -812,6 +820,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
   return (
     <>
       <footer className="composer">
+        {pauseText && <div className="thread-status-row" role="status">{pauseText}</div>}
         <MessageSubmissionRecovery port={state.apiPort ?? DEFAULT_BACKEND_PORT} backendBlocked={submitBlocked} requireWrite={threadWrite?.requireSubmit}
           received={received}
           startingSubmissionId={startingSubmissionId} selectionRevision={state.threadSelection?.revision}
@@ -1007,7 +1016,6 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
               ? "composer.slash.execute" : "composer.slash.submit") : undefined}
             hasActiveJob={hasActiveJob}
             stopPending={executionControls.pending}
-            pausing={executionControls.snapshot?.state === "pausing"}
             controlReady={executionControls.snapshot !== null}
             canResume={executionControls.snapshot?.can_resume ?? false}
             defaultStopAction={defaultStopAction}
@@ -1035,3 +1043,21 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
 }
 
 export default React.memo(Composer);
+
+function pauseDescription(control: ThreadExecutionControlDTO | null, turn?: ConversationView) {
+  if (!control?.advancement_paused || !control.pause_id) return;
+  if (!control.job_id) return t("composer.execution.queuePaused");
+  if (control.state === "paused" && !control.paused_at) return t("composer.execution.unpausable");
+  const stream = turn?.messageStream;
+  const aligned = stream?.connectionStatus === "connected" && stream.streamStatus === "open"
+    && !stream.protocolError && !stream.failure;
+  if (control.state === "paused") {
+    const waiting = aligned ? stream.waitingToolCount : undefined;
+    return waiting ? t("composer.execution.waitingTools", waiting) : t("composer.execution.paused");
+  }
+  const tools = control.tools_in_flight;
+  const model = control.model_in_flight;
+  if (!aligned || tools == null || model == null) return t("composer.execution.pausing");
+  if (tools > 0) return t(model ? "composer.execution.waitBoth" : "composer.execution.waitTools", tools);
+  return t(model ? "composer.execution.waitModel" : "composer.execution.pausing");
+}

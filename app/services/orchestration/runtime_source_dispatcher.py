@@ -239,8 +239,8 @@ class RuntimeSourceDispatcher:
             digest = runtime_source_operation_digest(pause.session_id, pause.thread_id, pause.pause_id)
             job_id = f"rjob_{digest}"
             notice = runtime_context_decision(
-                pause.session_id, pause.thread_id, message, source_id="execution_resume",
-                item_id=f"item-resume-{digest}", context_mode="event",
+                pause.session_id, pause.thread_id, message, source_id=f"execution_resume:{pause.execution_id}",
+                item_id=f"item-resume-{pause.execution_id}", context_mode="event",
             )
             async with self._sessions.session_write_admission(pause.session_id, thread_id=pause.thread_id):
                 self._saver.resume_turn(

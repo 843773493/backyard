@@ -59,6 +59,7 @@ def _attach_asset(*, kind: str, path: str) -> FileResponse:
     fixed.update({
         "": client / "index.html", "index.html": client / "index.html",
         "main.js": client / "main.js", "styles.css": client / "styles.css",
+        "resourceUri.js": client.parent / "resourceUri.js",
         "serviceAddress.js": client.parent / "serviceAddress.js",
         "shared/resourceAppearance.js": root / "src/shared/resourceAppearance.js",
         "shared/resourceAppearance.css": root / "src/shared/resourceAppearance.css",

@@ -406,15 +406,18 @@ class RolloutCheckpointSaver(
     def transcript_item_anchors(
         self, session_id: str, thread_id: str, candidates: Mapping[str, tuple[str, dict[str, object]]],
         *, checkpoint_ns: str, transcript: TranscriptCommit | None = None,
+        pending: Mapping[str, object] | None = None,
     ) -> dict[str, dict[str, object]]:
         """只为已提交且被实际来源 view 选中的 Item 发布定位。"""
-        if not candidates:
+        if not candidates and not pending:
             return {}
         if transcript is None:
             # 未知工具终态及冷恢复由独立的提交入口核验，按原快照读取展示定位。
             with self._context_reader.open_snapshot(session_id, thread_id, checkpoint_ns) as snapshot:
                 view_id = self._context_reader.active_view_id(snapshot)
                 revision = snapshot.manifest.history_view_revision
+                if pending:
+                    candidates = TranscriptCommit.pending_coordinates(snapshot.connection, pending)
                 selected = TranscriptCommit.selected_items(snapshot.connection, view_id, tuple(candidates))
         else:
             if transcript.version is None:

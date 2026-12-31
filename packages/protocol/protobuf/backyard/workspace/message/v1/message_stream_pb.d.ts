@@ -345,6 +345,11 @@ export declare type ToolItemAnchor = Message<"backyard.workspace.message.v1.Tool
    * @generated from field: optional string carrier_type = 4;
    */
   carrierType?: string | undefined;
+
+  /**
+   * @generated from field: optional string tool_attempt_id = 5;
+   */
+  toolAttemptId?: string | undefined;
 };
 
 /**
@@ -402,6 +407,11 @@ export declare type CommittedToolItems_Item = Message<"backyard.workspace.messag
    * @generated from field: optional string carrier_type = 4;
    */
   carrierType?: string | undefined;
+
+  /**
+   * @generated from field: optional string tool_attempt_id = 5;
+   */
+  toolAttemptId?: string | undefined;
 };
 
 /**
@@ -562,6 +572,13 @@ export declare type ToolCall = Message<"backyard.workspace.message.v1.ToolCall">
    * @generated from field: backyard.workspace.message.v1.ToolItemAnchor result_anchor = 18;
    */
   resultAnchor?: ToolItemAnchor | undefined;
+
+  /**
+   * 由模型响应的正式采用边界确认，与参数是否可解析无关。
+   *
+   * @generated from field: optional bool adopted = 19;
+   */
+  adopted?: boolean | undefined;
 };
 
 /**
@@ -613,6 +630,11 @@ export declare type ToolCallDelta = Message<"backyard.workspace.message.v1.ToolC
    * @generated from field: optional int32 provider_call_index = 8;
    */
   providerCallIndex?: number | undefined;
+
+  /**
+   * @generated from field: optional bool adopted = 9;
+   */
+  adopted?: boolean | undefined;
 };
 
 /**
@@ -1476,6 +1498,11 @@ export declare type ActiveState = Message<"backyard.workspace.message.v1.ActiveS
    * @generated from field: optional string tool_attempt_id = 16;
    */
   toolAttemptId?: string | undefined;
+
+  /**
+   * @generated from field: optional string outcome = 17;
+   */
+  outcome?: string | undefined;
 };
 
 /**
@@ -1545,6 +1572,55 @@ export declare type RecoveryState = Message<"backyard.workspace.message.v1.Recov
  * Use `create(RecoveryStateSchema)` to create a new message.
  */
 export declare const RecoveryStateSchema: GenMessage<RecoveryState>;
+
+/**
+ * 同一 execution 和 stream_epoch 内已从活动展示移交的可见行。
+ * 只说明这个水位前已移交的数量，不能与历史页的同一批成员再次相加。
+ *
+ * @generated from message backyard.workspace.message.v1.StreamHistoryHandoff
+ */
+export declare type StreamHistoryHandoff = Message<"backyard.workspace.message.v1.StreamHistoryHandoff"> & {
+  /**
+   * @generated from field: string view_id = 1;
+   */
+  viewId: string;
+
+  /**
+   * @generated from field: int64 view_revision = 2;
+   */
+  viewRevision: bigint;
+
+  /**
+   * @generated from field: int64 snapshot_seq = 3;
+   */
+  snapshotSeq: bigint;
+
+  /**
+   * @generated from field: int64 tool_count = 4;
+   */
+  toolCount: bigint;
+
+  /**
+   * @generated from field: int64 reasoning_count = 5;
+   */
+  reasoningCount: bigint;
+
+  /**
+   * @generated from field: int64 subcall_count = 6;
+   */
+  subcallCount: bigint;
+
+  /**
+   * @generated from field: int64 item_count = 7;
+   */
+  itemCount: bigint;
+};
+
+/**
+ * Describes the message backyard.workspace.message.v1.StreamHistoryHandoff.
+ * Use `create(StreamHistoryHandoffSchema)` to create a new message.
+ */
+export declare const StreamHistoryHandoffSchema: GenMessage<StreamHistoryHandoff>;
 
 /**
  * @generated from message backyard.workspace.message.v1.StreamSnapshot
@@ -1669,6 +1745,11 @@ export declare type StreamSnapshot = Message<"backyard.workspace.message.v1.Stre
    * @generated from field: string stream_epoch = 24;
    */
   streamEpoch: string;
+
+  /**
+   * @generated from field: optional backyard.workspace.message.v1.StreamHistoryHandoff history_handoff = 25;
+   */
+  historyHandoff?: StreamHistoryHandoff | undefined;
 };
 
 /**
@@ -1765,6 +1846,11 @@ export declare type MessageStreamEvent = Message<"backyard.workspace.message.v1.
    * @generated from field: optional string execution_id = 17;
    */
   executionId?: string | undefined;
+
+  /**
+   * @generated from field: optional backyard.workspace.message.v1.StreamHistoryHandoff history_handoff = 18;
+   */
+  historyHandoff?: StreamHistoryHandoff | undefined;
 
   /**
    * @generated from oneof backyard.workspace.message.v1.MessageStreamEvent.payload

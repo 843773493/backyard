@@ -102,6 +102,14 @@ class ToolConfirmationMiddleware(HumanInTheLoopMiddleware):
             return tool_call
         return ToolCall(name=tool_name, args=arguments, id=tool_call["id"], type="tool_call")
 
+    def review_target(self, call: ToolCall) -> tuple[ToolCall, InterruptOnConfig] | None:
+        if (config := self.interrupt_on.get(call["name"])) is not None:
+            return call, config
+        target = self._target(call)
+        if target["name"] in self._confirmation_tool_names:
+            return target, InterruptOnConfig(allowed_decisions=["approve", "edit", "reject", "respond"])
+        return None
+
     def _select(
         self, state: AgentState,
     ) -> tuple[AIMessage | None, list[tuple[ToolCall, ToolCall, InterruptOnConfig]], dict[str, str | ToolMessage]]:
@@ -117,10 +125,8 @@ class ToolConfirmationMiddleware(HumanInTheLoopMiddleware):
         for call in assistant.tool_calls if assistant else ():
             if call["id"] in settled:
                 continue
-            if (config := self.interrupt_on.get(call["name"])) is not None:
-                selected.append((call, call, config))
-            elif (target := self._target(call))["name"] in self._confirmation_tool_names:
-                selected.append((call, target, InterruptOnConfig(allowed_decisions=["approve", "edit", "reject", "respond"])))
+            if review := self.review_target(call):
+                selected.append((call, *review))
         descriptions: dict[str, str | ToolMessage] = {}
         if selected and (admission := current_execution_admission()) is not None and admission.execution_origin == "internal":
             for call, _, _ in selected:

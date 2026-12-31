@@ -67,6 +67,10 @@ class _Candidate:
     observing: asyncio.Event | None = None
 
 
+class ThreadRecoveryPendingError(RuntimeError):
+    """单个 Thread 未完成对账，其他 Thread 仍可准入。"""
+
+
 class RecoveryOwnershipError(RuntimeError):
     """同一工作区仍持有活动写权，禁止继续开放新执行。"""
 
@@ -219,8 +223,9 @@ class ThreadRecovery:
                 await asyncio.shield(inflight)
             if prior is None or self._failures.get(key) is prior:
                 await asyncio.shield(self._launch(key))
-        if (failure := self._failures.get(key)) is not None:
-            raise RuntimeError(f"Thread 对账未完成，修复后重试: {failure}")
+        # 故障由原状态入口公开。并发等到故障的只读观察和故障已知后的观察保持一致。
+        if not observe and (failure := self._failures.get(key)) is not None:
+            raise ThreadRecoveryPendingError(f"Thread 对账未完成，修复后重试: {failure}")
 
     async def pending_keys(self) -> tuple[Key, ...]:
         """排空已关闭准入时，只从持久候选获取尚待核实的身份。"""

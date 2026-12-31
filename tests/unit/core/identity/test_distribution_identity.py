@@ -13,6 +13,7 @@ from app.core.distribution_identity import (
     MANIFEST_ENV,
     encode_version,
     load_distribution_id,
+    load_distribution_identity,
 )
 from app.core.resource_uri import (
     parse_resource_uri,
@@ -224,8 +225,8 @@ def test_legal_manifest_yields_grammar_valid_scope_id(
 ) -> None:
     """输出必须能作为真实 URI scope_id 被 parse_resource_uri 解析（接上真实 grammar）。"""
     manifest = _valid_manifest(tmp_path, distribution=distribution, version=version)
-    distribution_id = load_distribution_id(manifest)
-    assert distribution_id == expected
+    identity = load_distribution_identity(manifest)
+    assert identity.distribution_id == expected
     other_install = tmp_path / "other-install"
     other_install.mkdir()
     other_manifest = _valid_manifest(
@@ -233,10 +234,10 @@ def test_legal_manifest_yields_grammar_valid_scope_id(
     )
     assert load_distribution_id(other_manifest) == expected
     uri = skill_display_uri(
-        scope="inline", scope_id=distribution_id, skill_name="gateway-context"
+        scope="inline", scope_id=identity.distribution, skill_name="gateway-context"
     )
     parsed = parse_resource_uri(uri)
     assert parsed.scope == "inline"
-    assert parsed.scope_id == distribution_id
+    assert parsed.scope_id == distribution
     assert parsed.kind == "skills"
     assert parsed.logical_name == "gateway-context"

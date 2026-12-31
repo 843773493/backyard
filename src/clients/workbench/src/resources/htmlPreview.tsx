@@ -60,7 +60,7 @@ export function HtmlPreview({ workspace, path, thread, onError, editor }: {
         queued = false;
         if (!browser || disposed) return browser;
         try {
-          return await navigateHtmlBrowser(0, workspace, browser, path, thread);
+          return await navigateHtmlBrowser(0, workspace, browser, path);
         } catch (cause) {
           report.current(errorMessage(cause));
           return browser;
@@ -72,7 +72,7 @@ export function HtmlPreview({ workspace, path, thread, onError, editor }: {
       listener?.dispose();
       // 即使用户在 Chromium 启动期间关闭预览，迟到的创建回执仍要交回原 owner 停止。
       void pending.then(browser => {
-        if (browser) return controlWorkspaceResource(0, workspace, browser, 'stop', thread);
+        if (browser) return controlWorkspaceResource(0, workspace, browser, 'stop');
       }).catch(cause => report.current(errorMessage(cause)));
     };
   }, [workspace, path, thread, editor]);
@@ -80,6 +80,6 @@ export function HtmlPreview({ workspace, path, thread, onError, editor }: {
   if (!browserId) return <div className="workspace-preview-empty" role="status">{t('workspace.preview.loadingFile')}</div>;
   return <WorkspaceRuntimePreviewArea browserChrome="editor" browserWorkspaceTarget={workspace}
     tab={{ previewType: 'browser', path, name: path.split('/').at(-1)!, browserId,
-      attachUrl: buildGatewayAttachUrl('browser', workspace, browserId, true, thread) + '#follow-window' }}
+      attachUrl: buildGatewayAttachUrl('browser', workspace, browserId, true) + '#follow-window' }}
     onClose={async () => {}} />;
 }

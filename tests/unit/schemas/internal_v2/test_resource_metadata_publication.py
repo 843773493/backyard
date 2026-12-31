@@ -45,8 +45,8 @@ def resource(request: pytest.FixtureRequest) -> Resource:
             name="终端", status="running", created_at=datetime.fromisoformat(stamp), updated_at=datetime.fromisoformat(stamp))
     return WorkspaceResourceDTO.model_validate({"resource_id": "terminal-test", "workspace_id": WORKSPACE_ID,
         "kind": "terminal", "retention_scope": "thread", "source_thread": {"session_id": SESSION_A, "thread_id": THREAD_A},
-        "thread_associations": [], "owner_revision": 1, "status": "running", "reconciliation_status": "verified",
-        "unattached_since": None, "reclaim_at": None, "available_actions": [], "metadata": {},
+        "owner_revision": 1, "status": "running", "reconciliation_status": "verified",
+        "available_actions": [], "metadata": {},
         "created_at": stamp, "updated_at": stamp, "error": None})
 
 

@@ -19,7 +19,7 @@ Linux 僵尸断言只描述 Linux 的回收语义；Windows 用原生 `taskkill 
 
 Linux的SIGTERM后代场景由真实受控根进程在信号处理期间fork，同session后代忽略SIGTERM；停止返回后独立枚举进程表核对没有仍在执行的成员。测试父进程以subreaper回收自己产生的根与后代，失败收尾只操作本例隔离的进程组，不把该边界测试称为完整PTY或Backend重启验收。
 
-`test_operation_receipts.py`通过正式Session、消息附件上传、Terminal创建及原工具operation生成真实Node/PTY/HTTP状态，明确注入回执版本／核实状态或账本通知／日志故障。错误回执保留精确原lease和目录占用；显式管理停止核实后才结清，未修改的工作副本由原附件owner立即释放，真实命令生成的脚本与结果保留。独立终态场景暂停steering轮询，由完成查询独占提交真实外部停止事实，仍保留workspace记录与关联；通知或日志故障不改变已提交的结算，核对冷账本和物理工作副本。suite `integration-terminal-operation-receipts`显式选择原7场景，固定90秒/4GiB；`integration-terminal-lease-notifications`选择通知失败及通知／日志双重故障2场景，固定60秒/4GiB，两组复用同一场景实现并串行运行。支持Linux和Windows，实机结论以各平台原始结果为准；原生PTY以回车提交命令，不替代Gateway/Web、独立Backend重启或完整旧代接管验收。
+`test_operation_receipts.py`通过正式Session、消息附件上传、Terminal创建及原工具operation生成真实Node/PTY/HTTP状态，明确注入回执版本／核实状态或账本通知／日志故障。错误回执保留精确原lease和目录占用；显式管理停止核实后才结清，未修改的工作副本由原附件owner立即释放，真实命令生成的脚本与结果保留。独立终态场景暂停steering轮询，由完成查询独占提交真实外部停止事实，仍保留工作区记录与创建来源；通知或日志故障不改变已提交的结算，核对冷账本和物理工作副本。suite `integration-terminal-operation-receipts`显式选择原7场景，固定90秒/4GiB；`integration-terminal-lease-notifications`选择通知失败及通知／日志双重故障2场景，固定60秒/4GiB，两组复用同一场景实现并串行运行。支持Linux和Windows，实机结论以各平台原始结果为准；原生PTY以回车提交命令，不替代Gateway/Web、独立Backend重启或完整旧代接管验收。
 
 - `test_terminal_shutdown_signals.py` 核实排队创建和迟到就绪复用同一关闭任务，正常退出确认实际 PTY 终止，还覆盖致命错误的退出码。
 - `test_terminal_startup_cleanup.py` 在原生 PTY 启动后、业务就绪前注入故障。覆盖原生退出回执、首次停止失败后同身份重试、拒绝 cwd 时没有子进程，以及相邻终端不受影响。

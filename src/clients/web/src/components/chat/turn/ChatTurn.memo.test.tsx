@@ -7,6 +7,16 @@ import { chatTurnProps, conversation } from "./chatTurnTestFixtures";
 import { ChatItemMenuContext, type ChatItemMenuRequest } from "../itemContextMenu";
 
 describe("ChatTurn memo 比较", () => {
+  test("同一历史页补齐组统计时刷新摘要", () => {
+    const previous = conversation("done");
+    const counts = { reasoning_count: 2, tool_count: 16, subcall_count: 1 };
+    const stats = { duration_ms: 150, item_count: 34, counts };
+    const props = chatTurnProps({ ...previous, activityStats: stats });
+    expect(areChatTurnPropsEqual(props, { ...props, conversation: {
+      ...props.conversation, activityStats: { ...stats, groups: { first: counts } },
+    } })).toBe(false);
+  });
+
   test.each(["终态帧", "同序号失败详情"])("Job 已失败后立即显示后到的消息流%s", (phase) => {
     const previous = conversation("error", "job_failed");
     previous.displayMode = "live";

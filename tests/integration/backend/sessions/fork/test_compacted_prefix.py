@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -495,6 +496,7 @@ async def test_edit_turn_preserves_only_agents_changes_before_replay(source_case
     path = case.workspace / "AGENTS.md"
     calls = await case.plan(session, [{"content": f"回退回答{i}"} for i in range(5)])
     for version in "ABC":
+        _write_catalog(case.workspace, version)
         path.write_text(f"回退规则{version}", encoding="utf-8")
         sent = await _send(case, session, f"回退问题{version}")
         thread = (await _job(case, sent["job_id"]))["thread_id"]
@@ -502,6 +504,7 @@ async def test_edit_turn_preserves_only_agents_changes_before_replay(source_case
     assert len(original) == 2 and original[0].body == "回退规则A"
     assert apply_source_unified_diff(original[0].body, original[1].body) == "回退规则B"
     _retire_request(case, session, thread, calls[1])
+    _write_catalog(case.workspace, "D")
     path.write_text(current, encoding="utf-8")
     response = await case.client.post(
         f"/api/v1/sessions/{session}/messages/{sent['message_id']}/replay",
@@ -511,6 +514,7 @@ async def test_edit_turn_preserves_only_agents_changes_before_replay(source_case
     await _job(case, accepted["job_id"])
     edited = case.request(calls[3])
     case.write_actual("edit-source-cut", edited)
+    assert _catalog_history(edited) == "ABD"
     wire = _wire_text(edited["messages"])
     assert "回退规则C" not in wire and "回退问题C" not in wire
     assert "回退回答1" in wire and "编辑后问题" in wire
@@ -529,6 +533,7 @@ async def test_edit_turn_preserves_only_agents_changes_before_replay(source_case
         json={"action": "regenerate", "acknowledge_context_only": True})
     await _job(case, response.raise_for_status().json()["data"]["job_id"])
     assert _agents_blocks(case.request(calls[4])) == blocks
+    assert _catalog_history(case.request(calls[4])) == "ABD"
 
 
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
@@ -542,6 +547,7 @@ async def test_compaction_checks_baseline_before_commit_and_preserves_tail(
     calls = await case.plan(session, [{"content": f"记录{i}" + "已有工作记录。" * 160} for i in range(6)])
     for index in range(6):
         if index in (0, 1, 5):
+            _write_catalog(case.workspace, "ABC"[min(index, 2)])
             rules.write_text(("规则A", "规则B", "规则C" if active else "")[min(index, 2)], encoding="utf-8")
         sent = await _send(case, session, f"历史问题{index}")
         thread = (await _job(case, sent["job_id"]))["thread_id"]
@@ -590,10 +596,12 @@ async def test_compaction_checks_baseline_before_commit_and_preserves_tail(
     # 旧候选已合法提交，首次重建时才发布 D，不绕过生成任务的来源版本约束。
     if active:
         rules.write_text("规则D", encoding="utf-8")
+    _write_catalog(case.workspace, "D")
     sent = await _send(case, session, "采用摘要后继续")
     await _job(case, sent["job_id"])
     request = case.request(final)
     case.write_actual("adopt-rebuild", request)
+    assert _catalog_history(request) == "BCD"
     wire = _wire_text(request["messages"])
     assert wire.count("已整理旧记录。") == 1
     assert sum(message["role"] == "system" for message in request["messages"]) == 1
@@ -608,11 +616,31 @@ async def test_compaction_checks_baseline_before_commit_and_preserves_tail(
         assert "规则B" not in wire and "规则A" not in wire
 
 
-def _agents_blocks(request):
+def _write_catalog(workspace: Path, version: str) -> None:
+    skill = workspace / ".bkyd/skills/cut-probe/SKILL.md"
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    skill.write_text(f"---\nname: cut-probe\ndescription: 目录切点{version}\n---\n测试内容\n", encoding="utf-8")
+
+
+def _catalog_history(request):
+    versions = []
+    for block in _agents_blocks(request, "instruction:skill-catalog"):
+        if not versions:
+            assert block.representation == "full"
+            current = block.body
+        else:
+            assert block.representation == "unified_diff"
+            current = apply_source_unified_diff(current, block.body)
+        line, = [line for line in current.splitlines() if "目录切点" in line]
+        versions.append(line.split("目录切点")[1][0])
+    return "".join(versions)
+
+
+def _agents_blocks(request, source_id=WORKSPACE_AGENTS_SOURCE_ID):
     return [block for message in request["messages"]
             if isinstance(message["content"], str) and message["content"].startswith("<context_sources")
             for block in parse_source_blocks(message["content"], expected_version=4)
-            if block.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
+            if block.source_identity == source_id]
 
 
 async def _final_point(case: RuntimeSourceCase, session: str, thread: str, ingress: str, *, quick: bool = True):

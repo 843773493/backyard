@@ -135,7 +135,7 @@ test("短命令等待退出时放开创建锁，已发传输票据不能直接�
   try {
     const second = await manager.create({ ...options, terminalId: `term_${randomUUID().replaceAll("-", "")}` });
     assert.equal(second.status, "running");
-    const grant = manager.issueTransportGrant(terminalId, { ownerRevision: 1, association: null });
+    const grant = manager.issueTransportGrant(terminalId, { ownerRevision: 1 });
     manager.consumeTransportGrant(terminalId, grant.grant_token);
   } finally {
     exit.resolve();
@@ -673,19 +673,19 @@ test("grant 一次消费，过期或 owner 版本变化立即失效", async () =
     reconciliation_status: "verified", cwd_relative: ".", status: "running",
   } });
   manager.terminalsById.set(id, terminal);
-  const first = manager.issueTransportGrant(id, { ownerRevision: 1, association: "opaque-owner-ref" });
-  assert.equal(manager.consumeTransportGrant(id, first.grant_token).association, "opaque-owner-ref");
+  const first = manager.issueTransportGrant(id, { ownerRevision: 1 });
+  assert.equal(manager.consumeTransportGrant(id, first.grant_token).transportOwnerRevision, 1);
   assert.throws(() => manager.consumeTransportGrant(id, first.grant_token), /已消费/);
-  const wrongIdentity = manager.issueTransportGrant(id, { ownerRevision: 1, association: null });
+  const wrongIdentity = manager.issueTransportGrant(id, { ownerRevision: 1 });
   assert.throws(() => manager.consumeTransportGrant("other", wrongIdentity.grant_token), /无效/);
   assert.throws(() => manager.consumeTransportGrant(id, wrongIdentity.grant_token), /已消费/);
-  const expired = manager.issueTransportGrant(id, { ownerRevision: 1, association: null });
+  const expired = manager.issueTransportGrant(id, { ownerRevision: 1 });
   manager.transportGrants.get(expired.grant_token).expiresAtUnixMs = Date.now() - 1;
   assert.throws(() => manager.consumeTransportGrant(id, expired.grant_token), /过期/);
-  const old = manager.issueTransportGrant(id, { ownerRevision: 1, association: null });
-  await manager.syncOwnerRevision(id, 2, [null]);
+  const old = manager.issueTransportGrant(id, { ownerRevision: 1 });
+  await manager.syncOwnerRevision(id, 2);
   assert.throws(() => manager.consumeTransportGrant(id, old.grant_token), /无效/);
-  assert.throws(() => manager.issueTransportGrant(id, { ownerRevision: 1, association: null }), /revision 冲突/);
+  assert.throws(() => manager.issueTransportGrant(id, { ownerRevision: 1 }), /revision 冲突/);
 });
 
 test("同轮保存只写最终状态，全部等待方在写入完成后返回", async () => {

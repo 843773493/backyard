@@ -67,7 +67,7 @@ async def test_pending_creation_requires_exact_durable_receipt_and_new_managemen
     result = await owner.command(rid, action="stop", expected_revision=1,
         holder_id="request:cancel-retry", operation_id="cancel-retry")
     assert result["status"] == "deleted" and result["reconciliation_status"] == "verified"
-    assert result["thread_associations"] == [] and result["available_actions"] == []
+    assert "thread_associations" not in result and result["available_actions"] == []
     source = result["source_thread"]
     assert isinstance(source, dict) and source["session_id"] == SESSION_A
     assert not resource_owner.leases.leases_for_resource(rid)
@@ -108,7 +108,7 @@ async def test_unverified_native_start_keeps_creation_intent_until_management_ca
     owner = resource_owner.restart()
     restored = await owner.get_resource(rid)
     assert restored["status"] == "creating" and restored["reconciliation_status"] == "unknown"
-    assert restored["available_actions"] == (["stop", "terminal-appearance"] if owner.kind == "terminal" else ["stop"])
+    assert restored["available_actions"] == (["stop", "delete", "terminal-appearance"] if owner.kind == "terminal" else ["stop", "delete"])
     stored = owner._store.get(rid)
     assert stored is not None and stored.status == "creating"
     revision = stored.owner_revision

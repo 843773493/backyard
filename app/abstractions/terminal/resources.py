@@ -117,7 +117,7 @@ class TerminalTransport(ResourceTransport, Protocol):
     ) -> TerminalSnapshot: ...
 
     async def mark_terminal_backgrounded(
-        self, terminal_id: str, *, source_execution_id: str | None,
+        self, terminal_id: str,
     ) -> TerminalSnapshot: ...
 
     async def claim_terminal_completion_notification(

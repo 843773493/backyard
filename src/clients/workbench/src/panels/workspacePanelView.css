@@ -5,6 +5,8 @@
 .workspace-browser-panel { container: browser-panel / inline-size; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
 .workspace-browser-content { display: flex; flex: 1; min-width: 0; min-height: 0; }
 .workspace-browser-list { flex: 0 1 min(36%, 320px); min-width: 180px; box-sizing: border-box; overflow: auto; }
+/* 错误详情仍可操作，避免覆盖首行的更多菜单或预览工具栏。 */
+.workspace-browser-panel > .panel-corner-feedback + .workspace-browser-content { margin-inline-end: 36px; }
 .workspace-browser-content > .workspace-runtime-preview { flex: 1; min-width: 0; height: 100%; }
 
 .workspace-panel-problem { position: absolute; inset-block-start: 2px; inset-inline-end: 4px; z-index: 2; }

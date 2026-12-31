@@ -122,7 +122,7 @@ async def test_malformed_list_and_grant_fail_at_protocol_boundary(
         if operation == "list":
             await browser_plugin_client.list_resources()
         else:
-            await browser_plugin_client.issue_transport_grant("browser_1", owner_revision=1, association=None)
+            await browser_plugin_client.issue_transport_grant("browser_1", owner_revision=1)
     assert str(caught.value) == f"浏览器管理器响应协议错误: stage={stage}；请查看工作区浏览器服务日志"
     diagnostic, = [record for record in caplog.records if "Browser 传输响应协议错误" in record.getMessage()]
     assert diagnostic.args[-1] == (response if operation == "list" else None)
@@ -169,16 +169,16 @@ async def test_revision_sync_rejects_a_snapshot_for_another_identity_or_version(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("for_stop, retained", [(False, None), (True, None), (True, []), (False, ["session/thread", None])])
+@pytest.mark.parametrize("for_stop", [True, False])
 async def test_revision_sync_consumes_the_complete_successful_snapshot(
-    browser_plugin_client: BrowserPluginClient, revision_receipt: dict[str, object], resource_http, for_stop: bool, retained,
+    browser_plugin_client: BrowserPluginClient, revision_receipt: dict[str, object], resource_http, for_stop: bool,
 ) -> None:
     def respond(request: httpx.Request) -> httpx.Response:
-        assert json.loads(request.content) == {"owner_revision": 2, "for_stop": for_stop, "retained_associations": retained}
+        assert json.loads(request.content) == {"owner_revision": 2, "for_stop": for_stop}
         return httpx.Response(200, json={"data": revision_receipt})
 
     resource_http(respond)
-    await browser_plugin_client.sync_owner_revision("browser_1", 2, for_stop=for_stop, retained_associations=retained)
+    await browser_plugin_client.sync_owner_revision("browser_1", 2, for_stop=for_stop)
 
 
 @pytest.mark.asyncio
@@ -217,7 +217,7 @@ async def test_valid_grant_rejection_has_explicit_transport_type(
 ) -> None:
     resource_http(lambda request: httpx.Response(409, json=grant_rejection_payload))
     with pytest.raises(ResourceTransportGrantRejected) as rejected:
-        await browser_plugin_client.issue_transport_grant("browser_test", owner_revision=2, association=None)
+        await browser_plugin_client.issue_transport_grant("browser_test", owner_revision=2)
     assert rejected.value.snapshot == grant_rejection_payload["browser"]
 
 
@@ -244,4 +244,4 @@ async def test_untrusted_409_is_not_deterministic_grant_rejection(
     target[field] = value
     resource_http(lambda request: httpx.Response(409, json=grant_rejection_payload))
     with pytest.raises((BrowserRequestError, ValueError, TypeError)):
-        await browser_plugin_client.issue_transport_grant("browser_test", owner_revision=2, association=None)
+        await browser_plugin_client.issue_transport_grant("browser_test", owner_revision=2)

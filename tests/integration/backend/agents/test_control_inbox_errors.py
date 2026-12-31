@@ -48,7 +48,7 @@ async def test_control_state_rejection_keeps_locations_out_of_execution_records(
     container = case.runner.container
     jobs = container.job_service
     assert isinstance(jobs, JobService)
-    runner = container.agent_execution_service._step_runner
+    runner = container.agent_execution_service._execution_runner
     resolve = runner.ports.control_inbox_state_path
     damaged: list[tuple[Path, bytes]] = []
 

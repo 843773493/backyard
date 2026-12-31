@@ -34,6 +34,9 @@ from app.services.infrastructure.rollout_context.storage.catalog.turn_coordinate
 from app.services.infrastructure.rollout_context.storage.catalog.turn_projection_helpers import (
     _required_datetime,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.block_pages import (
+    page_in_set_sql,
+)
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_non_negative_int,
     strict_optional_non_negative_int,
@@ -51,6 +54,10 @@ if TYPE_CHECKING:
 _ACTIVITY_COORDINATES_SQL = load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/turn_activity_coordinates.sql",
 ).format(
+    group_stats=load_sql(
+        "app.services.infrastructure.rollout_context.storage", "migrations/history/activity_group_stats.sql",
+    ),
+    page_check=page_in_set_sql("refs", "(SELECT block_set_sequence FROM context_views WHERE view_id=:view_id)"),
     replacements=load_sql(
         "app.services.infrastructure.rollout_context.storage", "migrations/history/content_carrier_replacements.sql",
     ),
@@ -218,7 +225,7 @@ class TurnProjectionReadMixin:
         if not outline:
             body_kinds.update(kind for kind in ("tool_call", "tool_result") if include is None or kind in include)
         body_ids = []
-        for key, kind, *_, call_id, model_id in coordinates:
+        for key, kind, *_, call_id, model_id in (row[:14] for row in coordinates):
             if kind == "compaction_summary":
                 read_compaction = read_summary or (not outline and include is not None and "text" in include)
                 continue
@@ -238,11 +245,20 @@ class TurnProjectionReadMixin:
         if gaps:
             # 只在本页发现坏行时，沿同一选集重算统计，保留原分页坐标和未读取页的边界。
             activity_params["missing_item_ids"] = json.dumps(list(gaps))
-            rows = connection.execute(_ACTIVITY_COORDINATES_SQL, activity_params)
-        for row in rows:
-            if row[0] is None:
+            rows = connection.execute(_ACTIVITY_COORDINATES_SQL, activity_params).fetchall()
+        group_counts: dict[str, dict[str, object]] = {}
+        for index, row in enumerate(rows):
+            if row[14] is None:
+                continue
+            groups = group_counts.setdefault(row[5], {})
+            counts = {"tool_count": row[14], "reasoning_count": row[15], "subcall_count": row[16]}
+            if row[0] is not None:
+                if index < page_limit and row[1] in ("tool_call", "tool_result", "reasoning", "reasoning_summary"):
+                    groups[row[4]] = counts
+            else:
                 activity_bounds[row[5]] = (row[10], row[11])
                 activity_stats[row[5]] = {
+                    "counts": counts, "groups": groups,
                     "duration_ms": None,
                     "item_count": strict_non_negative_int(row[6], field="activity_stats.item_count"),
                     "first_item_sequence": strict_optional_non_negative_int(row[7], field="activity_stats.first_item_sequence"),
@@ -330,6 +346,7 @@ class TurnProjectionReadMixin:
                 "user_supplements": {},
                 "updated_at": updated_at,
                 "activity_stats": activity_stats.get(turn_id, {
+                    "counts": None if input_preview else {"tool_count": 0, "reasoning_count": 0, "subcall_count": 0},
                     "duration_ms": None,
                     "item_count": 0,
                     "first_item_sequence": None,

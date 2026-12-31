@@ -832,7 +832,7 @@ class PluginInventoryResultDTO(_message.Message):
     def __init__(self, packages: _Optional[_Iterable[_Union[InstalledPluginPackageDTO, _Mapping]]] = ..., sources: _Optional[_Union[PluginSourceStatusDTO, _Mapping]] = ..., runtime_catalog: _Optional[_Union[RuntimePluginCatalog, _Mapping]] = ..., gateway_id: _Optional[str] = ...) -> None: ...
 
 class PluginSlotStatusDTO(_message.Message):
-    __slots__ = ("binding", "revision", "state", "error", "declarative", "instance", "gateway_id", "instance_scope", "log_id", "workspace_instance_id", "workspace_attempt_id", "workspace_config_revision", "attempt_id", "operation_id")
+    __slots__ = ("binding", "revision", "state", "error", "declarative", "instance", "gateway_id", "instance_scope", "log_id", "workspace_instance_id", "workspace_attempt_id", "workspace_config_revision", "attempt_id", "operation_id", "binding_uri")
     BINDING_FIELD_NUMBER: _ClassVar[int]
     REVISION_FIELD_NUMBER: _ClassVar[int]
     STATE_FIELD_NUMBER: _ClassVar[int]
@@ -847,6 +847,7 @@ class PluginSlotStatusDTO(_message.Message):
     WORKSPACE_CONFIG_REVISION_FIELD_NUMBER: _ClassVar[int]
     ATTEMPT_ID_FIELD_NUMBER: _ClassVar[int]
     OPERATION_ID_FIELD_NUMBER: _ClassVar[int]
+    BINDING_URI_FIELD_NUMBER: _ClassVar[int]
     binding: PluginBinding
     revision: str
     state: str
@@ -861,7 +862,8 @@ class PluginSlotStatusDTO(_message.Message):
     workspace_config_revision: str
     attempt_id: str
     operation_id: str
-    def __init__(self, binding: _Optional[_Union[PluginBinding, _Mapping]] = ..., revision: _Optional[str] = ..., state: _Optional[str] = ..., error: _Optional[str] = ..., declarative: _Optional[bool] = ..., instance: _Optional[_Union[PluginInstanceView, _Mapping]] = ..., gateway_id: _Optional[str] = ..., instance_scope: _Optional[str] = ..., log_id: _Optional[str] = ..., workspace_instance_id: _Optional[str] = ..., workspace_attempt_id: _Optional[str] = ..., workspace_config_revision: _Optional[str] = ..., attempt_id: _Optional[str] = ..., operation_id: _Optional[str] = ...) -> None: ...
+    binding_uri: str
+    def __init__(self, binding: _Optional[_Union[PluginBinding, _Mapping]] = ..., revision: _Optional[str] = ..., state: _Optional[str] = ..., error: _Optional[str] = ..., declarative: _Optional[bool] = ..., instance: _Optional[_Union[PluginInstanceView, _Mapping]] = ..., gateway_id: _Optional[str] = ..., instance_scope: _Optional[str] = ..., log_id: _Optional[str] = ..., workspace_instance_id: _Optional[str] = ..., workspace_attempt_id: _Optional[str] = ..., workspace_config_revision: _Optional[str] = ..., attempt_id: _Optional[str] = ..., operation_id: _Optional[str] = ..., binding_uri: _Optional[str] = ...) -> None: ...
 
 class PluginRuntimeStatusDTO(_message.Message):
     __slots__ = ("plugins", "configured_bindings", "workspace_configurations")

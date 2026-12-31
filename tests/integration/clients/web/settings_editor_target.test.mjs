@@ -1597,6 +1597,43 @@ scenario('凭据失效保留各管理目标并取消在途选择，页面 Gatewa
   } finally { for (const subscription of subscriptions) subscription.dispose(); auth.dispose(); context.dispose(); }
 });
 
+scenario('管理跳转只允许唯一登记或本人选定的连接，选择后复核归属', async () => {
+  const primary = { gateway_id: 'peer', gateway_connection_id: 'one', status: 'offline' };
+  const second = { gateway_id: 'peer', gateway_connection_id: 'two', status: 'connected' };
+  const other = { gateway_id: 'other', gateway_connection_id: 'three' };
+  const local = { gateway_id: 'here' };
+  const stable = { gateway_id: 'peer' };
+  const lifetime = { check() {}, entryGatewayId: 'here', signal: new AbortController().signal };
+  let directory = [other], pick;
+  const parsed = await source('src/workspace/managementTarget.ts', true);
+  const { resolveManagementTarget } = evaluate(parsed, ['resolveManagementTarget', 'registeredManagementTarget'], {
+    listManagementTargets: async signal => {
+      expect(signal).toBe(lifetime.signal);
+      if (directory instanceof Error) throw directory;
+      return directory;
+    },
+    pickManagementTarget: (_quick, _scope, choices) => {
+      expect(choices).toEqual([primary, second]);
+      return pick();
+    },
+  });
+  const resolve = target => resolveManagementTarget({}, 'extensions', target, lifetime);
+  expect(await resolve(local)).toMatchObject({ gateway_id: 'here', connection_kind: 'local' });
+  await expect(resolve(stable)).rejects.toThrow('尚未登记');
+  directory = [other, second];
+  expect(await resolve(stable)).toBe(second);
+  await expect(resolve(primary)).rejects.toThrow('原连接');
+  directory = [primary, second, other];
+  expect(await resolve(primary)).toBe(primary);
+  expect(await resolve(second)).toBe(second);
+  pick = () => undefined;
+  expect(await resolve(stable)).toBeUndefined();
+  pick = () => { directory = [primary, { ...second, gateway_id: 'other' }]; return second; };
+  await expect(resolve(stable)).rejects.toThrow('原连接');
+  directory = new Error('management unavailable');
+  await expect(resolve(second)).rejects.toThrow('management unavailable');
+});
+
 scenario('配置声明沿冻结目标读取并拒绝错误 Gateway 或 workspace 回执', async () => {
   const calls = [];
   let receipt = { gateway_id: 'gateway-B', workspace_id: 'workspace-B', plugins: [] };

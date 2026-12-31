@@ -5,7 +5,7 @@ import type { APIResponse } from "../../types/backend";
 import type { MessageStreamEvent, MessageStreamEventType } from "../../state/messageStream/index";
 import { stringValue } from "../../state/messageStream/state";
 import { isRecord } from "../../utils/jsonDisplay";
-import { validateMessageStreamSnapshotPayload } from "./messageStreamSnapshot";
+import { validateHistoryHandoff, validateMessageStreamSnapshotPayload } from "./messageStreamSnapshot";
 import { consumeRealtimeSubscription } from "./realtime";
 
 import type { TurnResponseItem } from "../../types/backend";
@@ -197,6 +197,7 @@ function validateMessageStreamEvent(value: unknown): MessageStreamEvent {
     turn_id: turnId,
     turn_stream_id: streamId,
     event_seq: eventSeq,
+    history_handoff: validateHistoryHandoff(value.history_handoff, eventSeq),
     emitted_at: stringValue(value.emitted_at) ?? undefined,
     workspace_id: stringValue(value.workspace_id) ?? undefined,
     model_call_id: stringValue(value.model_call_id) ?? undefined,

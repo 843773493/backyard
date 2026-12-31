@@ -1162,7 +1162,7 @@ test('已重试五次时父连接断开，待办只在重连实发时扣最后�
   expect(RealtimeTestSocket.sockets.at(-1)?.readyState).toBe(3);
 });
 
-test("会话两个 Thread 共用一份清单，精确解除关联，未知范围合并，底部观察独立退出", async () => {
+test("会话两个 Thread 共用一份清单，精确移除消失项，未知范围合并，底部观察独立退出", async () => {
   const workspace = gatewayWorkspaceKey({ gatewayId: "gateway-test", workspaceId: "00000000-0000-4000-8000-000000000001" });
   const subscriptions: string[] = [], releases: string[] = [], reads: string[][] = [];
   let session!: ReadableStreamDefaultController<Uint8Array>;

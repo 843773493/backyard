@@ -14,7 +14,7 @@ display/
 │   └── toolDisplay.test.ts
 ├── resourceDisplay.ts            会话资源分组、状态标签和详情行
 │   └── resourceDisplay.test.ts
-└── workspaceResourceDisplay.ts   Workspace DTO 到会话资源的转换及 Thread 关联
+└── workspaceResourceDisplay.ts   Workspace DTO 到会话资源的转换及创建来源
 ```
 
 先按输入数据归属选择模块：workspace DTO 转换走 `workspaceResourceDisplay`；已进入会话资源模型后的分组、名称和状态展示走 `resourceDisplay`。Trace 配对归 `state/trace/`，此处只整理已聚合事件的展示形状。

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import signal
 import sys
 import time
@@ -93,11 +94,12 @@ async def test_signal_shutdown_failure_keeps_the_original_owner_for_retry_and_co
     handle, client, root, run, artifacts = browser_service
     url, arrived, release = blocked_action
     browser_id = f"browser_{uuid4().hex}"
-    await client.create_browser(
+    created = await client.create_browser(
         browser_id=browser_id, owner_revision=1, title="信号关闭重试",
         url="data:text/html,%3Cinput%20id=field%20value=initial%3E",
     )
     running = asyncio.create_task(client.perform(browser_id, "run", {
+        "tab_id": created["active_page_id"],
         "code": f"await fetch({json.dumps(url)}); await page.locator('#field').fill('after-signal'); return 'completed';",
         "timeoutMs": 20000,
     }, actor="agent"))
@@ -112,11 +114,11 @@ async def test_signal_shutdown_failure_keeps_the_original_owner_for_retry_and_co
         state_file = root / ".bkyd/browser-manager/browsers.json"
         state_before = state_file.read_bytes()
         started = time.monotonic()
-        process.send_signal(requested_signal)
+        os.kill(process.pid, requested_signal)
         if signal_name == "SIGINT":
             # 原关闭仍在执行时的重复信号只等待同次关闭，不重复触发 Manager。
             await asyncio.sleep(0.1)
-            process.send_signal(requested_signal)
+            os.kill(process.pid, requested_signal)
         async with asyncio.timeout(8):
             while True:
                 assert process.poll() is None, "关闭未核实不能退出原 Browser owner"
@@ -139,7 +141,7 @@ async def test_signal_shutdown_failure_keeps_the_original_owner_for_retry_and_co
         assert browser_id in diagnostics
         # 串行请求可等待原队尾；放行原操作后再核对它被拒绝，不能由测试阻止原操作完成。
         denied_operation = asyncio.create_task(client.perform(
-            browser_id, "run", {"code": "throw new Error('不应执行');"}, actor="agent",
+            browser_id, "run", {"tab_id": created["active_page_id"], "code": "throw new Error('不应执行');"}, actor="agent",
         ))
         rejected_id = f"browser_{uuid4().hex}"
         with pytest.raises(BrowserRequestError) as rejected:
@@ -155,7 +157,7 @@ async def test_signal_shutdown_failure_keeps_the_original_owner_for_retry_and_co
         with pytest.raises(BrowserRequestError) as denied:
             await asyncio.wait_for(denied_operation, 5)
         assert denied.value.code == "browser_closing"
-        process.send_signal(requested_signal)
+        os.kill(process.pid, requested_signal)
         exit_code = await asyncio.to_thread(process.wait, timeout=8)
         assert exit_code == 128 + requested_signal
         stored = json.loads(state_file.read_text())
@@ -168,11 +170,15 @@ async def test_signal_shutdown_failure_keeps_the_original_owner_for_retry_and_co
         restarted_process = handle.runtime.slots[(handle.binding.package_id, handle.binding.plugin_id, handle.workspace_id)].process.process
         cold = await client.get_resource(browser_id)
         assert cold["browser_id"] == browser_id and cold["resource_state"] == "discarded"
+        await client.perform(browser_id, "wake", {}, actor="user:http")
+        awake = await client.get_resource(browser_id)
+        assert awake["active_page_id"] != created["active_page_id"]
         restored = await client.perform(browser_id, "run", {
+            "tab_id": awake["active_page_id"],
             "code": "return await page.locator('#field').inputValue();",
         }, actor="agent")
         assert restored["result"] == "after-signal"
-        restarted_process.send_signal(requested_signal)
+        os.kill(restarted_process.pid, requested_signal)
         assert await asyncio.to_thread(restarted_process.wait, timeout=8) == exit_code
         run.write_result("passed", {
             "signal": signal_name, "exit_code": exit_code, "browser_id": browser_id,
@@ -197,11 +203,12 @@ async def test_fatal_error_still_exits_when_manager_drain_fails(
     url, arrived, release = blocked_action
     browser_id = f"browser_{uuid4().hex}"
     marker = f"fatal-{fatal_kind}-{browser_id}"
-    await client.create_browser(browser_id=browser_id, owner_revision=1, title="致命错误退出", url="about:blank")
+    created = await client.create_browser(browser_id=browser_id, owner_revision=1, title="致命错误退出", url="about:blank")
     failure = f"new Error({json.dumps(marker)})"
     trigger = f"throw {failure};" if fatal_kind == "exception" else f"void Promise.reject({failure});"
     signal_code = "process.kill(process.pid, 'SIGTERM');" if signal_first else ""
     running = asyncio.create_task(client.perform(browser_id, "run", {
+        "tab_id": created["active_page_id"],
         # 由真实脚本触发 Node 未捕获错误；HTTP 屏障让同一次关闭遇到未排空执行。
         "code": f"{signal_code} setTimeout(() => {{ {trigger} }}, 100); await fetch({json.dumps(url)}); return 'late';",
         "timeoutMs": 20000,

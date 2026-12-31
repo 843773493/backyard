@@ -132,13 +132,67 @@ class ContextSourceManager(
             for state in self._sources.values()
         )
 
+    def frozen_baseline(
+        self, source_id: str, applied: str | None, latest: str | None, content: str | None,
+        read: Callable[[str], str | None],
+    ) -> str | None:
+        """优先复用采用位置的正文。调用方可在原 owner 的同一读快照中批量准备。"""
+        if applied is None:
+            return None
+        if applied == latest and content is not None:
+            return content
+        state = self._sources.get(source_id)
+        if state is not None and state.latest_visible_committed_revision == applied:
+            if state.latest_visible_committed_content is not None:
+                return state.latest_visible_committed_content
+            if state.descriptor and applied == state.descriptor.inactive_revision:
+                return ""
+        return read(applied)
+
+    def recover_baselines(
+        self, read: Callable[[ContextSourceDescriptor, str | None], tuple[str, object] | None], *,
+        inherit: bool, policy_keys: frozenset[str],
+    ) -> dict[str, tuple[str, str]]:
+        """普通来源只沿已采用的前驱取回缺失基准。分支前驱不改变目标的控制状态。"""
+        inherited = {}
+        for state in self._sources.values():
+            descriptor = state.descriptor
+            if (descriptor is None or not callable(descriptor.read_frozen)
+                    or descriptor.policy_key is not None and descriptor.policy_key not in policy_keys
+                    or state.latest_visible_committed_content is not None
+                    or not state.tracked and state.source_id not in self._pending):
+                continue
+            if state.latest_visible_committed_revision is None:
+                if not (inherit and descriptor.inherit_cut and state.tracked):
+                    continue
+                prior = read(descriptor, None)
+                if prior is None:
+                    continue
+                content = descriptor.read_frozen(prior[1])
+                if prior[0] == state.latest_revision:
+                    if content != state.latest_content:
+                        raise ValueError(f"source-identity-conflict: 切点版本正文冲突 {state.source_id}")
+                else:
+                    inherited[state.source_id] = (prior[0], content)
+                continue
+            # 撤回只发送停用说明，不取回已撤权的旧正文。
+            if state.latest_revision == descriptor.inactive_revision and descriptor.inactive_revision is not None:
+                continue
+
+            def resolve(revision: str, source=descriptor, decode=descriptor.read_frozen) -> str | None:
+                prior = read(source, revision)
+                return None if prior is None else decode(prior[1])
+
+            self.restore_committed_baseline(state.source_id, resolve)
+        return inherited
+
     def restore_committed_baseline(self, source_id: str, read_content: Callable[[str], str | None]) -> str | None:
         """只补齐已 applied revision 的内存正文；不改 observation、pending 或控制版本。"""
         state = self._sources[source_id]
         revision = state.latest_visible_committed_revision
         if revision is None or state.latest_visible_committed_content is not None:
             return state.latest_visible_committed_content
-        content = read_content(revision)
+        content = self.frozen_baseline(source_id, revision, state.latest_revision, state.latest_content, read_content)
         if content is None:
             return
         if not isinstance(content, str):

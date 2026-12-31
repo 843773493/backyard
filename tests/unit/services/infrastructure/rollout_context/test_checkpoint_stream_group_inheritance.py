@@ -28,7 +28,7 @@ from app.services.infrastructure.rollout_context.runtime.stream_accumulator impo
     CanonicalBlockAccumulator,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.view_items import store
-from app.services.orchestration.execution_step.stream_bindings import CanonicalItemSink
+from app.services.orchestration.execution.stream_bindings import CanonicalItemSink
 
 
 @pytest.fixture

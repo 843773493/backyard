@@ -19,8 +19,6 @@ from app.schemas.internal_v2.session_resource import (
 )
 from app.services.business.browser_resources.owner import BrowserResourceOwner
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
-from app.services.business.workspace_resources.owner import ResourceConflict
-from app.services.business.workspace_resources.records import ThreadRef
 from app.services.mapping import session_resource_mapper
 
 _ACTIVE_TERMINAL_STATUSES = frozenset({"created", "running"})
@@ -122,9 +120,9 @@ class TerminalResourceProvider:
 
     async def get_resource(self, session_id: str, resource_id: str) -> SessionResourceDTO:
         resource = await self._owner.get_resource(resource_id)
-        if not any(ref["session_id"] == session_id for ref in resource["thread_associations"]):
+        if resource["session_id"] != session_id:
             raise NotFoundError(f"Terminal 不属于当前 Session: {resource_id}")
-        return self._to_resource(resource, session_id)
+        return self._to_resource(resource)
 
     def changes(self, session_id: str):
         return self._owner.changes()
@@ -143,16 +141,9 @@ class TerminalResourceProvider:
                 raise
             return []
         return [
-            self._to_resource(terminal_resource_data, session_id)
+            self._to_resource(terminal_resource_data)
             for terminal_resource_data in terminal_resources
-            if any(
-                association["session_id"] == session_id
-                for association in terminal_resource_data["thread_associations"]
-            )
-            and (
-                include_history
-                or terminal_resource_data["status"] in _ACTIVE_TERMINAL_STATUSES
-            )
+            if include_history or terminal_resource_data["status"] in _ACTIVE_TERMINAL_STATUSES
         ]
 
     async def control(
@@ -164,23 +155,18 @@ class TerminalResourceProvider:
         operation_id: str,
     ) -> SessionResourceControlResultDTO:
         terminal_resource_data = await self._owner.get_resource(resource_id)
-        if not any(
-            association["session_id"] == session_id
-            for association in terminal_resource_data["thread_associations"]
-        ):
-            raise ValueError(f"Terminal 不属于当前 Session 的 Thread 关联: {resource_id}")
-        if action == "cancel":
+        if terminal_resource_data["session_id"] != session_id:
+            raise ValueError(f"Terminal 不属于当前 Session: {resource_id}")
+        if action in {"cancel", "delete"}:
             updated_terminal_resource = await self._owner.command(
                 resource_id,
-                action="stop",
+                action="stop" if action == "cancel" else "delete",
                 expected_revision=terminal_resource_data["owner_revision"],
                 holder_id=f"request:{operation_id}", operation_id=operation_id,
             )
-        elif action == "delete":
-            raise ResourceConflict("Terminal 仍有 Thread 关联；请在工作区 Terminal 面板解除关联后删除")
         else:
             raise ValueError(f"Terminal 不支持操作: {action}")
-        session_resource = self._to_resource(updated_terminal_resource, session_id)
+        session_resource = self._to_resource(updated_terminal_resource)
         return SessionResourceControlResultDTO(
             session_id=session_id,
             resource_id=resource_id,
@@ -201,10 +187,9 @@ class TerminalResourceProvider:
     def _to_resource(
         self,
         terminal_resource_data: dict[str, object],
-        session_id: str,
     ) -> SessionResourceDTO:
         return session_resource_mapper.terminal_to_session_resource(
-            {**terminal_resource_data, "session_id": session_id},
+            terminal_resource_data,
             available_actions=(
                 ["cancel"]
                 if terminal_resource_data["status"] == "running"
@@ -222,7 +207,7 @@ class BrowserResourceProvider:
 
     async def get_resource(self, session_id: str, resource_id: str) -> SessionResourceDTO:
         resource = await self._owner.get_resource(resource_id)
-        if not any(ref["session_id"] == session_id for ref in resource["thread_associations"]):
+        if resource["session_id"] != session_id:
             raise NotFoundError(f"Browser 不属于当前 Session: {resource_id}")
         return self._to_resource(resource, session_id)
 
@@ -245,11 +230,7 @@ class BrowserResourceProvider:
         return [
             self._to_resource(browser_resource_data, session_id)
             for browser_resource_data in browser_resources
-            if any(
-                association["session_id"] == session_id
-                for association in browser_resource_data["thread_associations"]
-            )
-            and (
+            if (
                 include_history
                 or browser_resource_data["status"] in _CURRENT_BROWSER_STATUSES
             )
@@ -264,20 +245,12 @@ class BrowserResourceProvider:
         operation_id: str,
     ) -> SessionResourceControlResultDTO:
         browser_resource_data = await self._owner.get_resource(resource_id)
-        session_thread_association = next(
-            (
-                association
-                for association in browser_resource_data["thread_associations"]
-                if association["session_id"] == session_id
-            ),
-            None,
-        )
-        if session_thread_association is None:
-            raise ValueError(f"Browser 不属于当前 Session 的 Thread 关联: {resource_id}")
-        if action == "cancel":
+        if browser_resource_data["session_id"] != session_id:
+            raise ValueError(f"Browser 不属于当前 Session: {resource_id}")
+        if action in {"cancel", "delete"}:
             updated_browser_resource = await self._owner.command(
                 resource_id,
-                action="stop",
+                action="stop" if action == "cancel" else "delete",
                 expected_revision=browser_resource_data["owner_revision"],
                 holder_id=f"request:{operation_id}", operation_id=operation_id,
             )
@@ -287,13 +260,10 @@ class BrowserResourceProvider:
                 action="wake",
                 payload={},
                 expected_revision=browser_resource_data["owner_revision"],
-                thread=ThreadRef(**session_thread_association),
                 holder_id=f"request:{operation_id}",
                 operation_id=operation_id,
             )
             updated_browser_resource = receipt["browser"]
-        elif action == "delete":
-            raise ResourceConflict("Browser 仍有 Thread 关联；请在工作区 Browser 面板解除关联后删除")
         else:
             raise ValueError(f"Browser 不支持操作: {action}")
         session_resource = self._to_resource(updated_browser_resource, session_id)
@@ -327,6 +297,8 @@ class BrowserResourceProvider:
             actions.append("cancel")
             if browser_resource_data.get("resource_state") in {"frozen", "discarded"}:
                 actions.append("resume")
+        if "delete" in browser_resource_data["available_actions"]:
+            actions.append("delete")
         return session_resource_mapper.browser_to_session_resource(
             {**browser_resource_data, "session_id": session_id},
             available_actions=actions,

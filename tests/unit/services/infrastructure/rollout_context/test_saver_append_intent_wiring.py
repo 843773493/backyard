@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from app.abstractions.turn_terminal_status import ToolResultCompletion
 from app.core.execution_admission_context import (
     execution_admission_scope,
     require_current_execution_admission,
@@ -16,6 +17,7 @@ from app.core.execution_admission_context import (
 from app.core.session_thread_context import session_thread_owner_scope
 from app.domain.itemized.enums import CanonicalItemStatus, TurnScope
 from app.domain.itemized.identity.item_projection import (
+    ItemProjectionIdentity,
     ToolResultEvidence,
 )
 from app.domain.itemized.mutation_intents import (
@@ -34,6 +36,7 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 )
 from app.services.infrastructure.rollout_context.execution.item_commits import (
     TranscriptCommit,
+    freeze_tool_result,
 )
 
 SESSION_ID = "ses_019be3a6514379e7a28a7ad83396e698"
@@ -124,6 +127,59 @@ def test_append_items_consumes_intents_and_commits_batch(
     assert [item.item_id for item in stored] == ["item-ingress-1", "item-call-1", "item-result-1"]
 
 
+@pytest.mark.parametrize("status", [CanonicalItemStatus.PARTIAL, CanonicalItemStatus.FAILED])
+def test_replaced_output_handoff_requires_unique_readable_identity(saver: RolloutCheckpointSaver, status) -> None:
+    thread = saver._storage.storage.main_thread_id(SESSION_ID)
+
+    def output(key, state):
+        return CanonicalItemRecord.create(
+            item_sequence=1, item_id=key, semantic_kind="assistant_output", wire_role="assistant",
+            payload_kind="text", status=state, payload="已被替换的可见内容",
+            producer_ref={"producer_kind": "provider", "producer_id": "model-call-1"},
+            projection_identity=ItemProjectionIdentity(model_call_id="model-call-1"),
+            turn_id="turn-1", turn_scope=TurnScope.TURN_MEMBER,
+        )
+
+    replaced = output("replaced", status)
+    blocks = [("model-call-1", "block-a", 0, "text")]
+    candidates = TranscriptCommit.anchor_candidates((replaced,), blocks)
+    assert candidates["replaced"][1]["block_id"] == "block-a"
+    assert not TranscriptCommit.anchor_candidates((replaced,), [*blocks, ("model-call-1", "block-b", 1, "text")])
+    assert not TranscriptCommit.anchor_candidates((replaced, output("another", status)), blocks)
+    # 正常完成的独立输出仍可能成为最终回答，不能提前转交。
+    assert not TranscriptCommit.anchor_candidates((output("final", CanonicalItemStatus.COMPLETED),), blocks)
+    transcript = TranscriptCommit()
+    saver.append_items(SESSION_ID, (replaced,), thread_id=thread, context_selected=False, transcript=transcript)
+    committed = saver.transcript_item_anchors(SESSION_ID, thread, candidates, checkpoint_ns="", transcript=transcript)
+    assert committed["block.items_committed"]["items"] == [candidates["replaced"][1]]
+
+
+def test_pre_start_refusal_handoff_keeps_the_result_identity_without_timing(saver: RolloutCheckpointSaver) -> None:
+    thread = saver._storage.storage.main_thread_id(SESSION_ID)
+    admission = require_current_execution_admission()
+    completion = ToolResultCompletion("model-call-1", "model-call-1:tool-call:call-1", "invocation", "refusal",
+                                      "get_goal", "拒绝执行", "failure")
+    result = freeze_tool_result(admission, completion, "get_goal")
+    assert result.tool_execution is None
+    candidates = TranscriptCommit.anchor_candidates((result,))
+    assert candidates[result.item_id][1]["tool_attempt_id"] == "refusal"
+    saver.append_items(SESSION_ID, (_tool_call_item("declared"), result), thread_id=thread)
+    pending = {"models": ["model-call-1"], "execution_id": admission.execution_id, "turn_id": "turn-1", "blocks": []}
+    recovered = saver.transcript_item_anchors(SESSION_ID, thread, {}, checkpoint_ns="", pending=pending)
+    assert candidates[result.item_id][1] in recovered["tool.items_committed"]["items"]
+
+
+def test_request_carrier_cannot_replace_the_original_tool_result_anchor() -> None:
+    original = _tool_result_item("result")
+    raw = _tool_result_item("carrier").to_dict()
+    raw["projection_identity"] = {"model_call_id": "model-call-1", "projection_message_id": "request-copy"}
+    carrier = CanonicalItemRecord.from_dict(raw)
+    expected = TranscriptCommit.anchor_candidates((original,))
+    assert list(expected) == ["result"]
+    assert TranscriptCommit.anchor_candidates((original, carrier)) == expected
+    assert TranscriptCommit.anchor_candidates((carrier, original)) == expected
+
+
 def test_large_image_delivery_retains_only_the_tool_anchor(saver: RolloutCheckpointSaver) -> None:
     thread = saver._storage.storage.main_thread_id(SESSION_ID)
     raw = _tool_result_item("item-image").to_dict()
@@ -157,12 +213,10 @@ def test_transcript_commit_matches_its_view_without_reopening_history(
     assert transcript.version == saver.transcript_history_version(SESSION_ID, thread)
     candidates = TranscriptCommit.anchor_candidates(items)
     expected = saver.transcript_item_anchors(SESSION_ID, thread, candidates, checkpoint_ns="")
-    if selected:
-        assert [item["item_id"] for item in expected["tool.items_committed"]["items"]] == [
-            "item-call-1", "item-result-1",
-        ]
-    else:
-        assert not expected
+    # 上下文排除不改变这两项在历史中的可见性。
+    assert [item["item_id"] for item in expected["tool.items_committed"]["items"]] == [
+        "item-call-1", "item-result-1",
+    ]
     monkeypatch.setattr(saver._context_reader, "open_snapshot", lambda *_: pytest.fail("重复打开历史"))
     assert saver.transcript_item_anchors(SESSION_ID, thread, candidates, checkpoint_ns="", transcript=transcript) == expected
 

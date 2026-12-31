@@ -296,6 +296,15 @@ async def test_composer_receipt_has_no_execution_until_whole_queue_head_claim(qu
         owner.claim_execution_queue(*scope, job_id=later.cursor.admission.job_id, claim_owner="test-holder",
                                     previous_generation=0)
 
+    # 已撤回或被后继取代的准备失败不能暂停新队首，也不能覆盖用户已经设置的暂停。
+    assert await case.store.pause(*scope, execution_id=None, expected_head="stale") is None
+    assert await case.store.pause(*scope, execution_id=None, expected_head=operation, completed_execution_id="stale") is None
+    assert await case.store.pause_state(*scope) is None
+    pause = await case.store.pause(*scope, execution_id=None, expected_head=operation)
+    assert pause is not None
+    assert await case.store.pause(*scope, execution_id=None, expected_head=operation) is None
+    assert await case.store.pause_state(*scope) == pause
+    await case.store.resume(*scope, pause_id=pause.pause_id)
     claimed, root, revision = owner.claim_composer_root(*scope, operation_id=operation, claim_owner="test-holder",
                                        completed_execution_id=None)
     opened = owner.enqueue_composer_input(*scope, **submission)

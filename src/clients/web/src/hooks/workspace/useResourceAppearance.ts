@@ -64,7 +64,8 @@ export function bindResourceAppearance(
     if (message.type !== `backyard.${kind}.ready` || message.resourceId !== resourceId
       || message.url !== target.href || message.requestId !== requestId
       || typeof message.documentId !== 'string' || !message.documentId) return;
-    if (documentId === message.documentId) return;
+    // 同一轮握手只绑定一次，重载时由 load 重新发起。
+    if (documentId) return;
     documentId = message.documentId;
     send();
     onReady?.();
@@ -80,6 +81,7 @@ export function bindResourceAppearance(
   node.addEventListener('load', request);
   request();
   return { refresh: send, dispose: () => {
+    documentId = undefined;
     host.removeEventListener('message', receive);
     document.removeEventListener(appearanceEvent, send);
     node.removeEventListener('load', request);

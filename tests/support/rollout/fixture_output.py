@@ -10,7 +10,7 @@ from app.core.execution_admission_context import require_current_execution_admis
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from app.services.orchestration.execution_step.model_call import StepModelCallAdapter
+from app.services.orchestration.execution.model_call import ExecutionModelCallAdapter
 
 
 def commit_fixture_output(
@@ -35,7 +35,7 @@ def commit_fixture_output(
         turn_id=admission.turn_id, execution_id=admission.execution_id,
         messages=messages[:-1],
     )
-    StepModelCallAdapter(
+    ExecutionModelCallAdapter(
         checkpointer=saver, session_id=admission.session_id,
         thread_id=admission.thread_id, job_id=admission.job_id, checkpoint_ns="",
     ).converge_final_message(final_assistant_message)

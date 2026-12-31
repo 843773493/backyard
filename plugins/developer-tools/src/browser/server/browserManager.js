@@ -57,7 +57,6 @@ function checkpointPageSummaries(checkpoint) {
  * @typedef {object} BrowserTransportGrant
  * @property {string} browserId 被授权连接的稳定浏览器资源 ID，不是内部标签页 ID。
  * @property {number} transportOwnerRevision 发放时冻结的 owner 版本影子，仅用于连接撤权。
- * @property {unknown} association 领域 owner 传入的不透明关联，Node 不据此决定资源生命周期。
  * @property {number} expiresAtUnixMs 授权过期的 Unix 毫秒时刻，不是存活时长或 ISO 字符串。
  */
 
@@ -368,18 +367,19 @@ export class BrowserManager {
 
   async syncOwnerRevision(id, transportOwnerRevision, {
     operationDrainTimeoutMs = DEFAULT_OPERATION_DRAIN_TIMEOUT_MS,
-    forStop = false,
-    retainedAssociations = null,
+    forStop = false, forDelete = false,
   } = {}) {
     const session = this.get(id);
-    const retained = !forStop && retainedAssociations?.length ? new Set(retainedAssociations) : null;
-    await session.syncOwnerRevision(transportOwnerRevision, retained);
+    if (forDelete) session.assertCanDelete();
+    const syncing = session.syncOwnerRevision(transportOwnerRevision);
+    // 版本检查和撤权同步发生，等待录制、预览收尾之前先挡住在途的新录制。
+    if (forStop && session.transportOwnerRevision === transportOwnerRevision) session.closingRequested = true;
+    await syncing;
     for (const [token, grant] of this.transportGrants) {
       if (grant.browserId === id && grant.transportOwnerRevision !== transportOwnerRevision) this.transportGrants.delete(token);
     }
     // 停止准入后先确认撤权落盘，原执行须由close释放context后沿原队列核实。
-    if (forStop) session.closingRequested = true;
-    const draining = forStop ? null : session.operationQueue.drain(operationDrainTimeoutMs, retained !== null);
+    const draining = forStop ? null : session.operationQueue.drain(operationDrainTimeoutMs);
     // 旧授权立即撤销并先持久化新版本；排空失败不回退版本，也不销毁原操作。
     await this.persist();
     if (draining && !await draining) {
@@ -390,7 +390,7 @@ export class BrowserManager {
     }
   }
 
-  issueTransportGrant(id, { ownerRevision, association }) {
+  issueTransportGrant(id, { ownerRevision }) {
     const browser = this.get(id);
     browser.assertReconciled();
     if (browser.transportOwnerRevision !== ownerRevision || browser.status !== "running" || browser.closingRequested) {
@@ -402,7 +402,7 @@ export class BrowserManager {
     for (const [existing, grant] of this.transportGrants) {
       if (grant.expiresAtUnixMs <= Date.now()) this.transportGrants.delete(existing);
     }
-    this.transportGrants.set(token, { browserId: id, transportOwnerRevision: ownerRevision, association, expiresAtUnixMs });
+    this.transportGrants.set(token, { browserId: id, transportOwnerRevision: ownerRevision, expiresAtUnixMs });
     return {
       resource_id: id, owner_revision: ownerRevision,
       grant_token: token, expires_at: new Date(expiresAtUnixMs).toISOString(),
@@ -605,6 +605,7 @@ export class BrowserManager {
 
   async delete(id) {
     const session = this.get(id);
+    session.assertCanDelete();
     const snapshot = await session.close({ status: "deleted", reason: "browser_deleted_by_user" });
     await this.persist();
     return { deleted: true, browser_id: session.id, browser: snapshot };

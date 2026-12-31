@@ -165,12 +165,16 @@ class GatewaySkillSourceOwner:
         self._publications = _PublicationCursor()
         self._task: asyncio.Task[None] | None = None
         self._plugin_skills: dict[PluginSkillKey, _PluginSkills] = {}
+        self._plugin_documents: dict[str, tuple[PluginSkillKey, GatewaySkillSourceEntryDTO]] = {}
+        self._invalid_plugin_scopes: set[str | None] = set()
         self._audience_publications: dict[str, GatewaySkillSourcesDTO] = {}
         self._reads: dict[tuple[str, str], int] = {}
 
     def _plugin_candidate(self, binding: PluginBinding, packages: PluginPackageStore) -> _PluginSkills:
         installed = packages.get(binding.package_id, binding.package_version)
-        declaration = next(plugin for plugin in installed.manifest.plugins if plugin.id == binding.plugin_id)
+        declaration = next((plugin for plugin in installed.manifest.plugins if plugin.id == binding.plugin_id), None)
+        if declaration is None or (declaration.instance_scope == "workspace") != (binding.workspace_id is not None):
+            raise ValueError(f"插件声明缺失或范围不符: {binding.package_id}/{binding.plugin_id}")
         entries = []
         roots = {}
         if binding.enabled:
@@ -210,31 +214,43 @@ class GatewaySkillSourceOwner:
                     raise ValueError(f"插件 Skill 同层名称冲突: {entry.name}")
                 audiences.append(workspace_id)
 
-    def validate_plugin_bindings(self, bindings: list[PluginBinding], packages: PluginPackageStore,
-                                 *, workspace_id: str | None) -> None:
+    def prepare_plugin_bindings(self, bindings: list[PluginBinding], packages: PluginPackageStore,
+                                *, workspace_id: str | None,
+                                failures: dict[PluginSkillKey, Exception] | None = None) -> dict[PluginSkillKey, _PluginSkills]:
+        """同一作用域整体准备，不在候选校验或进程状态变化时发布。"""
         candidates = {key: value for key, value in self._plugin_skills.items() if key[2] != workspace_id}
         for binding in bindings:
+            if not binding.enabled:
+                continue
             key = binding.package_id, binding.plugin_id, binding.workspace_id
             current = self._plugin_skills.get(key)
-            candidates[key] = (current if current is not None and current.binding.same_execution(binding)
-                               else self._plugin_candidate(binding, packages))
+            try:
+                candidates[key] = (current if current is not None and current.binding.same_execution(binding)
+                                   else self._plugin_candidate(binding, packages))
+            except (OSError, LookupError, ValueError, RuntimeError) as error:
+                if failures is None:
+                    raise
+                # 冷恢复必须让其它服务继续启动。缺失制品不能生成可用的部分目录。
+                failures[key] = error
         self._validate_plugin_candidates(candidates)
+        return candidates
 
-    def publish_plugin(self, binding: PluginBinding, packages: PluginPackageStore) -> None:
-        key = binding.package_id, binding.plugin_id, binding.workspace_id
-        previous = self._plugin_skills.get(key)
-        if previous is not None and previous.binding.same_execution(binding):
-            return
-        candidate = self._plugin_candidate(binding, packages)
-        candidates = {**self._plugin_skills, key: candidate}
-        self._validate_plugin_candidates(candidates)
-        if self._plugin_skills.get(key) != candidate:
+    def publish_plugin_bindings(self, bindings: list[PluginBinding], packages: PluginPackageStore,
+                                *, workspace_id: str | None) -> dict[PluginSkillKey, Exception]:
+        failures: dict[PluginSkillKey, Exception] = {}
+        candidates = self.prepare_plugin_bindings(bindings, packages, workspace_id=workspace_id, failures=failures)
+        if candidates != self._plugin_skills or bool(failures) != (workspace_id in self._invalid_plugin_scopes):
+            self._plugin_documents = {
+                parse_resource_uri(entry.display_uri).tail_segments[0]: (key, entry)
+                for key, skills in candidates.items() for entry in skills.entries
+            }
             self._plugin_skills = candidates
+            if failures:
+                self._invalid_plugin_scopes.add(workspace_id)
+            else:
+                self._invalid_plugin_scopes.discard(workspace_id)
             self._notify_publication()
-
-    def remove_plugin(self, key: PluginSkillKey) -> None:
-        if self._plugin_skills.pop(key, None) is not None:
-            self._notify_publication()
+        return failures
 
     def _notify_publication(self, *, rebind: bool = False) -> None:
         self._audience_publications.clear()
@@ -469,13 +485,11 @@ class GatewaySkillSourceOwner:
         if parsed.kind != "skills" or not parsed.tail_segments[0].startswith("plugin_"):
             return await self._navigation.navigate(request, local_gateway_id=self.gateway_id, deadline=deadline)
         root_name = parsed.tail_segments[0]
-        selected = next(((key, skills) for key, skills in self._plugin_skills.items()
-                         if key[2] in {None, workspace_id} and root_name in skills.roots), None)
-        if selected is None:
+        selected = self._plugin_documents.get(root_name)
+        if selected is None or selected[0][2] not in {None, workspace_id}:
             raise ResourceUriResolveError("unknown_resource", "插件 Skill 未开启或不属于本工作区")
-        key, skills = selected
-        entry = next(entry for entry in skills.entries
-                     if parse_resource_uri(entry.display_uri).tail_segments[0] == root_name)
+        key, entry = selected
+        skills = self._plugin_skills[key]
         assert entry.plugin is not None
         reference = entry.plugin.package_id, entry.plugin.package_version
 
@@ -488,7 +502,7 @@ class GatewaySkillSourceOwner:
             return root
 
         navigation = ResourceNavigation(gateway_skills_root=self._skills_root,
-            gateway_id=self.gateway_id, skill_root_resolver=resolve_root)
+            gateway_id=self.gateway_id, skill_root_resolver=resolve_root, plugin_revision=entry.plugin.binding_revision)
         self._reads[reference] = self._reads.get(reference, 0) + 1
         try:
             # 取消也等待实际文件操作结清后释放引用，不能提前允许卸载包。
@@ -552,6 +566,7 @@ class GatewaySkillSourceOwner:
         user = self._selected_user()
         available = self._user_gateway_id is None or (user is not None and user.available)
         available = available and all(entry.available for entry in self._network)
+        available = available and not self._invalid_plugin_scopes.intersection((None, workspace_id))
         # 独立进程的就绪顺序不属于 Skill 版本，接管时沿稳定绑定身份排列。
         visible = tuple(skills for key, skills in sorted(self._plugin_skills.items(),
                         key=lambda item: (item[0][0], item[0][1], item[0][2] or ""))

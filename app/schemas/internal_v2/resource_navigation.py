@@ -90,6 +90,7 @@ class ResourceNavigationBudget(BaseModel):
 
 
 class ResourceNavigationRequest(ResourceNavigationBudget):
+    binding_revision: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     uri: str = Field(min_length=1)
     operation: ResourceNavigationOperation
     query: str | None = None
@@ -193,6 +194,7 @@ class ResourceNavigationCountDTO(BaseModel):
 
 
 class ResourceNavigationResultDTO(BaseModel):
+    binding_revision: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     node: ResourceNavigationNodeDTO

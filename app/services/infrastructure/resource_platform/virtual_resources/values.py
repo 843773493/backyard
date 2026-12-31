@@ -62,28 +62,12 @@ ResourceTargetAction = Literal[
 
 
 @dataclass(frozen=True, slots=True)
-class RuntimeResourceTargetFacts:
-    """原运行资源 owner 的业务身份与准入事实；不是资源 URI 或第二份登记。"""
-
-    kind: Literal["terminal", "browser"]
-    resource_id: str
-    workspace_id: str
-    retention_scope: Literal["thread", "workspace"]
-    source_thread: tuple[str, str] | None
-    thread_associations: tuple[tuple[str, str], ...]
-    owner_revision: int
-    status: str
-    reconciliation_status: str
-    available_actions: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
 class ResourceTargetFacts:
     """领域 owner 提供的冻结事实；不登记第二套资源正文或生命周期。"""
 
     resource_uri: str | None
     storage_domain_id: str
-    lifecycle: Literal["workspace", "owner", "snapshot", "runtime"]
+    lifecycle: Literal["workspace", "owner", "snapshot"]
     available: bool
     required_for_context: bool = False
     snapshot_import_supported: bool = False
@@ -97,7 +81,6 @@ class ResourceTargetFacts:
     content_hash: str | None = None
     # 正文长度，单位 bytes；与内容修订/摘要共同证明目标相同内容。
     content_length: int | None = None
-    runtime: RuntimeResourceTargetFacts | None = None
 
     def __post_init__(self) -> None:
         if self.resource_uri is not None:
@@ -121,7 +104,6 @@ class ResourceTargetDecision:
     available: bool
     reason: str | None = None
     target_uri: str | None = None
-    runtime: RuntimeResourceTargetFacts | None = None
 
     def __post_init__(self) -> None:
         for uri in (self.resource_uri, self.target_uri):
@@ -285,6 +267,7 @@ class ResolutionContext:
     user_scope_id: str | None = None
     gateway_id: str | None = None
     distribution_id: str | None = None
+    distribution: str | None = None
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -292,6 +275,7 @@ class ResolutionContext:
             "user_scope_id",
             "gateway_id",
             "distribution_id",
+            "distribution",
         ):
             value = getattr(self, field_name)
             if value is not None and (not isinstance(value, str) or not value):

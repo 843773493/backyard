@@ -477,6 +477,7 @@ export interface ToolItemAnchor {
   view_id: string;
   view_revision: number;
   carrier_type?: string | undefined;
+  tool_attempt_id?: string | undefined;
 }
 
 export interface CommittedToolItems {
@@ -490,6 +491,7 @@ export interface CommittedToolItems_Item {
   item_id: string;
   is_result?: boolean | undefined;
   carrier_type?: string | undefined;
+  tool_attempt_id?: string | undefined;
 }
 
 export interface CommittedBlockItems {
@@ -526,7 +528,11 @@ export interface ToolCall {
   provider_call_index?: number | undefined;
   model_call_id?: string | undefined;
   arguments_anchor: ToolItemAnchor | undefined;
-  result_anchor: ToolItemAnchor | undefined;
+  result_anchor:
+    | ToolItemAnchor
+    | undefined;
+  /** 由模型响应的正式采用边界确认，与参数是否可解析无关。 */
+  adopted?: boolean | undefined;
 }
 
 export interface ToolCallDelta {
@@ -538,6 +544,7 @@ export interface ToolCallDelta {
   tool_invocation_id?: string | undefined;
   tool_attempt_id?: string | undefined;
   provider_call_index?: number | undefined;
+  adopted?: boolean | undefined;
 }
 
 export interface ToolCallCompleted {
@@ -727,6 +734,7 @@ export interface ActiveState {
   detail_ref?: string | undefined;
   tool_invocation_id?: string | undefined;
   tool_attempt_id?: string | undefined;
+  outcome?: string | undefined;
 }
 
 export interface InterruptState {
@@ -741,6 +749,20 @@ export interface RecoveryState {
   code?: string | undefined;
   message?: string | undefined;
   resumable?: boolean | undefined;
+}
+
+/**
+ * 同一 execution 和 stream_epoch 内已从活动展示移交的可见行。
+ * 只说明这个水位前已移交的数量，不能与历史页的同一批成员再次相加。
+ */
+export interface StreamHistoryHandoff {
+  view_id: string;
+  view_revision: number;
+  snapshot_seq: number;
+  tool_count: number;
+  reasoning_count: number;
+  subcall_count: number;
+  item_count: number;
 }
 
 export interface StreamSnapshot {
@@ -768,6 +790,7 @@ export interface StreamSnapshot {
   execution_id?: string | undefined;
   started_at?: string | undefined;
   stream_epoch: string;
+  history_handoff?: StreamHistoryHandoff | undefined;
 }
 
 export interface MessageStreamEvent {
@@ -788,6 +811,7 @@ export interface MessageStreamEvent {
   tool_attempt_id?: string | undefined;
   thread_id: string;
   execution_id?: string | undefined;
+  history_handoff?: StreamHistoryHandoff | undefined;
   payload:
     | { $case: "stream_opened"; stream_opened: StreamOpened }
     | { $case: "model_started"; model_started: ModelStarted }
@@ -1264,7 +1288,7 @@ export const BlockCompleted: MessageFns<BlockCompleted> = {
 };
 
 function createBaseToolItemAnchor(): ToolItemAnchor {
-  return { item_id: "", view_id: "", view_revision: 0, carrier_type: undefined };
+  return { item_id: "", view_id: "", view_revision: 0, carrier_type: undefined, tool_attempt_id: undefined };
 }
 
 export const ToolItemAnchor: MessageFns<ToolItemAnchor> = {
@@ -1274,6 +1298,7 @@ export const ToolItemAnchor: MessageFns<ToolItemAnchor> = {
       view_id: isSet(object.view_id) ? globalThis.String(object.view_id) : "",
       view_revision: isSet(object.view_revision) ? globalThis.Number(object.view_revision) : 0,
       carrier_type: isSet(object.carrier_type) ? globalThis.String(object.carrier_type) : undefined,
+      tool_attempt_id: isSet(object.tool_attempt_id) ? globalThis.String(object.tool_attempt_id) : undefined,
     };
   },
 
@@ -1291,6 +1316,9 @@ export const ToolItemAnchor: MessageFns<ToolItemAnchor> = {
     if (message.carrier_type !== undefined) {
       obj.carrier_type = message.carrier_type;
     }
+    if (message.tool_attempt_id !== undefined) {
+      obj.tool_attempt_id = message.tool_attempt_id;
+    }
     return obj;
   },
 
@@ -1303,6 +1331,7 @@ export const ToolItemAnchor: MessageFns<ToolItemAnchor> = {
     message.view_id = object.view_id ?? "";
     message.view_revision = object.view_revision ?? 0;
     message.carrier_type = object.carrier_type ?? undefined;
+    message.tool_attempt_id = object.tool_attempt_id ?? undefined;
     return message;
   },
 };
@@ -1349,7 +1378,7 @@ export const CommittedToolItems: MessageFns<CommittedToolItems> = {
 };
 
 function createBaseCommittedToolItems_Item(): CommittedToolItems_Item {
-  return { tool_call_id: "", item_id: "", is_result: undefined, carrier_type: undefined };
+  return { tool_call_id: "", item_id: "", is_result: undefined, carrier_type: undefined, tool_attempt_id: undefined };
 }
 
 export const CommittedToolItems_Item: MessageFns<CommittedToolItems_Item> = {
@@ -1359,6 +1388,7 @@ export const CommittedToolItems_Item: MessageFns<CommittedToolItems_Item> = {
       item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : "",
       is_result: isSet(object.is_result) ? globalThis.Boolean(object.is_result) : undefined,
       carrier_type: isSet(object.carrier_type) ? globalThis.String(object.carrier_type) : undefined,
+      tool_attempt_id: isSet(object.tool_attempt_id) ? globalThis.String(object.tool_attempt_id) : undefined,
     };
   },
 
@@ -1376,6 +1406,9 @@ export const CommittedToolItems_Item: MessageFns<CommittedToolItems_Item> = {
     if (message.carrier_type !== undefined) {
       obj.carrier_type = message.carrier_type;
     }
+    if (message.tool_attempt_id !== undefined) {
+      obj.tool_attempt_id = message.tool_attempt_id;
+    }
     return obj;
   },
 
@@ -1388,6 +1421,7 @@ export const CommittedToolItems_Item: MessageFns<CommittedToolItems_Item> = {
     message.item_id = object.item_id ?? "";
     message.is_result = object.is_result ?? undefined;
     message.carrier_type = object.carrier_type ?? undefined;
+    message.tool_attempt_id = object.tool_attempt_id ?? undefined;
     return message;
   },
 };
@@ -1497,6 +1531,7 @@ function createBaseToolCall(): ToolCall {
     model_call_id: undefined,
     arguments_anchor: undefined,
     result_anchor: undefined,
+    adopted: undefined,
   };
 }
 
@@ -1523,6 +1558,7 @@ export const ToolCall: MessageFns<ToolCall> = {
       model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : undefined,
       arguments_anchor: isSet(object.arguments_anchor) ? ToolItemAnchor.fromJSON(object.arguments_anchor) : undefined,
       result_anchor: isSet(object.result_anchor) ? ToolItemAnchor.fromJSON(object.result_anchor) : undefined,
+      adopted: isSet(object.adopted) ? globalThis.Boolean(object.adopted) : undefined,
     };
   },
 
@@ -1582,6 +1618,9 @@ export const ToolCall: MessageFns<ToolCall> = {
     if (message.result_anchor !== undefined) {
       obj.result_anchor = ToolItemAnchor.toJSON(message.result_anchor);
     }
+    if (message.adopted !== undefined) {
+      obj.adopted = message.adopted;
+    }
     return obj;
   },
 
@@ -1612,6 +1651,7 @@ export const ToolCall: MessageFns<ToolCall> = {
     message.result_anchor = (object.result_anchor !== undefined && object.result_anchor !== null)
       ? ToolItemAnchor.fromPartial(object.result_anchor)
       : undefined;
+    message.adopted = object.adopted ?? undefined;
     return message;
   },
 };
@@ -1626,6 +1666,7 @@ function createBaseToolCallDelta(): ToolCallDelta {
     tool_invocation_id: undefined,
     tool_attempt_id: undefined,
     provider_call_index: undefined,
+    adopted: undefined,
   };
 }
 
@@ -1642,6 +1683,7 @@ export const ToolCallDelta: MessageFns<ToolCallDelta> = {
       provider_call_index: isSet(object.provider_call_index)
         ? globalThis.Number(object.provider_call_index)
         : undefined,
+      adopted: isSet(object.adopted) ? globalThis.Boolean(object.adopted) : undefined,
     };
   },
 
@@ -1671,6 +1713,9 @@ export const ToolCallDelta: MessageFns<ToolCallDelta> = {
     if (message.provider_call_index !== undefined) {
       obj.provider_call_index = Math.round(message.provider_call_index);
     }
+    if (message.adopted !== undefined) {
+      obj.adopted = message.adopted;
+    }
     return obj;
   },
 
@@ -1687,6 +1732,7 @@ export const ToolCallDelta: MessageFns<ToolCallDelta> = {
     message.tool_invocation_id = object.tool_invocation_id ?? undefined;
     message.tool_attempt_id = object.tool_attempt_id ?? undefined;
     message.provider_call_index = object.provider_call_index ?? undefined;
+    message.adopted = object.adopted ?? undefined;
     return message;
   },
 };
@@ -2786,6 +2832,7 @@ function createBaseActiveState(): ActiveState {
     detail_ref: undefined,
     tool_invocation_id: undefined,
     tool_attempt_id: undefined,
+    outcome: undefined,
   };
 }
 
@@ -2808,6 +2855,7 @@ export const ActiveState: MessageFns<ActiveState> = {
       detail_ref: isSet(object.detail_ref) ? globalThis.String(object.detail_ref) : undefined,
       tool_invocation_id: isSet(object.tool_invocation_id) ? globalThis.String(object.tool_invocation_id) : undefined,
       tool_attempt_id: isSet(object.tool_attempt_id) ? globalThis.String(object.tool_attempt_id) : undefined,
+      outcome: isSet(object.outcome) ? globalThis.String(object.outcome) : undefined,
     };
   },
 
@@ -2861,6 +2909,9 @@ export const ActiveState: MessageFns<ActiveState> = {
     if (message.tool_attempt_id !== undefined) {
       obj.tool_attempt_id = message.tool_attempt_id;
     }
+    if (message.outcome !== undefined) {
+      obj.outcome = message.outcome;
+    }
     return obj;
   },
 
@@ -2885,6 +2936,7 @@ export const ActiveState: MessageFns<ActiveState> = {
     message.detail_ref = object.detail_ref ?? undefined;
     message.tool_invocation_id = object.tool_invocation_id ?? undefined;
     message.tool_attempt_id = object.tool_attempt_id ?? undefined;
+    message.outcome = object.outcome ?? undefined;
     return message;
   },
 };
@@ -2977,6 +3029,73 @@ export const RecoveryState: MessageFns<RecoveryState> = {
   },
 };
 
+function createBaseStreamHistoryHandoff(): StreamHistoryHandoff {
+  return {
+    view_id: "",
+    view_revision: 0,
+    snapshot_seq: 0,
+    tool_count: 0,
+    reasoning_count: 0,
+    subcall_count: 0,
+    item_count: 0,
+  };
+}
+
+export const StreamHistoryHandoff: MessageFns<StreamHistoryHandoff> = {
+  fromJSON(object: any): StreamHistoryHandoff {
+    return {
+      view_id: isSet(object.view_id) ? globalThis.String(object.view_id) : "",
+      view_revision: isSet(object.view_revision) ? globalThis.Number(object.view_revision) : 0,
+      snapshot_seq: isSet(object.snapshot_seq) ? globalThis.Number(object.snapshot_seq) : 0,
+      tool_count: isSet(object.tool_count) ? globalThis.Number(object.tool_count) : 0,
+      reasoning_count: isSet(object.reasoning_count) ? globalThis.Number(object.reasoning_count) : 0,
+      subcall_count: isSet(object.subcall_count) ? globalThis.Number(object.subcall_count) : 0,
+      item_count: isSet(object.item_count) ? globalThis.Number(object.item_count) : 0,
+    };
+  },
+
+  toJSON(message: StreamHistoryHandoff): unknown {
+    const obj: any = {};
+    if (message.view_id !== "") {
+      obj.view_id = message.view_id;
+    }
+    if (message.view_revision !== 0) {
+      obj.view_revision = Math.round(message.view_revision);
+    }
+    if (message.snapshot_seq !== 0) {
+      obj.snapshot_seq = Math.round(message.snapshot_seq);
+    }
+    if (message.tool_count !== 0) {
+      obj.tool_count = Math.round(message.tool_count);
+    }
+    if (message.reasoning_count !== 0) {
+      obj.reasoning_count = Math.round(message.reasoning_count);
+    }
+    if (message.subcall_count !== 0) {
+      obj.subcall_count = Math.round(message.subcall_count);
+    }
+    if (message.item_count !== 0) {
+      obj.item_count = Math.round(message.item_count);
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<StreamHistoryHandoff>, I>>(base?: I): StreamHistoryHandoff {
+    return StreamHistoryHandoff.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<StreamHistoryHandoff>, I>>(object: I): StreamHistoryHandoff {
+    const message = createBaseStreamHistoryHandoff();
+    message.view_id = object.view_id ?? "";
+    message.view_revision = object.view_revision ?? 0;
+    message.snapshot_seq = object.snapshot_seq ?? 0;
+    message.tool_count = object.tool_count ?? 0;
+    message.reasoning_count = object.reasoning_count ?? 0;
+    message.subcall_count = object.subcall_count ?? 0;
+    message.item_count = object.item_count ?? 0;
+    return message;
+  },
+};
+
 function createBaseStreamSnapshot(): StreamSnapshot {
   return {
     snapshot_seq: 0,
@@ -3003,6 +3122,7 @@ function createBaseStreamSnapshot(): StreamSnapshot {
     execution_id: undefined,
     started_at: undefined,
     stream_epoch: "",
+    history_handoff: undefined,
   };
 }
 
@@ -3049,6 +3169,9 @@ export const StreamSnapshot: MessageFns<StreamSnapshot> = {
       execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
       started_at: isSet(object.started_at) ? globalThis.String(object.started_at) : undefined,
       stream_epoch: isSet(object.stream_epoch) ? globalThis.String(object.stream_epoch) : "",
+      history_handoff: isSet(object.history_handoff)
+        ? StreamHistoryHandoff.fromJSON(object.history_handoff)
+        : undefined,
     };
   },
 
@@ -3126,6 +3249,9 @@ export const StreamSnapshot: MessageFns<StreamSnapshot> = {
     if (message.stream_epoch !== "") {
       obj.stream_epoch = message.stream_epoch;
     }
+    if (message.history_handoff !== undefined) {
+      obj.history_handoff = StreamHistoryHandoff.toJSON(message.history_handoff);
+    }
     return obj;
   },
 
@@ -3166,6 +3292,9 @@ export const StreamSnapshot: MessageFns<StreamSnapshot> = {
     message.execution_id = object.execution_id ?? undefined;
     message.started_at = object.started_at ?? undefined;
     message.stream_epoch = object.stream_epoch ?? "";
+    message.history_handoff = (object.history_handoff !== undefined && object.history_handoff !== null)
+      ? StreamHistoryHandoff.fromPartial(object.history_handoff)
+      : undefined;
     return message;
   },
 };
@@ -3189,6 +3318,7 @@ function createBaseMessageStreamEvent(): MessageStreamEvent {
     tool_attempt_id: undefined,
     thread_id: "",
     execution_id: undefined,
+    history_handoff: undefined,
     payload: undefined,
   };
 }
@@ -3213,6 +3343,9 @@ export const MessageStreamEvent: MessageFns<MessageStreamEvent> = {
       tool_attempt_id: isSet(object.tool_attempt_id) ? globalThis.String(object.tool_attempt_id) : undefined,
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
       execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      history_handoff: isSet(object.history_handoff)
+        ? StreamHistoryHandoff.fromJSON(object.history_handoff)
+        : undefined,
       payload: isSet(object.stream_opened)
         ? { $case: "stream_opened", stream_opened: StreamOpened.fromJSON(object.stream_opened) }
         : isSet(object.model_started)
@@ -3322,6 +3455,9 @@ export const MessageStreamEvent: MessageFns<MessageStreamEvent> = {
     if (message.execution_id !== undefined) {
       obj.execution_id = message.execution_id;
     }
+    if (message.history_handoff !== undefined) {
+      obj.history_handoff = StreamHistoryHandoff.toJSON(message.history_handoff);
+    }
     if (message.payload?.$case === "stream_opened") {
       obj.stream_opened = StreamOpened.toJSON(message.payload.stream_opened);
     } else if (message.payload?.$case === "model_started") {
@@ -3394,6 +3530,9 @@ export const MessageStreamEvent: MessageFns<MessageStreamEvent> = {
     message.tool_attempt_id = object.tool_attempt_id ?? undefined;
     message.thread_id = object.thread_id ?? "";
     message.execution_id = object.execution_id ?? undefined;
+    message.history_handoff = (object.history_handoff !== undefined && object.history_handoff !== null)
+      ? StreamHistoryHandoff.fromPartial(object.history_handoff)
+      : undefined;
     switch (object.payload?.$case) {
       case "stream_opened": {
         if (object.payload?.stream_opened !== undefined && object.payload?.stream_opened !== null) {

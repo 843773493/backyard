@@ -22,13 +22,15 @@ async def test_late_popup_registration_keeps_close_unknown_until_original_execut
     client, root, run = browser_client
     target, peer = (f"browser_{uuid4().hex}" for _ in range(2))
     key = json.dumps("registration_" + uuid4().hex)
+    tabs = {}
     for rid in (target, peer):
-        await client.create_browser(browser_id=rid, owner_revision=1, title="弹出页关闭验收", url="about:blank")
+        created = await client.create_browser(browser_id=rid, owner_revision=1, title="弹出页关闭验收", url="about:blank")
+        tabs[rid] = created["active_page_id"]
     original = await client.get_resource(target)
     receipts: dict[str, object] = {"original": original}
     try:
         # 仅暂停真实CDP结果的交付；页面、context、操作接纳和终态写盘仍由产品创建和结算。
-        installed = await client.perform(target, "run", {"code": (
+        installed = await client.perform(target, "run", {"tab_id": tabs[target], "code": (
             "const entered = Promise.withResolvers(), resume = Promise.withResolvers();"
             f"const state = globalThis[{key}] = {{ resume, settled: false }};"
             "const original = context.newCDPSession;"
@@ -55,7 +57,7 @@ async def test_late_popup_registration_keeps_close_unknown_until_original_execut
         assert saved["page_id"] == original["active_page_id"]
         receipts.update({"failed_stop": failure.payload, "pending": pending, "saved_unknown": saved})
         # 独立资源可继续真实交互，并只解除原CDP等待；不代写资源或恢复状态。
-        released = await client.perform(peer, "run", {"code": (
+        released = await client.perform(peer, "run", {"tab_id": tabs[peer], "code": (
             f"globalThis[{key}].resume.resolve(); await page.setContent('<title>peer remains usable</title>');"
             "return await page.title();"
         )}, actor="agent")
@@ -69,7 +71,7 @@ async def test_late_popup_registration_keeps_close_unknown_until_original_execut
         observed = await client.get_resource(target)
         assert observed["pages"] == [] and observed["page_id"] == original["page_id"]
         assert observed["reconciliation_status"] == "verified"
-        state = await client.perform(peer, "run", {"code": f"return globalThis[{key}].settled;"}, actor="agent")
+        state = await client.perform(peer, "run", {"tab_id": tabs[peer], "code": f"return globalThis[{key}].settled;"}, actor="agent")
         assert state["result"] is True
         deleted = await client.delete_resource(target)
         deleted_browser = deleted["browser"]
@@ -82,7 +84,7 @@ async def test_late_popup_registration_keeps_close_unknown_until_original_execut
         assert saved["page_id"] == original["page_id"]
         receipts.update({"verified_stop": verified, "deleted": deleted, "saved_final": saved})
     finally:
-        await client.perform(peer, "run", {"code": (
+        await client.perform(peer, "run", {"tab_id": tabs[peer], "code": (
             f"globalThis[{key}]?.resume.resolve(); delete globalThis[{key}]; return 'released';"
         )}, actor="agent")
         for rid in (target, peer):

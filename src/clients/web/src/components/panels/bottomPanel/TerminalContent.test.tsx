@@ -1,3 +1,4 @@
+import TooltipButton from "../../overlays/TooltipButton";
 import { PanelToolbar, type PanelToolbarControl, type RenderPanelToolbar } from "./PanelToolbar";
 import { afterEach, describe, expect, jest, test } from "bun:test";
 import React from "react";
@@ -66,7 +67,7 @@ function entry(workspaceId: string, resourceId: string): WorkspaceResourceDTO {
   return {
     resource_id: resourceId, workspace_id: workspaceId, kind: "terminal",
     retention_scope: "workspace", owner_revision: 1, source_thread: { session_id: "ses_owner", thread_id: "thr_owner" },
-    thread_associations: [], status: "running", reconciliation_status: "verified", available_actions: [],
+    status: "running", reconciliation_status: "verified", available_actions: [],
     metadata: { title: "主终端" }, created_at: "2026-07-26T01:00:00Z", updated_at: "2026-07-26T02:00:00Z",
   };
 }
@@ -91,7 +92,7 @@ function panelProps(entries: WorkspaceResourceDTO[], threadTargetUnavailable = f
     onShowAll: jest.fn(),
     renderToolbar: (controls => <PanelToolbar controls={controls} />) satisfies RenderPanelToolbar,
     showTerminalMenu: jest.fn(),
-    inputTerminalName: async () => undefined,
+    renderNameInput: () => null,
     pickTerminalIcon: async () => undefined,
   };
 }
@@ -102,6 +103,14 @@ function renderPanel(entries: WorkspaceResourceDTO[], threadTargetUnavailable = 
     renderer = create(<TerminalContent {...panelProps(entries, threadTargetUnavailable)} />);
   });
   return renderer;
+}
+
+function deleteAction(renderer: ReactTestRenderer, props: ReturnType<typeof panelProps>, id: string) {
+  const row = renderer.root.findByProps({ "data-resource-id": id });
+  const more = row.findByProps({ className: "terminal-panel-list-action terminal-panel-list-more" });
+  act(() => more.props.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 5, bottom: 10 }) } }));
+  const actions = props.showTerminalMenu.mock.calls.at(-1)![1] as readonly Extract<PanelToolbarControl, { kind: "action" }>[];
+  return actions.find(action => action.id === "delete")!;
 }
 
 function findFrameFallback(renderer: ReactTestRenderer) {
@@ -123,17 +132,17 @@ function textOf(node: unknown): string {
 }
 
 describe("TerminalContent 终端连接兜底", () => {
-  test("临时终端使用已有来源关联连接；没有焦点 Thread 或切换 Thread 不改变连接", () => {
+  test("临时终端按资源授权连接；没有焦点 Thread 或切换 Thread 不改变连接", () => {
     installWindow();
     const source = { session_id: "ses_owner", thread_id: "thr_owner" };
     const terminal = { ...entry("workspace_test", "term_temporary"), retention_scope: "thread",
-      source_thread: source, thread_associations: [source] };
+      source_thread: source };
     const props = panelProps([terminal]);
     let renderer!: ReactTestRenderer;
     act(() => { renderer = create(<TerminalContent {...props} />); });
     const url = renderedFrame(renderer).src;
-    expect(new URL(url).searchParams.get("sessionId")).toBe(source.session_id);
-    expect(new URL(url).searchParams.get("threadId")).toBe(source.thread_id);
+    expect(new URL(url).searchParams.get("sessionId")).toBeNull();
+    expect(new URL(url).searchParams.get("threadId")).toBeNull();
     expect(new URL(url).searchParams.get("embedded")).toBe("1");
     act(() => renderer.update(<TerminalContent {...props} currentThread={{ session_id: "ses_other", thread_id: "thr_other" }} />));
     expect(renderedFrame(renderer).src).toBe(url);
@@ -141,7 +150,7 @@ describe("TerminalContent 终端连接兜底", () => {
     act(() => renderer.unmount());
   });
 
-  test("工作区终端没有焦点 Thread 或关联仍可连接，不附带 Thread 授权参数", () => {
+  test("工作区终端没有焦点 Thread仍可连接，不附带 Thread 授权参数", () => {
     installWindow();
     const renderer = renderPanel([entry("workspace_test", "term_independent")]);
     const url = new URL(renderedFrame(renderer).src);
@@ -151,9 +160,43 @@ describe("TerminalContent 终端连接兜底", () => {
     act(() => renderer.unmount());
   });
 
+  test("重命名非选中行不切换终端，原版本失效后关闭编辑且不自动重开", () => {
+    installWindow();
+    const first = entry("workspace_test", "term_first");
+    const second = { ...entry("workspace_test", "term_second"), available_actions: ["terminal-appearance"] };
+    const props = panelProps([first, second]);
+    const save = jest.fn(async () => second);
+    const select = jest.fn();
+    let finish!: (title?: string) => void;
+    const panel = (target: WorkspaceResourceDTO) => <TerminalContent {...props} onSelect={select}
+      controller={{ ...props.controller, items: [first, target], changeTerminalAppearance: save }}
+      renderNameInput={(name, done) => { finish = done; return <input defaultValue={name} />; }} />;
+    let renderer!: ReactTestRenderer;
+    act(() => { renderer = create(panel(second)); });
+    const row = renderer.root.findByProps({ "data-resource-id": second.resource_id });
+    act(() => row.props.onContextMenu({ preventDefault() {}, clientX: 12, clientY: 40 }));
+    const [, actions] = props.showTerminalMenu.mock.calls[0]! as unknown as [
+      unknown, readonly Extract<PanelToolbarControl, { kind: "action" }>[]];
+    act(() => { void actions.find(action => action.id === "rename")!.run(); });
+    expect(row.findByType("input").props.defaultValue).toBe("主终端");
+    act(() => finish(" 测试名称 "));
+    expect(save).toHaveBeenCalledWith(second, { title: "测试名称" });
+    const f2 = () => row.findAllByType("button")[0]!.props.onKeyDown({ key: "F2", preventDefault() {}, stopPropagation() {} });
+    act(f2);
+    expect(row.findAllByType("input")).toHaveLength(1);
+    act(() => renderer.update(panel({ ...second, owner_revision: 2 })));
+    expect(row.findAllByType("input")).toHaveLength(0);
+    act(() => renderer.update(panel(second)));
+    expect(row.findAllByType("input")).toHaveLength(0);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(select).not.toHaveBeenCalled();
+    expect(renderedFrame(renderer).src).toContain(first.resource_id);
+    act(() => renderer.unmount());
+  });
+
   test("右侧更多菜单沿 iframe 执行搜索，沿 owner 停止；失效的帧不接收旧资源操作", async () => {
     installWindow();
-    const terminal = { ...entry("workspace_test", "term_menu"), available_actions: ["stop"] };
+    const terminal = { ...entry("workspace_test", "term_11111111111111111111111111111111"), available_actions: ["stop"] };
     const props = panelProps([terminal]);
     const postMessage = jest.fn();
     const control = jest.fn(async () => ({ ...terminal, status: "terminated" }));
@@ -168,12 +211,22 @@ describe("TerminalContent 终端连接兜底", () => {
       { x: number; y: number }, readonly Extract<PanelToolbarControl, { kind: "action" }>[]];
     expect(anchor).toEqual({ x: 100, y: 200 });
     expect(control).not.toHaveBeenCalled();
+    const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const writeText = jest.fn(async (_text: string) => {});
+    try {
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { writeText } } });
+      await actions.find(action => action.id === "copyUri")!.run();
+      expect(writeText).toHaveBeenCalledWith("backyard://gateway_test/workspace/workspace_test/resources/terminal/term_11111111111111111111111111111111");
+      expect(control).not.toHaveBeenCalled();
+    } finally {
+      restoreGlobalDescriptor("navigator", originalNavigator);
+    }
     const search = actions.find(action => action.id === "search")!;
     expect(search.disabled).toBe(false);
     search.run();
     expect(postMessage).toHaveBeenCalledWith({ type: "backyard.terminal.action", terminalId: terminal.resource_id, action: "search" }, window.location.origin);
     await act(async () => { await actions.find(action => action.id === "stop")!.run(); });
-    expect(control).toHaveBeenCalledWith(terminal, "stop", undefined);
+    expect(control).toHaveBeenCalledWith(terminal, "stop");
     // 同一终端曾换路由时，旧菜单也不能控制已改用其他连接的 iframe。
     const changedRoute = new URL(frame.src);
     changedRoute.searchParams.set("gateway_connection_id", "other-connection");
@@ -207,7 +260,7 @@ describe("TerminalContent 终端连接兜底", () => {
     expect(renderedFrame(renderer).src).toBe(url);
     act(() => renderer.unmount());
   });
-  test("行内垃圾桶一次删除运行中的非选中终端，不切换当前选择", async () => {
+  test("行尾菜单一次删除运行中的非选中终端，不切换当前选择", async () => {
     installWindow();
     const selected = entry("workspace_test", "terminal_selected");
     const other = { ...entry("workspace_test", "terminal_other"), owner_revision: 7, available_actions: ["stop", "delete"] };
@@ -217,12 +270,11 @@ describe("TerminalContent 终端连接兜底", () => {
     let renderer!: ReactTestRenderer;
     act(() => { renderer = create(<TerminalContent {...props} selectedId={selected.resource_id}
       onSelect={select} controller={{ ...props.controller, runResourceAction: control }} />); });
-    const row = renderer.root.findByProps({ "data-resource-id": other.resource_id });
-    const action = row.findByProps({ className: "terminal-panel-list-action" });
-    expect(action.props.disabled).toBe(false);
-    await act(async () => { await action.props.onClick(); });
+    const action = deleteAction(renderer, props, other.resource_id);
+    expect(action.disabled).toBe(false);
+    await act(async () => { await action.run(); });
     expect(control).toHaveBeenCalledTimes(1);
-    expect(control).toHaveBeenCalledWith(other, "delete", undefined);
+    expect(control).toHaveBeenCalledWith(other, "delete");
     expect(select).not.toHaveBeenCalled();
     expect(renderedFrame(renderer).src).toContain(selected.resource_id);
     act(() => renderer.unmount());
@@ -242,7 +294,7 @@ describe("TerminalContent 终端连接兜底", () => {
       const row = renderer.root.findByProps({ "data-resource-id": deleted.resource_id });
       const main = row.findAllByType("button")[0]!;
       await act(async () => { await main.props.onKeyDown({ key: "Delete", preventDefault() {} }); });
-      expect(control).toHaveBeenLastCalledWith(deleted, "delete", undefined);
+      expect(control).toHaveBeenLastCalledWith(deleted, "delete");
       expect(select).toHaveBeenLastCalledWith(deleted.resource_id, items.length === 2 ? sibling.resource_id : null);
       act(() => renderer.unmount());
     }
@@ -260,17 +312,14 @@ describe("TerminalContent 终端连接兜底", () => {
       let renderer!: ReactTestRenderer;
       act(() => { renderer = create(<TerminalContent {...props} selectedId={target.resource_id}
         onReplaceSelection={select} controller={controller} />); });
-      const action = renderer.root.findByProps({ "data-resource-id": target.resource_id }).findByProps({ className: "terminal-panel-list-action" });
-      act(() => { action.props.onClick(); });
+      act(() => { void deleteAction(renderer, props, target.resource_id).run(); });
       const busyController = { ...controller, isResourceBusy: (resource: WorkspaceResourceDTO) => resource.resource_id === target.resource_id };
       act(() => renderer.update(<TerminalContent {...props} selectedId={target.resource_id}
         onReplaceSelection={select} controller={busyController} />));
-      expect(action.props.disabled).toBe(true);
-      const siblingDelete = renderer.root.findByProps({ "data-resource-id": sibling.resource_id })
-        .findByProps({ className: "terminal-panel-list-action" });
-      expect(siblingDelete.props.disabled).toBe(false);
+      expect(deleteAction(renderer, props, target.resource_id).disabled).toBe(true);
+      expect(deleteAction(renderer, props, sibling.resource_id).disabled).toBe(false);
       expect(renderer.root.findByProps({ "aria-label": "新建交互终端" }).props.disabled).toBe(false);
-      expect(renderer.root.findByProps({ "aria-label": "显示全部终端" }).props.disabled).toBeFalsy();
+      expect(renderer.root.findByProps({ "aria-label": "显示临时终端" }).props.disabled).toBeFalsy();
       if (!failed) act(() => renderer.update(<TerminalContent {...props} selectedId={sibling.resource_id}
         onReplaceSelection={select} controller={busyController} />));
       await act(async () => {
@@ -283,18 +332,16 @@ describe("TerminalContent 终端连接兜底", () => {
     }
   });
 
-  test("仍有关联或 owner 未允许的终端禁用行内删除，不调用 writer", () => {
+  test("owner 未允许的终端禁用菜单删除，不调用 writer", () => {
     installWindow();
     const target = { ...entry("workspace_test", "terminal_associated"), status: "exited",
-      available_actions: ["stop"], thread_associations: [{ session_id: "ses_owner", thread_id: "thr_owner" }] };
+      available_actions: ["stop"] };
     const props = panelProps([target]);
     const control = jest.fn();
     let renderer!: ReactTestRenderer;
     act(() => { renderer = create(<TerminalContent {...props} controller={{ ...props.controller, runResourceAction: control }} />); });
     const row = renderer.root.findByProps({ "data-resource-id": target.resource_id });
-    const action = row.findByProps({ className: "terminal-panel-list-action" });
-    expect(action.props.disabled).toBe(true);
-    expect(action.props.title).toContain("请先解除所有线程关联");
+    expect(deleteAction(renderer, props, target.resource_id).disabled).toBe(true);
     row.findAllByType("button")[0]!.props.onKeyDown({ key: "Delete", preventDefault() {} });
     expect(control).not.toHaveBeenCalled();
     act(() => renderer.unmount());
@@ -344,7 +391,7 @@ describe("TerminalContent 终端连接兜底", () => {
     expect(createControl.label).toBe("新建交互终端");
     expect(createControl.alternatives?.[0]?.label).toBe("新建交互终端（随当前线程释放）");
     await act(async () => { await createControl.run(); });
-    expect(createTerminal).toHaveBeenLastCalledWith(currentThread, "workspace");
+    expect(createTerminal).toHaveBeenLastCalledWith(null, "workspace");
     expect(opened).toHaveBeenLastCalledWith(second);
     await act(async () => { await createControl.alternatives![0]!.run(); });
     expect(createTerminal).toHaveBeenLastCalledWith(currentThread, "thread");
@@ -384,7 +431,7 @@ describe("TerminalContent 终端连接兜底", () => {
     const row = renderer.root.findByProps({ "data-resource-id": "term_completed" });
     const button = row.findAllByType("button")[0]!;
     expect(textOf(button.props.children)).toContain("命令已结束");
-    expect(button.props.title).toContain("由工作区管理");
+    expect(row.findAllByType(TooltipButton)[0]!.props.tooltip).toContain("由工作区管理");
     act(() => renderer.unmount());
   });
 
@@ -404,7 +451,7 @@ describe("TerminalContent 终端连接兜底", () => {
     const rows = list.findAll(node => node.type === "button" && String(node.props.className).split(" ").includes("terminal-panel-list-item"));
     expect(textOf(rows[0]!.props.children)).toContain("运行中");
     expect(textOf(rows[1]!.props.children)).toContain("已退出");
-    expect(rows[1]!.props.title).toContain("退出码 0");
+    expect(rows[1]!.parent!.props.tooltip).toContain("退出码 0");
     // 仍显示后端真实错误；历史展示不修改或伪造 owner 的核实结果。
     expect(renderer.root.findByProps({ className: "feedback-announcement" }).props.children).toContain("身份或连接尚待核实");
     expect(renderer.root.findByProps({ className: "feedback-announcement" }).props.children).toContain("终端已退出，当前显示历史输出；资源恢复状态待确认");
@@ -522,15 +569,18 @@ describe("TerminalContent 终端连接兜底", () => {
     renderer.unmount();
   });
 
-  test("临时孤儿不发起无授权 iframe，显示重新关联与保留入口", () => {
+  test("保留到工作区后重新取得查看授权，普通刷新不重挂", () => {
     installWindow();
-    const orphan: WorkspaceResourceDTO = { ...entry("workspace_test", "term_orphan"), retention_scope: "thread", available_actions: ["promote", "attach"], thread_associations: [] };
-    const renderer = renderPanel([orphan]);
-    expect(renderer.root.findAllByProps({ className: "terminal-panel-frame-slot" })).toHaveLength(0);
-    expect(textOf(findFrameFallback(renderer)!.props.children)).toContain("没有线程关联");
-    const promote = renderer.root.findAllByType("button").find((button) => textOf(button.props.children) === "保留到工作区");
-    expect(promote?.props.disabled).toBe(false);
-    renderer.unmount();
+    const terminal = { ...entry("workspace_test", "term_test"), retention_scope: "thread" as const };
+    const props = panelProps([terminal]);
+    let renderer!: ReactTestRenderer;
+    act(() => { renderer = create(<TerminalContent {...props} />); });
+    const original = renderedFrame(renderer);
+    act(() => renderer.update(<TerminalContent {...panelProps([{ ...terminal }])} />));
+    expect(renderedFrame(renderer)).toBe(original);
+    act(() => renderer.update(<TerminalContent {...panelProps([{ ...terminal, owner_revision: 2, retention_scope: "workspace" }])} />));
+    expect(renderedFrame(renderer)).not.toBe(original);
+    act(() => renderer.unmount());
   });
 
   test("child 目标尚未解析时禁用新建与资源管理操作", () => {

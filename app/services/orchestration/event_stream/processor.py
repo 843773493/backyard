@@ -156,11 +156,10 @@ async def process_agent_event_stream(
     last_tool_result_text = ""
     successful_tool_calls: list[SuccessfulToolCall] = []
     completed_custom_tool_names: list[str] = []
-    tracked_model_run_ids: set[str] = set()
-    tracked_model_run_order: list[str] = []
+    latest_run_id: str | None = None
+    latest_usage: ModelTokenUsagePayload | None = None
     model_scopes_by_run_id: dict[str, TurnExecutionScope] = {}
     model_scope_tokens_by_run_id: dict[str, object] = {}
-    model_usage_by_run_id: dict[str, ModelTokenUsagePayload] = {}
     tool_output_store = ToolOutputStore(workspace_root=workspace_root)
     agent_has_tool_registry = callable(getattr(agent, "get_graph", None))
     model_tools_by_name = (
@@ -191,6 +190,7 @@ async def process_agent_event_stream(
     ) -> None:
         """结束真实callback的展示活动和scope；canonical结果仍由原ToolMessage链提交。"""
         if message_stream_runtime is not None:
+            message_stream_runtime.release_tool_callback(run_id)
             activity_bindings = activity_bindings_by_run_id.pop(run_id, ())
             activities = message_stream_runtime.activities
             if activity_bindings and activities is None:
@@ -234,12 +234,6 @@ async def process_agent_event_stream(
         tool_scope = tool_scopes_by_run_id.pop(run_id, None)
         if tool_scope is not None:
             await tool_scope.close()
-
-    def track_model_run(run_id: str) -> None:
-        if run_id in tracked_model_run_ids:
-            return
-        tracked_model_run_ids.add(run_id)
-        tracked_model_run_order.append(run_id)
 
     async def close_model_scope(run_id: str) -> None:
         model_scope = model_scopes_by_run_id.pop(run_id, None)
@@ -380,13 +374,15 @@ async def process_agent_event_stream(
             if is_model_replacement:
                 if not isinstance(data, dict) or not isinstance(model_run_id := data.get("model_call_id"), str):
                     raise TypeError("替换请求收尾事件缺少原 model_call_id")
-                boundary = execution_scope.model_response_boundary if execution_scope is not None else None
+                boundary = execution_scope.loop_step.boundary if execution_scope is not None else None
                 if boundary is None or boundary.model_call_id != model_run_id:
                     raise RuntimeError("替换请求收尾缺少原模型响应边界")
                 if (reason := data.get("reason")) not in ("steer", "source_changed"):
                     raise ValueError("模型请求替换原因非法")
                 if boundary.started and message_stream_runtime is not None:
-                    await message_stream_runtime.finalize_replaced_model_call(model_run_id, reason=reason)
+                    await message_stream_runtime.finalize_replaced_model_call(
+                        model_run_id, reason=reason, accepted_items=boundary.decision.result(),
+                    )
                 await close_model_scope(model_run_id)
                 latest_model_part_ids_in_order.clear()
                 latest_model_parts_by_id.clear()
@@ -421,7 +417,7 @@ async def process_agent_event_stream(
 
             if event_type == "on_chat_model_start" and is_chat_model_run_name(name):
                 model_run_id = event_run_id(event)
-                boundary = execution_scope.model_response_boundary if execution_scope is not None else None
+                boundary = execution_scope.loop_step.boundary if execution_scope is not None else None
                 if boundary is not None and boundary.model_call_id == model_run_id:
                     boundary.started = True
                 latest_model_part_ids_in_order.clear()
@@ -429,8 +425,8 @@ async def process_agent_event_stream(
                 latest_model_output_seen = False
                 latest_model_reasoning_seen = False
                 final_message_id = None
-                if model_run_id:
-                    track_model_run(model_run_id)
+                if model_run_id and latest_run_id != model_run_id:
+                    latest_run_id, latest_usage = model_run_id, None
                 model_name = metadata.get("ls_model_name") or "unknown_model"
                 if execution_scope is not None:
                     previous_model_scope = model_scopes_by_run_id.get(model_run_id)
@@ -471,9 +467,11 @@ async def process_agent_event_stream(
                     model_run_id = event_run_id(event)
                     if not model_run_id:
                         raise RuntimeError("带 usage_metadata 的模型流事件缺少 run_id")
-                    track_model_run(model_run_id)
-                    previous_usage = model_usage_by_run_id.get(model_run_id)
-                    model_usage_by_run_id[model_run_id] = chunk_token_usage
+                    if latest_run_id is None:
+                        latest_run_id = model_run_id
+                    if latest_run_id != model_run_id:
+                        continue
+                    previous_usage, latest_usage = latest_usage, chunk_token_usage
                     if message_stream_runtime is not None and previous_usage != chunk_token_usage:
                         await message_stream_runtime.update_model_usage(
                             model_run_id, chunk_token_usage.model_dump(exclude_none=True),
@@ -490,7 +488,7 @@ async def process_agent_event_stream(
 
             if event_type == "on_chat_model_end" and is_chat_model_run_name(name):
                 model_run_id = event_run_id(event)
-                boundary = execution_scope.model_response_boundary if execution_scope is not None else None
+                boundary = execution_scope.loop_step.boundary if execution_scope is not None else None
                 accepted_items = None
                 if boundary is not None and boundary.model_call_id == model_run_id:
                     accepted_items = await asyncio.shield(boundary.decision)
@@ -500,8 +498,8 @@ async def process_agent_event_stream(
                     boundary = None
                 output_message = _model_output_message(data.get("output"))
                 output_usage = stream_chunk_token_usage(output_message)
-                if output_usage is not None and model_usage_by_run_id.get(model_run_id) != output_usage:
-                    model_usage_by_run_id[model_run_id] = output_usage
+                if output_usage is not None and latest_run_id == model_run_id and latest_usage != output_usage:
+                    latest_usage = output_usage
                     if message_stream_runtime is not None:
                         await message_stream_runtime.update_model_usage(
                             model_run_id, output_usage.model_dump(exclude_none=True),
@@ -857,14 +855,7 @@ async def process_agent_event_stream(
                 code="tool_dispatch_timeout",
             )
 
-    if tracked_model_run_order:
-        last_model_run_id = tracked_model_run_order[-1]
-        token_usage = model_usage_by_run_id.get(
-            last_model_run_id,
-            ModelTokenUsagePayload(model_calls=1),
-        )
-    else:
-        token_usage = ModelTokenUsagePayload()
+    token_usage = latest_usage or ModelTokenUsagePayload(model_calls=int(latest_run_id is not None))
 
     return AgentEventStreamResult(
         final_message_id=final_message_id,

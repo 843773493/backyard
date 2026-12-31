@@ -42,7 +42,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
     ContextSourceOwnerKey,
 )
-from app.services.orchestration.execution_step.model_call import StepModelCallAdapter
+from app.services.orchestration.execution.model_call import ExecutionModelCallAdapter
 from tests.integration.backend.sessions.rollout_context.test_rollout_checkpoint_saver import (
     _accept_user_execution,
     _execution_scope,
@@ -99,7 +99,7 @@ def _graph(saver, admission=None, *, generic_delta=True, intermediate_steps=0):
         answer = AIMessage(id="fork-answer", content="图生成回答")
         if admission is not None:
             # 与产品执行相同，最终输出和终态先在唯一 owner 原子提交，再由图保存 checkpoint。
-            StepModelCallAdapter(checkpointer=saver, session_id=admission.session_id,
+            ExecutionModelCallAdapter(checkpointer=saver, session_id=admission.session_id,
                                  thread_id=admission.thread_id, job_id=admission.job_id,
                                  checkpoint_ns="").converge_final_message(answer)
         return {"messages": [answer], **({"events": ["第二步"]} if generic_delta else {})}

@@ -28,7 +28,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.models 
     ContextSourceDescriptor,
 )
 from app.services.orchestration.agent_execution_service import AgentExecutionService
-from app.services.orchestration.execution_step.stream_bindings import CanonicalItemSink
+from app.services.orchestration.execution.stream_bindings import CanonicalItemSink
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 from tests.integration.backend.sessions.rollout_context.test_compaction_preparation import (
     compaction_runtime_case as compaction_runtime_case,  # noqa: PLC0414

@@ -1,3 +1,4 @@
+import type { IInstantiationService } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { raceTimeout } from '../../upstream/src/vs/base/common/async.js';
 import { flushSync } from 'react-dom';
 import { registerClientAction } from '../../../web/src/api/clientActions.js';
@@ -39,7 +40,7 @@ function Connections({ gateway, valid, manual }: { gateway: string; valid: () =>
 }
 
 /** 独立文档隔离模态框、焦点与快捷键。只挂载产品自己的页面，沿当前窗口的服务保存。 */
-export function registerWorkbenchUi(configuration: IConfigurationService, notifications: INotificationService, commands: ICommandService) {
+export function registerWorkbenchUi(instantiation: IInstantiationService, configuration: IConfigurationService, notifications: INotificationService, commands: ICommandService) {
   const views = new Map<string, View>();
   const unregister = registerClientAction('ui', async (args, context): Promise<Receipt> => {
     const { action, page, mode = 'isolated' } = args;
@@ -103,7 +104,9 @@ export function registerWorkbenchUi(configuration: IConfigurationService, notifi
           window.removeEventListener('keydown', takeover, true);
           handle.close();
         });
-        await commands.executeCommand('backyard.plugins.openGateway', { gateway_id: gatewayId });
+        const opening = new AbortController();
+        disposers.push(() => opening.abort());
+        await commands.executeCommand('backyard.plugins.openGateway', { gateway_id: gatewayId }, opening.signal);
       } else {
         const frame = document.createElement('iframe');
         frame.inert = true;
@@ -122,7 +125,7 @@ export function registerWorkbenchUi(configuration: IConfigurationService, notifi
           view.controls = new UiControls(root);
           await update.ready;
         } else {
-          const surface = new ReactSurface(root, [...productStyles, styles]);
+          const surface = instantiation.createInstance(ReactSurface, root, [...productStyles, styles], undefined);
           disposers.push(() => surface.dispose());
           view.controls = new UiControls(surface.content.getRootNode() as ShadowRoot);
           const done = () => surface.render(null);

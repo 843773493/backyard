@@ -152,8 +152,13 @@ class MessageService:
         catalog = await self._read_skill_catalog()
         if catalog.gateway_id and not requested.tool_bindings:
             _, identity, _ = plugin_skill_identity(catalog.gateway_id, requested)
+            exact = any(
+                source.entry_identity == identity and source.plugin is not None
+                and source.plugin.binding_revision == requested.binding_revision
+                for source in catalog.sources
+            )
             for entry in catalog.entries:
-                if entry.entry_identity == identity:
+                if exact and entry.entry_identity == identity:
                     return ComposerSkillDTO(id=identity, name=entry.name, description=entry.description)
         raise ClientStateConflictError("指定版本的插件 Skill 已不可用或被同名来源遮蔽，请重新检查插件和工作区")
 

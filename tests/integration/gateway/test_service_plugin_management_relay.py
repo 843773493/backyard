@@ -19,7 +19,7 @@ import commentjson
 import httpx
 import psutil
 
-from app.core.resource_uri import parse_resource_uri
+from app.core.resource_uri import parse_resource_uri, plugin_binding_uri
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.gateway.config import GatewayConfigSourceDocumentDTO
 from app.schemas.gateway.plugin_commands import PluginCommandSnapshotDTO
@@ -137,7 +137,7 @@ def test_plugin_management_and_call_relay_to_original_gateway(
     skill_timings: list[dict[str, object]] = []
 
     def skill_request(*, relay: bool, uri: str | None = None,
-                      operation: str = "read", expected_status: int = 200) -> dict:
+                      operation: str = "read", expected_status: int = 200, revision: str | None = None) -> dict:
         client = client_a if relay else client_b
         prefix = "skill-source-connections" if relay else "skill-sources"
         path = f"/api/gateway/{prefix}/{gateway_b}/workspaces/{network.workspace_id}"
@@ -148,6 +148,7 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         else:
             response = client.post(path + "/navigation", headers={"X-Request-ID": request_id}, json={
                 "uri": uri, "operation": operation,
+                **({"binding_revision": revision} if revision is not None else {}),
                 **({"query": "TARGET_B_REFERENCE", "search_mode": "content"} if operation == "search" else {}),
             })
         skill_timings.append({"relay": relay, "operation": "snapshot" if uri is None else operation,
@@ -350,6 +351,8 @@ def test_plugin_management_and_call_relay_to_original_gateway(
                           "relay-status-ready"))
         slot, = [plugin for plugin in status.plugins if plugin.binding.package_id == "relay.management.probe"]
         assert slot.state == "ready" and slot.instance is not None
+        binding_uri = plugin_binding_uri(gateway_b, None, "relay.management.probe", "streams")
+        assert slot.binding_uri == binding_uri
         instance_id, original_pid = slot.instance.instance_id, slot.instance.process_id
         original_command = command_publication(relay=True)
         assert command_publication(relay=False) == original_command
@@ -373,8 +376,12 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         assert first_entry["plugin"]["package_id"] == "relay.management.probe"
         assert first_entry["plugin"]["workspace_id"] is None
         root_uri = original_uri.removesuffix("/SKILL.md")
+        first_revision = "1.0.0@sha256:" + first_entry["plugin"]["package_digest"]
+        companion = root_uri + "/reference.txt"
+        assert "TARGET_B_REFERENCE_1.0.0" in skill_request(relay=True, uri=companion, revision=first_revision)["content"]
         for operation, uri in (("read", original_uri), ("list", root_uri), ("search", root_uri)):
             native_result = skill_request(relay=False, uri=uri, operation=operation)
+            assert native_result["binding_revision"] == first_revision
             assert skill_request(relay=True, uri=uri, operation=operation) == native_result
             if operation == "read":
                 assert native_result["content"] == first_entry["content"]
@@ -382,6 +389,18 @@ def test_plugin_management_and_call_relay_to_original_gateway(
                 assert {item["uri"].rsplit("/", 1)[1] for item in native_result["entries"]} == {"SKILL.md", "reference.txt"}
             else:
                 assert native_result["matches"][0]["text"] == "TARGET_B_REFERENCE_1.0.0"
+        performance = {}
+        for relay in (False, True):
+            start = len(skill_timings)
+            for _ in range(20):
+                result = skill_request(relay=relay, uri=companion, revision=first_revision)
+                assert "TARGET_B_REFERENCE_1.0.0" in result["content"] and result["binding_revision"] == first_revision
+            samples = sorted(row["elapsed_ms"] for row in skill_timings[start:])
+            performance["relay" if relay else "native"] = {
+                "p50_ms": samples[9], "p95_ms": samples[18], "max_ms": samples[-1],
+                "samples": skill_timings[start:], "bytes": len(result["content"].encode()),
+            }
+            assert samples[18] <= 500 and samples[-1] <= 1500, performance
         local_sources = client_a.get(
             f"/api/gateway/skill-sources/{gateway_a}/workspaces/{network.workspace_id}",
         ).raise_for_status().json()["data"]
@@ -477,6 +496,7 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         switched = PluginRuntimeStatusDTO.model_validate(exchange(client_a, "/api/gateway/service-plugins/status", target, "relay-explicit-version-switch"))
         replacement, = [item for item in switched.plugins if item.binding.package_id == "relay.management.probe"]
         assert replacement.state == "ready" and replacement.binding.package_version == "1.1.0" and replacement.instance is not None
+        assert replacement.binding_uri == binding_uri
         replacement_id, replacement_pid = replacement.instance.instance_id, replacement.instance.process_id
         assert replacement_id != instance_id and not psutil.pid_exists(original_pid)
         replacement_command = command_publication(relay=True)
@@ -491,10 +511,12 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         second_skills = skill_snapshot("1.1.0")
         second_entry, = [entry for entry in second_skills["entries"] if entry.get("plugin")]
         assert second_skills["revision"] != first_skills["revision"]
-        assert second_entry["entry_identity"] != first_entry["entry_identity"]
-        assert second_entry["display_uri"] != original_uri
+        assert second_entry["entry_identity"] == first_entry["entry_identity"]
+        assert second_entry["display_uri"] == original_uri
+        skill_request(relay=True, uri=companion, revision=first_revision, expected_status=404)
+        assert "TARGET_B_REFERENCE_1.1.0" in skill_request(relay=True, uri=companion)["content"]
         assert "TARGET_B_SKILL_1.1.0" in skill_request(relay=True, uri=second_entry["display_uri"])["content"]
-        skill_request(relay=True, uri=original_uri, expected_status=404)
+        assert second_entry["plugin"]["package_digest"] != first_entry["plugin"]["package_digest"]
         old = client_a.post(service, headers={**headers, "X-Request-ID": "relay-old-instance-rejected"},
                             content=gzip.compress(payload))
         assert old.status_code == 409, old.text
@@ -555,6 +577,7 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         edit_gateway_b(lambda document: bind(document, "1.1.0", enabled=False), remote=True)
         stopped = PluginRuntimeStatusDTO.model_validate(exchange(client_a, "/api/gateway/service-plugins/status", target, "relay-disabled-binding"))
         closed, = [item for item in stopped.plugins if item.binding.package_id == "relay.management.probe"]
+        assert closed.binding_uri == binding_uri
         assert closed.state == "stopped" and closed.instance is None and not closed.binding.enabled
         assert not psutil.pid_exists(replacement_pid)
         skill_snapshot(None)
@@ -594,7 +617,7 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         (network.context.artifacts_dir / "plugin-management-relay.json").write_text(
             json.dumps({"gateway_ids": [gateway_a, gateway_b], "instance_id": instance_id,
                         "replacement_id": replacement_id, "exited_pids": [original_pid, replacement_pid],
-                        "skill_timings": skill_timings,
+                        "skill_timings": skill_timings, "skill_performance": performance,
                         "command_read_performance": command_read_performance,
                         "skill_versions": [first_entry, second_entry], "evidence": evidence},
                        ensure_ascii=False, indent=2), encoding="utf-8",

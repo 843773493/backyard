@@ -484,6 +484,7 @@ message PluginSlotStatusDTO {
   optional string workspace_config_revision = 12;
   optional string attempt_id = 13;
   optional string operation_id = 14;
+  optional string binding_uri = 15;
 }
 
 message PluginRuntimeStatusDTO {

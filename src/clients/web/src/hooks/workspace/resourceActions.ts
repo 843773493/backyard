@@ -1,4 +1,4 @@
-import { listWorkspaceResources, type ResourceAction, type ResourceThreadRef, type WorkspaceConnectionKind, type WorkspaceResourceDTO } from "../../api/workspaceResources";
+import { listWorkspaceResources, type ResourceAction, type WorkspaceConnectionKind, type WorkspaceResourceDTO } from "../../api/workspaceResources";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { errorMessage } from "../../utils/errorMessage";
 import type { GatewayWorkspaceRequestTarget, WorkspaceRequestSelection } from "../../api/workspaceIdentity";
@@ -23,7 +23,7 @@ export function resourceOperationError(cause: unknown) {
 }
 
 export const resourceActionMessageKeys = {
-  promote: "resources.keep", attach: "resources.attachThread", detach: "resources.detach",
+  promote: "resources.keep",
   stop: "resources.stopResource", delete: "resources.deleteResource",
 } as const satisfies Record<ResourceAction, string>;
 export const resourceActionLabels = Object.fromEntries(Object.entries(resourceActionMessageKeys)
@@ -39,10 +39,9 @@ export interface WorkspaceResourceActionSource {
   workspaceKey: string;
   route?: GatewayWorkspaceRequestTarget;
   resource: WorkspaceResourceDTO;
-  run(action: ResourceAction, thread?: ResourceThreadRef): Promise<WorkspaceResourceDTO>;
+  run(action: ResourceAction): Promise<WorkspaceResourceDTO>;
 }
-export type DispatchWorkspaceResourceAction = (action: ResourceAction, source: WorkspaceResourceActionSource,
-  thread?: ResourceThreadRef) => Promise<WorkspaceResourceDTO | undefined>;
+export type DispatchWorkspaceResourceAction = (action: ResourceAction, source: WorkspaceResourceActionSource) => Promise<WorkspaceResourceDTO | undefined>;
 
 /** 成功只用完整回执；失败向原 owner 回读，不重放结果未知的写入。 */
 export async function settleWorkspaceResourceOperation(apiPort: number, workspace: WorkspaceRequestSelection, kind: WorkspaceConnectionKind,

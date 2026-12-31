@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from langchain_core.messages import (
@@ -12,7 +13,6 @@ from langchain_core.messages import (
     HumanMessage,
     message_chunk_to_message,
 )
-from langchain_core.outputs import ChatGenerationChunk
 
 from app.agents.providers.litellm_stream_types import _StreamPartState
 from app.agents.providers.openai_responses import (
@@ -24,6 +24,7 @@ from app.core.failures import is_provider_failure
 from app.core.model_delta_context import (
     AgentRunLifecycleCallbackHandler,
     clear_model_run_id_queue,
+    confirmed_tool_receiver,
     reset_current_model_delta_sink,
     set_current_model_delta_sink,
 )
@@ -520,7 +521,7 @@ async def test_responses_semantic_delta_reaches_hook_before_langchain_yield(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def response_events():
-        yield SimpleNamespace(type="response.output_text.delta")
+        yield SimpleNamespace(type="response.output_text.delta", output_index=0, content_index=0, delta="完成")
         yield SimpleNamespace(
             type="response.completed", response=SimpleNamespace(usage=None)
         )
@@ -528,38 +529,9 @@ async def test_responses_semantic_delta_reaches_hook_before_langchain_yield(
     async def fake_aresponses(**_payload):
         return response_events()
 
-    def fake_convert(
-        _self,
-        event,
-        *,
-        current_index,
-        current_output_index,
-        current_sub_index,
-        part_state,
-        original_schema,
-    ):
-        del part_state, original_schema
-        if event.type == "response.completed":
-            return current_index, current_output_index, current_sub_index, None
-        return (
-            current_index,
-            current_output_index,
-            current_sub_index,
-            ChatGenerationChunk(
-                message=AIMessageChunk(
-                    content=[{"type": "text", "text": "完成"}],
-                )
-            ),
-        )
-
     monkeypatch.setattr(
         "app.agents.providers.openai_responses.litellm.aresponses",
         fake_aresponses,
-    )
-    monkeypatch.setattr(
-        BackyardOpenAIResponsesModel,
-        "_convert_response_event",
-        fake_convert,
     )
     model = BackyardOpenAIResponsesModel(
         model="gpt-test",
@@ -589,8 +561,9 @@ async def test_responses_semantic_delta_reaches_hook_before_langchain_yield(
     finally:
         reset_current_model_delta_sink(token)
 
-    assert observed == ["hook:unbound", "yield"]
-    assert len(chunks) == 1
+    assert observed == ["hook:unbound", "yield", "yield"]
+    assert [chunk.message.text for chunk in chunks] == ["完成", ""]
+    assert chunks[-1].message.chunk_position == "last"
 
 
 @pytest.mark.asyncio
@@ -635,3 +608,63 @@ async def test_failed_responses_stream_open_cannot_rebind_successor_tool_deltas(
     finally:
         clear_model_run_id_queue(sink)
         reset_current_model_delta_sink(token)
+
+
+@pytest.mark.parametrize("mode", ["gap", "duplicate", "late", "late_add", "conflict", "incomplete", "truncated", "interrupted"])
+async def test_only_proven_tool_prefix_reaches_the_active_attempt(monkeypatch, responses_function_events, mode):
+    events = responses_function_events("placeholder")
+    a, b, args_a, done_a, args_b, done_b, terminal = events
+    sequence = [b, args_b, done_b]
+    if mode != "gap":
+        sequence.extend([a, args_a])
+    if mode == "incomplete":
+        done_a.item["status"] = "in_progress"
+    if mode == "interrupted":
+        terminal.type = "response.incomplete"
+    if mode not in {"gap", "truncated", "late", "interrupted"}:
+        sequence.extend([done_a, done_a])
+    if mode == "conflict":
+        terminal.response.output = [done_b.item, done_a.item]
+    if mode not in {"gap", "truncated"}:
+        sequence.append(terminal)
+    if mode == "late":
+        sequence.append(done_a)
+    if mode == "late_add":
+        sequence = [terminal, a, args_a, done_a]
+
+    seen = []
+
+    async def receive(source, index, call):
+        seen.append((source, index, call["id"], call["args"]["lane"]))
+
+    async def stream():
+        for event in sequence:
+            if event is done_b:
+                assert not seen
+            yield event
+
+    async def open_stream(**_payload):
+        return stream()
+
+    monkeypatch.setattr("app.agents.providers.openai_responses.litellm.aresponses", open_stream)
+    model = BackyardOpenAIResponsesModel(
+        model="gpt-test", api_key="test-key", custom_llm_provider="openai", invocation_purpose="tool_test",
+        proxy_routes=DIRECT_PROXY_ROUTES,
+    )
+    token = confirmed_tool_receiver.set(receive)
+    try:
+        async def consume():
+            iterator = model._astream([HumanMessage(content="调用工具")], run_manager=SimpleNamespace(
+                run_id="attempt", on_llm_new_token=AsyncMock(),
+            ))
+            return [item async for item in iterator]
+
+        if mode in {"gap", "truncated", "conflict", "incomplete", "interrupted", "late_add"}:
+            with pytest.raises(RuntimeError, match={"conflict": "最终声明冲突", "incomplete": "项未正常完成"}.get(mode, "terminal|结束")):
+                await consume()
+        else:
+            await consume()
+        assert seen == ([("attempt", 0, "call_0", "left"), ("attempt", 1, "call_1", "right")]
+                        if mode in {"duplicate", "conflict"} else [])
+    finally:
+        confirmed_tool_receiver.reset(token)

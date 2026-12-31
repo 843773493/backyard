@@ -22,7 +22,6 @@ import type { useThreadActionAvailability } from '../../../web/src/hooks/session
 import type { useSessionResourceLoader } from '../../../web/src/hooks/session/useSessionResourceLoader.js';
 import type { AppState } from '../../../web/src/types/frontend.js';
 import { useSessionResourceObservation } from '../../../web/src/hooks/session/useSessionResourceLoader.js';
-import { resourceThreadAssociations } from '../../../web/src/state/display/workspaceResourceDisplay.js';
 import { createSessionConnection } from '../../../web/src/api/gateway/sessionConnections.js';
 import { buildGatewayAttachUrl } from '../../../web/src/utils/attachUrls.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
@@ -110,16 +109,16 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
   const [fileTreeSettingsVersion, setFileTreeSettingsVersion] = useState(0);
   const [expanded, setExpanded] = useState(input.fileTreeExpandedPaths);
   const persistExpanded = (paths: string[]) => { input.fileTreeExpandedPaths = paths; setExpanded(paths); };
-  const [selectionPreview, setPreview] = useState<{ kind: 'terminal' | 'browser'; id: string; followWindow: boolean } | null>(null);
+  const [selectionPreview, setPreview] = useState<{ kind: 'terminal' | 'browser'; id: string; followWindow: boolean; pageId?: string } | null>(null);
   const { sessionId, threadId } = owner;
   const thread = useMemo(() => ({ session_id: sessionId, thread_id: threadId }), [sessionId, threadId]);
   const preview = useMemo<WorkspaceRuntimePreviewTab | null>(() => {
     if (!selectionPreview) return null;
     const { kind, id, followWindow } = selectionPreview;
-    const attachUrl = buildGatewayAttachUrl(kind, requestKey, id, true, thread);
+    const attachUrl = buildGatewayAttachUrl(kind, requestKey, id, true) + (selectionPreview.pageId ? `&pageId=${encodeURIComponent(selectionPreview.pageId)}` : "");
     const base = { path: `${kind}://${id}`, name: id, attachUrl: followWindow ? `${attachUrl}#follow-window` : attachUrl };
     return kind === 'terminal' ? { ...base, previewType: kind, terminalId: id } : { ...base, previewType: kind, browserId: id };
-  }, [selectionPreview, requestKey, thread]);
+  }, [selectionPreview, requestKey]);
   const [browserMaximized, setBrowserMaximized] = useState(false);
   const focusResourceTab = useRef(false);
   const browser = tab === 'connections' && input.resourcesVisible && preview?.previewType === 'browser' ? preview : null;
@@ -204,21 +203,25 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
     threads: children.threads, enabled: active && threadsVisible && !showDirectory });
   useSessionResourceObservation({ apiPort: 0, active: observing && tab === 'connections', workspaceRequestKey: requestKey,
     sessionId: owner.sessionId, refresh: refreshSessionResources, onStatusChange: reportResourceStatus });
-  const openRuntime = (kind: 'terminal' | 'browser', id: string, created = false) => {
+  const openRuntime = (kind: 'terminal' | 'browser', id: string, created = false, pageId?: string) => {
     setBrowserMaximized(false);
-    setPreview({ kind, id, followWindow: kind === 'browser' && created });
+    setPreview({ kind, id, pageId, followWindow: kind === 'browser' && created });
     input.resourceTab = 'connections'; onUpdate();
   };
   const resourceItems = state.sessionResources.filter(item => {
-    if (item.kind === 'terminal' || item.kind === 'browser') return resourceThreadAssociations(item).some(candidate => candidate.session_id === owner.sessionId && candidate.thread_id === owner.threadId);
+    if (item.kind === 'terminal' || item.kind === 'browser') {
+      const source = item.metadata.source_thread as ResourceThreadRef | null;
+      return source?.session_id === owner.sessionId && source.thread_id === owner.threadId;
+    }
     return item.metadata.thread_id === owner.threadId || (!item.metadata.thread_id && state.currentSession?.thread_id === owner.threadId);
   });
-  const controlOwnerResource = async (id: string, action: ResourceAction, target: ResourceThreadRef = thread) => {
+  const controlOwnerResource = async (id: string, action: ResourceAction) => {
     const revision = resourceItems.find(item => item.resource_id === id)?.metadata.owner_revision;
     try {
       if (typeof revision !== 'number') throw new Error(t('thread.resources.revisionMissing'));
-      await commands.executeCommand(resourceActionCommand(action), { owner: { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId, gatewayConnectionId: owner.gatewayConnectionId },
-        resource: { resource_id: id, owner_revision: revision }, thread: target });
+      const result = await commands.executeCommand(resourceActionCommand(action), { owner: { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId, gatewayConnectionId: owner.gatewayConnectionId },
+        resource: { resource_id: id, owner_revision: revision } });
+      if (!result) return false as const;
     } catch (error) {
       await refreshSessionResources(owner.sessionId, { force: true });
       throw error;
@@ -235,7 +238,7 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
       browserWorkspaceTarget={requestKey}
       onChooseBrowserHtml={() => commands.executeCommand<string | undefined>(CHOOSE_BROWSER_HTML, owner, workspaceRequestTargetFromKey(requestKey))}
       onBrowseBrowserCaptures={() => void commands.executeCommand(BROWSE_BROWSER_CAPTURES, owner, workspaceRequestTargetFromKey(requestKey))}
-      onOpenBrowserEditor={() => void commands.executeCommand(OPEN_BROWSER_EDITOR, owner, browser.browserId, thread, groupId, workspaceRequestTargetFromKey(requestKey))
+      onOpenBrowserEditor={() => void commands.executeCommand(OPEN_BROWSER_EDITOR, owner, browser.browserId, groupId, workspaceRequestTargetFromKey(requestKey))
         .then(opened => { if (opened) setPreview(current => current === selectionPreview ? null : current); })
         .catch((cause: unknown) => onError(errorMessage(cause)))}
       browserView={{ maximized: browserMaximized, resourceTabs,
@@ -321,11 +324,11 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
       resourcePanel={<ResourcePanel inlinePreview resources={resourceItems} loading={state.sessionResourcesLoading} error={state.sessionResourcesError}
         loadedAt={state.sessionResourcesLoadedAt} sessionId={owner.sessionId} workspaceKey={owner.workspaceKey} currentThread={thread}
         activePreviewPath={preview?.path ?? null} onRefresh={() => void refreshSessionResources(owner.sessionId)}
-        onControl={(kind, id, action) => (kind === 'terminal' || kind === 'browser') && action === 'cancel'
-          ? controlOwnerResource(id, 'stop') : controlSessionResource(kind, id, action)}
-        onOpenTerminalPreview={id => openRuntime('terminal', id)} onOpenBrowserPreview={id => openRuntime('browser', id)}
-        onCloseResourcePreview={async () => setPreview(null)}
-        onOwnerControl={controlOwnerResource}
+        onControl={(kind, id, action) => (kind === 'terminal' || kind === 'browser') && (action === 'cancel' || action === 'delete')
+          ? controlOwnerResource(id, action === 'cancel' ? 'stop' : 'delete') : controlSessionResource(kind, id, action)}
+        onOpenTerminalPreview={id => openRuntime('terminal', id)} onOpenBrowserPreview={(id, pageId) => openRuntime('browser', id, false, pageId)}
+        onCloseResourcePreview={async (kind, id) => setPreview(current => current?.kind === kind && current.id === id ? null : current)}
+        onOwnerControl={async (id, action) => { await controlOwnerResource(id, action); }}
         onCreateConnection={async (kind, target) => {
           if (target.session_id !== owner.sessionId || target.thread_id !== owner.threadId) throw new Error(t('thread.resources.connectionOwnerMismatch'));
           const created = await createSessionConnection(0, requestKey, target, kind, { width: 1120, height: 900 });

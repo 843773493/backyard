@@ -127,13 +127,8 @@ async def test_attachment_cwd_admission_keeps_peer_http_and_publishes_real_proce
             assert not owner._leases.leases_for_resource(rid)
             assert (target / "original/content").read_bytes() == b"cwd"
             assert str(root) not in owner._store.path.read_text(encoding="utf-8")
-            detached = await client.post(f"/api/v1/resources/{rid}/detach", json={
-                "expected_revision": created["owner_revision"], "thread": created["source_thread"],
-            })
-            assert detached.status_code == 200, detached.text
-            assert detached.json()["data"]["thread_associations"] == []
             deleted = await client.post(f"/api/v1/resources/{rid}/delete", json={
-                "expected_revision": detached.json()["data"]["owner_revision"],
+                "expected_revision": created["owner_revision"],
             })
             assert deleted.status_code == 200, deleted.text
             assert deleted.json()["data"]["resource_id"] == rid

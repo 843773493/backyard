@@ -81,6 +81,9 @@ describe("ChatTurn 历史的三层过程", () => {
         thread_id: "thread", execution_id: "execution", job_id: "job", turn_id: value.turnId!,
         status: "applied", revision: 2, created_at: "2026-11-29T00:00:00Z", after_model_call_id: "before", model_call_id: "after" } }];
     const old = reasoning("old", 2), next = reasoning("next", 6);
+    value.activityStats = { duration_ms: 500, item_count: 2, groups: {
+      [old.id]: { reasoning_count: 2, tool_count: 0, subcall_count: 0 },
+    } };
     const notice: TurnResponseItem = { id: "context-after", kind: "context_notice", projection: "summary",
       source: { message_sequence: 0, turn_id: value.turnId! }, context_kind: "checkpoint_reminder",
       context_model_call_id: "after", context_anchor: "before_model_call", context_anchor_ordinal: 5,
@@ -111,6 +114,8 @@ describe("ChatTurn 历史的三层过程", () => {
       node.props["aria-label"] === "引导已加入请求")).toBe(true);
     const groups = body.findAllByProps({className: "chat-activity-group"});
     expect(groups).toHaveLength(2);
+    expect(groups.map(group => group.findByProps({ className: "chat-activity-summary" }).children.join("")))
+      .toEqual(["思考 1", "思考 1"]);
     expect(renderer.root.findAllByType("mark")).toHaveLength(1);
     expect(JSON.parse(groups[0].findByType("button").props["data-transcript-node"]).source_ref.id).toBe("old");
     expect(JSON.parse(groups[1].findByType("button").props["data-transcript-node"]).source_ref.id).toBe("next");
@@ -240,6 +245,12 @@ describe("ChatTurn 历史的三层过程", () => {
     expect(labels()).toEqual(["工具 1", "工具 1"]);
     expect(calls.map(args => args[3])).toEqual([["activity_outline", "assistant_text"]]);
 
+    value = {...value, activityStats: {duration_ms: 500, item_count: 5, groups: {
+      [thought.id]: { reasoning_count: 2, tool_count: 1, subcall_count: 0 },
+      later: { reasoning_count: 0, tool_count: 1, subcall_count: 0 },
+    }}};
+    await act(async () => renderer.update(render()));
+    expect(labels()).toEqual(["思考 2 · 工具 1", "工具 1"]);
     value = {...value, activityOutline:{beforeCursor:null}, responseItems:[
       {...thought, projection:"summary", text:"", source:{...thought.source, activity_group_item_id:thought.id}},
       summary, call, middle, laterCall, final,

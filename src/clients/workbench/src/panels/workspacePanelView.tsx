@@ -2,27 +2,29 @@ import ListFeedback from '../../../web/src/components/feedback/ListFeedback.js';
 import PanelFeedback from '../../../web/src/components/feedback/PanelFeedback.js';
 import { terminalDisplayId } from '../../../web/src/components/panels/bottomPanel/terminalDisplay.js';
 import { failureSummary } from "../../../shared/core/failurePresentation";
-import { gatewayWorkspaceKey, type GatewayWorkspaceRequestTarget, type WorkspaceRouteOwner } from "../../../web/src/api/workspaceIdentity.js";
+import { getSession, getThreadSelection } from '../../../web/src/api/session/sessions.js';
+import { HttpRequestError } from '../../../web/src/api/http.js';
+import { gatewayWorkspaceKey, workspaceRequestKey, type GatewayWorkspaceRequestTarget, type WorkspaceRouteOwner } from "../../../web/src/api/workspaceIdentity.js";
 import { t } from '../../../shared/core/i18n/index.js';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import type { GatewayWorkspace } from '../../../web/src/types/backend.js';
 import { EditorsOrder } from '../../upstream/src/vs/workbench/common/editor.js';
-import { TerminalEditorInput, inputTerminalName, pickTerminalIcon, terminalConnectionIntent, terminalUri, workspaceTerminalViewId, writeTerminalDrag, type TerminalEditorOptions } from '../resources/terminalEditor.js';
+import { TerminalEditorInput, terminalNameError, pickTerminalIcon, terminalConnectionIntent, terminalUri, workspaceTerminalViewId, writeTerminalDrag, type TerminalEditorOptions } from '../resources/terminalEditor.js';
 import type { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import type { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import type { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import type { IContextMenuService } from '../../upstream/src/vs/platform/contextview/browser/contextView.js';
 import type { IInstantiationService } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
-import type { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
+import { InlineEditInputBox } from '../../upstream/src/vs/workbench/browser/parts/views/inlineEditInputBox.js';
+import Severity from '../../upstream/src/vs/base/common/severity.js';
 import type { IHoverService } from '../../upstream/src/vs/platform/hover/browser/hover.js';
-import { toAction } from '../../upstream/src/vs/base/common/actions.js';
+import { Separator, toAction } from '../../upstream/src/vs/base/common/actions.js';
 import { TerminalContent } from '../../../web/src/components/panels/bottomPanel/TerminalContent.js';
 import { TerminalThemeContext } from '../../../web/src/components/panels/bottomPanel/TerminalSnapshotView.js';
 import type { IColorTheme } from '../../upstream/src/vs/platform/theme/common/themeService.js';
 import { getTerminalTheme } from '../theme/terminalColors.js';
 import { BrowserContent } from '../../../web/src/components/panels/bottomPanel/BrowserContent.js';
-import WarmConfirmProvider from '../../../web/src/components/shell/WarmConfirmProvider.js';
 import { useWorkspaceResources } from '../../../web/src/hooks/workspace/useWorkspaceResources.js';
 import type { DispatchWorkspaceResourceAction } from '../../../web/src/hooks/workspace/resourceActions.js';
 import type { WorkspaceResourceDTO } from '../../../web/src/api/workspaceResources.js';
@@ -34,7 +36,9 @@ import { selectPanelWorkspace } from './workspacePanelState.js';
 import { publishPanelToolbar, releasePanelToolbar } from './panelToolbar.js';
 import type { PanelToolbarControl } from '../../../web/src/components/panels/bottomPanel/PanelToolbar.js';
 import type { IDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
-import { ThreadInput } from '../sessions/threadInput.js';
+import { ChatItemMenuContext } from '../../../web/src/components/chat/itemContextMenu.js';
+import { ChatItemMenu } from '../sessions/chatItemMenu.js';
+import { ThreadInput, threadOpenOptions } from '../sessions/threadInput.js';
 import { ReactSurface } from '../react/surface.js';
 import { TaskView } from '../sessions/taskView.js';
 import { FileTransferViewPanel } from './fileTransferView.js';
@@ -59,9 +63,33 @@ const ToolbarView = createContext<string | null>(null);
 interface TerminalHostServices {
   menus: IContextMenuService;
   instantiation: IInstantiationService;
-  quickInput: IQuickInputService;
 }
 const TerminalHost = createContext<TerminalHostServices | null>(null);
+function TerminalNameInput({ name, finish }: { name: string; finish: (title?: string) => void }) {
+  const { instantiation } = useContext(TerminalHost)!;
+  const container = useRef<HTMLDivElement>(null);
+  const onFinish = useRef(finish);
+  onFinish.current = finish;
+  useLayoutEffect(() => {
+    const node = container.current!;
+    const editor = instantiation.createInstance(InlineEditInputBox, node, {
+      validationMessage: value => {
+        const content = terminalNameError(value);
+        return content ? { content, severity: Severity.Error } : null;
+      },
+      onFinish: async (value, accepted) => {
+        // 键盘结束编辑后回焦原行，点击其他控件时保留用户的新焦点。
+        if (node.ownerDocument.activeElement === node.ownerDocument.body) {
+          node.parentElement?.querySelector<HTMLButtonElement>('.terminal-panel-list-item')?.focus();
+        }
+        onFinish.current(accepted ? value : undefined);
+      },
+    }, { value: name, ariaLabel: t('bottom.terminal.rename') });
+    return () => editor.dispose();
+  }, [instantiation, name]);
+  return <div ref={container} className="terminal-panel-name-input" onKeyDown={event => event.stopPropagation()}
+    onContextMenu={event => event.stopPropagation()} />;
+}
 function NativeProductToolbar({ controls }: { controls: readonly PanelToolbarControl[] }) {
   const viewId = useContext(ToolbarView);
   const owner = useRef({});
@@ -76,9 +104,9 @@ function WorkspaceConnections({ workspace, route, input, active, kind, editors, 
   editors: IEditorService; workspace: GatewayWorkspace; route: GatewayWorkspaceRequestTarget; input: ThreadInput | null; active: boolean; kind: 'terminal' | 'browser';
   commands: ICommandService; notifications: INotificationService; reveal?: ResourceReveal;
 }) {
-  const { menus, quickInput, instantiation } = useContext(TerminalHost)!;
-  const dispatch = useCallback<DispatchWorkspaceResourceAction>((action, source, thread) => commands.executeCommand<WorkspaceResourceDTO | undefined>(
-    resourceActionCommand(action), { owner: { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id }, resource: source.resource, source, thread },
+  const { menus, instantiation } = useContext(TerminalHost)!;
+  const dispatch = useCallback<DispatchWorkspaceResourceAction>((action, source) => commands.executeCommand<WorkspaceResourceDTO | undefined>(
+    resourceActionCommand(action), { owner: { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id }, resource: source.resource, source },
   ).catch((cause: unknown) => { notifications.error(cause instanceof Error ? cause : String(cause)); throw cause; }), [commands, notifications, workspace.gateway_id, workspace.workspace_id]);
   const [previousView, setView] = useState({ reveal, id: reveal?.resourceId ?? null, showAll: reveal?.temporary ?? false });
   // 显式定位立即生效。选择、显示范围和定位共用同一个快照。
@@ -121,22 +149,45 @@ function WorkspaceConnections({ workspace, route, input, active, kind, editors, 
       container.current?.querySelector<HTMLElement>('.terminal-panel-list button.active, .resource-tree-item.is-selected .resource-tree-main')?.focus();
     }
   }, [active, reveal, selected, found]);
+  const menu = useMemo(() => kind === 'browser' ? instantiation.createInstance(ChatItemMenu) : undefined, [kind, instantiation]);
+  useEffect(() => () => menu?.dispose(), [menu]);
+  const openSource = async (source: { session_id: string; thread_id: string }) => {
+    // 来源是创建时的事实。用户请求跳转时才读取当前目录，主 Thread 直接复用 Session 回执。
+    const key = workspaceRequestKey(route);
+    try {
+      const session = await getSession(0, source.session_id, key);
+      if (session.session_id !== source.session_id || session.workspace_id !== route.workspace_id) {
+        throw new Error(t('thread.host.initializeOwnerMismatch'));
+      }
+      const child = session.thread_id === source.thread_id ? undefined
+        : await getThreadSelection(0, key, source.session_id, source.thread_id);
+      if (child?.thread_delete_operation) return notifications.warn(t('bottom.sourceUnavailable'));
+      await editors.openEditor(new ThreadInput({ gatewayId: route.gateway_id, workspaceId: route.workspace_id,
+        gatewayConnectionId: route.gateway_connection_id, workspaceKey: gatewayWorkspaceKey(route),
+        sessionId: source.session_id, threadId: source.thread_id, title: child?.display_title || session.title }),
+        threadOpenOptions(route.gateway_connection_id, { pinned: true, backyardSession: session }));
+    } catch (error) {
+      if (error instanceof HttpRequestError && (error.status === 404 || error.status === 410)) {
+        notifications.warn(t('bottom.sourceUnavailable'));
+      } else notifications.error(error instanceof Error ? error : String(error));
+    }
+  };
   const currentThread = input ? { session_id: input.owner.sessionId, thread_id: input.owner.threadId } : null;
   return <div ref={container} className="native-workspace-panel-product panel-feedback-host">
-    {kind === 'browser' ? <WarmConfirmProvider><BrowserContent controller={controller} workspaceId={route}
+    {kind === 'browser' ? <ChatItemMenuContext.Provider value={menu!.show}><BrowserContent onSource={openSource} controller={controller} workspaceId={route}
       currentThread={currentThread} active={active} selectedId={selected} onSelect={setSelected}
       onReplaceSelection={replaceSelection} onResourceOpened={selectOpenedResource} renderToolbar={toolbar}
-      onOpenEditor={(id, thread) => void commands.executeCommand(OPEN_BROWSER_EDITOR,
-        { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id }, id, thread, undefined, route)
+      onOpenEditor={id => void commands.executeCommand(OPEN_BROWSER_EDITOR,
+        { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id }, id, undefined, route)
         .then(opened => {
           if (opened) replaceSelection(id, null);
         })
         .catch((error: unknown) => notifications.error(String(error)))}
       onChooseHtml={() => commands.executeCommand<string | undefined>(CHOOSE_BROWSER_HTML, { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id }, route)}
       onBrowseCaptures={() => void commands.executeCommand(BROWSE_BROWSER_CAPTURES, { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id }, route)}
-    /></WarmConfirmProvider>
+    /></ChatItemMenuContext.Provider>
     : <section className="terminal-panel native-workspace-panel-product" data-testid="terminal-panel">
-    <TerminalContent apiPort={0} controller={{ ...controller, items: panelTerminals }} currentThread={currentThread} active={active}
+    <TerminalContent onSource={openSource} apiPort={0} selectorItems={controller.items} controller={{ ...controller, items: panelTerminals }} currentThread={currentThread} active={active}
       onDragTerminal={(entry, transfer) => writeTerminalDrag(transfer, route, entry.resource_id, container.current?.ownerDocument)}
       onMoveToEditor={async entry => {
         const document = container.current?.ownerDocument;
@@ -148,18 +199,25 @@ function WorkspaceConnections({ workspace, route, input, active, kind, editors, 
         await editors.openEditor({ resource: terminalUri(route, entry.resource_id), options });
       }}
       threadTargetUnavailable={false} workspaceId={route} workspaceName={workspace.name}
-      selectedId={panelSelection} onSelect={setSelected} onReplaceSelection={replaceSelection}
+      selectedId={panelSelection} onSelect={id => {
+        if (!id || !editorTerminalIds.has(id)) return setSelected(id);
+        const target = editors.getEditors(EditorsOrder.SEQUENTIAL).find(({ editor }) => editor instanceof TerminalEditorInput
+          && editor.route.gateway_id === route.gateway_id && editor.route.workspace_id === route.workspace_id && editor.terminalId === id);
+        if (target) void editors.openEditor(target.editor, {}, target.groupId).catch(cause => notifications.error(String(cause)));
+      }} onReplaceSelection={replaceSelection}
       connectionIntent={connectionIntent}
       onResourceOpened={selectOpenedResource} renderToolbar={toolbar}
       showAll={showAll} onShowAll={all => setView(current => ({
         ...current, showAll: all,
         id: all || controller.items.some(item => item.resource_id === current.id && item.retention_scope === 'workspace') ? current.id : null,
       }))}
-      inputTerminalName={name => inputTerminalName(quickInput, name)}
+      renderNameInput={(name, finish) => <TerminalNameInput name={name} finish={finish} />}
       pickTerminalIcon={() => pickTerminalIcon(instantiation)}
       showTerminalMenu={(anchor, controls) => {
-        const actions = controls.map(control => toAction({ id: `backyard.terminal.${control.id}`, label: control.label, tooltip: control.tooltip,
-          enabled: !control.disabled, run: async () => { await control.run(); } }));
+        const actions = controls.flatMap((control, index) => [
+          ...(index && controls[index - 1].group !== control.group ? [new Separator()] : []),
+          toAction({ id: `backyard.terminal.${control.id}`, label: control.label, tooltip: control.tooltip,
+          enabled: !control.disabled, run: async () => { await control.run(); } })]);
         menus.showContextMenu({ getAnchor: () => anchor, getActions: () => actions });
       }} />
     </section>}
@@ -242,7 +300,7 @@ export class WorkspacePanelSurface {
     const kind = panelKinds[id];
     if (!kind) throw new Error(t('workbench.panel.unregistered', id));
     this.kind = kind;
-    this.surface = new ReactSurface(container, [...productStyles, panelStyle, style], onDiagnostic);
+    this.surface = terminalHost.instantiation.createInstance(ReactSurface, container, [...productStyles, panelStyle, style], onDiagnostic);
     this.selectionListener = onDidChangePanelManagementTarget(() => {
         this.reveal = undefined;
         this.render();

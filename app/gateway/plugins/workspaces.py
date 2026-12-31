@@ -97,22 +97,23 @@ class WorkspacePluginBindings:
             self.states[state.workspace_id] = state
             self.runtime._publish()
 
+    def current_snapshot(self, target: WorkspaceTarget) -> WorkspacePluginSnapshot | None:
+        """已收到原 Backend 的当前绑定即可读声明，不以服务就绪作为交接条件。"""
+        snapshot = self.snapshots.get(target.workspace_id)
+        state = self.states.get(target.workspace_id)
+        if snapshot is None or state is None or state.state == "stopped" or target.connection_error is not None:
+            return None
+        owner = self.registry.backend_owner(target.key)
+        if owner is not None:
+            current = target.desired_running and owner.contract.generation == snapshot.backend_generation
+        else:
+            current = (not target.managed and target.backend_id == snapshot.backend_id
+                       and self._external_snapshot_routes.get(target.workspace_id) == (target.target_generation, target.backend_url))
+        return snapshot if current else None
+
     def host_plugin_statuses(self) -> list[PluginSlotStatusDTO]:
-        slots: list[PluginSlotStatusDTO] = []
-        for workspace_id, target in self._targets().items():
-            snapshot = self.snapshots.get(workspace_id)
-            state = self.states.get(workspace_id)
-            if snapshot is None or state is None or state.state == "stopped" or target.connection_error is not None:
-                continue
-            owner = self.registry.backend_owner(target.key)
-            if owner is not None:
-                current = target.desired_running and owner.contract.generation == snapshot.backend_generation
-            else:
-                current = (not target.managed and target.backend_id == snapshot.backend_id
-                           and self._external_snapshot_routes.get(workspace_id) == (target.target_generation, target.backend_url))
-            if current:
-                slots.extend(snapshot.host_plugins)
-        return slots
+        return [slot for target in self._targets().values()
+                if (snapshot := self.current_snapshot(target)) is not None for slot in snapshot.host_plugins]
 
     def request_refresh(self, workspace_id: str) -> WorkspacePluginConfigurationDTO:
         self._require_accepting_handoffs()

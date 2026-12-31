@@ -168,14 +168,19 @@ class DeveloperToolsGateway(PluginServiceEndpoint):
     async def restart(self) -> None:
         """经原 Gateway 插件 owner 重启精确绑定。"""
 
+        slot = self.runtime.slots[self.runtime.key(self.binding)]
+        if slot.process is not None and slot.process.process.poll() is not None:
+            await asyncio.wait_for(slot.stopped.wait(), timeout=5)
+        failed = slot.state == "failed"
         restart = RestartPluginRequest(
             gateway_id=self.runtime.gateway_id, workspace_id=self.workspace_id,
             package_id=self.binding.package_id, plugin_id=self.binding.plugin_id,
             package_version=self.binding.package_version, revision=self.revision,
-            expected_instance_id=str(self.instance["instance_id"]), operation_id=uuid4().hex,
+            expected_instance_id=None if failed else str(self.instance["instance_id"]),
+            expected_attempt_id=slot.attempt_id if failed else None, operation_id=uuid4().hex,
         )
         await self.runtime.apply_binding(self.binding, revision=self.revision, restart=restart,
-            parameters=self.runtime.slots[self.runtime.key(self.binding)].parameters)
+            parameters=slot.parameters)
         slot = self.runtime.slots[(self.binding.package_id, self.binding.plugin_id, self.workspace_id)]
         if slot.receipt is None or slot.state != "ready":
             raise RuntimeError(f"开发工具插件重启未 ready: {slot.error}")

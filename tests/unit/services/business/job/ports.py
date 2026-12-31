@@ -154,7 +154,10 @@ def job_service_factory():
                 return replace(pause, outcome=outcome)
             return pause
 
-        async def pause(session_id, thread_id, *, execution_id, operation_id=None):
+        async def pause(session_id, thread_id, *, execution_id, operation_id=None, expected_head=None, completed_execution_id=None):
+            if expected_head is not None:
+                # 该装具只持有已准入 Job，没有尚待提升的 Composer 队首。
+                return None
             if operation_id is not None and (session_id, thread_id) in pauses:
                 return pauses[(session_id, thread_id)]
             value = ExecutionQueuePause(session_id, thread_id, f"pause-{session_id}/{thread_id}", execution_id, "unknown" if execution_id else None)

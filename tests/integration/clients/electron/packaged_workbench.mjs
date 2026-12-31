@@ -10,6 +10,7 @@ import { createProxyServer } from 'http-proxy-3';
 import { _electron, expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 import { testControl } from '../../../support/e2e_control/browser_client.mjs';
+import { paneSample } from '../../../support/workbench/scenarios/pane_appearance.mjs';
 import { observeImageCache } from './image_cache.mjs';
 import { readonlyDocumentProbe } from './readonly_documents.mjs';
 
@@ -136,13 +137,6 @@ async function api(target, path, body) {
 }
 async function removeResource(target, resource) {
   const path = `/api/v1/resources/${resource.resource_id}`;
-  for (const { session_id, thread_id } of resource.thread_associations) {
-    const { data, request_id: requestId } = await api(target, `${path}/detach`, {
-      expected_revision: resource.owner_revision, thread: { session_id, thread_id },
-    });
-    receipts.push({ path: `${path}/detach`, requestId });
-    resource = data;
-  }
   const { request_id: requestId } = await api(target, `${path}/delete`, { expected_revision: resource.owner_revision });
   receipts.push({ path: `${path}/delete`, requestId });
 }
@@ -219,7 +213,8 @@ async function launch(home, { awaitEditors = true } = {}) {
   await page.waitForURL(url => url.protocol === 'http:' && url.hostname === '127.0.0.1'
     && url.pathname === '/' && url.search === '', { waitUntil: 'domcontentloaded' });
   launchRecord.url = page.url();
-  if (awaitEditors) await page.waitForFunction(() => performance.getEntriesByName('code/didRestoreEditors', 'mark').length > 0);
+  await page.waitForFunction(mark => performance.getEntriesByName(mark, 'mark').length > 0,
+    awaitEditors ? 'code/didRestoreEditors' : 'code/willStartWorkbench');
   await expect(page.locator('#workbench .monaco-workbench')).toBeVisible();
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible();
   return page;
@@ -370,14 +365,26 @@ try {
     thread_id: owner.thread_id, interactions: JSON.parse(required('BACKYARD_ELECTRON_INTERACTIONS')) });
   assert.equal(modelCallIds.length, 2);
   await thread.getByTestId('composer-input').fill(prompt);
-  const messagePath = `/api/v1/sessions/${owner.session_id}/threads/${owner.thread_id}/messages`;
-  const sent = page.waitForResponse(response => response.request().method() === 'POST'
-    && new URL(response.url()).pathname === messagePath);
+  const threadPath = `/api/v1/sessions/${owner.session_id}/threads/${owner.thread_id}`;
+  const messagePath = threadPath + '/messages';
+  // 原请求超时后，产品会按同一操作查询回执。观察这两条正式返回路径，不重发。
+  const sent = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === messagePath);
+  const response = page.waitForResponse(async reply => {
+    const path = new URL(reply.url()).pathname;
+    if (path === messagePath && reply.request().method() === 'POST') return true;
+    if (!path.startsWith(threadPath + '/message-submissions/')) return false;
+    return path.endsWith('/' + (await sent).postDataJSON().operation_id);
+  });
   await thread.getByTestId('composer-send').click();
-  const sentResponse = await sent;
-  assert.equal(sentResponse.request().headers()['x-backyard-workspace-id'], workspaceId);
-  assert.equal(sentResponse.request().headers()['x-backyard-target-gateway-id'], gatewayId);
-  const accepted = await payload(sentResponse);
+  const request = await sent;
+  assert.equal(request.headers()['x-backyard-workspace-id'], workspaceId);
+  assert.equal(request.headers()['x-backyard-target-gateway-id'], gatewayId);
+  const reply = await response;
+  const receipt = await payload(reply);
+  if (reply.request().method() === 'GET') assert.equal(receipt.status, 'accepted');
+  const accepted = reply.request().method() === 'GET' ? receipt.accepted : receipt;
+  assert.equal(accepted.operation_id, request.postDataJSON().operation_id);
+  assert.equal(accepted.session_id, owner.session_id);
   assert.equal(accepted.thread_id, owner.thread_id);
   await expect.poll(async () => {
     const job = (await api(page, `/api/v1/jobs/${accepted.job_id}`)).data;
@@ -483,7 +490,24 @@ try {
     const dark = await surfaceColor(frame.locator('html'));
     assert.equal(light[0], 'light');
     assert.notEqual(light[1], dark[1]);
-    attached[kind] = { light, dark };
+    const selected = panel.locator(':scope > .title .composite-bar .action-item.checked > .action-label');
+    const sample = await paneSample(selected, artifacts, 'native-' + kind);
+    const roles = ['focus-border', 'toolbar-active-background', 'text-disabled'];
+    const palette = await panel.locator(iframe).evaluate((node, roles) =>
+      roles.map(role => getComputedStyle(node).getPropertyValue('--bkyd-' + role).trim()), roles);
+    assert.ok(palette.every(Boolean), kind + ' 宿主缺少必需颜色');
+    const frameColors = () => frame.locator('html').evaluate((node, roles) =>
+      roles.map(role => node.style.getPropertyValue('--bkyd-' + role).trim()), roles);
+    await expect.poll(frameColors).toEqual(palette);
+    await choosePreset('雪山湖泊 · Alpine Lake');
+    await expect(workbench).toHaveCSS('background-image', /\/theme-packages\/.*alpine-lake\/background/);
+    const focus = await workbench.evaluate(node => getComputedStyle(node).getPropertyValue('--vscode-focusBorder').trim());
+    assert.notEqual(focus, palette[0]);
+    await expect.poll(async () => (await frameColors())[0]).toEqual(focus);
+    const alpine = await paneSample(selected, artifacts, 'native-alpine-' + kind);
+    await choosePreset(/^(关闭插件主题|Disable Plugin Theme)$/);
+    await expect.poll(frameColors).toEqual(palette);
+    attached[kind] = { light, dark, sample, alpine, palette };
     await chooseTheme(page, 'Light Modern', 'light');
   }
   appearance.attached = attached;

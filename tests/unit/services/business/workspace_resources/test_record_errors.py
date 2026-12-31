@@ -8,10 +8,10 @@ import logging
 import os
 import tempfile
 from collections.abc import Iterator
-from copy import deepcopy
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from app.core.filesystem import native_io_path
 from tests.support.resource_owners.browser import (
@@ -173,7 +173,7 @@ async def test_native_owner_store_failure_preserves_cause_and_unpublished_state(
     "/private/resource-record-input", r"C:\private\resource-record-input", r"\\server\private\resource-record-input",
 ], ids=["posix", "drive", "unc"])
 @pytest.mark.parametrize("field", [
-    "resource_id", "retention_scope", "created_at", "unexpected_field", "source_thread", "fork_attachments",
+    "resource_id", "retention_scope", "created_at", "unexpected_field", "source_thread", "creator_kind",
 ])
 async def test_cold_record_rejection_keeps_native_values_in_diagnostics_only(
     resource_owner: OwnerFixture, error_log: pytest.LogCaptureFixture,
@@ -190,12 +190,6 @@ async def test_cold_record_rejection_keeps_native_values_in_diagnostics_only(
         row[location] = "未登记字段"
     elif field == "source_thread":
         row[field][location] = "未登记 Thread 字段"
-    elif field == "fork_attachments":
-        row[field] = {"frozen-creation": {
-            "creation_key": "frozen-creation", "target_thread": deepcopy(row["source_thread"]),
-            "expected_revision": 1, "state": "dispatching", "lease_id": "original-lease",
-            location: "未登记回执字段",
-        }}
     else:
         row[field] = location
     corrupted = json.dumps(payload, ensure_ascii=False).encode()
@@ -209,9 +203,13 @@ async def test_cold_record_rejection_keeps_native_values_in_diagnostics_only(
         assert str(store.path) not in detail
         assert f"workspace_id={store.workspace_id}" in detail and f"kind={store.kind}" in detail
         assert "stage=validate" in detail
-        assert any(record.exc_info and record.exc_info[1] is cause for record in error_log.records)
+        assert any(type(cause).__name__ in record.getMessage() and not record.exc_info for record in error_log.records)
         assert str(store.path) in error_log.text
-        assert location in error_log.text or repr(location)[1:-1] in error_log.text
+        if isinstance(cause, ValidationError):
+            assert location in str(cause) or repr(location)[1:-1] in str(cause)
+            assert "ValidationError" in error_log.text and "input_value=" not in error_log.text
+        else:
+            assert location in error_log.text or repr(location)[1:-1] in error_log.text
         assert "owner-log-secret" not in detail
         if owner_log_failure is not None:
             assert "diagnostic_sink_error=OSError" in detail
@@ -248,7 +246,7 @@ async def test_cold_record_rejects_malformed_root_without_replacing_original(
         error = caught.value
         assert error.__cause__ is not None
         assert f"stage={stage}" in str(error) and str(store.path) not in str(error)
-        assert any(record.exc_info and record.exc_info[1] is error.__cause__ for record in error_log.records)
+        assert any(type(error.__cause__).__name__ in record.getMessage() and not record.exc_info for record in error_log.records)
         if isinstance(error.__cause__, json.JSONDecodeError):
             for coordinate in ("lineno", "colno", "pos"):
                 assert f"{coordinate}={getattr(error.__cause__, coordinate)}" in str(error)

@@ -206,18 +206,13 @@ def _external_owner_sources(workspace: Path, workspace_id: str) -> list[BackupSo
         source = _source(root, locator)
         store = ResourceRecordStore(workspace_root=workspace, workspace_id=workspace_id, kind=kind)
         for record in store.all():
-            if record.status not in STOPPED_STATUSES or record.reconciliation_status != "verified":
+            if (record.status not in STOPPED_STATUSES or record.reconciliation_status != "verified"
+                    or record.pending_creation_lease_id is not None):
                 raise RuntimeError(
                     "离线迁移外部资源 owner 尚未收敛: "
                     f"kind={kind}, resource_id={record.resource_id}, state={record.status}, "
-                    f"reconciliation={record.reconciliation_status}"
+                    f"reconciliation={record.reconciliation_status}, pending_creation_lease={record.pending_creation_lease_id}"
                 )
-            for receipt in record.fork_attachments.values():
-                if receipt.state == "dispatching":
-                    raise RuntimeError(
-                        "离线迁移外部资源 fork attach 尚未收敛: "
-                        f"resource_id={record.resource_id}, creation_key={receipt.creation_key}"
-                    )
         sources.append(source)
     return sources
 

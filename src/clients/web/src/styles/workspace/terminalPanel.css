@@ -134,6 +134,32 @@
   font-family: var(--bkyd-terminal-icon-font);
 }
 
+/* 仅编辑期间为原生输入框留出空间，结束后恢复用户的列表宽度。 */
+.terminal-panel-list:has(.terminal-panel-name-input) {
+  min-width: min(180px, 100%);
+}
+
+.terminal-panel-list-item:has(+ .terminal-panel-name-input) {
+  flex: 0 0 32px;
+  padding-right: 0;
+}
+
+.terminal-panel-list-item:has(+ .terminal-panel-name-input) .terminal-panel-list-copy {
+  display: none;
+}
+
+.terminal-panel-name-input {
+  flex: 1;
+  min-width: 0;
+  margin-right: 4px;
+}
+
+.terminal-panel-name-input .monaco-inputbox > .ibwrapper > .input {
+  min-height: 0;
+  padding: 0 5px;
+  line-height: 20px;
+}
+
 .terminal-panel-list-row:hover,
 .terminal-panel-list-row.active {
   background: var(--bkyd-toolbar-hover-background);
@@ -158,16 +184,13 @@
   border-radius: 3px;
   background: transparent;
   color: inherit;
-  opacity: 0;
   cursor: pointer;
 }
 
-.terminal-panel-list-row:hover .terminal-panel-list-action,
-.terminal-panel-list-row:focus-within .terminal-panel-list-action { opacity: 1; }
 .terminal-panel-list-action:hover { background: var(--bkyd-toolbar-hover-background); }
-.terminal-panel-list-action:disabled { opacity: 0; cursor: default; }
-.terminal-panel-list-row:hover .terminal-panel-list-action:disabled,
-.terminal-panel-list-row:focus-within .terminal-panel-list-action:disabled { opacity: 0.4; }
+@media (hover: hover) and (pointer: fine) {
+  .terminal-panel-list-row:not(:hover):not(:focus-within) .terminal-panel-list-action { opacity: 0; }
+}
 
 .terminal-panel-list-copy {
   display: flex;
@@ -194,15 +217,17 @@
 }
 
 @container terminal-list (width < 100px) {
-  .terminal-panel-list-copy,
-  .terminal-panel-list-action { display: none; }
+  .terminal-panel-list-copy { display: none; }
+  @media (hover: hover) and (pointer: fine) {
+    .terminal-panel-list-action { display: none; }
+  }
 }
 
-.terminal-panel-empty-list {
-  padding: 18px 12px;
-  color: var(--bkyd-text-muted);
-  font-size: var(--bkyd-font-size-small);
-  text-align: center;
+@media (hover: none), (pointer: coarse) {
+  /* 窄列表也要同时容纳终端图标和触屏菜单。 */
+  .terminal-panel-list { min-width: 60px; }
+  .terminal-panel-list-row, .terminal-panel-list-item { height: 28px; }
+  .terminal-panel-list-action { flex-basis: 26px; height: 26px; }
 }
 
 .terminal-panel-viewer {

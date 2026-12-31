@@ -12,19 +12,12 @@ import pytest
 
 from app.abstractions.workspace_resources import ResourceSnapshot
 from app.services.business.workspace_resources.owner import ResourceConflict
-from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.external_resource_leases import ResourceLease
 from tests.support.resource_owners.browser import (
     BrowserOwnerFixture,
     build_browser_owner_fixture,
 )
 from tests.support.resource_owners.lease_storage import observe_lease_commits
-from tests.support.resource_owners.sessions import (
-    SESSION_A,
-    SESSION_B,
-    THREAD_A,
-    THREAD_B,
-)
 from tests.support.resource_owners.terminal import build_terminal_owner_fixture
 from tests.unit.services.business.workspace_resources.test_record_write_lifetime import (
     OwnerFixture,
@@ -38,22 +31,19 @@ class ManagementCase:
     resource_id: str
     calls: list[str] = field(default_factory=list)
 
-    @property
-    def thread(self) -> ThreadRef:
-        return ThreadRef(SESSION_B, THREAD_B) if self.entry == "command" else ThreadRef(SESSION_A, THREAD_A)
 
     async def run(self) -> ResourceSnapshot:
         owner = self.bundle.owner
         assert owner is not None
         arguments = {"holder_id": "request:management-io", "operation_id": "management-io"}
         if self.entry == "command":
-            return await owner.command(self.resource_id, action="attach", expected_revision=1, thread=self.thread, **arguments)
+            return await owner.command(self.resource_id, action="promote", expected_revision=1, **arguments)
         if self.entry == "grant":
-            return await owner.transport_grant(self.resource_id, expected_revision=1, thread=self.thread, **arguments)
+            return await owner.transport_grant(self.resource_id, expected_revision=1, **arguments)
         assert isinstance(self.bundle, BrowserOwnerFixture) and self.bundle.owner is not None
         return await self.bundle.owner.perform(
             self.resource_id, action="navigate", payload={"url": "https://management.test"},
-            expected_revision=1, thread=self.thread, **arguments,
+            expected_revision=1, **arguments,
         )
 
 
@@ -117,7 +107,7 @@ async def lease_write(
 @pytest.mark.parametrize("lease_write", ["acquire", "release"], indirect=True)
 @pytest.mark.parametrize("cancel", [False, True])
 @pytest.mark.parametrize("write_fails", [False, True])
-async def test_original_management_lease_write_settles_before_unlock_or_holder_release(
+async def test_original_management_lease_write_settles_before_unlock_or_competing_command(
     management_case: ManagementCase, lease_write: LeaseWrite, cancel: bool, write_fails: bool,
 ) -> None:
     case, gate = management_case, lease_write
@@ -128,7 +118,7 @@ async def test_original_management_lease_write_settles_before_unlock_or_holder_r
     exclusive_entered = asyncio.Event()
 
     async def deleting() -> None:
-        async with owner.deletion_holder.lock_for(case.thread.session_id, exclusive=True):
+        async with owner._resource_lock(case.resource_id):
             exclusive_entered.set()
 
     pending = asyncio.create_task(case.run())
@@ -140,7 +130,7 @@ async def test_original_management_lease_write_settles_before_unlock_or_holder_r
         lease = gate.lease
         assert (lease.resource_id, lease.turn_stream_id, lease.operation_id, lease.holder_session_id,
                 lease.holder_thread_id) == (case.resource_id, "request:management-io", "management-io",
-                                           case.thread.session_id, case.thread.thread_id)
+                                           None, None)
         native_record = owner._store.path.read_bytes()
         deletion = asyncio.create_task(deleting())
         await asyncio.sleep(0)

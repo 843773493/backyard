@@ -28,11 +28,16 @@ function addFrameConsumer(browser) {
   browser.clients.add(client);
 }
 
+function addSibling(browser) {
+  browser.pageEntries.set("sibling", { pageId: "sibling", page: { isClosed: () => false } });
+}
+
 function liveSession() {
   const browser = session();
   const cdpCalls = [];
   let navigationCount = 0;
   const page = Object.assign(new EventEmitter(), {
+    isClosed: () => false,
     setViewportSize: async () => undefined,
     goto: async () => {
       navigationCount += 1;
@@ -197,7 +202,7 @@ describe("浏览器帧回调与关闭的生命周期", () => {
       }),
     };
     browser.manager.schedulePersist = () => undefined;
-    await browser.registerPage(page, { pageId: "page_static" });
+    const registered = await browser.registerPage(page);
     addFrameConsumer(browser);
     const revisions = [];
     browser.on("state", state => revisions.push(state.document_revision));
@@ -207,7 +212,7 @@ describe("浏览器帧回调与关闭的生命周期", () => {
 
     const [frame] = await received;
     expect(revisions.at(-1)).toBe(1);
-    expect(frame).toMatchObject({ pageId: "page_static", documentRevision: 1 });
+    expect(frame).toMatchObject({ pageId: registered.pageId, documentRevision: 1 });
     expect(frame.jpeg.toString()).toBe("static");
     expect(browser.snapshot().url).toBe(url);
   });
@@ -234,6 +239,7 @@ describe("浏览器帧回调与关闭的生命周期", () => {
 
   test.each(["runtime", "page"])("%s关闭先排空已接纳帧，拒绝退役页面新帧", async (scope) => {
     const { browser, entry, event, finishAck, isClosed, ackCount } = pendingFrame();
+    if (scope === "page") addSibling(browser);
     const closing = scope === "runtime" ? browser.releaseRuntime() : browser.closePage(entry.pageId);
     expect(entry.retiring).toBe(true);
     expect(browser.screencastFrames.size).toBe(1);
@@ -299,6 +305,7 @@ describe("浏览器帧回调与关闭的生命周期", () => {
     browser.drainScreencastFrames = (entries) => drain(entries, 1);
     const diagnostics = spyOn(process.stderr, "write").mockImplementation(() => undefined);
     try {
+      addSibling(browser);
       await expect(browser.closePage(entry.pageId)).rejects.toMatchObject({ code: "browser_frame_drain_timeout" });
       expect(browser.record.reconciliation_status).toBe("unknown");
       expect(isClosed()).toBe(false);
@@ -499,6 +506,7 @@ describe("浏览器资源生命周期错误归属", () => {
       const fail = async () => { throw cause; };
       browser.context.newPage = fail;
       browser.page.close = fail;
+      if (stage === "close_page") addSibling(browser);
       browser.cdpSession.send = fail;
       const operations = {
         create_page: () => browser.createPage(), close_page: () => browser.closePage(browser.activePageId),
@@ -515,7 +523,7 @@ describe("浏览器资源生命周期错误归属", () => {
         expect(logged.mock.calls.some((args) => args[0].includes(inspect(cause)))).toBe(true);
         expect(browser.record.status).toBe("running");
         expect(browser.activePageId).toBe("page_device");
-        expect(browser.pageEntries.size).toBe(1);
+        expect(browser.pageEntries.size).toBe(stage === "close_page" ? 2 : 1);
       } finally { logged.mockRestore(); }
     },
   );
@@ -859,40 +867,30 @@ describe("浏览器统一操作队列", () => {
     expect(browser.inFlightOperations).toBe(0);
   });
 
-  test("范围撤权只等待被移除连接的操作，保留连接可以完成原操作", async () => {
+  test("授权换代关闭所有查看端，已派发操作的迟到结果不可采用", async () => {
     const browser = session();
-    const revoked = { association: "session-a/thread-a", transportOwnerRevision: 1 };
-    const kept = { association: "session-b/thread-b", transportOwnerRevision: 1 };
     const closed = [];
-    browser.transports.set({ close: () => closed.push(revoked.association) }, revoked);
-    browser.transports.set({ close: () => closed.push(kept.association) }, kept);
-    const revokedEntered = Promise.withResolvers(), revokedRelease = Promise.withResolvers();
-    const keptEntered = Promise.withResolvers(), keptRelease = Promise.withResolvers();
-    const submit = (transportGrant, entered, release) => browser.runInteractiveOperation({
-      actor: "user", action: "read", transportGrant,
-    }, async () => {
-      entered.resolve();
-      await release.promise;
-      return { value: transportGrant.association };
+    const entered = [Promise.withResolvers(), Promise.withResolvers()];
+    const release = Promise.withResolvers();
+    const results = entered.map((started, index) => {
+      const transportGrant = { transportOwnerRevision: 1 };
+      browser.transports.set({ close: () => closed.push(index) }, transportGrant);
+      return browser.runInteractiveOperation({ actor: "user", action: "read", transportGrant }, async () => {
+        started.resolve();
+        await release.promise;
+        return { value: index };
+      }).catch(error => error);
     });
-    const revokedResult = submit(revoked, revokedEntered, revokedRelease).catch(error => error);
-    const keptResult = submit(kept, keptEntered, keptRelease);
     try {
-      await Promise.all([revokedEntered.promise, keptEntered.promise]);
-      await browser.syncOwnerRevision(2, new Set([kept.association]));
-      expect(closed).toEqual([revoked.association]);
-      expect(await browser.operationQueue.drain(20, true)).toBe(false);
-      revokedRelease.resolve();
-      expect(await browser.operationQueue.drain(100, true)).toBe(true);
-      expect(await revokedResult).toMatchObject({ code: "browser_transport_revoked" });
-      expect(browser.operationQueue.acceptedOperationExecutions.size).toBe(1);
-      keptRelease.resolve();
-      expect(await keptResult).toMatchObject({ value: kept.association });
+      await Promise.all(entered.map(item => item.promise));
+      await browser.syncOwnerRevision(2);
+      expect(closed).toEqual([0, 1]);
+      expect(await browser.operationQueue.drain(20)).toBe(false);
     } finally {
-      revokedRelease.resolve();
-      keptRelease.resolve();
-      await Promise.allSettled([revokedResult, keptResult]);
+      release.resolve();
     }
+    for (const result of await Promise.all(results)) expect(result.code).toBe("browser_transport_revoked");
+    expect(await browser.operationQueue.drain(100)).toBe(true);
   });
 
   test("attach wake await 期间撤销不加入客户端，旧传输明确拒绝", async () => {
@@ -941,12 +939,12 @@ describe("浏览器统一操作队列", () => {
     };
     browser.syncAndEmitState = async () => browser.snapshot();
 
-    const first = browser.registerPage(page, { pageId: "page_first" });
-    const second = browser.registerPage(page, { pageId: "page_second" });
+    const first = browser.registerPage(page);
+    const second = browser.registerPage(page);
     const [firstEntry, secondEntry] = await Promise.all([first, second]);
 
     expect(firstEntry).toBe(secondEntry);
-    expect(firstEntry.pageId).toBe("page_first");
+    expect(firstEntry.pageId).toMatch(/^page_[a-f0-9]{32}$/);
     expect(cdpSessionCount).toBe(1);
     expect(browser.pageEntries.size).toBe(1);
   });
@@ -973,7 +971,7 @@ describe("浏览器统一操作队列", () => {
     try {
       context.emit("page", page);
       const shared = browser.pageRegistrationPromises.get(page);
-      const second = browser.registerPage(page, { pageId: "ignored_second_id" }).catch((error) => error);
+      const second = browser.registerPage(page).catch((error) => error);
       failRegistration(cause);
       const failure = await shared.catch((error) => error);
       expect(await second).toBe(failure);
@@ -1415,8 +1413,8 @@ describe("浏览器统一操作队列", () => {
     browser.browser = {};
     browser.context = {
       newPage: async () => {
-        browser.pendingDialog = { pageId: oldEntry.pageId };
-        browser.pendingFileChooser = {};
+        oldEntry.pendingDialog = { pageId: oldEntry.pageId };
+        oldEntry.pendingFileChooser = {};
         return replacementPage;
       },
     };
@@ -1461,8 +1459,8 @@ describe("浏览器统一操作队列", () => {
     expect(browser.page).toBe(replacementPage);
     expect(browser.pageEntries.has(oldEntry.pageId)).toBe(false);
     expect(browser.record.url).toBe("http://127.0.0.1:8011/");
-    expect(browser.pendingDialog).toBeNull();
-    expect(browser.pendingFileChooser).toBeNull();
+    expect(browser.snapshot().pending_dialog).toBeNull();
+    expect(browser.snapshot().pending_file_chooser).toBe(false);
 
     const keyboardResult = await browser.runPlaywrightCode({
       code: "await page.keyboard.press('r'); return 'keyboard-ok';",
@@ -1714,6 +1712,7 @@ describe("浏览器统一操作队列", () => {
     const cause = Object.assign(new Error(`page.goto: net::ERR_CONNECTION_REFUSED ${nativePath}\n\u001b[2mCall log\u001b[22m`), { statusCode: 503 });
     const method = { url: "goto", reload: "reload", back: "goBack", forward: "goForward" }[type];
     browser.page = {
+      isClosed: () => false,
       [method]: async () => { throw cause; },
       url: () => "chrome-error://chromewebdata/",
       title: async () => "",

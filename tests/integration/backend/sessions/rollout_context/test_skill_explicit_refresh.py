@@ -18,6 +18,11 @@ from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.resource_activation import ResourceActivationPolicySnapshot
 from app.prompting.validation import parse_root_section
+from app.services.infrastructure.rollout_context.activation.body import (
+    BODY_UNAVAILABLE_CODE,
+    MissingActivationBody,
+    ResourceActivationBodyStore,
+)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -26,6 +31,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.skill_catalog import (
+    skill_catalog_from_activation,
 )
 from tests.integration.backend.sessions.rollout_context.test_skill_catalog_shadow_binding import (
     WORKSPACE_BODY,
@@ -66,9 +74,9 @@ def seal_skill_context(skill_catalog_owner, frozen_provider_wire, frozen_provide
 
 
 async def test_skill_body_edit_refreshes_frozen_binding_without_resending_catalog(
-    skill_catalog_owner, seal_skill_context,
+    skill_catalog_owner, seal_skill_context, monkeypatch,
 ):
-    _saver, _session, _thread, _accepted, registry, files, manager = skill_catalog_owner
+    saver, session, thread, _accepted, registry, files, manager = skill_catalog_owner
     skill_root = files.workspace_root / ".bkyd" / "skills"
     catalog_id = "skill-entry:workspace:catalog:catalog"
     tools = (convert_to_openai_tool(SKILL_LOAD_TOOL),)
@@ -99,11 +107,26 @@ async def test_skill_body_edit_refreshes_frozen_binding_without_resending_catalo
     assert catalog.entries["shared"].body == "只有正文更新\n"
 
     await publish("技能目录新描述", "只有正文更新\n")
-    changed = seal_skill_context("skill-prompt-after-description-edit", manager, tools=tools)
+    manager = ContextSourceManager(owner=ContextSourceOwnerKey(session, thread), control_state_port=saver)
+    original = ResourceActivationBodyStore._read_version
+
+    def missing_catalog(self, connection, scope, checkpoint_ns, source_id, version):
+        if source_id == "instruction:skill-catalog":
+            raise MissingActivationBody(BODY_UNAVAILABLE_CODE, "缺少原目录")
+        return original(self, connection, scope, checkpoint_ns, source_id, version)
+
+    key = "skill-prompt-after-description-edit"
+    with monkeypatch.context() as fault:
+        fault.setattr(ResourceActivationBodyStore, "_read_version", missing_catalog)
+        with pytest.raises(MissingActivationBody, match="缺少原目录"):
+            seal_skill_context(key, manager, tools=tools)
+    assert refreshed.seal_binding.prefix.state.frames == frames
+    changed = seal_skill_context(key, manager, tools=tools)
     assert changed.seal_binding.prefix.state.frames[:-1] == frames
     update, = parse_source_blocks(changed.seal_binding.prefix.state.frames[-1].content)
     assert update.source_identity == "instruction:skill-catalog"
     assert update.operation == "update" and "技能目录新描述" in update.body
+    assert "@@" in update.body and "目录保持不变" in update.body
 
 
 async def test_real_skill_refresh_and_modes_share_sealed_body(skill_catalog_owner, seal_skill_context, monkeypatch):
@@ -155,6 +178,13 @@ async def test_real_skill_refresh_and_modes_share_sealed_body(skill_catalog_owne
         patch.setattr(saver, "read_resource_activation_payload", observe_read)
         updated = seal("refreshed-body")
     assert len(frozen.sources) >= 2
+    # 暖封存复用相同的精确载荷，冷恢复只定位原贡献的两份 facet。
+    assert original_reads == []
+    restored = skill_catalog_from_activation(
+        original, lambda snapshot, binding: observe_read(snapshot, binding, storage_owner=(session, thread)),
+        skill_uri=frozen.entries["shared"].display_uri,
+    )
+    assert restored.entries == frozen.entries and len(restored.sources) == 1
     assert [facet for facet, _ in original_reads] == ["catalog", "metadata", "activation"]
     assert {uri for _, uri in original_reads[1:]} == {frozen.entries["shared"].display_uri}
     frames = updated.seal_binding.prefix.state.frames
@@ -185,7 +215,7 @@ async def test_real_skill_refresh_and_modes_share_sealed_body(skill_catalog_owne
     async with asyncio.timeout(5):
         while registry.snapshot(catalog_id).revision == old_catalog:
             await asyncio.sleep(0.01)
-    seal("gateway-catalog-again")
+    gateway_catalog = seal("gateway-catalog-again")
     frozen = manager.frozen_skill_catalog()
     reselected = json.loads(await tool.ainvoke({"name": "shared"}))
     assert reselected["revision"] == first["revision"]
@@ -203,7 +233,7 @@ async def test_real_skill_refresh_and_modes_share_sealed_body(skill_catalog_owne
     )
     assert returned_block["replaces"] == [new_source]
     assert returned.seal_binding.prefix.state.frames[-1].item_refs[0].source_revision == first["revision"]
-    assert returned.seal_binding.prefix.state.frames[:-1] == seal("gateway-catalog-again").seal_binding.prefix.state.frames
+    assert returned.seal_binding.prefix.state.frames[:-1] == gateway_catalog.seal_binding.prefix.state.frames
     selected = {state.source_id: state for state in saver.load_context_source_control_states(owner)}[gateway_source]
     assert selected.selection_sequence == selected.latest_visible_selection_sequence == pending.selection_sequence
     tool = create_skill_load_tool(manager, control_admission=lambda _name, _mode: nullcontext(),

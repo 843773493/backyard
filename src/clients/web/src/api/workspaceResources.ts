@@ -1,3 +1,4 @@
+import { t } from "../../../shared/core/i18n/index.js";
 import { sharedObservation } from "./stream/sharedObservation";
 import type { APIResponse } from "../types/backend";
 import type { BrowserResourceCreateRequest, ResourceThreadRef, TerminalAppearanceRequest, TerminalResourceCreateRequest, WorkspaceResourceDTO, WorkspaceResourceListDTO } from "@backyard/protocol/json/workspace/v2/public";
@@ -8,7 +9,7 @@ import { defineRealtimeEvent } from "../../../../shared/realtime.js";
 import { validateResourceChanges } from "../../../../shared/sseRuntime.js";
 
 export type { ResourceThreadRef, WorkspaceResourceDTO };
-export type ResourceAction = "promote" | "attach" | "detach" | "stop" | "delete";
+export type ResourceAction = "promote" | "stop" | "delete";
 export type WorkspaceConnectionKind = "terminal" | "browser";
 export type BrowserResourcePolicy = "automatic" | "keep_alive";
 export type TerminalAppearanceChange = { title: string } | { icon: string };
@@ -52,6 +53,12 @@ export async function getWorkspaceResource(port: number, workspaceId: WorkspaceR
   ));
 }
 
+function creationSource(thread: ResourceThreadRef | null, retention_scope: "thread" | "workspace") {
+  if (retention_scope === "workspace") return { retention_scope };
+  if (!thread?.session_id || !thread.thread_id) throw new Error(t("bottom.terminal.attach.threadTargetUnavailable"));
+  return { retention_scope, session_id: thread.session_id, thread_id: thread.thread_id };
+}
+
 export async function createWorkspaceTerminal(
   port: number, workspaceId: WorkspaceRequestSelection, thread: ResourceThreadRef | null,
   retentionScope: "thread" | "workspace" = "thread",
@@ -59,7 +66,7 @@ export async function createWorkspaceTerminal(
   return unwrapApiData(await requestJson<APIResponse<WorkspaceResourceDTO>>(
     port, "/api/v1/resources/terminals", {
       method: "POST", headers: workspaceHeader(workspaceId),
-      body: JSON.stringify({ ...thread, retention_scope: retentionScope, title: "用户终端" } satisfies TerminalResourceCreateRequest),
+      body: JSON.stringify({ ...creationSource(thread, retentionScope) } satisfies TerminalResourceCreateRequest),
     },
   ));
 }
@@ -98,7 +105,7 @@ export async function createWorkspaceBrowser(
       // 原 Browser owner 等待冷启动最多 30 秒，保留返回创建回执的时间。
       timeoutMs: 35_000,
       body: JSON.stringify({
-        ...thread, retention_scope: retentionScope, title: "用户浏览器", viewport, url,
+        ...creationSource(thread, retentionScope), title: "用户浏览器", viewport, url,
       } satisfies BrowserResourceCreateRequest),
     },
   ));
@@ -108,20 +115,20 @@ export async function createWorkspaceBrowser(
 export async function openHtmlBrowser(port: number, workspace: WorkspaceRequestSelection, uri: string, thread?: ResourceThreadRef) {
   const resource = await createWorkspaceBrowser(port, workspace, thread ?? null, thread ? "thread" : "workspace");
   try {
-    return await navigateHtmlBrowser(port, workspace, resource, uri, thread);
+    return await navigateHtmlBrowser(port, workspace, resource, uri);
   } catch (cause) {
-    try { await controlWorkspaceResource(port, workspace, resource, "stop", thread); }
+    try { await controlWorkspaceResource(port, workspace, resource, "stop"); }
     catch (cleanup) { throw new AggregateError([cause, cleanup], `${cause} · ${cleanup}`); }
     throw cause;
   }
 }
 
 export async function navigateHtmlBrowser(port: number, workspace: WorkspaceRequestSelection, resource: WorkspaceResourceDTO,
-  uri: string, thread?: ResourceThreadRef) {
+  uri: string) {
   const result = unwrapApiData(await requestJson<APIResponse<{ browser: WorkspaceResourceDTO }>>(
     port, `/api/v1/resources/${encodeURIComponent(resource.resource_id)}/browser-operation`, {
       method: "POST", headers: workspaceHeader(workspace), timeoutMs: 65_000,
-      body: JSON.stringify({ expected_revision: resource.owner_revision, action: "open-html", thread, payload: { uri } }),
+      body: JSON.stringify({ expected_revision: resource.owner_revision, action: "open-html", payload: { uri } }),
     },
   ));
   return result.browser;
@@ -148,13 +155,12 @@ export async function setWorkspaceBrowserPolicy(port: number, workspaceId: Works
 
 export async function controlWorkspaceResource(
   port: number, workspaceId: WorkspaceRequestSelection, resource: WorkspaceResourceDTO,
-  action: ResourceAction, thread?: ResourceThreadRef,
+  action: ResourceAction,
 ): Promise<WorkspaceResourceDTO> {
-  if (action === "attach" && !thread) throw new Error("关联资源必须提供明确的 session_id 与 thread_id");
   return unwrapApiData(await requestJson<APIResponse<WorkspaceResourceDTO>>(
     port, `/api/v1/resources/${encodeURIComponent(resource.resource_id)}/${action}`, {
       method: "POST", headers: workspaceHeader(workspaceId),
-      body: JSON.stringify({ expected_revision: resource.owner_revision, thread }),
+      body: JSON.stringify({ expected_revision: resource.owner_revision }),
     },
   ));
 }

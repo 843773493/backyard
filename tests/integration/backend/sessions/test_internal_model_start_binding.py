@@ -17,7 +17,7 @@ from app.prompting.factory import PromptSection, internal_message_factory
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from app.services.orchestration.execution_step.model_call import StepModelCallAdapter
+from app.services.orchestration.execution.model_call import ExecutionModelCallAdapter
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 from tests.integration.backend.sessions.itemized_dispatch_helpers import (
     native_dispatch_workspace,
@@ -94,7 +94,7 @@ async def test_internal_model_start_without_target_binding_leaves_both_owners_un
     assert before[source]["turn_records"]
     assert not before[target]["turn_records"]
     assert admission.turn_id is None and admission.execution_origin == "internal"
-    adapter = StepModelCallAdapter(
+    adapter = ExecutionModelCallAdapter(
         checkpointer=saver, session_id=target, thread_id=target_thread,
         job_id=admission.job_id, checkpoint_ns="",
     )

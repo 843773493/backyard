@@ -2,10 +2,12 @@ import React from "react";
 import type { ThreadSystemNotice } from "../../state/threadStatus";
 import type { TranscriptViewportPosition, TranscriptViewportChangeReason } from "./useTranscriptNavigation";
 import type { DisclosureOverrides, ReadingAnchor, TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
+import { modelToolAssociationKey } from "../../state/timeline/responseItems";
 import { disclosureKey } from "../../state/timeline/transcriptNodes";
 
 /** Workbench 编辑器的可见性；只控制本地阅读 UI 的后台开销。 */
 export const TranscriptVisibilityContext = React.createContext(true);
+export const TranscriptControlContext = React.createContext<import("../../types/backend").ThreadExecutionControlDTO | null>(null);
 export const TranscriptProcessRetentionContext = React.createContext<
   ((key: string, open: boolean, reading?: () => ReadonlySet<string>) => { dispose(): void; readingChanged(): void }) | null
 >(null);
@@ -27,17 +29,24 @@ export interface TranscriptView {
 export const TranscriptViewContext = React.createContext<TranscriptView | null>(null);
 
 /** 三层开关只写入编辑器的同一展示态 owner，不在各行复制 open 状态。 */
-export function useTranscriptDisclosure(key: TranscriptNodeKey, defaultValue = false, phase?: "live" | "settled",
+export function useTranscriptDisclosure(key: TranscriptNodeKey | string, defaultValue = false, phase?: "live" | "settled",
   rememberChoice = false) {
   const view = React.useContext(TranscriptViewContext);
   if (!view) throw new Error("transcript 缺少展示态 owner");
-  const id = disclosureKey(key, phase);
+  const id = typeof key === "string" ? key : disclosureKey(key, phase);
   const open = view.disclosures[id] ?? defaultValue;
   const setDisclosure = view.setDisclosure;
   // 动态默认值会变，手动选回当前默认值也要记住。
   const storedDefault = rememberChoice ? undefined : defaultValue;
   const setOpen = React.useCallback((value: boolean) => setDisclosure(id, value, storedDefault), [setDisclosure, id, storedDefault]);
   return [open, setOpen] as const;
+}
+
+/** 流式声明和图提交的 Item 可不同。只交接同一次调用的展开状态，定位仍用原 Item。 */
+export function useActivityDisclosure(key: TranscriptNodeKey, first?: Parameters<typeof modelToolAssociationKey>[0]) {
+  const call = first && (key.slot !== "group" || !first.source.activity_group_item_id
+    || first.source.activity_group_item_id === first.source.item_id) ? modelToolAssociationKey(first) : undefined;
+  return useTranscriptDisclosure(call ? JSON.stringify([call, key.slot]) : key);
 }
 
 /** 当前编辑器的单一展示态 owner；预览也复用此入口，但不写持久默认位置。 */

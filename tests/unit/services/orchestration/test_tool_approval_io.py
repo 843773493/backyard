@@ -13,7 +13,7 @@ from langgraph.types import Interrupt, StateSnapshot
 from app.core.execution_pause import ExecutionPause, bind_execution_pause
 from app.core.turn_execution_scope import AgentControlCommand, AgentControlInbox
 from app.schemas.internal_v2.tool_approval import ToolApprovalSubmitRequest
-from app.services.orchestration.execution_step.approval import (
+from app.services.orchestration.execution.approval import (
     ToolApprovalService,
     approval_actions,
 )
@@ -232,7 +232,7 @@ async def test_failed_checkpoint_never_exposes_approval(approval_snapshot, appro
     async def fail():
         raise OSError("中断检查点未提交")
 
-    monkeypatch.setattr("app.services.orchestration.execution_step.approval.flush_execution_writes", fail)
+    monkeypatch.setattr("app.services.orchestration.execution.approval.flush_execution_writes", fail)
     changes = []
     service = ToolApprovalService(lambda *identity: changes.append(identity))
     with pytest.raises(OSError, match="中断检查点未提交"):

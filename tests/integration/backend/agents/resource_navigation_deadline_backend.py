@@ -43,10 +43,10 @@ async def _observed_navigation(owner, request, **options):
         _record(owner, "finished")
 
 
-def _observed_read(owner, path, filename, node, request, deadline, pre_read_version):
+def _observed_read(owner, path, filename, node, request, deadline):
     if path.name == "deadline-probe.txt":
         _record(owner, "read-attempted")
-    return _read(owner, path, filename, node, request, deadline, pre_read_version)
+    return _read(owner, path, filename, node, request, deadline)
 
 
 ResourceNavigation._target = _slow_parse

@@ -5,7 +5,7 @@
 ```text
 terminal/
 ├── resources.py          Terminal 快照、请求错误与 PTY 传输端口
-└── execution_monitor.py  持久终端操作与孤儿资源观察端口
+└── execution_monitor.py  命令发起身份和后台完成通知端口
 ```
 
 # 可修改内容

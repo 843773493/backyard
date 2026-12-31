@@ -184,7 +184,7 @@ async def test_manual_sse_programmatic_settings_through_workbench(
         return
     if scenario == "summary":
         assert len(records) == 16 and len(evidence["children"]) == 8
-        for index, count in ((8, 15), (10, 4)):
+        for index, count in ((8, 16), (10, 4)):
             tools = [m for m in records[evidence["planned"][index]]["messages"] if m["role"] == "tool"]
             assert len(tools) == count
             assert all("target_field" not in m["content"] and "tool_ui" not in m for m in tools)

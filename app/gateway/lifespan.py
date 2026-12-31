@@ -513,7 +513,8 @@ async def _lifespan_owned(
             registry, app.state.workspace_navigation_store, http_client, gateway_id=gateway_id,
             catalog_mirror=catalog_search,
         )
-        skill_port = GatewaySkillSourcePort(owner=skill_source_owner, registry=registry)
+        skill_port = GatewaySkillSourcePort(owner=skill_source_owner, registry=registry,
+                                            workspace_bindings=workspace_plugin_bindings.current_snapshot)
         app.state.skill_source_port = skill_port
         app.state.federation_rpc_service = FederationRpcService(
             gateway_id=gateway_id,

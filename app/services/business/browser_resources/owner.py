@@ -20,7 +20,9 @@ from app.abstractions.workspace_resources import (
 )
 from app.core.exceptions import ForbiddenError
 from app.core.filesystem import native_io_path
-from app.schemas.internal_v2.workspace_resource import BrowserCapturePageDTO
+from app.schemas.internal_v2.workspace_resource import (
+    BrowserCapturePageDTO,
+)
 from app.services.business.browser_resources.captures import (
     list_browser_captures,
     resolve_browser_capture,
@@ -40,7 +42,6 @@ from app.services.business.workspace_resources.owner import (
     ResourceConflict,
     WorkspaceResourceOwner,
 )
-from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.workspace_files.filesystem import PreparedFileDownload
 
 logger = logging.getLogger(__name__)
@@ -164,6 +165,7 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
     ) -> ResourceSnapshot:
         return await create_resource(
             self, operation=operation, retention_scope=retention_scope, title=title, persistent_browser=persistent,
+            creator_kind="agent" if operation.activity_source is not None else "user",
             create=lambda record: self._transport.create_browser(
                 browser_id=record.resource_id, owner_revision=record.owner_revision,
                 title=title, url=url, viewport=viewport, device_profile=device_profile,
@@ -189,7 +191,6 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
     async def perform(
         self, resource_id: str, *, action: BrowserAction, payload: ResourceSnapshot,
         expected_revision: int, holder_id: str, operation_id: str,
-        thread: ThreadRef | None = None,
         prepare_html: Callable[[], Awaitable[PreviewSource]] | None = None,
     ) -> ResourceSnapshot:
         # 准入共用一次预算；真实动作仍使用原传输期限，包括 run 的显式 timeoutMs。
@@ -198,25 +199,20 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
             budget = timeout(OPERATION_ADMISSION_WAIT_SECONDS)
             try:
                 async with budget:
-                    if thread is not None:
-                        await access.enter_async_context(self.admit_thread(thread.session_id, thread.thread_id))
+                    lock = self._resource_lock(resource_id)
                     await self.recover((resource_id,))
-                    await access.enter_async_context(self._resource_lock(resource_id))
+                    await access.enter_async_context(lock)
                     record = self._require_owned_resource_record(resource_id)
                     self._verified(record)
                     if record.owner_revision != expected_revision:
                         raise ResourceConflict("Browser 操作版本过期，请刷新资源")
-                    if thread is None and record.retention_scope != "workspace":
-                        raise ResourceConflict("临时 Browser 操作必须绑定有效关联 Thread")
-                    if thread is not None and thread not in record.thread_associations:
-                        raise ResourceConflict("Thread 尚未关联 Browser")
                     if action == "resource-policy":
                         if not can_change_browser_policy(record):
                             raise ResourceConflict("只有已核实运行且保留到工作区的普通浏览器可以设置后台运行")
                         if payload.get("policy") not in ("automatic", "keep_alive"):
                             raise ValueError("未知浏览器运行策略")
                     lease_id = await access.enter_async_context(
-                        self._management_lease(record, thread, holder_id, operation_id),
+                        self._management_lease(record, None, holder_id, operation_id),
                     )
             except TimeoutError as error:
                 if not budget.expired():

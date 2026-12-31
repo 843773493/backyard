@@ -2,7 +2,6 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from functools import partial
 
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.hashing import sha256_jcs
@@ -21,7 +20,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.models 
 )
 
 ReadActivationPayload = Callable[[ResourceActivationSnapshotRef, ResourceProvenanceRef], object]
-ReadAppliedSource = Callable[[ContextSourceDescriptor, str | None], tuple[str, object] | None]
 ABSENT_SOURCE = ("", sha256_jcs({"content": ""}))
 
 
@@ -91,15 +89,13 @@ class FrozenResourceContextFamily:
 def install_frozen_resource_sources(
     manager: ContextSourceManager,
     sources: tuple[tuple[FrozenResourceContextSource, tuple[str, str]], ...],
-    read_committed_source: ReadAppliedSource,
     *,
     rebuild: ContextSourceRebuildState | None,
     fork_history: ContextAssemblySnapshot | None,
     families: tuple[FrozenResourceContextFamily, ...],
-) -> dict[str, tuple[str, str]]:
+) -> None:
     active = [(source, content, revision) for source, (content, revision) in sources
               if content or manager.has_source(source.descriptor.source_id)]
-    inherited = {}
     if fork_history is not None:
         # 只读获准复制的本地切点。未在目标激活的来源用空修订结清，不向原团队查询现状。
         current = {source.descriptor.source_id for source, _, _ in active}
@@ -107,29 +103,11 @@ def install_frozen_resource_sources(
             identities = sealed_resource_source_ids(fork_history, frozenset({family.source_kind}))
             for identity in sorted(identities - current):
                 descriptor = family.describe(identity)
-                prior = read_committed_source(descriptor, None)
-                if prior is not None:
-                    inherited[identity] = (prior[0], family.read_content(prior[1]))
-                    active.append((FrozenResourceContextSource(descriptor, family.read_content), *ABSENT_SOURCE))
+                active.append((FrozenResourceContextSource(descriptor, family.read_content), *ABSENT_SOURCE))
     if not active:
-        return {}
-    manager.register(*(replace(source.descriptor, inactive_revision=ABSENT_SOURCE[1]) for source, _, _ in active),
+        return
+    manager.register(*(replace(source.descriptor, inactive_revision=ABSENT_SOURCE[1], read_frozen=source.read_content,
+                                allow_missing_on_new_turn=True) for source, _, _ in active),
                      tracking_status="tracked", rebuild=rebuild)
-
-    def read_committed_content(
-        source: FrozenResourceContextSource, content: str, revision: str, applied_revision: str,
-    ) -> str | None:
-        if revision == applied_revision:
-            return content
-
-        if applied_revision == ABSENT_SOURCE[1]:
-            return ""
-        prior = read_committed_source(source.descriptor, applied_revision)
-        return None if prior is None else source.read_content(prior[1])
-
     for source, content, revision in active:
-        source_id = source.descriptor.source_id
-        if rebuild is None and content:
-            manager.restore_committed_baseline(source_id, partial(read_committed_content, source, content, revision))
-        manager.observe(source_id, content, revision=revision, rebuild=rebuild).require_tracked()
-    return inherited
+        manager.observe(source.descriptor.source_id, content, revision=revision, rebuild=rebuild).require_tracked()

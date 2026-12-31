@@ -15,6 +15,7 @@ from importlib.metadata import distribution
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from app.core.execution_pause import execution_timeout
 from app.core.process_exit import wait_process_exit
 
 if TYPE_CHECKING:
@@ -163,7 +164,7 @@ async def execute_program(
     except ImportError as error:
         raise ProgramError(f"Monty 客户端不可用: {error}") from error
     try:
-        async with asyncio.timeout(MAX_TOTAL_SECONDS), pool.checkout() as session:
+        async with execution_timeout(MAX_TOTAL_SECONDS), pool.checkout() as session:
             exited = asyncio.create_task(wait_process_exit(session.worker_pid))
             feed = asyncio.ensure_future(session.feed_run(
                 code, external_lookup={"call": call}, print_callback=CollectString(max_bytes=16_384),

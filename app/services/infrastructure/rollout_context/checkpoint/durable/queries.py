@@ -546,7 +546,22 @@ class RolloutCheckpointQueriesMixin:
             "(item.execution_id=? AND (item.turn_scope IS NOT 'pending_next_turn' "
             "OR execution.execution_origin='internal') OR ? "
             "AND member.context_ordinal<COALESCE(?, member.context_ordinal+1) "
-            "AND execution.session_id=? AND execution.thread_id=? AND execution.execution_origin='turn' "
+            "AND execution.session_id=? AND execution.thread_id=? "
+            # 已封存的选择由原前缀保留。待采用的丢失提醒必须仍匹配原终态，显式继续使用专属说明。
+            "AND CASE WHEN item.item_id='item-checkpoint:execution_lost:'||execution.execution_id "
+            "THEN execution.outcome='execution_lost' AND NOT EXISTS ("
+            "SELECT 1 FROM (SELECT resumed.execution_id,notice.item_id FROM item_catalog notice "
+            "JOIN executions resumed ON resumed.execution_id=notice.execution_id "
+            "WHERE notice.item_id='item-resume-'||execution.execution_id AND resumed.turn_id=execution.turn_id "
+            "AND resumed.resumed_from_execution_id=execution.execution_id "
+            "AND json_extract(notice.producer_ref_json,'$.producer_id')='execution_resume:'||execution.execution_id "
+            "UNION ALL SELECT wake.execution_id,wake.source_item_id FROM runtime_execution_wakeups wake "
+            "WHERE execution.turn_id IS NULL AND wake.source_id='execution_resume:'||execution.execution_id) resume "
+            "WHERE resume.execution_id=? OR EXISTS (SELECT 1 FROM context_assembly_explicit_selections selected "
+            "JOIN model_calls call ON call.assembly_id=selected.assembly_id AND call.execution_id=resume.execution_id "
+            "WHERE selected.ref_type='canonical_item' AND selected.ref_id=resume.item_id AND selected.included=1 "
+            "AND call.dispatch_state IN ('dispatched','completed','failed'))) "
+            "ELSE execution.execution_origin='turn' END "
             "AND item.semantic_kind='runtime_notice' AND item.turn_scope='pending_next_turn' "
             "AND (item.commit_id<=? OR item.execution_id=? AND item.commit_id<=?)) AS eligible "
             "FROM candidates candidate CROSS JOIN item_catalog item ON item.item_id=candidate.item_id "
@@ -559,7 +574,7 @@ class RolloutCheckpointQueriesMixin:
             "AND member.source_kind='display_only') WHERE eligible OR ? AND reminder ORDER BY context_ordinal",
             (tail_notices, admission.execution_id, restore_reminders or needs_reminders, tail_notices, inherited_assembly_id,
              admission.execution_id, needs_reminders, root_ordinal, session_id, thread_id,
-             cursor.commit_id, prior_execution_id, None if terminal is None else terminal.commit_id,
+             admission.execution_id, cursor.commit_id, prior_execution_id, None if terminal is None else terminal.commit_id,
              view_id, restore_reminders),
         ).fetchall()
         restored = dispatched_reminder_anchors(

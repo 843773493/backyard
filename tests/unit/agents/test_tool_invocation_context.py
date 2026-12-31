@@ -163,6 +163,17 @@ def _request(
 
 
 @pytest.fixture
+def parallel_read():
+    @tool("test_tool")
+    async def read() -> str:
+        """测试并发读取。"""
+        return "ok"
+
+    read.metadata = {"backyard_read_only": True, "backyard_parallel_safe": True}
+    return read
+
+
+@pytest.fixture
 def tool_invocation_context() -> ToolInvocationContext:
     return ToolInvocationContext()
 
@@ -330,6 +341,7 @@ async def test_model_preparation_failure_never_claims_a_tool_result(
 
 @pytest.mark.asyncio
 async def test_tool_invocation_context_is_isolated_for_parallel_calls(
+    parallel_read,
     tool_invocation_context: ToolInvocationContext,
     tool_invocation_middleware: ToolInvocationContextMiddleware,
 ):
@@ -349,7 +361,7 @@ async def test_tool_invocation_context_is_isolated_for_parallel_calls(
             return ToolMessage(content="ok", tool_call_id=tool_call_id)
 
         result = await tool_invocation_middleware.awrap_tool_call(
-            _request(tool_call_id, model_call_id=model_call_id),
+            _request(tool_call_id, model_call_id=model_call_id).override(tool=parallel_read),
             handler,
         )
         assert isinstance(result, ToolMessage)
@@ -413,7 +425,7 @@ async def test_late_tool_cannot_start_after_turn_interrupt(tool_invocation_middl
 
 @pytest.mark.asyncio
 async def test_parallel_tool_waiting_for_preparation_is_stopped_before_sibling_drains(
-    tool_invocation_middleware, tool_invocation_failure_case,
+    tool_invocation_middleware, tool_invocation_failure_case, parallel_read,
 ):
     scope = TurnExecutionScope("parallel-tools")
     token = set_current_turn_execution_scope(scope)
@@ -434,15 +446,16 @@ async def test_parallel_tool_waiting_for_preparation_is_stopped_before_sibling_d
         await run_cleanup_shielded(prepared.wait)
 
     invoke = tool_invocation_middleware.awrap_tool_call
-    first = asyncio.create_task(invoke(_request("first"), first_handler))
+    first = asyncio.create_task(invoke(_request("first").override(tool=parallel_read), first_handler))
     await asyncio.wait_for(first_started.wait(), 1)
     sink = tool_invocation_failure_case.model_delta_sink
     sink.prepare_tool_execution.side_effect = prepare
     sink_token = set_current_model_delta_sink(sink)
-    second = asyncio.create_task(invoke(_request("second", model_call_id="model"), handler))
-    await asyncio.wait_for(preparing.wait(), 1)
-    cancel = asyncio.create_task(scope.cancel("user_requested"))
+    second = asyncio.create_task(invoke(_request("second", model_call_id="model").override(tool=parallel_read), handler))
+    cancel = None
     try:
+        await asyncio.wait_for(preparing.wait(), 1)
+        cancel = asyncio.create_task(scope.cancel("user_requested"))
         await asyncio.wait_for(draining.wait(), 1)
         prepared.set()
         with pytest.raises(ScopeCancelledError, match="user_requested"):
@@ -452,10 +465,69 @@ async def test_parallel_tool_waiting_for_preparation_is_stopped_before_sibling_d
     finally:
         release.set()
         prepared.set()
-        await asyncio.gather(first, second, cancel, return_exceptions=True)
+        if cancel is None:
+            await scope.cancel("user_requested")
+        else:
+            await cancel
+        await asyncio.gather(first, second, return_exceptions=True)
         reset_current_model_delta_sink(sink_token)
         reset_current_turn_execution_scope(token)
         await scope.close()
+
+
+@pytest.mark.asyncio
+async def test_waiting_write_precedes_later_read_during_async_preparation(tool_invocation_middleware, parallel_read):
+    preparing = asyncio.Event()
+    release = asyncio.Event()
+    order = []
+
+    async def prepare(_model):
+        if not preparing.is_set():
+            preparing.set()
+            await release.wait()
+
+    async def execute(request):
+        order.append(request.tool_call["id"])
+        return ToolMessage(content="ok", tool_call_id=order[-1])
+
+    sink = SimpleNamespace(prepare_tool_execution=prepare)
+    token = set_current_model_delta_sink(sink)
+    try:
+        write = _request("write", model_call_id="m")
+        later = _request("read", model_call_id="m").override(tool=parallel_read)
+        invoke = tool_invocation_middleware.awrap_tool_call
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(invoke(write, execute))
+            await asyncio.wait_for(preparing.wait(), 1)
+            tasks.create_task(invoke(later, execute))
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            release.set()
+    finally:
+        reset_current_model_delta_sink(token)
+    assert order == ["write", "read"]
+
+
+@pytest.mark.asyncio
+async def test_pause_while_waiting_for_dispatch_preserves_local_budget():
+    context = ToolInvocationContext(tool_timeout_seconds=0.12)
+    middleware = ToolInvocationContextMiddleware(context)
+    pause = ExecutionPause()
+    handler = AsyncMock(return_value=ToolMessage(content="ok", tool_call_id="queued"))
+    with bind_execution_pause(pause):
+        async with pause.boundary(), context.dispatch_boundary(None):
+            pending = asyncio.create_task(middleware.awrap_tool_call(_request("queued", model_call_id="m"), handler))
+            async with asyncio.timeout(1):
+                while pause.latest_operation_deadline is None:
+                    await asyncio.sleep(0)
+            pause.request()
+            await asyncio.sleep(0.2)
+            assert pause.state == "pausing" and not pending.done()
+        assert pause.state == "paused"
+        handler.assert_not_awaited()
+        pause.resume()
+        assert json.loads((await asyncio.wait_for(pending, 1)).content) == {"status": "success", "result": "ok"}
+        handler.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -504,9 +576,12 @@ async def test_tool_local_timeout_returns_error_without_cancelling_turn():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("timeout_seconds", [None, 10])
 async def test_transport_timeout_returns_recoverable_tool_result_without_aborting_turn(
-    tool_invocation_middleware: ToolInvocationContextMiddleware,
+    tool_invocation_context: ToolInvocationContext, timeout_seconds: float | None,
 ):
+    tool_invocation_context.tool_timeout_seconds = timeout_seconds
+    tool_invocation_middleware = ToolInvocationContextMiddleware(tool_invocation_context)
     scope = TurnExecutionScope("stream_transport_timeout")
 
     async def handler(_request_value):

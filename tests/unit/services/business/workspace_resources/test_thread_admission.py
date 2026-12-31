@@ -255,12 +255,13 @@ async def test_archived_main_thread_allows_only_release(
 ) -> None:
     owner = bundle.owner
     assert owner is not None
+    resource = await bundle.create()
     bundle.sessions.archived.add((SESSION_A, THREAD_A))
     with pytest.raises(ValueError, match="Thread 已归档"):
         async with owner.admit_thread(SESSION_A, None):
-            pytest.fail("不能在已归档的主 Thread 新增关联")
-    async with owner.admit_thread(SESSION_A, THREAD_A, releasing=True) as ref:
-        assert ref.thread_id == THREAD_A
+            pytest.fail("不能在已归档的主 Thread 创建资源")
+    await owner.cleanup_resources_for_thread_unload(SESSION_A, THREAD_A, 1)
+    assert bundle.transport.deleted == [resource["resource_id"]]
 
 
 @pytest.mark.parametrize("stage", ["main", "thread"])

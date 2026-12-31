@@ -55,11 +55,17 @@ class MessageStreamFinalizationMixin:
             if self._canonical_item_sink is None:
                 raise RuntimeError("模型响应结算缺少 canonical 写入端口")
             if accepted_items:
-                await self._canonical_item_sink(accepted_items)
+                blocks = tuple((owner, key, *self._block_metadata[key]) for key in self._active_block_order
+                               if (owner := self._block_model_call_ids.get(key)) and owner == model_call_id)
+                await self._canonical_item_sink(accepted_items, blocks=blocks)
+                if model_call_id is not None and self.writer is not None:
+                    for item in accepted_items:
+                        if item.semantic_kind == SemanticKind.TOOL_CALL and item.tool_call_id:
+                            await self._publish_adopted_call(model_call_id, item.tool_call_id)
         elif accumulator is not None and self._canonical_item_sink is not None:
             # 参数片段只在 Runtime 累计；封存时一次交给原 canonical draft。
             for call_id in self._tool_call_order:
-                if self._tool_call_model_call_ids.get(call_id) == model_call_id:
+                if call_id not in self._adopted_calls and self._tool_call_model_call_ids.get(call_id) == model_call_id:
                     arguments, arguments_complete = self._read_tool_call_arguments(call_id)
                     accumulator.accept({
                         "block_id": call_id,
@@ -189,6 +195,7 @@ class MessageStreamFinalizationMixin:
         outcome: str = "upstream_error",
         retryable: bool = True,
         completion_reason: str | None = None,
+        exclude_output: bool = False,
     ) -> None:
         if self.current_model_call_id is None or self._model_completed:
             return
@@ -220,22 +227,27 @@ class MessageStreamFinalizationMixin:
             await self._model_call_outcome_sink(
                 self.current_model_call_id,
                 "cancelled" if outcome == "user_interrupt" else "interrupted" if outcome == "interrupted" else "failed",
-                **({"completion_reason": completion_reason} if completion_reason is not None else {}),
+                **({"exclude_output": True} if exclude_output else {}),
             )
         self._model_completed = True
 
-    async def finalize_replaced_model_call(self, model_call_id: str, *, reason: str) -> None:
+    async def finalize_replaced_model_call(
+        self, model_call_id: str, *, reason: str, accepted_items: tuple[CanonicalItemRecord, ...] | None = None,
+    ) -> None:
         """把已收到的正文和未完成工具参数封存为 partial 历史，再结算原调用。"""
         async with self._stream_state_lock:
             if model_call_id != self.current_model_call_id or self._model_completed:
                 raise RuntimeError("请求替换缺少匹配的活动模型调用")
-            if any(self._tool_call_model_call_ids[execution.tool_call_id] == model_call_id
+            if not accepted_items and any(self._tool_call_model_call_ids[execution.tool_call_id] == model_call_id
                    for execution in self._active_tool_executions.values()):
                 raise RuntimeError("已准入工具批次须完整收尾")
             message = {"steer": "用户引导已替换原模型请求", "source_changed": "上下文来源已变化，正在重新准备请求"}[reason]
             await self._close_unexecuted_tool_calls(completion_reason=reason, model_call_id=model_call_id)
+            if accepted_items:
+                await self._finish_model(completion_reason=reason, partial=True, accepted_items=accepted_items)
             await self._settle_incomplete_model_call(
                 code=reason, message=message, outcome="interrupted", retryable=False, completion_reason=reason,
+                exclude_output=reason == "steer" and not accepted_items,
             )
 
     async def finalize_interruption_facts(self) -> None:
@@ -273,7 +285,9 @@ class MessageStreamFinalizationMixin:
 
     async def _close_unexecuted_tool_calls(self, *, completion_reason: str, model_call_id: str | None = None) -> None:
         for tool_call_id in tuple(self._tool_call_ids_by_index.values()):
-            if tool_call_id in self._completed_tool_call_ids:
+            if tool_call_id in self._completed_tool_call_ids or (
+                completion_reason == "steer" and tool_call_id in self._adopted_calls
+            ):
                 continue
             if model_call_id is not None and self._tool_call_model_call_ids.get(tool_call_id) != model_call_id:
                 continue

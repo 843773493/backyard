@@ -12,7 +12,7 @@ from contextlib import (
     contextmanager,
     nullcontext,
 )
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -37,10 +37,10 @@ from langchain_core.messages import (
 from langchain_core.prompt_values import ChatPromptValue
 from langchain_core.runnables import Runnable, RunnableBinding
 from langchain_core.tools import BaseTool
+from langgraph.config import get_config
 
 from app.abstractions.internal_message import PreparedInternalMessage
 from app.agents.channel_context import current_channels
-from app.agents.file_read_ahead import FileReadAhead
 from app.agents.llm_logging_middleware import LLMLoggingMiddleware, ModelCallLogRequest
 from app.agents.model_capability_routing import (
     RejectedModelResponse,
@@ -48,6 +48,7 @@ from app.agents.model_capability_routing import (
     require_provider_capabilities,
 )
 from app.agents.model_retry_policy import (
+    CURRENT_MODEL_ATTEMPT,
     admit_model_attempt,
     prepare_model_attempt_retry,
 )
@@ -67,7 +68,12 @@ from app.agents.sealed_assembly_dispatch import (
     sealed_assembly_dispatch_scope,
 )
 from app.agents.structured_tool_call_middleware import tool_validation_notice
-from app.agents.tool_confirmation_middleware import tool_approval_decision_notice
+from app.agents.tool_confirmation_middleware import (
+    ToolConfirmationMiddleware,
+    tool_approval_decision_notice,
+)
+from app.agents.tool_identity import tool_definition_name
+from app.agents.tool_node_adapter import AgentToolNode
 from app.agents.tool_set_producer import RegisteredToolSetProducer
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import require_current_execution_admission
@@ -75,7 +81,10 @@ from app.core.execution_pause import current_execution_pause, recheck_execution_
 from app.core.failures import mark_public_failure, report_failure
 from app.core.identifier import create_uuid_hex
 from app.core.job_context import get_current_model_plan_binding
-from app.core.model_delta_context import get_current_model_delta_sink
+from app.core.model_delta_context import (
+    confirmed_tool_receiver,
+    get_current_model_delta_sink,
+)
 from app.core.phase_observer import observe_phase, observe_phase_sync
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.turn_execution_scope import (
@@ -451,7 +460,6 @@ class ModelCallExecution:
         self, *, checkpointer: object, session_id: str, thread_id: str,
         context_source_manager: ContextSourceManager | None = None,
         tool_set_producer: RegisteredToolSetProducer | None = None,
-        read_ahead: FileReadAhead | None = None,
         resource_activation: ResourceActivationCoordinator | None = None,
         source_message_grouping_supplier: Callable[[], Literal["aggregate", "separate"]] = lambda: "aggregate",
         context_read_admission: Callable[[], AbstractAsyncContextManager[None]] | None = None,
@@ -474,7 +482,8 @@ class ModelCallExecution:
         self._thread_id = thread_id
         self._context_source_manager = context_source_manager
         self._tool_set_producer = tool_set_producer
-        self._read_ahead = read_ahead
+        self._tool_node: AgentToolNode | None = None
+        self._review: ToolConfirmationMiddleware | None = None
         self._resource_activation = resource_activation
         self._source_message_grouping_supplier = source_message_grouping_supplier
         self._context_read_admission = context_read_admission
@@ -499,7 +508,8 @@ class ModelCallExecution:
         finally:
             self._graph_request.reset(token)
 
-    def bind_model(self, *, bind_model, decode_output, name, structured_tools) -> None:
+    def bind_model(self, *, bind_model, decode_output, name, structured_tools,
+                   tool_node: AgentToolNode | None = None, review: ToolConfirmationMiddleware | None = None) -> None:
         """图适配器只注入一次框架的真实绑定、解析和结构化工具注册表。"""
         if self._graph_model_binding is not None:
             raise RuntimeError("model-call execution 已绑定模型")
@@ -527,6 +537,8 @@ class ModelCallExecution:
             return binding, response_format
 
         self._graph_model_binding = bind_request
+        self._tool_node = tool_node
+        self._review = review
         self._decode_output = decode_output
         self._model_name = name
 
@@ -1751,8 +1763,8 @@ class ModelCallExecution:
         accept_response: Callable[[AIMessage], None] | None = None,
     ) -> DerivedModelResult:
         # 使用独立 callback adapter，只登记本次 model-call；不触发聊天 finalization。
-        from app.services.orchestration.execution_step.model_call import (
-            StepModelCallAdapter,
+        from app.services.orchestration.execution.model_call import (
+            ExecutionModelCallAdapter,
         )
 
         if get_current_model_delta_sink() is not None:
@@ -1769,7 +1781,7 @@ class ModelCallExecution:
             if (task := asyncio.current_task()) is not None and task.cancelling():
                 raise asyncio.CancelledError()
             prepared, messages, tools = self._project_prepared(cast(_PreparedModelCall, prepared))
-            adapter = StepModelCallAdapter(
+            adapter = ExecutionModelCallAdapter(
                 checkpointer=self._checkpointer, session_id=self._session_id, thread_id=self._thread_id,
                 job_id=request.admission.job_id, checkpoint_ns=request.checkpoint_ns,
             )
@@ -1916,6 +1928,8 @@ class ModelCallExecution:
                 raise RuntimeError("source-mismatch: ToolMessage reconciliation 缺少 emitting model-call identity")
             for message, emitting_model_call_id in tool_results.values():
                 await reconcile(message, model_call_id=emitting_model_call_id)
+            if (scope := get_current_turn_execution_scope()) is not None and scope.admission is not None:
+                scope.prepare_inference(tool_results)
         validation = tool_validation_notice(request.state, request.messages)
         approval = tool_approval_decision_notice(request.state, request.messages)
         if validation or approval:
@@ -1947,50 +1961,119 @@ class ModelCallExecution:
             try:
                 # 成功返回后仍保留 handle，供外层真实 model-start 事件绑定。
                 with prepared.get("extension_call_scope", nullcontext()) as retain_calls, self._dispatch_scope(prepared):
-                    response = await self._invoke_with_response_boundary(prepared, messages, tools)
+                    response = await self._invoke_with_response_boundary(prepared, messages, tools, request, retain_calls)
                     return _bind_response_model_call(
                         response, model_call_id=prepared["callback_model_call_id"], retain_calls=retain_calls,
                     )
             except Exception as error:
-                if attempt or not self._recover_context_overflow(request, error):
+                if attempt or (scope is not None and scope.loop_step.tool_call_ids) or not self._recover_context_overflow(request, error):
                     raise
                 attempt += 1
 
     async def _invoke_with_response_boundary(
         self, prepared: _PreparedModelCall, messages: list[BaseMessage], tools: list[dict[str, object]],
+        request: ModelRequest, retain_calls: CallRetention | None,
     ) -> ModelResponse[Any]:
         # 准备期间的暂停先交还操作名额。恢复后再裁决尚未发送的输入，避免提前清掉引导通知。
         await observe_phase(prepared["callback_model_call_id"], "model.transport.before_invoke")
         await recheck_execution_pause()
         scope = get_current_turn_execution_scope()
-        if scope is None or scope.admission is None or get_current_model_delta_sink() is None:
+        sink = get_current_model_delta_sink()
+        if scope is None or scope.admission is None or sink is None:
             return await self._ainvoke(prepared, messages, tools)
         scope.cancellation_signal.raise_if_cancelled()
         boundary = ModelResponseBoundary(prepared["callback_model_call_id"])
-        scope.model_response_boundary = boundary
+        step = scope.loop_step
+        step.assembly_id = prepared["assembly_id"]
+        step.boundary = boundary
+        state = self._graph_request.get()
+        node = self._tool_node
+        model_id = boundary.model_call_id
+        adopted: dict[str, ToolCall] = {}
+        blocked = False
+        # 从模型节点继承图回调，不借用 Provider 收流任务或其中的取消作用域。
+        graph_context = copy_context()
+
+        async def receive(source: str, index: int, call: ToolCall) -> None:
+            if source != model_id:
+                raise RuntimeError("工具声明与当前模型尝试不匹配")
+            async with boundary.adoption:
+                if boundary.receiving:
+                    await adopt(index, call)
+
+        async def adopt(index: int, call: ToolCall) -> None:
+            nonlocal blocked
+            if blocked or step.boundary is not boundary or boundary.decision.done():
+                return
+            scope.raise_if_cancelled()
+            raw = call["id"]
+            if not raw or raw in adopted:
+                raise RuntimeError(f"模型重复或缺少工具身份: output_index={index}")
+            if (node is None or call["name"] not in node.tools_by_name
+                    or not any(tool_definition_name(tool) == call["name"] for tool in tools)
+                    or (self._review is not None and self._review.review_target(call) is not None)):
+                # 待显式审批或图处理的声明可能排他，后项不得越过。
+                blocked = True
+                return
+            if attempt := CURRENT_MODEL_ATTEMPT.get():
+                attempt.tool_adopted = True
+            await sink.adopt_tool(model_id, call)
+            key = step.accept_tool(model_id, raw)
+            adopted[raw] = call
+            if retain_calls is not None:
+                retain_calls([call])
+            source = AIMessage(content="", id=f"lc_run--{model_id}", tool_calls=[call],
+                               response_metadata={"model_call_id": model_id})
+            tool_state = {**request.state, "messages": [*request.messages, source]}
+            task = graph_context.run(
+                scope.lifetime_scope.start_task,
+                lambda: node.run_confirmed(call, tool_state, request.runtime, get_config()),
+                label=f"tool:{model_id}:{raw}",
+            )
+            step.tool_tasks[key] = task
+
+        token = confirmed_tool_receiver.set(receive if tools and node is not None and state is not None
+                                            and not prepared["dispatch_ref"].checkpoint_ns else None)
         try:
-            reads = self._read_ahead if prepared["dispatch_ref"].target_format == "responses" else None
-            async with reads.attempt(scope, boundary.model_call_id, tools) if reads and tools else nullcontext() as attempt:
-                state = self._graph_request.get()
-                if state is not None and not prepared["dispatch_ref"].checkpoint_ns:
-                    response = await self._invoke_with_replacement(prepared, messages, tools, scope, boundary, state)
-                else:
-                    response = await self._ainvoke(prepared, messages, tools)
-                if attempt is not None and attempt.reads:
-                    attempt.accept([call for message in response.result if isinstance(message, AIMessage)
-                                    for call in message.tool_calls])
-                boundary.decision.set_result(_accepted_response_items(response, scope.admission, boundary.model_call_id))
-                await asyncio.shield(boundary.settled)
-                return response
+            if state is not None and not prepared["dispatch_ref"].checkpoint_ns:
+                response = await self._invoke_with_replacement(prepared, messages, tools, scope, boundary, state)
+                if response is None:
+                    response = ModelResponse(result=[AIMessage(
+                        id=f"lc_run--{model_id}", content=sink.received_content(model_id),
+                        tool_calls=list(adopted.values()), response_metadata={"completion_reason": "steer"},
+                    )])
+            else:
+                response = await self._ainvoke(prepared, messages, tools)
+            if adopted:
+                final = [call for message in response.result if isinstance(message, AIMessage)
+                         for call in message.tool_calls]
+                if final[:len(adopted)] != list(adopted.values()):
+                    raise RuntimeError("模型最终工具声明与已采用的调用冲突")
+            accepted = _accepted_response_items(response, scope.admission, model_id)
+            boundary.decision.set_result(accepted)
+            if not boundary.receiving:
+                await adispatch_custom_event(MODEL_CALL_REPLACED_EVENT, {"model_call_id": model_id, "reason": "steer"})
+            await asyncio.shield(boundary.settled)
+            for item in accepted:
+                if item.semantic_kind == "tool_call" and item.tool_call_id:
+                    step.accept_tool(model_id, item.tool_call_id)
+            return response
+        except BaseException:
+            for task in step.tool_tasks.values():
+                task.cancel()
+            if step.tool_tasks:
+                await asyncio.gather(*step.tool_tasks.values(), return_exceptions=True)
+            raise
         finally:
+            confirmed_tool_receiver.reset(token)
             if not boundary.decision.done():
                 boundary.decision.set_result(None)
-            scope.model_response_boundary = None
+            step.boundary = None
 
     async def _invoke_with_replacement(
         self, prepared: _PreparedModelCall, messages: list[BaseMessage], tools: list[dict[str, object]],
         scope: TurnExecutionScope, boundary: ModelResponseBoundary, state: _GraphRequestState,
-    ) -> ModelResponse[Any]:
+    ) -> ModelResponse[Any] | None:
         admission = scope.admission
         assert admission is not None
         changed = scope.steering_input_available
@@ -2030,13 +2113,21 @@ class ModelCallExecution:
                 if invocation.done():
                     break
                 if message_id is not None:
-                    boundary.decision.set_result(None)
-                    invocation.cancel("steer")
+                    # 裁决与实际接纳不可交叉。先停止接收，已采用工具在原步骤继续。
+                    async with boundary.adoption:
+                        if invocation.done():
+                            break
+                        boundary.receiving = False
+                        if not scope.loop_step.tool_call_ids:
+                            boundary.decision.set_result(None)
+                        invocation.cancel("steer")
                     try:
                         await invocation
                     except asyncio.CancelledError:
                         if (task := asyncio.current_task()) is not None and task.cancelling():
                             raise
+                    if scope.loop_step.tool_call_ids:
+                        return None
                     state.replacement_trigger_message_id = message_id
                     reason = "steer"
                     break

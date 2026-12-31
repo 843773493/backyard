@@ -209,11 +209,11 @@ class TerminalPluginClient:
         return self._require_terminal_envelope(response)
 
     async def mark_terminal_backgrounded(
-        self, terminal_id: str, *, source_execution_id: str | None,
+        self, terminal_id: str,
     ) -> dict[str, object]:
         response = await self._json_request(
             GatewayCall.POST, f"/api/terminals/{terminal_id}/background",
-            {"source_execution_id": source_execution_id},
+            {},
         )
         return self._require_normalized_terminal_record(response)
 
@@ -285,21 +285,20 @@ class TerminalPluginClient:
         return data
 
     async def sync_owner_revision(
-        self, resource_id: str, owner_revision: int, *, for_stop: bool,
-        retained_associations: list[str | None] | None = None,
+        self, resource_id: str, owner_revision: int, *, for_stop: bool, for_delete: bool = False,
     ) -> None:
         await self._json_request(
             GatewayCall.POST, f"/api/terminals/{resource_id}/owner-revision",
-            {"owner_revision": owner_revision, "for_stop": for_stop, "retained_associations": retained_associations},
+            {"owner_revision": owner_revision, "for_stop": for_stop},
         )
 
     async def issue_transport_grant(
-        self, resource_id: str, *, owner_revision: int, association: str | None,
+        self, resource_id: str, *, owner_revision: int,
     ) -> dict[str, object]:
         service: list[PluginServiceReference] = []
         result = await self._json_request(
             GatewayCall.POST, f"/api/terminals/{resource_id}/transport-grant",
-            {"owner_revision": owner_revision, "association": association}, service=service,
+            {"owner_revision": owner_revision}, service=service,
         )
         data = result.get("data")
         if not isinstance(data, dict):

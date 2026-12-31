@@ -45,7 +45,7 @@ def deadlines(monkeypatch: pytest.MonkeyPatch) -> list[asyncio.Timeout]:
 
 
 @pytest.mark.parametrize("registered", [False, True], ids=["empty-owner", "unmatched-session"])
-async def test_empty_listing_preserves_cold_check_without_repeating_transport(
+async def test_empty_listing_does_not_activate_runtime_and_explicit_recovery_verifies_once(
     bundle: TerminalOwnerFixture | BrowserOwnerFixture,
     monkeypatch: pytest.MonkeyPatch, registered: bool,
 ) -> None:
@@ -62,7 +62,9 @@ async def test_empty_listing_preserves_cold_check_without_repeating_transport(
         patch.setattr(bundle.transport, "list_resources", observed)
         for _ in range(4):
             assert await owner.list_resources(session_id="ses_without_resources" if registered else None) == []
-        # 首次冷恢复仍验证远端身份并同步原资源，后续空结果由原owner确定。
+        assert not calls
+        await owner.recover()
+        await owner.recover()
         assert len(calls) == 1
         if resource is not None:
             current, = await owner.list_resources()
@@ -84,7 +86,7 @@ async def test_empty_owner_does_not_mask_initial_transport_failure(
     with monkeypatch.context() as patch:
         patch.setattr(bundle.transport, "list_resources", failed)
         with pytest.raises(ConnectionError) as caught:
-            await owner.list_resources()
+            await owner.recover()
         assert caught.value is failure and owner._recovery._pending is None
     assert await owner.list_resources() == []
 

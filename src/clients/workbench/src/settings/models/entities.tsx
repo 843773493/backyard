@@ -10,7 +10,6 @@ import { ThemeIcon } from '../../../upstream/src/vs/base/common/themables.js';
 import { ActionViewItem } from '../../../upstream/src/vs/base/browser/ui/actionbar/actionViewItems.js';
 import { ToolBar } from '../../../upstream/src/vs/base/browser/ui/toolbar/toolbar.js';
 import { IContextMenuService } from '../../../upstream/src/vs/platform/contextview/browser/contextView.js';
-import { ILayoutService } from '../../../upstream/src/vs/platform/layout/browser/layoutService.js';
 import { IStorageService, StorageScope } from '../../../upstream/src/vs/platform/storage/common/storage.js';
 import { Disposable } from '../../../upstream/src/vs/base/common/lifecycle.js';
 import { IQuickInputService } from '../../../upstream/src/vs/platform/quickinput/common/quickInput.js';
@@ -86,9 +85,8 @@ export class ConfigurationEntityView extends Disposable {
     @ICommandService private readonly commands: ICommandService,
     @IStorageService private readonly storage: IStorageService,
     @IContextMenuService private readonly menus: IContextMenuService,
-    @ILayoutService layout: ILayoutService,
     @ILogService private readonly log: ILogService,
-    @IInstantiationService instantiation: IInstantiationService) {
+    @IInstantiationService private readonly instantiation: IInstantiationService) {
     super();
     element.className = 'configuration-entities';
     const container = document.createElement('div');
@@ -106,7 +104,7 @@ export class ConfigurationEntityView extends Disposable {
     }));
     const body = document.createElement('div'); body.style.cssText = 'flex:1;min-height:0';
     container.append(header, body); element.replaceChildren(container);
-    this.surface = this._register(new ReactSurface(body, [styles, toolStyles], diagnostic => this.log.error(diagnostic), layout));
+    this.surface = this._register(instantiation.createInstance(ReactSurface, body, [styles, toolStyles], diagnostic => this.log.error(diagnostic)));
 
     this.providers = this._register(instantiation.createInstance(ProviderSettings, source, this.lifetime, {
       refresh: () => this.render(),
@@ -160,7 +158,7 @@ export class ConfigurationEntityView extends Disposable {
     const sync = this.syncing = createManagementTargetLifecycle(t('configuration.sync.changed'),
       this.lifetime.entryGatewayId, this.source.location, this.lifetime.signal);
     try {
-      if (await syncDefinitions(this.source, preferred === 'modelPlans' ? 'model_plans' : preferred,
+      if (await syncDefinitions(this.instantiation, this.source, preferred === 'modelPlans' ? 'model_plans' : preferred,
         this.quick, this.dialogs, sync, () => {
           sync.signal.throwIfAborted();
           sync.check();

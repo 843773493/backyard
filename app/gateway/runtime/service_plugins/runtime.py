@@ -271,6 +271,7 @@ class PluginSlot:
         if request is not None:
             result = PluginSlotStatusDTO.model_validate(self.describe() | {"operation_id": request.operation_id})
             self.restart_receipt = request, result
+            return result.model_dump(mode="json")
         return self.describe()
 
     def runtime_view(self) -> PluginRuntimeView:
@@ -490,7 +491,7 @@ class GatewayPluginRuntime:
                         delivered.get(binding.package_id, {}).get(binding.plugin_id, {})
                         if delivered is not None else None)
             validate_plugin_parameters(declaration.contributes.configuration, values, resolved)
-        self.skill_sources.validate_plugin_bindings(bindings, self.packages, workspace_id=workspace_id)
+        self.skill_sources.prepare_plugin_bindings(bindings, self.packages, workspace_id=workspace_id)
 
     async def apply(self, payload: dict[str, object], revision: str) -> None:
         await self.apply_scope(gateway_plugin_bindings(payload), revision=revision, workspace_id=None,
@@ -564,6 +565,8 @@ class GatewayPluginRuntime:
             raise ValueError("插件绑定必须唯一且属于当前配置 owner 的范围")
         self._require_active()
         window = _StopWindow()
+        # 已生效配置是静态贡献的唯一交接点。睡眠、重启和候选参数试运行只影响服务实例。
+        failures = self.skill_sources.publish_plugin_bindings(entries, self.packages, workspace_id=workspace_id)
         removed = [key for key in self.slots if key[2] == workspace_id and key not in bindings]
 
         async def remove(key: Slot) -> PluginSlotStatusDTO | None:
@@ -572,7 +575,6 @@ class GatewayPluginRuntime:
                 slot = self.slots.get(key)
                 if slot is None:
                     return None
-                self.skill_sources.remove_plugin(key)
                 try:
                     await self._stop(key, slot, window)
                 except Exception as error:  # noqa: BLE001 — 已提交移除仍须报告未结清的原句柄。
@@ -589,6 +591,8 @@ class GatewayPluginRuntime:
         async def apply_one(binding: PluginBinding) -> PluginSlotStatusDTO:
             values = (parameters or {}).get(binding.package_id, {}).get(binding.plugin_id, {})
             try:
+                if failure := failures.get(self.key(binding)):
+                    raise failure
                 if (binding.enabled and binding.workspace_id is not None
                         and not self._binding_active(binding)):
                     status = await self._sleep_binding(binding, revision=revision, parameters=values, window=window)
@@ -601,7 +605,6 @@ class GatewayPluginRuntime:
                 # 原来源期望已经提交；恢复失败只撤销本绑定，继续处理兄弟绑定。
                 key = self.key(binding)
                 previous = self.slots.get(key)
-                self.skill_sources.remove_plugin(key)
                 slot = (replace(previous, binding=binding, revision=revision, declaration=None,
                     parameters=values, package_digest=None, commands={}) if previous is not None else
                     PluginSlot(binding, revision, None, self.gateway_id, parameters=values, package_digest=None))
@@ -695,7 +698,6 @@ class GatewayPluginRuntime:
     ) -> dict[str, object]:
         slot = PluginSlot(binding, revision, declaration, self.gateway_id, parameters=parameters,
             package_digest=digest)
-        self.skill_sources.remove_plugin(key)
         previous.error = None
         try:
             await self._stop(key, previous, window)
@@ -844,9 +846,6 @@ class GatewayPluginRuntime:
             # revision 已由原配置 owner 核验；无关配置提交不要求给插件重复交接。
             if same_parameters:
                 assert previous is not None
-                # 接管的 ready 实例在此恢复贡献；失败绑定不能借无关配置提交补发。
-                if previous.state == "ready":
-                    self.skill_sources.publish_plugin(binding, self.packages)
                 if not reconcile:
                     previous.binding = binding
                     previous.parameters = values
@@ -888,8 +887,6 @@ class GatewayPluginRuntime:
                 if self.slots.get(key) is not previous:
                     raise ValueError("原插件实例已变化，拒绝停止替换实例")
             if previous is not None:
-                if not previous.binding.same_execution(binding):
-                    self.skill_sources.remove_plugin(key)
                 previous_version = previous.process_version or previous.binding.package_version
                 try:
                     await self._stop(key, previous, window)
@@ -915,7 +912,7 @@ class GatewayPluginRuntime:
                     raise ValueError("原插件实例已变化，拒绝重启替换实例")
             self.slots[key] = slot
             private_values: tuple[str, ...] = ()
-            stage = "启动实例" if binding.enabled and declaration.runtime is not None else "发布贡献"
+            stage = "启动实例"
             try:
                 if binding.enabled and declaration.runtime is not None:
                     # 冷恢复的失败属于这个绑定，不阻断 Gateway 或其它插件。
@@ -931,8 +928,6 @@ class GatewayPluginRuntime:
                     finally:
                         slot.starting = None
                 self._require_active()
-                stage = "发布贡献"
-                self.skill_sources.publish_plugin(binding, self.packages)
             except asyncio.CancelledError:
                 slot.state, slot.error = "failed", f"{stage}被取消；需显式重启"
                 raise
@@ -944,7 +939,7 @@ class GatewayPluginRuntime:
             except Exception as error:  # noqa: BLE001 — 原 owner 边界结算任意失败，并报告安全诊断。
                 private_values += (slot.token,) if slot.token else ()
                 slot.state, slot.error = "failed", bounded_failure_text(f"{stage}失败: {failure_message(error, secrets=private_values)}")
-                report_failure(error, detail=f"插件启动或贡献发布失败: slot={key}", diagnostic_logger=logger, secrets=private_values)
+                report_failure(error, detail=f"插件启动失败: slot={key}", diagnostic_logger=logger, secrets=private_values)
             finally:
                 self._publish()
             return slot.complete_restart(restart)

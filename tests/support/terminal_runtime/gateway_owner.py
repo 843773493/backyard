@@ -114,5 +114,5 @@ if (entry.split(path.sep).slice(-3).join('/') === 'terminal/server/entry.js') {
         prepared_package_root=prepared_developer_tools_package,
     ) as plugin:
         monkeypatch.setenv("BACKYARD_GATEWAY_URL", plugin.gateway_url)
-        async with workspace_tool_runtime(root) as runtime:
+        async with workspace_tool_runtime(root, gateway_id=plugin.gateway_id) as runtime:
             yield runtime

@@ -16,6 +16,7 @@ from app.abstractions.browser_resources import (
 from app.abstractions.workspace_resources import (
     ResourceActivity,
     ResourceChanges,
+    ResourceRevisionRejected,
     ResourceTransportGrantRejected,
 )
 from app.core.failures import mark_public_failure
@@ -178,12 +179,24 @@ class BrowserPluginClient:
         return self._normalize_browser_record_envelope(delete_receipt)
 
     async def sync_owner_revision(
-        self, browser_id: str, owner_revision: int, *, for_stop: bool,
-        retained_associations: list[str | None] | None = None,
+        self, browser_id: str, owner_revision: int, *, for_stop: bool, for_delete: bool = False,
     ) -> None:
-        data = await self._request_data(GatewayCall.POST, f"/api/browsers/{browser_id}/owner-revision",
-                                        {"owner_revision": owner_revision, "for_stop": for_stop,
-                                         "retained_associations": retained_associations})
+        path = f"/api/browsers/{browser_id}/owner-revision"
+        try:
+            data = await self._request_data(GatewayCall.POST, path, {
+                "owner_revision": owner_revision, "for_stop": for_stop, **({"for_delete": True} if for_delete else {}),
+            })
+        except BrowserRequestError as error:
+            payload = error.payload
+            if (not for_delete or error.status != 409 or error.path != path or not isinstance(payload, dict)
+                    or payload.get("code") != "browser_recording_blocks_delete"
+                    or payload.get("operation_outcome") != "not_dispatched"):
+                raise
+            current = self._normalize_browser_record(payload["browser"])
+            if (current["browser_id"] != browser_id or current["workspace_id"] != self._workspace_id
+                    or current["transport_owner_revision"] != owner_revision - 1):
+                raise
+            raise ResourceRevisionRejected("工作区 Chromium 正在录制，请先停止并保存录制再删除") from error
         browser = self._normalize_browser_record(data)
         if (
             browser["browser_id"] != browser_id or browser["workspace_id"] != self._workspace_id
@@ -192,12 +205,12 @@ class BrowserPluginClient:
             raise self._protocol_error("owner_revision.receipt", data)
 
     async def issue_transport_grant(
-        self, browser_id: str, *, owner_revision: int, association: str | None,
+        self, browser_id: str, *, owner_revision: int,
     ) -> dict[str, object]:
         path = f"/api/browsers/{browser_id}/transport-grant"
         try:
             return await self._request_data(
-                GatewayCall.POST, path, {"owner_revision": owner_revision, "association": association},
+                GatewayCall.POST, path, {"owner_revision": owner_revision},
                 include_transport_services=True,
             )
         except BrowserRequestError as error:

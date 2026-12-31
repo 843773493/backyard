@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import asdict
-from datetime import datetime, timedelta
 from urllib.error import URLError
 
 from app.abstractions.browser_resources import BrowserRequestError
@@ -16,34 +15,12 @@ from app.core.failures import (
     public_failure_message,
     report_failure,
 )
-from app.schemas.internal_v2.workspace_resource import WorkspaceResourceDTO
 from app.schemas.public_metadata import is_native_relative_path
-from app.services.business.workspace_resources.records import OwnedResourceRecord
-from app.services.infrastructure.resource_platform.virtual_resources.values import (
-    ResourceTargetFacts,
-    RuntimeResourceTargetFacts,
+from app.services.business.workspace_resources.records import (
+    OwnedResourceRecord,
 )
 
-ORPHAN_GRACE_SECONDS = 30 * 60
 STOPPED_STATUSES = frozenset({"completed", "exited", "terminated", "closed", "deleted"})
-
-
-def resource_target_facts(snapshot: ResourceSnapshot) -> ResourceTargetFacts:
-    """统一目标检查只消费原 owner 已发布的完整投影。"""
-    resource = WorkspaceResourceDTO.from_owner(snapshot)
-    source = resource.source_thread
-    return ResourceTargetFacts(
-        resource_uri=None, storage_domain_id=resource.workspace_id, lifecycle="runtime",
-        available=resource.reconciliation_status == "verified" and "attach" in resource.available_actions,
-        runtime=RuntimeResourceTargetFacts(
-            kind=resource.kind, resource_id=resource.resource_id, workspace_id=resource.workspace_id,
-            retention_scope=resource.retention_scope,
-            source_thread=None if source is None else (source.session_id, source.thread_id),
-            thread_associations=tuple((ref.session_id, ref.thread_id) for ref in resource.thread_associations),
-            owner_revision=resource.owner_revision, status=resource.status,
-            reconciliation_status=resource.reconciliation_status, available_actions=tuple(resource.available_actions),
-        ),
-    )
 
 
 def validate_runtime(runtime: ResourceSnapshot, workspace_id: str) -> None:
@@ -102,8 +79,6 @@ def observe_resource(
     if record.pending_creation_lease_id is not None and not creation_receipt and status in {"completed", "deleted"}:
         return
     record.status = "creating" if pending_creation else status
-    if creation_receipt and kind == "terminal" and status == "deleted" and recovery == "verified":
-        record.thread_associations.clear()
     # 已持久化的未知动作结果跨重启保留，存活快照不能证明旧动作是否执行。
     # 只有原创建回执能首次核实创建；普通清单不能替代丢失的回执。
     if record.reconciliation_status == "verified" or creation_receipt:
@@ -161,46 +136,39 @@ def resource_projection(
     if record.reconciliation_status == "verified" and record.status not in {
         "deleted", "deleting", "stopping", "creating",
     }:
-        actions = ["attach", "detach", "stop"]
         if kind == "browser" and record.uses_persistent_browser_profile and record.status in {"closed", "failed"}:
-            actions = ["start", "detach"]
-        if not record.thread_associations:
-            actions.append("delete")
+            actions.append("start")
+        elif record.status not in STOPPED_STATUSES:
+            actions.append("stop")
+        actions.append("delete")
         if record.retention_scope == "thread":
             actions.insert(0, "promote")
         if kind == "browser" and runtime is not None and can_change_browser_policy(record):
             actions.append("resource-policy")
     elif record.reconciliation_status != "verified" and runtime is not None and runtime.get("transport_owner_revision") == record.owner_revision:
-        # 候选动作仍须核版本与原 lease；未知状态不允许重新使用或关联资源。
+        # 候选动作仍须核版本与原 lease；未知状态不允许重新使用资源。
         if record.status not in {"deleted", "deleting"}:
             actions.append("stop")
-        if not record.thread_associations:
-            actions.append("delete")
+        actions.append("delete")
     elif record.status == "creating" and record.reconciliation_status != "verified":
         # 仅显式管理stop可向原生owner申请持久取消证明，清单缺失自身不是证明。
         actions.append("stop")
-    reclaim_at = (
-        (datetime.fromisoformat(record.unattached_since)
-         + timedelta(seconds=ORPHAN_GRACE_SECONDS)).isoformat()
-        if record.unattached_since is not None else None
-    )
     source = record.source_thread
     if kind == "terminal" and record.status not in {"deleted", "deleting"}:
         actions.append("terminal-appearance")
     return {
         **{key: value for key, value in (runtime or {}).items() if key != "creation_receipt"},
         f"{kind}_id": record.resource_id, "resource_id": record.resource_id,
-        **({"persistent": record.uses_persistent_browser_profile} if kind == "browser" else {}),
+        **({"persistent": record.uses_persistent_browser_profile, "creator_kind": record.creator_kind} if kind == "browser" else {}),
         **({"icon": record.terminal_icon} if kind == "terminal" and record.terminal_icon is not None else {}),
         "workspace_id": record.workspace_id, "kind": kind,
-        "title": runtime["title"] if kind == "browser" and runtime is not None else record.title,
+        "title": runtime["title"] if runtime is not None and (kind == "browser" or not record.title) else record.title,
         "session_id": None if source is None else source.session_id,
         "source_thread_id": None if source is None else source.thread_id,
         "source_thread": None if source is None else asdict(source),
         "retention_scope": record.retention_scope,
-        "thread_associations": [asdict(ref) for ref in record.thread_associations],
         "owner_revision": record.owner_revision, "status": record.status,
-        "reconciliation_status": record.reconciliation_status, "unattached_since": record.unattached_since,
-        "reclaim_at": reclaim_at, "available_actions": actions, "error": record.error,
+        "reconciliation_status": record.reconciliation_status,
+        "available_actions": actions, "error": record.error,
         "created_at": record.created_at, "updated_at": record.updated_at,
     }

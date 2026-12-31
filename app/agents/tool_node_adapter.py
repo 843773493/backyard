@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext
@@ -9,7 +10,7 @@ from dataclasses import replace
 from typing import Any, Literal
 
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import ToolCall, ToolMessage
+from langchain_core.messages import AIMessage, ToolCall, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import StructuredTool, Tool
 from langgraph.prebuilt.tool_node import ToolCallRequest, ToolNode, ToolRuntime
@@ -29,7 +30,15 @@ from app.agents.tool_invocation_context import (
 from app.agents.tool_result_text import ToolPolicyDenied, model_tool_message
 from app.core.execution_pause import current_execution_pause
 from app.core.shielded_cleanup import run_sync_shielded
-from app.core.turn_execution_scope import get_current_turn_execution_scope
+from app.core.turn_execution_scope import (
+    ScopeCancelledError,
+    get_current_turn_execution_scope,
+)
+from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
+from app.domain.itemized.identity.tool_call_identity import (
+    provider_tool_call_id,
+    scoped_tool_call_id,
+)
 from app.services.infrastructure.rollout_context.checkpoint.write_queue import (
     current_execution_writes,
 )
@@ -89,14 +98,41 @@ class AgentToolNode(ToolNode):
             return None
         return ToolPolicyDenied(target).message(emitting["name"], emitting["id"])
 
+    async def run_confirmed(self, call: ToolCall, state: dict, runtime, config: RunnableConfig):
+        """与 ToolNode._afunc 使用同一套运行时注入和中间件，单项不另起一张图。"""
+        tool_runtime = ToolRuntime(
+            state=state, tool_call_id=call["id"], config=config, context=runtime.context, store=runtime.store,
+            stream_writer=runtime.stream_writer, tools=list(self.tools_by_name.values()),
+            execution_info=runtime.execution_info, server_info=runtime.server_info,
+        )
+        scope = get_current_turn_execution_scope()
+        try:
+            return await self._invoke_one(call, "dict", tool_runtime)
+        except ScopeCancelledError as error:
+            # Turn 打断会先广播给等待资源的工具。让生命周期按取消收尾，保留独立工具故障。
+            if scope is None or not scope.cancellation_signal.is_cancelled:
+                raise
+            raise asyncio.CancelledError(error.reason) from error
+
     async def _arun_one(
         self, call: ToolCall, input_type: Literal["list", "dict", "tool_calls"],
         tool_runtime: ToolRuntime,
     ) -> ToolMessage | Command | list[Command | ToolMessage]:
+        scope = get_current_turn_execution_scope()
+        if scope is not None and scope.loop_step.tool_tasks:
+            messages = tool_runtime.state["messages"]
+            source = next(message for message in reversed(messages) if isinstance(message, AIMessage))
+            model = source.response_metadata.get("model_call_id")
+            if model:
+                raw = provider_tool_call_id(ItemProjectionIdentity(model_call_id=model), call["id"])
+                if task := scope.loop_step.tool_tasks.get(scoped_tool_call_id(model, raw)):
+                    return await task
+        return await self._invoke_one(call, input_type, tool_runtime)
+
+    async def _invoke_one(self, call: ToolCall, input_type, tool_runtime: ToolRuntime):
         # 暂停等待发生在所有工具中间件之前，尚未准入时不创建局部超时 scope。
-        pause = current_execution_pause()
-        while pause is not None and pause.requested:
-            await pause.wait_state_change(pause.state)
+        if pause := current_execution_pause():
+            await pause.wait_until_resumed()
         return await super()._arun_one(call, input_type, tool_runtime)
 
     def _apply_tool_approval(self, request: ToolCallRequest) -> ToolCallRequest:
@@ -133,6 +169,9 @@ class AgentToolNode(ToolNode):
             # 沿 ToolNode 注入参数与执行策略，子调用没有 Provider 声明，不派发第二组 Graph 回调。
             config = {**config, "callbacks": []}
         orchestration = tool is not None and tool.name == "run_code"
+        if (envelope or orchestration) and (pause := current_execution_pause()):
+            # 解析和中间件可能跨过暂停；父编排不占用其子调用所需的在途名额。
+            await pause.wait_until_resumed()
         async with nullcontext() if envelope or orchestration else tool_execution_boundary(tool):
             if denied := self._denied_result(execution_request, request.tool_call):
                 if not child:
@@ -193,7 +232,7 @@ def _invalid_arguments(error) -> str:
 
 def adapt_agent_tool_node(
     node: ToolNode, *, direct_tool_enabled: Callable[[str], bool] | None = None,
-) -> ToolNode:
+) -> AgentToolNode:
     """在 SDK 发出工具终态事件之前统一处理工具主动声明的业务失败。"""
     # BaseTool 只转换 ToolException，并沿原 on_tool_end 发布配对结果。
     # 在 ToolNode 捕获会晚于 on_tool_error，实时事件将看不到该工具结果。

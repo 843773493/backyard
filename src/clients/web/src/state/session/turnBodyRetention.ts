@@ -1,7 +1,7 @@
 import type { SessionTurnTimeline, TurnRecord } from "./turnTimeline";
 import type { InternalExecutionRecord } from "./internalExecutionHistory";
 import { TERMINAL_TURN_STATUSES } from "../conversations/conversationMerge";
-import type { TurnHistoryGap, TurnHistoryPage, TurnResponseItem } from "../../types/backend";
+import type { TurnActivityStats, TurnHistoryGap, TurnHistoryPage, TurnResponseItem } from "../../types/backend";
 import { mergeCanonicalItems } from "../timeline/responseItems";
 
 const bodyEncoder = new TextEncoder();
@@ -92,8 +92,28 @@ export function readableHistoryParts(parts: TurnResponseItem[], gaps: TurnHistor
 export function mergeTurnFragment(current: TurnRecord, detail: TurnRecord, page: TurnHistoryPage, direction?: ActivityPageDirection) {
   const history_gaps = mergeHistoryGaps(current.history_gaps, detail);
   const response_items = readableHistoryParts(mergeCanonicalItems(current.response_items ?? [], detail.response_items ?? []), history_gaps);
-  return { history_gaps, ...(direction ? keepActivityWindow(current.activityOutline, page, direction, detail, response_items)
-    : { response_items }) };
+  const window = direction ? keepActivityWindow(current.activityOutline, page, direction, detail, response_items)
+    : { response_items };
+  const stats = detail.activity_stats;
+  if (!stats?.counts || current.source_view_id !== detail.source_view_id
+    || current.source_view_revision !== detail.source_view_revision) return { history_gaps, ...window };
+  const groups = retainedGroupStats(window.response_items, current.activity_stats?.groups, stats.groups);
+  return { history_gaps, ...window, activity_stats: { ...current.activity_stats, ...stats, groups } };
+}
+
+/** 只有当前窗口的可读组首可以解释一份分组统计。 */
+export function retainedGroupStats(parts: readonly TurnResponseItem[],
+  previous: TurnActivityStats["groups"],
+  incoming: TurnActivityStats["groups"]) {
+  const groups: NonNullable<typeof incoming> = {};
+  for (const part of parts) {
+    if (part.kind === "context_notice") continue;
+    const key = part.source.activity_group_item_id;
+    if (!key) continue;
+    const counts = incoming?.[key] ?? previous?.[key];
+    if (counts) groups[key] = counts;
+  }
+  return groups;
 }
 
 /** 过程窗口以相邻两页为限，使用保留页自身的双向游标。 */

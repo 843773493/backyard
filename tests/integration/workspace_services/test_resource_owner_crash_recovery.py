@@ -21,7 +21,6 @@ from app.abstractions.workspace_resources import (
 )
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.services.business.workspace_resources.owner import ResourceConflict
-from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
 from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.terminal_plugin_client import TerminalPluginClient
@@ -149,11 +148,11 @@ async def _recover_worker(workspace: Path, barrier: Path, output: Path, kind: Re
                     calls.clear()
                 await owner.cleanup_session(identity["session_id"])
                 if identity["retention_scope"] == "workspace":
-                    # Session 释放只解除关联，工作区保留资源须由 owner 显式删除。
+                    # Session 释放不改变保留范围，工作区保留资源须由 owner 显式删除。
                     retained = await owner.get_resource(rid)
                     assert retained["retention_scope"] == "workspace"
                     assert retained["source_thread"] == resource["source_thread"]
-                    assert retained["thread_associations"] == []
+                    assert "thread_associations" not in retained
                     assert retained["status"] == ("terminated" if kind == "terminal" else "closed")
                     assert retained["reconciliation_status"] == "verified"
                     assert rid in {item["resource_id"] for item in await owner.list_resources()}
@@ -178,79 +177,57 @@ async def _recover_worker(workspace: Path, barrier: Path, output: Path, kind: Re
             container.session_catalog.close()
 
 
-async def _orphan_worker(workspace: Path, barrier: Path, kind: ResourceKind, reattach: bool) -> None:
+async def _unobserved_worker(workspace: Path, barrier: Path, kind: ResourceKind, keep: bool) -> None:
     async with workspace_tool_runtime(workspace, startup_mount=_startup_mount(workspace)) as (container, session_id, context):
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         arguments = {
             "session_id": session_id, "thread_id": context.thread_binding.thread_id,
-            "holder_id": "request:orphan-create", "operation_id": "orphan-create",
+            "holder_id": "request:unobserved-create", "operation_id": "unobserved-create",
         }
         if kind == "terminal":
             created = await container.terminal_resource_owner.create_terminal(**arguments)
         else:
             created = await container.browser_resource_owner.create_browser(**arguments)
-        start = datetime(2026, 10, 1, tzinfo=UTC)
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(owner, "_clock", lambda: start)
-            detached = await owner.command(
-                str(created["resource_id"]), action="detach",
-                expected_revision=int(created["owner_revision"]),
-                thread=ThreadRef(session_id, context.thread_binding.thread_id),
-                holder_id="request:orphan-detach", operation_id="orphan-detach",
+        if keep:
+            created = await owner.command(
+                created["resource_id"], action="promote", expected_revision=created["owner_revision"],
+                holder_id="request:promote", operation_id="promote",
             )
-            assert detached["thread_associations"] == []
-            assert detached["unattached_since"] == start.isoformat()
-            assert detached["reclaim_at"] == (start + timedelta(minutes=30)).isoformat()
-            _publish_barrier(barrier, {
-                "pid": os.getpid(), "rid": created["resource_id"], "session_id": session_id,
-                "thread_id": context.thread_binding.thread_id, "reattach": reattach,
-                "unattached_since": detached["unattached_since"], "reclaim_at": detached["reclaim_at"],
-            })
-            await asyncio.Event().wait()
+        _publish_barrier(barrier, {
+            "pid": os.getpid(), "rid": created["resource_id"], "session_id": session_id,
+            "source": created["source_thread"], "keep": keep, "revision": created["owner_revision"],
+            "identity": created["os_pid" if kind == "terminal" else "runtime_generation"],
+        })
+        await asyncio.Event().wait()
 
 
-async def _recover_orphan_worker(workspace: Path, barrier: Path, output: Path, kind: ResourceKind) -> None:
+async def _recover_unobserved_worker(workspace: Path, barrier: Path, output: Path, kind: ResourceKind) -> None:
     identity = json.loads(barrier.read_text())
     rid = identity["rid"]
-    start = datetime.fromisoformat(identity["unattached_since"])
-    moment = [start + timedelta(minutes=29, seconds=59)]
     async with cold_resource_workspace(_startup_mount(workspace)) as container:
         owner = container.terminal_resource_owner if kind == "terminal" else container.browser_resource_owner
         try:
             with pytest.MonkeyPatch.context() as patch:
-                patch.setattr(owner, "_clock", lambda: moment[0])
+                later = datetime.now(UTC) + timedelta(hours=1)
+                patch.setattr(owner, "_clock", lambda: later)
                 resource = await owner.get_resource(rid)
-                assert resource["unattached_since"] == identity["unattached_since"]
-                assert resource["reclaim_at"] == identity["reclaim_at"]
-                assert resource["thread_associations"] == []
-                assert resource["reconciliation_status"] == "verified"
+                assert resource["source_thread"] == identity["source"]
+                # Python 重启撤销旧查看授权，不能改变原实例或创建来源。
+                assert resource["owner_revision"] == identity["revision"] + 1
+                with pytest.raises(ResourceConflict, match="版本"):
+                    await owner.transport_grant(rid, expected_revision=identity["revision"],
+                                                holder_id="request:stale", operation_id="stale")
+                assert resource["status"] == "running" and resource["reconciliation_status"] == "verified"
+                assert resource["os_pid" if kind == "terminal" else "runtime_generation"] == identity["identity"]
                 assert owner._leases.leases_for_resource(rid) == []
-                assert await owner.sweep_orphans() == []
-                if identity["reattach"]:
-                    attached = await owner.command(
-                        rid, action="attach", expected_revision=int(resource["owner_revision"]),
-                        thread=ThreadRef(identity["session_id"], identity["thread_id"]),
-                        holder_id="request:orphan-attach", operation_id="orphan-attach",
-                    )
-                    assert attached["thread_associations"] == [resource["source_thread"]]
-                    assert attached["unattached_since"] is None and attached["reclaim_at"] is None
-                moment[0] = start + timedelta(minutes=30)
-                reclaimed = await owner.sweep_orphans()
-                if identity["reattach"]:
-                    assert reclaimed == []
-                    assert (await owner.get_resource(rid))["status"] not in {"terminated", "closed", "deleted"}
-                else:
-                    assert [item["resource_id"] for item in reclaimed] == [rid]
-                    assert reclaimed[0]["status"] == "deleted"
-                    assert reclaimed[0]["reconciliation_status"] == "verified"
-                result = {
-                    "pid": os.getpid(), "restored": resource, "reattach": identity["reattach"],
-                    "reclaimed_at_30_minutes": [item["resource_id"] for item in reclaimed],
-                }
                 await owner.cleanup_session(identity["session_id"])
+                if identity["keep"]:
+                    assert (await owner.get_resource(rid))["status"] == "running"
+                    await owner.command(rid, action="delete", expected_revision=resource["owner_revision"],
+                                        holder_id="request:delete", operation_id="delete")
                 assert (await owner._transport.get_resource(rid))["status"] == "deleted"
                 assert rid not in {item["resource_id"] for item in await owner.list_resources()}
-                output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+                output.write_text(json.dumps({"pid": os.getpid(), "restored": resource}, ensure_ascii=False, indent=2))
         finally:
             await container.browser_plugin_client.aclose()
             await container.terminal_plugin_client.aclose()
@@ -346,40 +323,40 @@ async def test_force_termination_unknown_stop_new_process_preserves_owner_and_do
 
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
-@pytest.mark.parametrize("reattach", [True, False])
-async def test_force_termination_restart_keeps_original_orphan_deadline_and_exact_reclaim_boundary(
+@pytest.mark.parametrize("keep", [True, False])
+async def test_force_termination_restart_keeps_unobserved_resource_until_source_cleanup(
     request: pytest.FixtureRequest,
     resource_processes: tuple[Path, Path],
     kind: ResourceKind,
-    reattach: bool,
+    keep: bool,
 ) -> None:
     workspace, runtime = resource_processes
-    barrier = runtime / "detached-orphan.json"
-    output = runtime / "recovered-orphan.json"
+    barrier = runtime / "unobserved.json"
+    output = runtime / "recovered-unobserved.json"
     test_file = str(Path(request.node.path).resolve())
     with ExitStack() as stack:
         child = _spawn(
-            stack, [sys.executable, test_file, "orphan", str(workspace), str(barrier), kind, str(int(reattach))],
-            cwd=Path.cwd(), logs=runtime / "orphan-worker",
+            stack, [sys.executable, test_file, "unobserved", str(workspace), str(barrier), kind, str(int(keep))],
+            cwd=Path.cwd(), logs=runtime / "unobserved-worker",
         )
         deadline = time.monotonic() + 45
         while not barrier.exists() and time.monotonic() < deadline:
-            assert child.poll() is None, (runtime / "orphan-worker.stderr.log").read_text()
+            assert child.poll() is None, (runtime / "unobserved-worker.stderr.log").read_text()
             await asyncio.sleep(0.05)
-        assert barrier.exists(), "未完成真实 detach 的持久化"
+        assert barrier.exists(), "未完成真实资源的持久化"
         identity = json.loads(barrier.read_text())
         assert identity["pid"] == child.pid
         child.kill()
         await asyncio.to_thread(_assert_force_terminated, child)
         recovered = _spawn(
-            stack, [sys.executable, test_file, "recover-orphan", str(workspace), str(barrier), kind, str(output)],
-            cwd=Path.cwd(), logs=runtime / "orphan-recovery-worker",
+            stack, [sys.executable, test_file, "recover-unobserved", str(workspace), str(barrier), kind, str(output)],
+            cwd=Path.cwd(), logs=runtime / "unobserved-recovery-worker",
         )
-        assert await asyncio.to_thread(recovered.wait, timeout=45) == 0, (runtime / "orphan-recovery-worker.stderr.log").read_text()
+        assert await asyncio.to_thread(recovered.wait, timeout=45) == 0, (runtime / "unobserved-recovery-worker.stderr.log").read_text()
         receipt = json.loads(output.read_text())
         assert receipt["pid"] != identity["pid"]
-        assert receipt["restored"]["reclaim_at"] == identity["reclaim_at"]
-        assert receipt["reclaimed_at_30_minutes"] == ([] if reattach else [identity["rid"]])
+        assert receipt["restored"]["resource_id"] == identity["rid"]
+        assert receipt["restored"]["retention_scope"] == ("workspace" if keep else "thread")
 
 
 @pytest.mark.parametrize("race", ["closed", "revision"])
@@ -401,7 +378,7 @@ async def test_real_browser_target_rejection_keeps_owner_verified_and_grant_unis
         rejected: list[dict[str, object]] = []
 
         async def competing_issue(
-            resource_id: str, *, owner_revision: int, association: str | None,
+            resource_id: str, *, owner_revision: int,
         ) -> dict[str, object]:
             # owner 已完成 get 预检；只在真实 grant HTTP 前改目标事实，不替代回执。
             if race == "closed":
@@ -409,7 +386,7 @@ async def test_real_browser_target_rejection_keeps_owner_verified_and_grant_unis
             else:
                 await owner._transport.sync_owner_revision(resource_id, owner_revision + 1, for_stop=False)
             try:
-                return await issue(resource_id, owner_revision=owner_revision, association=association)
+                return await issue(resource_id, owner_revision=owner_revision)
             except ResourceTransportGrantRejected as error:
                 rejected.append(error.snapshot)
                 raise
@@ -452,8 +429,8 @@ if __name__ == "__main__":
         ))
     elif mode == "recover":
         asyncio.run(_recover_worker(Path(workspace_arg), Path(barrier_arg), Path(final_arg), kind_arg))
-    elif mode == "orphan":
-        asyncio.run(_orphan_worker(Path(workspace_arg), Path(barrier_arg), kind_arg, bool(int(final_arg))))
+    elif mode == "unobserved":
+        asyncio.run(_unobserved_worker(Path(workspace_arg), Path(barrier_arg), kind_arg, bool(int(final_arg))))
     else:
-        assert mode == "recover-orphan"
-        asyncio.run(_recover_orphan_worker(Path(workspace_arg), Path(barrier_arg), Path(final_arg), kind_arg))
+        assert mode == "recover-unobserved"
+        asyncio.run(_recover_unobserved_worker(Path(workspace_arg), Path(barrier_arg), Path(final_arg), kind_arg))

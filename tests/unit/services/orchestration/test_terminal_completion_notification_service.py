@@ -9,8 +9,9 @@ from unittest.mock import Mock
 import pytest
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
+from app.abstractions.terminal.execution_monitor import TerminalCommandSource
 from app.abstractions.terminal.resources import TerminalCompletionSuperseded
-from app.abstractions.workspace_resources import ResourceAssociationMissing
+from app.core.exceptions import NotFoundError
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.services.orchestration import (
     terminal_completion_notification_service as steering_module,
@@ -25,7 +26,7 @@ class _FakeTerminalClient:
         self.terminals = terminals
         self.finished: list[tuple[str, bool]] = []
         self.claimed: set[str] = set()
-        self.sweep_error: Exception | None = None
+        self.list_error: Exception | None = None
         self.closed_session: str | None = None
         self.operation_active = False
         self.finish_failures = 0
@@ -43,6 +44,7 @@ class _FakeTerminalClient:
         self, **arguments: object
     ) -> AsyncIterator[_FakeTerminalClient]:
         assert arguments["thread_id"] == "thr_018f0000000070008000000000000001"
+        assert arguments["source_execution_id"] == "execution-origin"
         if arguments["session_id"] == self.closed_session:
             raise SessionDeletionPendingError("来源 Session 正在删除")
         self.operation_active = True
@@ -51,17 +53,23 @@ class _FakeTerminalClient:
         finally:
             self.operation_active = False
 
-    async def sweep_orphans(self) -> list[dict[str, object]]:
-        if self.sweep_error is not None:
-            raise self.sweep_error
-        return []
+    def command_source(self, terminal_id: str) -> TerminalCommandSource:
+        item = next(item for item in self.terminals if item["terminal_id"] == terminal_id)
+        return TerminalCommandSource(str(item["session_id"]), "thr_018f0000000070008000000000000001",
+                                     "execution-origin", "operation-origin")
+
+    def terminal_uri(self, terminal_id: str) -> str:
+        return f"backyard://gateway_0123456789abcdef0123456789abcdef/workspace/ws/resources/terminal/{terminal_id}"
 
     async def list_resources(
         self,
         *,
         session_id: str | None = None,
         resource_ids: frozenset[str] | None = None,
+        include_deleted: bool = False,
     ) -> list[dict[str, object]]:
+        if self.list_error is not None:
+            raise self.list_error
         return [
             dict(terminal)
             for terminal in self.terminals
@@ -85,7 +93,7 @@ class _FakeTerminalClient:
             return {"claimed": False}
         self.claimed.add(terminal_id)
         terminal["completion_notification_dispatching"] = True
-        return {"claimed": True}
+        return {"claimed": True, "terminal": terminal.copy()}
 
     async def finish_terminal_completion_notification(
         self,
@@ -123,6 +131,7 @@ class _FlakyTerminalClient(_FakeTerminalClient):
         *,
         session_id: str | None = None,
         resource_ids: frozenset[str] | None = None,
+        include_deleted: bool = False,
     ) -> list[dict[str, object]]:
         self.list_calls += 1
         if self.failures:
@@ -142,6 +151,10 @@ class _FakeResultDispatcher:
         self.calls: list[dict[str, Any]] = []
         self.error = error
         self.terminal_client = terminal_client
+
+    async def recover_background_result(self, session_id: str, thread_id: str, *, idempotency_key: str) -> bool:
+        return any((item["session_id"], item["thread_id"], item["idempotency_key"]) ==
+                   (session_id, thread_id, idempotency_key) for item in self.calls)
 
     async def submit_background_result(
         self,
@@ -182,12 +195,6 @@ def terminal_with_unobserved_command_completion() -> dict[str, object]:
             "session_id": "session_owner",
             "thread_id": "thr_018f0000000070008000000000000001",
         },
-        "thread_associations": [
-            {
-                "session_id": "session_owner",
-                "thread_id": "thr_018f0000000070008000000000000001",
-            }
-        ],
         "status": "running",
         "model_backgrounded": True,
         "last_command_status": "completed",
@@ -221,7 +228,7 @@ def terminal_completion_notification_service(
     return TerminalCompletionNotificationService(
         terminal_client=terminal_client,
         result_dispatcher=result_dispatcher,  # type: ignore[arg-type]
-        saver=Mock(),
+        saver=Mock(execution_queue_input=Mock(return_value=Mock(gateway_id="gateway_0123456789abcdef0123456789abcdef", request_id="req_origin"))),
     )
 
 
@@ -238,14 +245,14 @@ async def test_unavailable_plugin_keeps_monitor_alive_and_resumes_after_enable(
     )
 
     observed = asyncio.Event()
-    original_sweep = terminal_client.sweep_orphans
+    original_list = terminal_client.list_resources
 
-    async def scan_disabled():
+    async def scan_disabled(**kwargs):
         observed.set()
-        return await original_sweep()
+        return await original_list(**kwargs)
 
-    terminal_client.sweep_orphans = scan_disabled
-    terminal_client.sweep_error = (
+    terminal_client.list_resources = scan_disabled
+    terminal_client.list_error = (
         TerminalPluginDisabled("未开启") if availability == "disabled"
         else TerminalRequestError(method="GET", path="/api/terminals",
             status=503 if availability == "unavailable" else 409, response_body=availability)
@@ -253,7 +260,7 @@ async def test_unavailable_plugin_keeps_monitor_alive_and_resumes_after_enable(
     service = TerminalCompletionNotificationService(
         terminal_client=terminal_client,
         result_dispatcher=result_dispatcher,  # type: ignore[arg-type]
-        saver=Mock(),
+        saver=Mock(execution_queue_input=Mock(return_value=Mock(gateway_id="gateway_0123456789abcdef0123456789abcdef", request_id="req_origin"))),
         reconcile_interval_seconds=0.001, reconnect_delay_seconds=0.001,
     )
     await service.start()
@@ -261,7 +268,7 @@ async def test_unavailable_plugin_keeps_monitor_alive_and_resumes_after_enable(
         await asyncio.wait_for(observed.wait(), 1)
         assert not result_dispatcher.calls
         assert service._task is not None and not service._task.done()
-        terminal_client.sweep_error = None
+        terminal_client.list_error = None
         async with asyncio.timeout(1):
             while not result_dispatcher.calls:
                 await asyncio.sleep(0.001)
@@ -280,7 +287,7 @@ async def test_monitor_reports_non_transition_http_failures(
     from app.abstractions.terminal.resources import TerminalRequestError
 
     error = TerminalRequestError(method="GET", path="/api/terminals", status=status, response_body="失败")
-    terminal_client.sweep_error = error
+    terminal_client.list_error = error
     with pytest.raises(TerminalRequestError) as failed:
         await terminal_completion_notification_service._run()
     assert failed.value is error
@@ -297,8 +304,8 @@ async def test_scan_dispatches_one_terminal_completion_message(
 
     assert len(result_dispatcher.calls) == 1
     assert result_dispatcher.calls[0]["session_id"] == "session_owner"
-    assert result_dispatcher.calls[0]["batch"] == f'terminal:{result_dispatcher.calls[0]["idempotency_key"]}'
-    assert result_dispatcher.calls[0]["source_execution_id"] is None
+    assert result_dispatcher.calls[0]["batch"] == "terminal:execution-origin"
+    assert result_dispatcher.calls[0]["source_execution_id"] == "execution-origin"
     message = result_dispatcher.calls[0]["message"]
     assert message.metadata["structured_prompt_kind"] == (
         "terminal_execution_completed"
@@ -307,7 +314,7 @@ async def test_scan_dispatches_one_terminal_completion_message(
 
 
 @pytest.mark.asyncio
-async def test_partial_change_only_dispatches_selected_completion_without_orphan_sweep(
+async def test_partial_change_only_dispatches_selected_completion_without_full_read(
     terminal_with_unobserved_command_completion: dict[str, object],
     terminal_client: _FakeTerminalClient,
     result_dispatcher: _FakeResultDispatcher,
@@ -315,7 +322,6 @@ async def test_partial_change_only_dispatches_selected_completion_without_orphan
 ) -> None:
     terminal_client.terminals.append({**terminal_with_unobserved_command_completion,
                                       "terminal_id": "term_other"})
-    terminal_client.sweep_error = AssertionError("局部变化不应扫描孤儿")
     await terminal_completion_notification_service.scan_once(frozenset({"term_completed"}))
     assert terminal_client.finished == [("term_completed", True)]
     assert len(result_dispatcher.calls) == 1
@@ -393,7 +399,7 @@ async def test_continuous_partial_events_do_not_postpone_periodic_full_reconcili
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("released_at", ["claim", "finish"])
-async def test_released_thread_association_does_not_kill_completion_monitor(
+async def test_released_terminal_does_not_kill_completion_monitor(
     terminal_client: _FakeTerminalClient,
     result_dispatcher: _FakeResultDispatcher,
     terminal_completion_notification_service: TerminalCompletionNotificationService,
@@ -409,7 +415,7 @@ async def test_released_thread_association_does_not_kill_completion_monitor(
         entered += 1
         if entered == (1 if released_at == "claim" else 2):
             terminal_client.terminals.clear()
-            raise ResourceAssociationMissing("原临时终端已由 write_stdin 完成回收")
+            raise NotFoundError("原临时终端已由 write_stdin 完成回收")
         async with original_operation(**arguments) as operation:
             yield operation
 
@@ -463,15 +469,8 @@ async def test_pending_claim_retries_original_event_after_finish_failure(
     assert terminal_with_unobserved_command_completion["completion_notification_dispatching"] is True
     await terminal_completion_notification_service.scan_once()
 
-    assert len(result_dispatcher.calls) == 2
-    assert (
-        result_dispatcher.calls[0]["idempotency_key"]
-        == result_dispatcher.calls[1]["idempotency_key"]
-    )
-    assert (
-        result_dispatcher.calls[0]["message"].metadata
-        == result_dispatcher.calls[1]["message"].metadata
-    )
+    assert len(result_dispatcher.calls) == 1
+    assert result_dispatcher.calls[0]["idempotency_key"] == terminal_with_unobserved_command_completion["completion_event_id"]
     assert terminal_with_unobserved_command_completion["completion_notification_dispatched"] is True
     assert terminal_client.finished == [("term_completed", True)]
 
@@ -513,7 +512,7 @@ async def test_monitor_retries_when_terminal_manager_is_temporarily_unavailable(
     service = TerminalCompletionNotificationService(
         terminal_client=terminal_client,
         result_dispatcher=_FakeResultDispatcher(),  # type: ignore[arg-type]
-        saver=Mock(),
+        saver=Mock(execution_queue_input=Mock(return_value=Mock(gateway_id="gateway_0123456789abcdef0123456789abcdef", request_id="req_origin"))),
         reconcile_interval_seconds=0.001, reconnect_delay_seconds=0.001,
     )
 
@@ -525,14 +524,20 @@ async def test_monitor_retries_when_terminal_manager_is_temporarily_unavailable(
 
 
 @pytest.mark.asyncio
-async def test_orphan_failure_is_reported_after_other_completion_is_dispatched(
-    terminal_client: _FakeTerminalClient,
-    result_dispatcher: _FakeResultDispatcher,
-    terminal_completion_notification_service: TerminalCompletionNotificationService,
+async def test_missing_command_source_does_not_suppress_other_completion(
+    terminal_client, result_dispatcher, terminal_completion_notification_service, monkeypatch,
 ) -> None:
-    terminal_client.sweep_error = ExceptionGroup(
-        "孤儿失败", [ConnectionError("丢失删除回执")]
-    )
+    from app.services.business.workspace_resources.owner import ResourceConflict
+
+    origin = terminal_client.command_source
+    terminal_client.terminals.insert(0, {**terminal_client.terminals[0], "terminal_id": "term_unresolved"})
+
+    def lookup(terminal_id: str):
+        if terminal_id == "term_unresolved":
+            raise ResourceConflict("命令发起者待核实")
+        return origin(terminal_id)
+
+    monkeypatch.setattr(terminal_client, "command_source", lookup)
     with pytest.raises(ExceptionGroup, match="未收敛"):
         await terminal_completion_notification_service.scan_once()
     assert len(result_dispatcher.calls) == 1
@@ -573,18 +578,18 @@ def protected_scan_monitor(
     async def finish() -> None:
         await release.wait()
 
-    async def scan() -> list[dict[str, object]]:
-        calls.append("sweep")
+    async def scan(**kwargs) -> list[dict[str, object]]:
+        calls.append("list")
         entered.set()
         # 复用真实owner的结算原语：扫描可在完成清理后正常返回，消耗关闭取消。
         await run_cleanup_shielded(finish)
         return []
 
-    monkeypatch.setattr(terminal_client, "sweep_orphans", scan)
+    monkeypatch.setattr(terminal_client, "list_resources", scan)
     service = TerminalCompletionNotificationService(
         terminal_client=terminal_client,
         result_dispatcher=result_dispatcher,  # type: ignore[arg-type]
-        saver=Mock(),
+        saver=Mock(execution_queue_input=Mock(return_value=Mock(gateway_id="gateway_0123456789abcdef0123456789abcdef", request_id="req_origin"))),
         reconcile_interval_seconds=3600,
     )
     return service, entered, release, calls
@@ -609,12 +614,12 @@ async def test_shutdown_does_not_poll_again_after_protected_scan_consumes_cancel
         done, _pending = await asyncio.wait(closing, timeout=1)
         assert done == set(closing), "关闭取消已被扫描收尾消耗，原监控却继续轮询睡眠"
         assert monitor.done() and service._task is None
-        assert calls == ["sweep"]
+        assert calls == ["list"]
         await service.shutdown()
         # 仍沿原start/shutdown支持同一service重新启动，不遗留第二监控。
         await service.start()
         await service.shutdown()
-        assert service._task is None and calls == ["sweep"]
+        assert service._task is None and calls == ["list"]
     finally:
         release.set()
         if not monitor.done():
@@ -631,14 +636,14 @@ async def test_shutdown_propagates_original_monitor_failure_once(
     failed_before_close: bool,
 ) -> None:
     service, entered, release, calls = protected_scan_monitor
-    original_scan = terminal_client.sweep_orphans
+    original_scan = terminal_client.list_resources
     failure = OSError(5, "原终端扫描失败")
 
-    async def scan() -> list[dict[str, object]]:
-        await original_scan()
+    async def scan(**kwargs) -> list[dict[str, object]]:
+        await original_scan(**kwargs)
         raise failure
 
-    monkeypatch.setattr(terminal_client, "sweep_orphans", scan)
+    monkeypatch.setattr(terminal_client, "list_resources", scan)
     await service.start()
     await asyncio.wait_for(entered.wait(), 1)
     monitor = service._task
@@ -656,9 +661,9 @@ async def test_shutdown_propagates_original_monitor_failure_once(
             await asyncio.wait_for(asyncio.shield(closing), 1)
         assert caught.value is failure and monitor.exception() is failure
         assert any(record.exc_info and record.exc_info[1] is failure for record in caplog.records)
-        assert service._task is None and calls == ["sweep"]
+        assert service._task is None and calls == ["list"]
         await service.shutdown()
-        assert calls == ["sweep"]
+        assert calls == ["list"]
     finally:
         release.set()
         await asyncio.gather(monitor, *([closing] if closing is not None else []), return_exceptions=True)
@@ -672,16 +677,16 @@ async def test_cancelled_shutdown_observer_keeps_original_monitor_for_retry(
     late_failure: bool,
 ) -> None:
     service, entered, release, calls = protected_scan_monitor
-    original_scan = terminal_client.sweep_orphans
+    original_scan = terminal_client.list_resources
     failure = OSError(5, "原监控迟到失败")
 
-    async def scan() -> list[dict[str, object]]:
-        result = await original_scan()
+    async def scan(**kwargs) -> list[dict[str, object]]:
+        result = await original_scan(**kwargs)
         if late_failure:
             raise failure
         return result
 
-    monkeypatch.setattr(terminal_client, "sweep_orphans", scan)
+    monkeypatch.setattr(terminal_client, "list_resources", scan)
     await service.start()
     await asyncio.wait_for(entered.wait(), 1)
     monitor = service._task
@@ -707,7 +712,7 @@ async def test_cancelled_shutdown_observer_keeps_original_monitor_for_retry(
             assert caught.value is failure
         else:
             await service.shutdown()
-        assert service._task is None and calls == ["sweep"]
+        assert service._task is None and calls == ["list"]
     finally:
         release.set()
         await asyncio.gather(monitor, closing, return_exceptions=True)
@@ -722,16 +727,16 @@ async def test_shutdown_timeout_retains_original_monitor_and_late_result(
     failure_type: type[Exception] | None,
 ) -> None:
     service, entered, release, calls = protected_scan_monitor
-    original_scan = terminal_client.sweep_orphans
+    original_scan = terminal_client.list_resources
     failure = None if failure_type is None else failure_type("原监控迟到失败")
 
-    async def scan() -> list[dict[str, object]]:
-        result = await original_scan()
+    async def scan(**kwargs) -> list[dict[str, object]]:
+        result = await original_scan(**kwargs)
         if failure is not None:
             raise failure
         return result
 
-    monkeypatch.setattr(terminal_client, "sweep_orphans", scan)
+    monkeypatch.setattr(terminal_client, "list_resources", scan)
     # 单测压缩观察时间；默认30秒另由真实Workspace生命周期验收。
     monkeypatch.setattr(steering_module, "MONITOR_CLOSE_WAIT_SECONDS", 0.01, raising=False)
     await service.start()
@@ -745,7 +750,7 @@ async def test_shutdown_timeout_retains_original_monitor_and_late_result(
             with pytest.raises(TimeoutError, match="终端完成监控关闭等待超过"):
                 await asyncio.wait_for(asyncio.shield(closing[-1]), 0.5)
             assert service._task is monitor and not monitor.done() and monitor.cancelling() == 1
-            assert calls == ["sweep"]
+            assert calls == ["list"]
             with pytest.raises(RuntimeError, match="已经启动"):
                 await service.start()
         release.set()
@@ -757,7 +762,7 @@ async def test_shutdown_timeout_retains_original_monitor_and_late_result(
             with pytest.raises(type(failure)) as caught:
                 await service.shutdown()
             assert caught.value is failure and monitor.exception() is failure
-        assert service._task is None and calls == ["sweep"]
+        assert service._task is None and calls == ["list"]
         await service.shutdown()
     finally:
         release.set()
@@ -782,7 +787,7 @@ async def test_idle_monitor_waits_for_change_without_repeated_resource_queries(
 
     monkeypatch.setattr(terminal_client, "list_resources", read)
     service = TerminalCompletionNotificationService(terminal_client=terminal_client,
-        result_dispatcher=result_dispatcher, saver=Mock(), reconcile_interval_seconds=60)
+        result_dispatcher=result_dispatcher, saver=Mock(execution_queue_input=Mock(return_value=Mock(gateway_id="gateway_0123456789abcdef0123456789abcdef", request_id="req_origin"))), reconcile_interval_seconds=60)
     await service.start()
     try:
         await asyncio.wait_for(scanned.get(), 0.5)

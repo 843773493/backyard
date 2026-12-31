@@ -1,5 +1,5 @@
 , surviving_items AS MATERIALIZED (
-    SELECT item.*, membership.logical_item_ordinal
+    SELECT item.*, membership.logical_item_ordinal, membership.part_scope
     FROM carriers AS membership
     JOIN item_catalog AS item ON item.item_sequence=membership.item_sequence
     WHERE {survivor}
@@ -20,7 +20,13 @@
     SELECT item_id,barrier,SUM(barrier) OVER (ORDER BY logical_item_ordinal,barrier) AS segment
     FROM segment_events
 ), indexed_items AS MATERIALIZED (
-    SELECT item.item_id,item.logical_item_ordinal,
+    SELECT item.item_id,item.logical_item_ordinal,item.turn_id,item.execution_id,item.part_scope,
+        CASE WHEN item.semantic_kind IN ('tool_call','tool_result') AND item.part_scope IS NOT NULL AND item.tool_call_id IS NOT NULL THEN
+            CASE WHEN substr(item.tool_call_id,1,length(item.part_scope)+11)=item.part_scope||':tool-call:'
+                THEN substr(item.tool_call_id,length(item.part_scope)+12) ELSE item.tool_call_id END
+            ELSE item.item_id END AS member_key,
+        CASE WHEN item.semantic_kind='tool_result' THEN
+            json_extract(item.projection_manifest_json,'$.tool_ui.program.states') END AS subcall_states,
         CASE WHEN item.semantic_kind='assistant_output' THEN 'text'
             WHEN item.semantic_kind='reasoning' THEN reasoning.kind
             ELSE item.semantic_kind END AS kind,segmented.segment
@@ -33,10 +39,14 @@
         OVER (PARTITION BY segment ORDER BY logical_item_ordinal) AS activity_group
     FROM indexed_items
 ), coordinates AS (
-    SELECT *,FIRST_VALUE(item_id) OVER (PARTITION BY segment ORDER BY logical_item_ordinal) AS segment_item,
+    SELECT *,1 AS survives,1 AS representative,
+        item_id NOT IN (SELECT value FROM json_each(:missing_item_ids)) AS counted,
+        FIRST_VALUE(item_id) OVER (PARTITION BY segment ORDER BY logical_item_ordinal) AS segment_item,
         FIRST_VALUE(item_id) OVER (PARTITION BY segment,activity_group ORDER BY
             kind NOT IN ('reasoning','reasoning_summary','reasoning_encrypted','tool_call','tool_result'),logical_item_ordinal) AS group_item
     FROM boundaries
 )
-SELECT item_id,segment_item,group_item,kind FROM coordinates
+{group_stats}
+SELECT item_id,segment_item,group_item,kind,tools,thoughts,subcalls
+FROM coordinates LEFT JOIN group_stats USING(group_item)
 WHERE item_id IN (SELECT value FROM json_each(:coordinate_items))

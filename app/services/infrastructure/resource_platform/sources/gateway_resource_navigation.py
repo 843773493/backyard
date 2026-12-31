@@ -79,11 +79,12 @@ class GatewayResourceNavigation:
     def __init__(self, *, workspace_id: str, requests: GatewayRequests) -> None:
         self._workspace_id = workspace_id
         self._requests = requests
+        self.from_worker = requests.from_worker
 
     def navigate_sync(self, request: ResourceNavigationRequest, *, deadline: float | None = None) -> ResourceNavigationResultDTO:
         deadline = navigation_deadline(request, deadline=deadline)
         try:
-            return self._requests.from_worker(lambda: self.navigate(request, deadline=deadline), deadline=deadline)
+            return self.from_worker(lambda: self.navigate(request, deadline=deadline), deadline=deadline)
         except TimeoutError as error:
             raise ResourceFileOperationError("output_limit_exceeded", "文件导航超过本次总期限", reason="deadline") from error
 

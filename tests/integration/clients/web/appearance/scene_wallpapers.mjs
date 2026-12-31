@@ -1,7 +1,7 @@
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { join } from 'node:path';
-import { checkSceneWallpapers, openBackgroundSettings } from '../../../../support/workbench/scenarios/scene_wallpapers.mjs';
+import { checkSceneWallpapers, openBackgroundSettings, selectWallpaperLibrary, wallpaperLibrarySource } from '../../../../support/workbench/scenarios/scene_wallpapers.mjs';
 import assert from 'node:assert/strict';
 
 const input = JSON.parse(process.env.BACKYARD_SCENE_UI_FIXTURE);
@@ -41,19 +41,13 @@ try {
   let panel = await openBackgroundSettings(page);
   await panel.getByRole('button', { name: /^(跟随主题|Follow theme)$/i }).click();
   await expect(panel.getByRole('alert').filter({ hasText: /所选场景壁纸|selected scene wallpaper/i })).toHaveCount(0);
-  const openLibrary = async () => {
-    const library = panel.locator('summary').filter({ hasText: /^(场景壁纸库|Scene wallpaper library)$/ });
-    if (!(await library.locator('..').getAttribute('open') !== null)) await library.click();
-    return panel.getByRole('combobox', { name: /^(壁纸库来源|Wallpaper library source)$/ });
-  };
-  let source = await openLibrary();
   if (input.expectSteam) {
-    await source.selectOption('steam');
+    await selectWallpaperLibrary(page, panel, /^Steam (壁纸|wallpapers)/);
     const steam = panel.getByRole('button', { name: /Steam scene fixture/ });
     await expect(steam).toBeVisible();
     await expect.poll(() => steam.locator('img').evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
   }
-  await source.selectOption('manual');
+  await selectWallpaperLibrary(page, panel, /^(手动目录|Manual directory)$/);
   await panel.getByRole('textbox', { name: /绝对目录|Absolute directory/ }).fill(input.manualDirectory);
   const submit = panel.getByRole('button', { name: /使用目录|Use directory/ });
   await expect(submit).toBeEnabled();
@@ -79,8 +73,7 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(root).toHaveClass(/backyard-theme-background/);
   panel = await openBackgroundSettings(page);
-  source = await openLibrary();
-  await expect(source).toHaveValue('manual');
+  await expect(await wallpaperLibrarySource(panel)).toHaveText(/^(手动目录|Manual directory)$/);
   await expect(panel.getByRole('button', { name: /Manual scene fixture/ })).toHaveAttribute('aria-pressed', 'true');
 } finally {
   await browser.close();

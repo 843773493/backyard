@@ -1,6 +1,6 @@
 import { formatNumber, t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
-import LiveActivityLabel, { type ItemElapsedBaseline } from "./LiveActivityLabel";
+import LiveActivityLabel, { RunningToolsContext, type ItemElapsedBaseline } from "./LiveActivityLabel";
 import { activityItemsForConversation, activityItemForGroup, earliestActivityItem, type LiveActivityItem } from "../../../state/timeline/liveActivitySummary";
 import type { ConversationView } from "../../../types/frontend";
 import { TERMINAL_TURN_STATUSES } from "../../../state/conversations/conversationMerge";
@@ -12,7 +12,7 @@ import type { InternalExecutionRecord } from "../../../state/session/internalExe
 import type { ActivityOutline } from "../../../state/session/turnBodyRetention";
 import { processGroupMembers, workItemMembers, type ChatTranscriptItem } from "../transcriptItems";
 import { encodeNode, nodeKey, nodeAttributes, itemPresentationNode, activityGroupNode, responseNodeMembers, processHeading, type ProcessRef, type ReadingAnchor, type TranscriptNodeKey } from "../../../state/timeline/transcriptNodes";
-import { OpenHistoricalNoticeContext, TranscriptProcessRetentionContext, TranscriptViewContext, TranscriptVisibilityContext, useTranscriptDisclosure, useDisclosureFocus } from "../TranscriptViewContext";
+import { OpenHistoricalNoticeContext, TranscriptControlContext, TranscriptProcessRetentionContext, TranscriptViewContext, TranscriptVisibilityContext, useActivityDisclosure, useTranscriptDisclosure, useDisclosureFocus } from "../TranscriptViewContext";
 import { loadProcessOutline, useProcessHistoryEdge, useVisibleHistoryRead } from "../transcriptHistoryReading";
 import { captureReadingAnchor, readingProcessItems } from "../transcriptGeometry";
 import { renderProcessRows, transcriptScrollerSelector } from "../TranscriptProcessRows";
@@ -76,49 +76,59 @@ function SupplementalUserMessage({ input, parent, sessionId, media, onForkItem }
   </div></div>;
 }
 
-/** 各档取值固定 3 位有效数字对应的小数位。 */
-function durationDigits(value: number): number {
-  return value >= 100 ? 0 : value >= 10 ? 1 : 2;
-}
+const SECOND = 1_000;
+const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 
-/** 取整到 3 位有效数字；进位改变档位时按新档位再取一次。 */
-function durationValue(value: number): number {
-  return Number(value.toFixed(durationDigits(Number(value.toFixed(durationDigits(value))))));
-}
-
-/** 秒起逐档进位；天为最后一档，不设上限。 */
-const DURATION_UNITS = [
-  { key: "chat.activity.seconds", scale: 1_000, cap: 60 },
-  { key: "chat.activity.minutes", scale: 60_000, cap: 60 },
-  { key: "chat.activity.hours", scale: 3_600_000, cap: 24 },
-  { key: "chat.activity.days", scale: 86_400_000, cap: Number.POSITIVE_INFINITY },
-] as const;
-
-export function formatActivityDuration(durationMs: number | null | undefined): string {
-  if (durationMs === null || durationMs === undefined) return t("chat.activity.durationUnknown");
+export function formatActivityDuration(durationMs: number): string {
   const ms = Math.round(durationMs);
-  if (ms < 1000) return t("chat.activity.ms", formatNumber(ms));
-  // 天档上限为 Infinity，查找必然命中；取整后越界即进位，避免 60.0s、24.0h。
-  const unit = DURATION_UNITS.find((candidate) => durationValue(ms / candidate.scale) < candidate.cap)!;
-  const value = durationValue(ms / unit.scale);
-  const digits = durationDigits(value);
-  return t(unit.key, formatNumber(value, {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  }));
+  if (ms < SECOND) return t("chat.activity.ms", ms);
+  if (ms < MINUTE) return t("chat.activity.seconds", (Math.floor(ms / 100) / 10).toFixed(1));
+  const pair = (key: string, major: number, minor: number) =>
+    t(key, Math.floor(ms / major), String(Math.floor(ms % major / minor)).padStart(2, "0"));
+  if (ms < HOUR) return pair("chat.activity.minutes", MINUTE, SECOND);
+  if (ms < DAY) return pair("chat.activity.hours", HOUR, MINUTE);
+  return pair("chat.activity.days", DAY, HOUR);
 }
 
-/** 活动标题只在本地推进时钟，使用后端持久的首次执行开始。 */
-function useProcessDuration(settled: boolean, duration: number | null | undefined, startedAt?: string) {
-  const start = startedAt ? Date.parse(startedAt) : Number.NaN;
+function preciseDuration(durationMs: number): string {
+  const ms = Math.round(durationMs);
+  const parts: string[] = [];
+  const add = (unit: string, value: number) => parts.push(formatNumber(value, {
+    style: "unit", unit, unitDisplay: "long", minimumFractionDigits: unit === "second" ? 3 : 0,
+  }));
+  if (ms >= DAY) add("day", Math.floor(ms / DAY));
+  if (ms >= HOUR) add("hour", Math.floor(ms % DAY / HOUR));
+  if (ms >= MINUTE) add("minute", Math.floor(ms % HOUR / MINUTE));
+  add("second", ms % MINUTE / SECOND);
+  return parts.join(" ");
+}
+
+// 以执行起点对齐下一次跳字，隐藏或长帧后直接追上实际时间。只刷新计时文字。
+function ActivityClock({ start }: { start: number }) {
+  const visible = React.useContext(TranscriptVisibilityContext);
   const [now, setNow] = React.useState(Date.now);
   React.useEffect(() => {
-    if (settled || !Number.isFinite(start)) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [settled, start]);
-  return settled || !Number.isFinite(start) ? duration : Math.max(0, now - start);
+    if (!visible) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      clearTimeout(timer);
+      if (document.visibilityState === "hidden") return;
+      const time = Date.now();
+      setNow(time);
+      const ms = Math.max(0, time - start);
+      const step = ms < SECOND ? 50 : ms < MINUTE ? 100 : ms < HOUR ? SECOND : ms < DAY ? MINUTE : HOUR;
+      timer = setTimeout(tick, step - ms % step);
+    };
+    tick();
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [visible, start]);
+  return <>{formatActivityDuration(Math.max(0, now - start))}</>;
 }
 
 function ActivityItem({ item, load, onForkItem, parent }: {
@@ -183,40 +193,51 @@ function ActivityDetails({ items, showRawDetails, onForkItem, parent, load }: {
     : <ActivityItem item={item} parent={parent} load={load} onForkItem={onForkItem} />);
 }
 
-function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, activeItem, itemRunning, itemStatus, baseline, showThinkingCount, partial }: {
+function ActivityGroup({ group, counts, parent, showRawDetails, load, onForkItem, activeItem, itemRunning, itemStatus, baseline, showThinkingCount, partial }: {
   partial: boolean;
   group: Extract<RenderGroup, {kind: "work"}>; parent: TranscriptNodeKey; showRawDetails: boolean;
   showThinkingCount: boolean;
+  counts?: NonNullable<ConversationView["activityStats"]>["counts"];
   activeItem?: LiveActivityItem; itemRunning: boolean; itemStatus?: string;
   baseline?: React.MutableRefObject<ItemElapsedBaseline | undefined>;
   load?: (item: WorkItem) => Promise<void>; onForkItem?: ForkItem;
 }) {
   const key = activityGroupNode(group);
-  const [open, setOpen] = useTranscriptDisclosure(key);
+  const [open, setOpen] = useActivityDisclosure(key, group.items[0].responseSources?.[0]);
   const focus = useDisclosureFocus(open);
   const location = React.useContext(MessageSearchLocationContext);
   const navigationTarget = location.item ?? location.tool ?? location.message;
   const target = location.item?.item_id ?? location.tool?.item_id ?? location.message?.reference?.item_id;
   const containsTarget = Boolean(target && group.items.some(item => item.responseSources?.some(part => part.source.item_id === target)));
   React.useEffect(() => { if (containsTarget) setOpen(true); }, [navigationTarget, containsTarget, setOpen]);
-  const thinking = group.items.filter(item => item.kind === "aggregated_text").length;
-  const tools = group.items.length - thinking;
+  const pending = counts ? group.items.filter(item => !item.responseSources?.some(part =>
+    part.source.activity_group_item_id && part.source.item_id)) : group.items;
+  const pendingThinking = pending.filter(item => item.kind === "aggregated_text").length;
+  const thinking = (counts?.reasoning_count ?? 0) + pendingThinking;
+  const tools = (counts?.tool_count ?? 0) + pending.length - pendingThinking;
   const summary = groupSummary(group.items);
   const activities = React.useContext(ProgramActivityContext);
-  const childCount = summary.children + group.items.reduce((count, item) => {
+  const committedChildren = counts ? counts.subcall_count + groupSummary(pending).children : summary.children;
+  const childCount = committedChildren + group.items.reduce((count, item) => {
     if (item.kind !== "aggregated_tool" || !item.active || item.ui?.program) return count;
     const attempt = item.toolAttemptId;
     return count + liveProgramRows(activities, attempt).length;
   }, 0);
   const hover = useChatHover(summary.text ? [{label: t("chat.process.activity"), value: summary.text}] : []);
   let label = t("chat.process.thinking");
-  if (thinking && showThinkingCount) {
+  if (thinking && (counts || showThinkingCount)) {
     label = tools ? t("chat.process.group", formatNumber(thinking), formatNumber(tools))
       : t("chat.process.thinkingCount", formatNumber(thinking));
   } else if (tools) {
     label = t("chat.process.toolCount", formatNumber(tools));
   }
   if (childCount) label += t("chat.action.childCount", childCount);
+  const waiting = group.items.filter(item => item.kind === "aggregated_tool" && item.declared
+    && item.responseSources?.[0]?.status === "pending").length;
+  if (waiting && !partial) {
+    const completed = group.items.filter(item => item.kind === "aggregated_tool" && item.succeeded).length;
+    label += " · " + t("chat.action.waitCounts", formatNumber(completed), formatNumber(waiting));
+  }
   if (partial) label += " · " + t("chat.action.partial");
   const menu = useChatItemMenu(() => {
     if (!onForkItem) return [];
@@ -263,9 +284,10 @@ function HistoryGapNotice({ user = false }: { user?: boolean }) {
 }
 
 /** 普通 Turn 与内部 execution 使用同一过程展示；阶段只取所属过程的真实状态。 */
-export function ProcessActivity({ process, groups, settled, stats, startedAt, sourceLabel, usage, status, systemNotice, binding, loadDetails, showRawDetails, onForkItem, segment, outline, truncated, showTiming = true, history = settled, activityItems = [], itemRunning = false, itemStatus, terminalActivities = [], defaultOpen = !settled, renderSupplemental }: {
+export function ProcessActivity({ process, groups, settled, executionId, stats, startedAt, sourceLabel, usage, status, systemNotice, binding, loadDetails, showRawDetails, onForkItem, segment, outline, truncated, showTiming = true, history = settled, activityItems = [], itemRunning = false, itemStatus, terminalActivities = [], defaultOpen = !settled, renderSupplemental }: {
   process: ProcessRef | {kind: "stream"; id: string}; groups: RenderGroup[]; settled: boolean;
-  stats?: {duration_ms: number | null; item_count?: number}; startedAt?: string; sourceLabel?: string;
+  executionId?: string;
+  stats?: Partial<NonNullable<ConversationView["activityStats"]>>; startedAt?: string; sourceLabel?: string;
   usage?: ResponseUsageProps; status?: {title:string;detail?:string;icon:string;kind?:string;role?:"status"|"alert"} | null; showRawDetails: boolean;
   systemNotice?: ThreadSystemNotice | null;
   binding?: { sourceViewId: string; sourceViewRevision: number }; loadDetails?: LoadTurnDetails;
@@ -325,6 +347,13 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
   let finalStart = groups.length;
   while (finalStart > 0 && (isFinalResponse(groups[finalStart - 1]) || groups[finalStart - 1].kind === "history_gap")) finalStart--;
   const processGroups = groups.slice(0, finalStart);
+  // 同一个历史组可能被新补充消息分开。此时无法给两段各套一次完整组计数。
+  const groupCounts = new Map<string, NonNullable<ConversationView["activityStats"]>["counts"]>();
+  for (const group of processGroups) {
+    if (group.kind !== "work") continue;
+    const key = group.items[0]?.responseSources?.[0]?.source.activity_group_item_id;
+    if (key) groupCounts.set(key, groupCounts.has(key) ? undefined : stats?.groups?.[key]);
+  }
   const foldedGap = !open && processGroups.find(group => group.kind === "history_gap");
   const imageGroups = new Map<string, string[]>();
   let latestImageGroup: string | undefined;
@@ -363,12 +392,15 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
     } catch (cause) { setError(errorMessage(cause)); }
     finally { requestActive.current = false; setLoading(false); }
   };
+  // 重连后的摘要页可能只有统计。展开时只补一次当前视图缺失的轮廓，后续流帧不触发逐项读取。
+  const missingGroups = process.kind === "turn" && !!stats?.groups
+    && Object.keys(stats.groups).some(key => !groupCounts.has(key));
   React.useEffect(() => {
-    if (visible && open && (settled || anchorItemId) && !outline && !error && !target
+    if (visible && open && (settled || anchorItemId || missingGroups) && !outline && !error && !target
       && (process.kind !== "execution" || showTiming && groups.length > 0)) {
       void fetchOutline({ anchorItemId });
     }
-  }, [visible, open, settled, anchorItemId, outline, error, target, binding?.sourceViewId, binding?.sourceViewRevision]);
+  }, [visible, open, settled, anchorItemId, missingGroups, outline, error, target, binding?.sourceViewId, binding?.sourceViewRevision]);
   const load = React.useCallback(async (entry: WorkItem, itemId?: string) => {
     if (!loadDetails) return;
     const ids = itemId ? [itemId] : [...new Set(entry.responseSources?.flatMap(part => part.source.item_id ? [part.source.item_id] : []) ?? [])];
@@ -402,9 +434,14 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
     }
     setOpen(!open);
   };
-  const elapsed = useProcessDuration(settled, stats?.duration_ms, startedAt);
-  const duration = !showTiming ? undefined : elapsed == null
-    ? (!settled ? t("chat.activity.running") : undefined) : formatActivityDuration(elapsed);
+  const control = React.useContext(TranscriptControlContext);
+  const timing = executionId && control?.execution_id === executionId ? control : undefined;
+  const start = showTiming && !settled && startedAt ? Date.parse(startedAt) + (timing?.paused_duration_ms ?? 0) : NaN;
+  const frozen = timing?.paused_at && Number.isFinite(start) ? Date.parse(timing.paused_at) - start : NaN;
+  const durationMs = Number.isFinite(frozen) ? Math.max(0, frozen) : stats?.duration_ms;
+  const runningClock = Number.isFinite(start) && !timing?.paused_at;
+  const duration = !showTiming || runningClock ? undefined : durationMs != null
+    ? formatActivityDuration(durationMs) : !settled ? t("chat.activity.running") : undefined;
   const openHistoricalNotice = React.useContext(OpenHistoricalNoticeContext);
   const showFailure = openHistoricalNotice && systemNotice ? () => openHistoricalNotice(systemNotice) : undefined;
   const detail = showFailure ? undefined : status?.detail;
@@ -422,7 +459,13 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
   );
   const hover = useChatHover([
     ...(status ? [{label:t("chat.process.status"),value:status.title}] : []),
-    ...(duration ? [{label:t("chat.process.duration"),value:duration}] : []),
+    ...(runningClock || duration ? [{
+      label: t("chat.process.duration"),
+      get value() {
+        const ms = runningClock ? Math.max(0, Date.now() - start) : durationMs;
+        return ms == null ? t("chat.activity.running") : preciseDuration(ms);
+      },
+    }] : []),
     ...(itemCount === undefined ? [] : [{label:t("chat.process.items"),value:formatNumber(itemCount)}]),
     ...(usage ? [{label:t("chat.process.usage"),value:responseUsageDetails(usage)}] : []),
   ], undefined, requestAction);
@@ -448,7 +491,7 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
     ? <HistoryGapNotice key={group.id} user={group.user} />
     : group.kind === "response" ? <ResponsePart key={group.id} item={group.item} onForkItem={onForkItem} load={load} /> : null);
   return <>
-    {hasContents || status || duration || usage || sourceLabel ? <section ref={focus.root} data-status-kind={status?.kind} data-item-count={itemCount} data-duration-ms={stats?.duration_ms ?? undefined} className={`chat-thinking chat-turn-activity ${open ? "is-open" : "is-complete"}`}>
+    {hasContents || status || runningClock || duration || usage || sourceLabel ? <section ref={focus.root} data-status-kind={status?.kind} data-item-count={itemCount} data-duration-ms={durationMs ?? undefined} className={`chat-thinking chat-turn-activity ${open ? "is-open" : "is-complete"}`}>
       <div className="chat-process-header">
         {showFailure ? <TooltipButton type="button" className="chat-process-notice-link"
           aria-label={t("thread.status.viewFailure")} tooltip={t("thread.status.viewFailure")} onClick={showFailure}>
@@ -458,10 +501,10 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
           {...requestMenu} aria-description={details} aria-busy={loading} onClick={hasContents ? toggle : undefined} aria-disabled={!hasContents && !requestAction} disabled={!hasContents && !usage}>
           {showFailure || detail ? null : <span className={`codicon ${loading || !settled && !open ? "codicon-loading codicon-modifier-spin" : !settled ? "codicon-circle-filled" : status?.icon ?? "codicon-check"}`} aria-hidden="true" />}
           <span className="chat-activity-summary">
-            {duration ? <span className="chat-activity-duration"
-              data-measure-ms={formatActivityDuration(999)}
-              data-measure-minutes={formatActivityDuration(599_400)}>
-              <span className="chat-activity-duration-text">{duration}</span>
+            {runningClock || duration ? <span className="chat-activity-duration"
+              data-measure-hours={formatActivityDuration(23 * HOUR + 59 * MINUTE)}
+              data-measure-minutes={formatActivityDuration(59 * MINUTE + 59 * SECOND)}>
+              <span className="chat-activity-duration-text">{runningClock ? <ActivityClock start={start} /> : duration}</span>
             </span> : null}
             {itemCount === undefined ? null : <span className="chat-activity-items">{t("chat.activity.items", formatNumber(itemCount))}</span>}
             {status ? <span className="chat-activity-status">{status.title}</span> : null}
@@ -483,6 +526,8 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
       {open && hasContents ? <div className="chat-thinking-body">
         {canRead && beforeCursor ? <div ref={beforeEdge} data-process-history-edge="before" style={{ height: 1 }} aria-hidden="true" /> : null}
         {historyError}
+        <RunningToolsContext.Provider value={itemRunning && !settled
+          ? new Map(activityItems.filter(item => item.kind === "tool").map(item => [item.id, item])) : undefined}>
         {renderProcessRows(processGroups, processGroupMembers, group => {
           if (group.kind === "history_gap") return <HistoryGapNotice user={group.user} />;
           if (group.kind === "supplemental") return renderSupplemental?.(group.input, header);
@@ -493,11 +538,13 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
             partial={Boolean(beforeCursor && group === groups[0] || afterCursor && group === groups.at(-1) || !outline && truncated)}
             baseline={member && member.id === activeItem?.id ? itemBaseline : undefined}
             itemRunning={itemRunning && !settled} itemStatus={itemStatus} parent={header}
+            counts={groupCounts.get(group.items[0]?.responseSources?.[0]?.source.activity_group_item_id ?? "")}
             showThinkingCount={showThinkingCount} showRawDetails={showRawDetails} load={load} onForkItem={onForkItem} />
             {images && <ReadFileGallery group={group} ids={images}
               defaultOpen={process.kind === "execution" || !outline?.afterCursor && group.id === latestImageGroup} />}
           </>;
         })}
+        </RunningToolsContext.Provider>
         {terminalActivities.length > 0 && <ActivityHistory activities={terminalActivities} />}
         {canRead && afterCursor ? <div ref={afterEdge} data-process-history-edge="after" style={{ height: 1 }} aria-hidden="true" /> : null}
       </div> : null}
@@ -538,7 +585,7 @@ export function InternalExecutionActivity({ execution, item, loadDetails, showRa
       terminalFailure: settled && !interrupted && (failed || uncertain),
       terminalCancellation: settled && interrupted,
     }), undefined, item.kind === "execution_response" ? item.historyGaps : undefined)}
-    showTiming={first} stats={{duration_ms: durationMs}} showRawDetails={showRawDetails} loadDetails={loadDetails}
+    showTiming={first} stats={{duration_ms: durationMs, groups: execution.groups}} showRawDetails={showRawDetails} loadDetails={loadDetails}
     systemNotice={first && execution.failure ? { ...execution.failure, id: execution.execution_id, kind: "execution", location:
       processHeading({ kind: "execution", id: execution.execution_id }, item.kind === "execution_response" ? item.itemId : undefined) } : null}
     outline={execution.activityOutline}
@@ -593,7 +640,7 @@ export function TurnActivitySummary({ conversation, groups, usage, showRawDetail
     itemStatus={conversation.messageStream?.connectionStatus !== "connected" ? t("chat.activity.connectionUnconfirmed")
       : conversation.messageStream.streamStatus === "interrupting" ? t("chat.activity.stopping")
       : conversation.messageStream.recovery ? t("chat.activity.connectionUnconfirmed") : undefined}
-    groups={openingCount ? groups.slice(openingCount) : groups} stats={conversation.activityStats} startedAt={conversation.turnStartedAt}
+    executionId={conversation.executionId ?? undefined} groups={openingCount ? groups.slice(openingCount) : groups} stats={conversation.activityStats} startedAt={conversation.turnStartedAt}
     sourceLabel={conversation.taskTrigger ? t(`chat.turn.source.${conversation.taskTrigger}`) : undefined}
     status={boundaryStatus ?? (systemNotice?.recovery
       ? { title: t("chat.status.turnFailed"), icon: "codicon-error", kind: "turn-failed" } : null)}

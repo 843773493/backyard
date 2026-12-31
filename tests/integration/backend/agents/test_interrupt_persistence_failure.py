@@ -45,7 +45,7 @@ async def test_interrupt_before_runner_publishes_execution_terminal(
             await release.wait()
             raise
 
-    monkeypatch.setattr(agent, "run_step", wait_before_runner)
+    monkeypatch.setattr(agent, "run_execution", wait_before_runner)
     accepted = await _send(case, session, "在执行器打开流之前中断。")
     thread, turn, job_id = accepted["thread_id"], accepted["turn_id"], accepted["job_id"]
     assert isinstance(thread, str) and isinstance(turn, str) and isinstance(job_id, str)

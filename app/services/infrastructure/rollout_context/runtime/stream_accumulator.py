@@ -68,7 +68,6 @@ class CanonicalBlockAccumulator:
             "model_call_id",
         )
         self._drafts: dict[str, dict[str, object]] = {}
-        self._order: list[str] = []
         self._model_source: ModelSource | None = None
 
     def bind_execution_id(self, execution_id: str) -> None:
@@ -91,7 +90,7 @@ class CanonicalBlockAccumulator:
         if raw_carrier is None:
             raw_carrier = block.get("type", "text")
         carrier = _required_text(raw_carrier, "normalized provider block.carrier_type")
-        raw_block_index = block.get("block_index", len(self._order))
+        raw_block_index = block.get("block_index", len(self._drafts))
         block_index = _non_negative_int(
             raw_block_index,
             "normalized provider block.block_index",
@@ -115,7 +114,6 @@ class CanonicalBlockAccumulator:
                 "redacted": False,
             }
             self._drafts[block_id] = draft
-            self._order.append(block_id)
         elif draft["block_index"] != block_index or draft["carrier_type"] != carrier:
             raise ValueError(
                 "normalized provider block identity 与既有 draft 不一致: "
@@ -151,11 +149,17 @@ class CanonicalBlockAccumulator:
             if isinstance(items, list):
                 items.append(dict(block["item"]))
 
+    def received_content(self) -> list[dict[str, object]]:
+        """引导截断只交接已经收到的正文和推理块，工具取自独立的采用回执。"""
+        return [materialize_model_content_part(cast(dict[str, object], draft["source_content"]))
+                for draft in self._drafts.values() if "source_content" in draft]
+
     def finalize(
         self,
         *,
         first_item_sequence: int,
         status: str = CanonicalItemStatus.COMPLETED,
+        confirmed_call: str | None = None,
     ) -> tuple[CanonicalItemRecord, ...]:
         first_item_sequence = _non_negative_int(
             first_item_sequence,
@@ -166,18 +170,18 @@ class CanonicalBlockAccumulator:
         status = _required_text(status, "status")
         result: list[CanonicalItemRecord] = []
         extensions = self._model_source.to_extensions() if self._model_source is not None else {}
-        # 同一次模型响应的声明在封存边界才确定完整成员；工具回执是独立消息。
-        message_size = sum(draft["semantic_kind"] != SemanticKind.TOOL_RESULT
-                           for draft in self._drafts.values())
+        # 流中已采用的调用可以先独立结算，完整消息组在终帧沿原投影规则择一。
+        order = [confirmed_call] if confirmed_call is not None else self._drafts
+        message_size = sum(self._drafts[key]["semantic_kind"] != SemanticKind.TOOL_RESULT for key in order)
         message_ordinal = 0
         # 仅替换工具槽位中的相对顺序；正文与工具的 index 不能混排。
         # 排序在封存时执行一次，不为每个参数 delta 重排全部草稿。
         calls = iter(sorted(
-            (block_id for block_id in self._order
+            (block_id for block_id in order
              if self._drafts[block_id]["semantic_kind"] == SemanticKind.TOOL_CALL),
             key=lambda block_id: cast(int, self._drafts[block_id]["block_index"]),
         ))
-        for index, block_id in enumerate(self._order):
+        for index, block_id in enumerate(order):
             if self._drafts[block_id]["semantic_kind"] == SemanticKind.TOOL_CALL:
                 block_id = next(calls)
             draft = self._drafts[block_id]
@@ -291,7 +295,7 @@ class CanonicalBlockAccumulator:
                     # 一个 execution 可能包含多次模型调用；消息组必须绑定单次
                     # model call，否则不同调用的流式 carrier 会互相合并，无法
                     # 与对应的 checkpoint carrier 做 shadow 去重。
-                    message_group_id=(f"message-{self.model_call_id}" if semantic != SemanticKind.TOOL_RESULT
+                    message_group_id=(f"message-{self.model_call_id}" if confirmed_call is None and semantic != SemanticKind.TOOL_RESULT
                                       else f"message-{draft['item_id']}"),
                     wire_role="assistant"
                     if semantic != SemanticKind.TOOL_RESULT
@@ -300,8 +304,10 @@ class CanonicalBlockAccumulator:
             )
             if semantic != SemanticKind.TOOL_RESULT:
                 message_ordinal += 1
-        self._drafts.clear()
-        self._order.clear()
+        if confirmed_call is not None:
+            del self._drafts[confirmed_call]
+        else:
+            self._drafts.clear()
         return tuple(result)
 
     @staticmethod

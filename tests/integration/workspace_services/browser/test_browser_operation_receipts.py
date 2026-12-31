@@ -38,7 +38,7 @@ async def test_failed_real_action_keeps_its_lease_until_explicit_verified_stop(
         tid = container.session_catalog.resolver.main_thread_id(sid)
         async with resource_api(container, "browser") as client:
             created = await client.post("/api/v1/resources/browsers", json={
-                "session_id": sid, "retention_scope": "workspace", "url": "about:blank",
+                "session_id": sid, "thread_id": tid, "retention_scope": "thread", "url": "about:blank",
             })
             assert created.status_code == 200, created.text
             rid = created.json()["data"]["resource_id"]
@@ -49,7 +49,7 @@ async def test_failed_real_action_keeps_its_lease_until_explicit_verified_stop(
             perform, save = owner._transport.perform, owner._store.save
             originals, leases, responses = [], [], []
             armed = False
-            payload = {"code": (
+            payload = {"tab_id": before["active_page_id"], "code": (
                 "await page.evaluate(() => { document.body.dataset.receipts = "
                 "String(Number(document.body.dataset.receipts || 0) + 1); }); "
                 "throw new Error('deliberate receipt failure');"

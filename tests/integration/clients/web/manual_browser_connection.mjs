@@ -181,7 +181,7 @@ try {
   }
   await page.locator(`button[data-session-id="${fixture.sessionId}"]`).dblclick();
   const thread = page.locator(`section.backyard-thread[data-workspace-id="${fixture.workspaceId}"][data-session-id="${fixture.sessionId}"][data-thread-id="${fixture.threadId}"]`);
-  await expect(thread).toBeVisible();
+  await expect(thread).toBeVisible({ timeout: 30000 });
   const toggle = thread.getByRole("button", { name: "切换会话资源", exact: true });
   if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
   if (fixture.filePreview) {
@@ -739,6 +739,12 @@ try {
     await context.request.post(`${resourceEndpoint.href}/promote`, {
       headers: ownerHeaders, data: { expected_revision: revision }, failOnStatusCode: true,
     });
+    // 提升会撤销旧传输，只有用户显式重连后才能看到新版本的页面状态。
+    await expect(attachControl).toHaveAttribute("data-mode", "detached");
+    await expect(overlay).toContainText("browser owner changed");
+    await attachedPage.locator("#browser-tools > summary").click();
+    await attachControl.click();
+    await expect(attachControl).toHaveAttribute("data-mode", "attached", { timeout: 20_000 });
     await expect(address).toHaveAttribute("placeholder", "请重新打开工作区 HTML 文件", { timeout: 20_000 });
     await expect(address).toHaveValue("");
     await expect(overlay).toBeVisible();

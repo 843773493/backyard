@@ -662,7 +662,7 @@ async def test_stream_append_commits_preceding_graph_before_publishing(graph, so
     from app.services.infrastructure.rollout_context.checkpoint.mutation.mutation_intents import (
         MutationIntentConsumptionRejected,
     )
-    from app.services.orchestration.execution_step.stream_bindings import (
+    from app.services.orchestration.execution.stream_bindings import (
         CanonicalItemSink,
     )
 
@@ -1197,14 +1197,14 @@ async def test_reception_survives_failed_outcome_independently_of_registration(
     from app.agents.providers import provider_http_client as provider
     from app.agents.sealed_assembly_dispatch import sealed_assembly_dispatch_scope
     from app.core.execution_admission_context import require_current_execution_admission
-    from app.services.orchestration.execution_step.model_call import (
-        StepModelCallAdapter,
+    from app.services.orchestration.execution.model_call import (
+        ExecutionModelCallAdapter,
     )
 
     saver, owner, _ = graph
     parent, freeze = frozen_graph_request
     admission = require_current_execution_admission(langgraph_thread_id=owner[1])
-    adapter = StepModelCallAdapter(
+    adapter = ExecutionModelCallAdapter(
         checkpointer=saver, session_id=owner[0], thread_id=owner[1], job_id=admission.job_id, checkpoint_ns="",
     )
     sent = []

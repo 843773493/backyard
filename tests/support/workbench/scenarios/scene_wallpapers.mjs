@@ -39,6 +39,21 @@ export async function openBackgroundSettings(page) {
   return panel;
 }
 
+export async function wallpaperLibrarySource(panel) {
+  const selector = panel.locator('summary').filter({ hasText: /^(场景壁纸库|Scene wallpaper library)$/ });
+  if (await selector.locator('..').getAttribute('open') === null) await selector.click();
+  return panel.getByRole('button', { name: /^(壁纸库来源|Wallpaper library source)$/ });
+}
+
+export async function selectWallpaperLibrary(page, panel, name) {
+  const source = await wallpaperLibrarySource(panel);
+  await source.click();
+  const library = page.locator('.backyard-search-dropdown').getByRole('listbox');
+  await library.getByRole('option', { name }).click();
+  await expect(library).toBeHidden();
+  await expect(source).toHaveText(name);
+}
+
 /** 页面测试只执行真实工作台操作，宿主、profile 和网络转发由调用方拥有。 */
 export async function checkSceneWallpapers(page, { artifacts, playable, publishReplacement, visibility, resize }) {
   const evidence = { phase: 'startup', responses: [], samples: [], playable };
@@ -54,9 +69,7 @@ export async function checkSceneWallpapers(page, { artifacts, playable, publishR
     await expect(root).not.toHaveClass(/backyard-theme-background/);
     let panel = await openBackgroundSettings(page);
     const openCandidates = async () => {
-      const selector = panel.locator('summary').filter({ hasText: /^(场景壁纸库|Scene wallpaper library)$/ });
-      if (!(await selector.locator('..').getAttribute('open') !== null)) await selector.click();
-      await panel.getByRole('combobox', { name: /^(壁纸库来源|Wallpaper library source)$/ }).selectOption('installed');
+      await selectWallpaperLibrary(page, panel, /^(已安装场景|Installed scene wallpapers)$/);
       const choice = panel.getByRole('button', { name: /Scene wallpaper fixture/ });
       await expect(choice).toBeVisible();
       await expect(choice.locator('img')).toHaveJSProperty('complete', true);

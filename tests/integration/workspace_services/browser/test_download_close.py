@@ -20,15 +20,16 @@ async def test_close_waits_for_the_original_download_publication_after_native_sa
     client, root, run = browser_client
     target, peer = (f"browser_{uuid4().hex}" for _ in range(2))
     key = json.dumps("download_" + uuid4().hex)
+    tabs = {}
     for rid in (target, peer):
-        await client.create_browser(browser_id=rid, owner_revision=1, title="下载关闭验收", url="about:blank")
+        created = await client.create_browser(browser_id=rid, owner_revision=1, title="下载关闭验收", url="about:blank")
+        tabs[rid] = created["active_page_id"]
     receipts: dict[str, object] = {}
     try:
-        installed = await client.perform(target, "run", {"code": (
+        installed = await client.perform(target, "run", {"tab_id": tabs[target], "code": (
             "const { pathToFileURL } = await import('node:url');"
-            "const { join } = await import('node:path');"
-            "const { BrowserStateStore } = await import(pathToFileURL(join(process.env.BACKYARD_PROJECT_ROOT,"
-            " 'plugins/developer-tools/src/browser/server/browserStateStore.js')));"
+            "const { BrowserStateStore } = await import(new URL("
+            " './browserStateStore.js', pathToFileURL(process.argv[1])));"
             "const arrived = Promise.withResolvers(), resume = Promise.withResolvers();"
             f"const state = globalThis[{key}] = {{ resume, saved: null }};"
             "const original = BrowserStateStore.prototype.writeDownload;"
@@ -56,7 +57,7 @@ async def test_close_waits_for_the_original_download_publication_after_native_sa
         pending, = [row for row in rows if row["browser_id"] == target]
         assert pending["status"] == "running" and pending["reconciliation_status"] == "unknown"
         assert not pending.get("downloads")
-        released = await client.perform(peer, "run", {"code": (
+        released = await client.perform(peer, "run", {"tab_id": tabs[peer], "code": (
             f"globalThis[{key}].resume.resolve(); await page.setContent('<title>independent download peer</title>');"
             "return await page.title();"
         )}, actor="agent")
@@ -73,7 +74,7 @@ async def test_close_waits_for_the_original_download_publication_after_native_sa
         receipts = {"saved": saved, "unknown": unknown, "saved_unknown": pending,
             "stop_failure": caught.value.payload, "stopped": stopped, "saved_final": final}
     finally:
-        await client.perform(peer, "run", {"code": (
+        await client.perform(peer, "run", {"tab_id": tabs[peer], "code": (
             f"globalThis[{key}]?.resume.resolve(); delete globalThis[{key}]; return 'released';"
         )}, actor="agent")
         for rid in (target, peer):

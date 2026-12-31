@@ -223,7 +223,7 @@ class PanelToolbar extends Disposable {
     for (const [index, control] of current.controls.entries()) {
       const id = `${viewId}.product.${control.id}`;
       const activeControl = () => { const latest = products.get(viewId); return latest?.owner === current.owner ? latest.controls.find(item => item.id === control.id) : undefined; };
-      const group = control.primary ? 'navigation' : '2_product';
+      const group = control.primary ? 'navigation' : '2_product_' + (control.group ?? 0);
       const when = ContextKeyExpr.equals('view', viewId);
       if (control.kind === 'select' && control.search) {
         productMenu.add(this.actionViews.register(MenuId.ViewTitle, id,
@@ -289,7 +289,8 @@ class PanelToolbar extends Disposable {
       } else {
         productMenu.add(CommandsRegistry.registerCommand(id, () => { const latest = activeControl(); if (latest?.kind === 'action' && !latest.disabled) return latest.run(); }));
         productMenu.add(MenuRegistry.appendMenuItem(MenuId.ViewTitle, {
-          command: { id, title: control.label, tooltip: control.tooltip, icon: ThemeIcon.fromId(control.icon ?? 'gear'), precondition: control.disabled ? ContextKeyExpr.false() : undefined },
+          command: { id, title: control.label, tooltip: control.tooltip,
+            toggled: control.checked === undefined ? undefined : { condition: control.checked ? ContextKeyExpr.true() : ContextKeyExpr.false() }, icon: ThemeIcon.fromId(control.icon ?? 'gear'), precondition: control.disabled ? ContextKeyExpr.false() : undefined },
           when, group, order: index,
         }));
       }

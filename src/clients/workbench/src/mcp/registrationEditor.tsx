@@ -1,3 +1,4 @@
+import { IInstantiationService } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { useEffect, useState } from 'react';
 import { t } from '../../../shared/core/i18n/index.js';
 import { EditorPane } from '../../upstream/src/vs/workbench/browser/parts/editor/editorPane.js';
@@ -41,7 +42,8 @@ class RegistrationPane extends EditorPane {
   static readonly ID = 'backyard.mcp.registrationPane';
   private container!: HTMLElement;
   private surface?: ReactSurface;
-  constructor(group: IEditorGroup, @ITelemetryService telemetry: ITelemetryService, @IThemeService themes: IThemeService,
+  constructor(group: IEditorGroup,
+    @IInstantiationService private readonly instantiation: IInstantiationService, @ITelemetryService telemetry: ITelemetryService, @IThemeService themes: IThemeService,
     @IStorageService storage: IStorageService, @IDialogService private readonly dialogs: IDialogService,
     @IQuickInputService private readonly quick: IQuickInputService,
     @ICommandService private readonly commands: ICommandService) { super(RegistrationPane.ID, group, telemetry, themes, storage); }
@@ -53,7 +55,7 @@ class RegistrationPane extends EditorPane {
     this.clearInput();
     await super.setInput(input, options, context, token);
     if (token.isCancellationRequested || this.input !== input) return;
-    this.surface = new ReactSurface(this.container, [styles]);
+    this.surface = this.instantiation.createInstance(ReactSurface, this.container, [styles], undefined);
     this.surface.render(<RegistrationForm input={input} quick={this.quick} dialogs={this.dialogs} commands={this.commands}
       close={() => this.group.closeEditor(input)} />);
   }

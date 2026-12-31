@@ -9,7 +9,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from langchain_core.tools import BaseTool, StructuredTool, ToolException, tool
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from app.abstractions.custom_tool_context import CustomToolConfigProtocol
 from app.abstractions.terminal.resources import (
@@ -21,7 +21,6 @@ from app.abstractions.terminal.resources import (
 )
 from app.abstractions.workspace_resources import (
     ResourceAdmissionTimeout,
-    ResourceAssociationMissing,
     ResourceRequestNotDispatched,
 )
 from app.agents.tool_invocation_context import ToolInvocationContext
@@ -36,9 +35,14 @@ from app.agents.tools.terminal_contract import (
     truncate_output,
 )
 from app.core.execution_admission_context import require_current_execution_admission
+from app.core.execution_identity import require_current_gateway_id
 from app.core.failures import bounded_failure_text, failure_detail
+from app.core.resource_uri import ResourceUriGrammarError, parse_resource_uri
 from app.core.turn_execution_scope import get_current_turn_execution_scope
-from app.services.business.terminal_resources.operations import TerminalOperations
+from app.services.business.terminal_resources.operations import (
+    TerminalOperations,
+    terminal_model_output,
+)
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.business.workspace_resources.owner import ResourceConflict
 
@@ -46,7 +50,7 @@ if TYPE_CHECKING:
     from app.agents.custom_tools import CustomToolFactoryContext
 
 _TERMINAL_SERVICE_ERRORS = (TerminalPluginDisabled, TerminalRequestError, ConnectionError, TimeoutError)
-_TERMINAL_OPERATION_ERRORS = (*_TERMINAL_SERVICE_ERRORS, ResourceAssociationMissing, ResourceRequestNotDispatched, ResourceConflict)
+_TERMINAL_OPERATION_ERRORS = (*_TERMINAL_SERVICE_ERRORS, ResourceRequestNotDispatched, ResourceConflict)
 _TERMINAL_DISABLED_HINT = "当前工作区未启用终端插件。需要终端时，请先让用户在该工作区启用插件。"
 
 
@@ -54,11 +58,24 @@ def _terminal_failure(**facts: object) -> ToolException:
     return ToolException(json.dumps({"status": "error", **facts}, ensure_ascii=False, separators=(",", ":")))
 
 
-def _input_failure(terminal_id: str, error: Exception) -> ToolException:
-    not_submitted = isinstance(error, (ResourceRequestNotDispatched, ResourceAssociationMissing, ResourceAdmissionTimeout))
+def _terminal_id(owner: TerminalResourceOwner, target: str) -> str:
+    try:
+        parsed = parse_resource_uri(target)
+    except ResourceUriGrammarError as error:
+        raise _terminal_failure(stage="resolve", submission="not_dispatched", error=str(error)) from error
+    if parsed.kind != "terminal" or parsed.gateway_authority != require_current_gateway_id("终端控制") or parsed.scope_id != owner.workspace_id:
+        raise _terminal_failure(
+            stage="resolve", submission="not_dispatched",
+            error="续读、输入和停止只接受当前工作区的终端。查看其他工作区的终端输出请用 read_file 和完整终端 URI。",
+        )
+    return parsed.tail_segments[0]
+
+
+def _input_failure(uri: str, error: Exception) -> ToolException:
+    not_submitted = isinstance(error, (ResourceRequestNotDispatched, ResourceAdmissionTimeout))
     detail = _TERMINAL_DISABLED_HINT if isinstance(error, TerminalPluginDisabled) else bounded_failure_text(str(error), max_bytes=512)
     return _terminal_failure(
-        stage="write", terminal_id=terminal_id,
+        stage="write", uri=uri,
         submission="not_dispatched" if not_submitted else "unknown",
         error=(
             f"输入未提交。{detail}" if not_submitted else
@@ -68,15 +85,16 @@ def _input_failure(terminal_id: str, error: Exception) -> ToolException:
 
 
 async def _settle_terminal_result(
-    terminal_client: TerminalOperations, result: dict[str, Any], *, input_accepted: bool,
+    terminal_client: TerminalOperations, terminal_id: str, result: dict[str, Any], *, input_accepted: bool,
     mark_backgrounded: bool = False,
 ) -> None:
-    terminal_id = result["terminal_id"]
     completed = "exit_code" in result
     try:
         if completed:
-            await terminal_client.complete_terminal(terminal_id)
-        elif mark_backgrounded and "session_id" in result:
+            settled = await terminal_client.complete_terminal(terminal_id)
+            if settled["status"] == "deleted":
+                result.pop("uri", None)
+        elif mark_backgrounded and result["status"] in {"running", "interactive"}:
             await terminal_client.mark_terminal_backgrounded(terminal_id)
     except (*_TERMINAL_OPERATION_ERRORS, OSError) as error:
         raise _terminal_failure(
@@ -85,7 +103,7 @@ async def _settle_terminal_result(
             **{key: value for key, value in result.items() if key != "status"},
             error=(
                 "命令退出码已核实，但终端资源收尾未确认。请查询原终端，不要重发命令。"
-                if completed else "输入已接纳，但后台交接未确认。请用同一 ID 查询，勿重复发送。"
+                if completed else "输入已接纳，但后台交接未确认。请用同一 URI 查询，勿重复发送。"
             ),
         ) from error
 
@@ -127,7 +145,7 @@ async def _terminal_operation(
         raise ToolException(
             f"{detail} 如果操作可能已提交，结果尚未确认。请先核实原终端状态和执行结果，再决定是否重发。"
         ) from error
-    except (ResourceAssociationMissing, ResourceRequestNotDispatched) as error:
+    except ResourceRequestNotDispatched as error:
         raise ToolException(str(error)) from error
 
 
@@ -136,6 +154,7 @@ async def _read_pending_output(
     terminal_client: TerminalOperations,
     invocation_context: ToolInvocationContext,
     terminal_id: str,
+    uri: str,
     input_accepted: bool = False,
     known_terminal_status: object = None,
 ) -> tuple[str, dict[str, Any], bool]:
@@ -144,14 +163,14 @@ async def _read_pending_output(
     except _TERMINAL_OPERATION_ERRORS as error:
         if known_terminal_status is not None:
             raise _terminal_failure(
-                stage="read", terminal_id=terminal_id, terminal_status=known_terminal_status,
+                stage="read", uri=uri, terminal_status=known_terminal_status,
                 error="原终端状态已核实，但未取得剩余输出。请查询原终端，不要重复停止来读取输出。",
             ) from error
         raise _terminal_failure(
-            stage="read", terminal_id=terminal_id,
+            stage="read", uri=uri,
             submission="accepted" if input_accepted else "not_requested",
             error=(
-                "原终端已接纳输入，但未取得本次输出。请用同一 ID 续读，勿重复发送。"
+                "原终端已接纳输入，但未取得本次输出。请用同一 URI 续读，勿重复发送。"
                 if input_accepted else
                 "未取得原终端输出；这次只请求续读，没有写入。请查询原终端状态。"
             ),
@@ -159,18 +178,7 @@ async def _read_pending_output(
     terminal = read.get("terminal")
     if not isinstance(terminal, dict):
         raise TypeError(f"终端输出读取结果无效: terminal_id={terminal_id}")
-    return _model_output(read.get("output"), read), terminal, read["can_complete"]
-
-
-def _model_output(output: object, receipt: dict[str, object]) -> str:
-    if not isinstance(output, str):
-        raise TypeError("终端输出不是文本")
-    if receipt.get("omitted_before_sequence") is not None:
-        output = (
-            "[... 早期终端输出已超出重放窗口，以下为当前缓冲区快照 ...]\n"
-            f"{output}"
-        )
-    return output
+    return terminal_model_output(read.get("output"), read), terminal, read["can_complete"]
 
 
 def _command_exit_code(terminal: dict[str, Any]) -> int | None:
@@ -193,7 +201,7 @@ async def _collect_terminal_output(
             while True:
                 output, terminal, can_complete = await _read_pending_output(
                     terminal_client=client, invocation_context=context,
-                    terminal_id=terminal_id, input_accepted=input_accepted,
+                    terminal_id=terminal_id, uri=owner.terminal_uri(terminal_id), input_accepted=input_accepted,
                 )
                 chunks.append(output)
                 if expired or terminal["status"] != "running" or loop.time() >= deadline:
@@ -223,6 +231,42 @@ def _command_result(result: dict) -> tuple[dict, ToolFailure | None]:
     return result, ToolFailure("command_failed", f"命令退出码为 {result['exit_code']}，请查看输出。")
 
 
+class ExecCommandInput(BaseModel, extra="forbid"):
+    cmd: str
+    workdir: str | None = None
+    tty: Annotated[bool, Field(description="默认用管道执行，需终端控制、回显或交互提示时设为 true。")] = False
+    yield_time_ms: Annotated[int, Field(ge=0, description="等待本次输出的窗口，不是命令超时。")] = DEFAULT_EXEC_YIELD_TIME_MS
+    max_output_tokens: Annotated[int, Field(gt=0)] | None = None
+    shell: Annotated[str | None, Field(description=(
+            "命令解释器。Windows 缺省使用 COMSPEC（通常为 cmd.exe）；"
+            "运行 PowerShell 语法时直接指定 powershell.exe 或 pwsh.exe。"
+        ))] = None
+    login: bool = True
+    retention_scope: Annotated[Literal["thread", "workspace"] | None, Field(
+            description="托管模式默认随来源 Thread；独立模式仅支持 workspace。"
+        )] = None
+    lifetime: Annotated[Literal["managed", "independent"], Field(
+            description="默认由应用托管。independent 启动可跨应用重启的非交互后台命令。"
+        )] = "managed"
+
+
+class WriteStdinInput(BaseModel, extra="forbid"):
+    uri: Annotated[str, Field(description="同一工作区的完整终端 URI，可由其他会话提供。")]
+    chars: Annotated[str, Field(description="空字符串只续读；非空向原终端发送输入。")] = ""
+    keep_in_workspace: Annotated[bool, Field(description="显式保留原终端到工作区，不重启。不指定时保持原范围。")] = False
+    yield_time_ms: Annotated[int, Field(ge=0, description="等待本次输出的窗口，不是命令超时。")] = DEFAULT_WRITE_STDIN_YIELD_TIME_MS
+    max_output_tokens: Annotated[int, Field(gt=0)] | None = None
+
+
+class ListTerminalSessionsInput(BaseModel, extra="forbid"):
+    include_completed: bool = False
+    scope: Literal["thread", "workspace"] = "thread"
+
+
+class KillTerminalInput(BaseModel, extra="forbid"):
+    uri: Annotated[str, Field(description="当前工作区的完整终端 URI。")]
+
+
 def create_exec_command_tool(
     session_id: str | None,
     agent_id: str = "default",
@@ -232,26 +276,20 @@ def create_exec_command_tool(
 ) -> BaseTool:
     """创建 Codex 风格的持久终端命令工具。"""
 
-    @tool("exec_command", response_format="content_and_artifact")
+    @tool("exec_command", args_schema=ExecCommandInput, response_format="content_and_artifact")
     async def exec_command(
         cmd: str,
         workdir: str | None = None,
-        tty: Annotated[bool, Field(description="默认用管道执行，需终端控制、回显或交互提示时设为 true。")] = False,
-        yield_time_ms: Annotated[int, Field(ge=0, description="等待本次输出的窗口，不是命令超时。")] = DEFAULT_EXEC_YIELD_TIME_MS,
-        max_output_tokens: Annotated[int, Field(gt=0)] | None = None,
-        shell: Annotated[str | None, Field(description=(
-            "命令解释器。Windows 缺省使用 COMSPEC（通常为 cmd.exe）；"
-            "运行 PowerShell 语法时直接指定 powershell.exe 或 pwsh.exe。"
-        ))] = None,
+        tty: bool = False,
+        yield_time_ms: int = DEFAULT_EXEC_YIELD_TIME_MS,
+        max_output_tokens: int | None = None,
+        shell: str | None = None,
         login: bool = True,
-        retention_scope: Annotated[Literal["thread", "workspace"] | None, Field(
-            description="托管模式默认随来源 Thread；独立模式仅支持 workspace。"
-        )] = None,
-        lifetime: Annotated[Literal["managed", "independent"], Field(
-            description="默认由应用托管。independent 启动可跨应用重启的非交互后台命令。"
-        )] = "managed",
+        retention_scope: Literal["thread", "workspace"] | None = None,
+        lifetime: Literal["managed", "independent"] = "managed",
     ) -> tuple[dict, ToolFailure | None]:
-        """在目标工作区执行命令。返回 session_id 时，用 write_stdin 继续，不要重复执行。
+        """在目标工作区执行命令。返回 uri 时，用 write_stdin 继续，不要重复执行。
+        回执中的 uri 可交给 read_file 查看保留的输出快照。已回收的临时命令不提供此地址。
 
         workdir 支持目录资源 URI、工作区相对路径和目标机器绝对路径；无需在 cmd 中再次 cd。
         回执若带 workdir_uri，可直接用于后续 workdir；它指向终端最初启动的目录。
@@ -308,7 +346,7 @@ def create_exec_command_tool(
                         raise _terminal_failure(**result, code=TERMINAL_EXECUTION_CAPACITY_CODE, limit=limit,
                             error="当前目标工作区终端执行已满，命令未提交。用 list_terminal_sessions 查本 Thread 执行，或请用户从目标工作区终端面板处理。") from error
                     if result["creation_outcome"] == "failed":
-                        result["terminal_id"] = error.creation_receipt["resource_id"]
+                        result["uri"] = terminal_owner.terminal_uri(error.creation_receipt["resource_id"])
                     if error.independent_rejection is not None:
                         raise _terminal_failure(**result, error=error.independent_rejection) from error
                 elif not isinstance(error, ResourceRequestNotDispatched):
@@ -317,7 +355,7 @@ def create_exec_command_tool(
                     result["submission"] = "unknown"
                     result["operation_id"] = invocation_context.require_tool_call_id()
                     if isinstance(error, TerminalRequestError) and error.resource_id is not None:
-                        result["terminal_id"] = error.resource_id
+                        result["uri"] = terminal_owner.terminal_uri(error.resource_id)
                     raise _terminal_failure(
                         **result, error=f"命令是否已经启动尚未核实。请查询原执行，勿重复派发。{bounded_failure_text(str(error), max_bytes=512)}",
                     ) from error
@@ -333,7 +371,7 @@ def create_exec_command_tool(
             terminal_id = str(terminal["terminal_id"])
             if "completed_output" in terminal:
                 latest_terminal = terminal
-                output = clean_terminal_delta(_model_output(terminal["completed_output"], terminal))
+                output = clean_terminal_delta(terminal_model_output(terminal["completed_output"], terminal))
             else:
                 window = managed.get("finish_within_ms", 0) if managed is not None else 0
                 waited = min(monotonic() - started_at, window / 1000)
@@ -342,7 +380,6 @@ def create_exec_command_tool(
                     input_accepted=True, wait_seconds=resolved_yield_time_ms / 1000 - waited,
                 )
             result = tool_output(
-                terminal_id=terminal_id,
                 terminal=latest_terminal,
                 wall_time_seconds=monotonic() - started_at,
                 output=output,
@@ -353,7 +390,8 @@ def create_exec_command_tool(
             if "workdir_uri" in terminal:
                 result["workdir_uri"] = terminal["workdir_uri"]
             if "completed_output" not in terminal:
-                await _settle_terminal_result(terminal_client, result, input_accepted=True, mark_backgrounded=True)
+                result["uri"] = terminal_owner.terminal_uri(terminal_id)
+                await _settle_terminal_result(terminal_client, terminal_id, result, input_accepted=True, mark_backgrounded=True)
             return _command_result(result)
 
     exec_command.handle_tool_error = True
@@ -369,22 +407,21 @@ def create_write_stdin_tool(
 ) -> BaseTool:
     """创建 Codex 风格的持续终端交互工具。"""
 
-    owner_session_id = session_id
-
-    @tool("write_stdin", response_format="content_and_artifact")
+    @tool("write_stdin", args_schema=WriteStdinInput, response_format="content_and_artifact")
     async def write_stdin(
-        session_id: Annotated[str, Field(description="同一工作区内的终端资源 ID，可由其他会话提供，不是聊天 Session。")],
-        chars: Annotated[str, Field(description="空字符串只续读；非空向原终端发送输入。")] = "",
-        keep_in_workspace: Annotated[bool, Field(description="显式保留原终端到工作区，不重启或关联。不指定时保持原范围。")] = False,
-        yield_time_ms: Annotated[int, Field(ge=0, description="等待本次输出的窗口，不是命令超时。")] = DEFAULT_WRITE_STDIN_YIELD_TIME_MS,
-        max_output_tokens: Annotated[int, Field(gt=0)] | None = None,
+        uri: str,
+        chars: str = "",
+        keep_in_workspace: bool = False,
+        yield_time_ms: int = DEFAULT_WRITE_STDIN_YIELD_TIME_MS,
+        max_output_tokens: int | None = None,
     ) -> tuple[dict, ToolFailure | None]:
-        """凭 session_id 直接接手同一工作区的终端，无需关联。chars="" 按本 Thread 位置只读新增输出；非空则写入后读取。
+        """凭终端 URI 接手同一工作区的终端。chars="" 按本 Thread 位置只读新增输出；非空则写入后读取。
         管道按原文写入，换行用 LF；PTY 交互回车用 CR。独立后台命令只读。keep_in_workspace 会在读写前保留原实例。
 
         等待窗口结束不意味着命令结束；交互 Shell 存活不代表有命令在跑。max_output_tokens 限制输出预览。
         """
-        async with _terminal_operation(terminal_owner, invocation_context, session_id=owner_session_id) as terminal_client:
+        terminal_id = _terminal_id(terminal_owner, uri)
+        async with _terminal_operation(terminal_owner, invocation_context, session_id=session_id) as terminal_client:
             resolved_yield_time_ms = effective_yield_time_ms(
                 yield_time_ms,
                 empty_poll=not chars,
@@ -392,50 +429,50 @@ def create_write_stdin_tool(
             started_at = monotonic()
             if keep_in_workspace:
                 try:
-                    await terminal_client.promote(session_id)
+                    await terminal_client.promote(terminal_id)
                 except _TERMINAL_OPERATION_ERRORS as error:
                     raise _terminal_failure(
-                        stage="promote", terminal_id=session_id, submission="not_dispatched",
+                        stage="promote", uri=uri, submission="not_dispatched",
                         error=f"未确认终端保留到工作区，未发送输入。请先核对原终端。{error}",
                     ) from error
             if chars:
                 try:
-                    terminal = await terminal_client.get_resource(session_id)
+                    terminal = await terminal_client.get_resource(terminal_id)
                 except _TERMINAL_OPERATION_ERRORS as error:
                     # 失败发生在读取阶段，尚未请求写入。
                     if isinstance(error, TerminalPluginDisabled):
-                        raise _input_failure(session_id, error) from error
-                    raise _input_failure(session_id, ResourceRequestNotDispatched(str(error))) from error
+                        raise _input_failure(uri, error) from error
+                    raise _input_failure(uri, ResourceRequestNotDispatched(str(error))) from error
                 command_status = terminal.get("last_command_status")
                 if terminal.get("lifetime") == "independent":
                     raise _input_failure(
-                        session_id, ResourceRequestNotDispatched("独立后台命令只支持读取输出，不能写入输入。"),
+                        uri, ResourceRequestNotDispatched("独立后台命令只支持读取输出，不能写入输入。"),
                     )
                 if terminal["status"] != "running" or command_status not in {None, "running"}:
                     raise _input_failure(
-                        session_id, ResourceRequestNotDispatched("原终端或命令已结束；可按原 ID 读取剩余输出。"),
+                        uri, ResourceRequestNotDispatched("原终端或命令已结束；可按原 URI 读取剩余输出。"),
                     )
                 try:
-                    await terminal_client.write_terminal(terminal_id=session_id, data=chars, source="agent")
+                    await terminal_client.write_terminal(terminal_id=terminal_id, data=chars, source="agent")
                 except _TERMINAL_OPERATION_ERRORS as error:
-                    raise _input_failure(session_id, error) from error
+                    raise _input_failure(uri, error) from error
 
             output, latest_terminal, can_complete = await _collect_terminal_output(
-                terminal_owner, terminal_client, invocation_context, session_id,
+                terminal_owner, terminal_client, invocation_context, terminal_id,
                 input_accepted=bool(chars), wait_seconds=resolved_yield_time_ms / 1000,
             )
             result = tool_output(
-                terminal_id=session_id,
                 terminal=latest_terminal,
                 wall_time_seconds=monotonic() - started_at,
                 output=output,
                 max_output_tokens=max_output_tokens,
                 exit_code=_command_exit_code(latest_terminal),
             )
+            result["uri"] = uri
             if keep_in_workspace:
                 result["retention_scope"] = latest_terminal["retention_scope"]
             if can_complete:
-                await _settle_terminal_result(terminal_client, result, input_accepted=bool(chars))
+                await _settle_terminal_result(terminal_client, terminal_id, result, input_accepted=bool(chars))
             return _command_result(result)
 
     write_stdin.handle_tool_error = True
@@ -446,30 +483,31 @@ def create_write_stdin_tool(
 def create_list_terminal_sessions_tool(context: CustomToolFactoryContext) -> BaseTool:
     """创建当前 Thread 的终端执行列表工具。"""
 
-    @tool("list_terminal_sessions")
+    @tool("list_terminal_sessions", args_schema=ListTerminalSessionsInput)
     async def list_terminal_sessions(
         include_completed: bool = False,
+        scope: Literal["thread", "workspace"] = "thread",
     ) -> dict[str, Any]:
-        """找回当前 Thread 的终端 session_id 和可复用的工作目录 workdir_uri。
+        """找回终端的 uri 和工作目录 workdir_uri。默认仅列当前 Thread 创建的终端，scope=workspace 查询本工作区所有来源和保留范围。用 read_file 查看终端快照。
 
-        未列出不代表终端不存在，可按 ID 接手，勿重发命令。默认仅列活动执行。include_completed 包含已结束项，最多 64 条。
+        未列出不代表终端不存在，可按 URI 接手，勿重发命令。默认仅列活动执行。include_completed 包含已结束项，最多 64 条。
         """
         async with _terminal_operation(context.terminal_resource_owner, context.invocation_context) as terminal_client:
-            terminals = await terminal_client.list_resources()
+            terminals = await terminal_client.list_resources(scope=scope)
             active_statuses = {"created", "running"}
             visible = [
                 terminal
                 for terminal in terminals
                 if include_completed or terminal.get("status") in active_statuses
             ]
-            if include_completed:
+            truncated = include_completed and len(visible) > 64
+            if truncated:
                 visible = visible[:64]
             sessions = []
             for terminal in visible:
                 command = terminal.get("last_command")
                 sessions.append({
-                    "session_id": terminal.get("terminal_id"),
-                    "terminal_id": terminal.get("terminal_id"),
+                    "uri": context.terminal_resource_owner.terminal_uri(terminal["terminal_id"]),
                     "status": terminal.get("status"),
                     "reconciliation_status": terminal["reconciliation_status"],
                     "command_status": terminal.get("last_command_status"),
@@ -480,35 +518,36 @@ def create_list_terminal_sessions_tool(context: CustomToolFactoryContext) -> Bas
                     "last_used_at": terminal.get("last_used_at"),
                     "release_reason": terminal.get("release_reason"),
                 })
-            return {"sessions": sessions}
+            return {"sessions": sessions, "truncated": truncated}
 
     list_terminal_sessions.handle_tool_error = True
     return list_terminal_sessions
 
 
 def create_kill_terminal_tool(context: CustomToolFactoryContext) -> BaseTool:
-    """创建按 ID 停止同一工作区终端的工具。"""
+    """创建按 URI 停止同一工作区终端的工具。"""
 
-    @tool("kill_terminal")
-    async def kill_terminal(session_id: Annotated[str, Field(description="精确终端资源 ID，不是聊天 Session。")]) -> dict[str, Any]:
-        """按 ID 停止同一工作区指定终端的进程树，可能中断任务，保留终端记录。只查输出用 write_stdin，不用停止试探状态或自动腾名额。"""
+    @tool("kill_terminal", args_schema=KillTerminalInput)
+    async def kill_terminal(uri: str) -> dict[str, Any]:
+        """按 URI 停止同一工作区指定终端的进程树，可能中断任务，保留终端记录。只查快照用 read_file，不用停止试探状态或自动腾名额。"""
+        terminal_id = _terminal_id(context.terminal_resource_owner, uri)
         async with _terminal_operation(context.terminal_resource_owner, context.invocation_context) as terminal_client:
             try:
-                terminal = await terminal_client.get_resource(session_id)
+                terminal = await terminal_client.get_resource(terminal_id)
             except _TERMINAL_OPERATION_ERRORS as error:
                 raise _terminal_failure(
-                    stage="stop", terminal_id=session_id, outcome="not_dispatched",
+                    stage="stop", uri=uri, outcome="not_dispatched",
                     error="未请求停止：无法核实原终端当前状态。请查询同一终端或请有权限的用户处理。",
                 ) from error
             if terminal.get("status") == "running":
                 try:
-                    stopped = await terminal_client.kill_terminal(session_id, reason="model_requested")
+                    stopped = await terminal_client.kill_terminal(terminal_id, reason="model_requested")
                 except _TERMINAL_OPERATION_ERRORS as error:
                     not_dispatched = isinstance(error, (
-                        ResourceRequestNotDispatched, ResourceAssociationMissing, ResourceAdmissionTimeout,
+                        ResourceRequestNotDispatched, ResourceAdmissionTimeout,
                     ))
                     raise _terminal_failure(
-                        stage="stop", terminal_id=session_id,
+                        stage="stop", uri=uri,
                         outcome="not_dispatched" if not_dispatched else "unknown",
                         error=(
                             f"未请求停止：{bounded_failure_text(str(error), max_bytes=512)}"
@@ -520,16 +559,15 @@ def create_kill_terminal_tool(context: CustomToolFactoryContext) -> BaseTool:
             final_output, terminal, _ = await _read_pending_output(
                 terminal_client=terminal_client,
                 invocation_context=context.invocation_context,
-                terminal_id=session_id,
-                known_terminal_status=terminal["status"],
+                terminal_id=terminal_id,
+                uri=uri, known_terminal_status=terminal["status"],
             )
             output, original_token_count = truncate_output(
                 clean_terminal_delta(final_output),
                 DEFAULT_MAX_OUTPUT_TOKENS,
             )
             return {
-                "session_id": session_id,
-                "terminal_id": session_id,
+                "uri": uri,
                 "status": terminal.get("status"),
                 "release_reason": terminal.get("release_reason"),
                 "original_token_count": original_token_count,

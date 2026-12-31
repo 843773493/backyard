@@ -37,7 +37,6 @@ def invoke(
             return await owner.perform(
                 rid, action="read", payload={}, expected_revision=2,
                 holder_id="receipt-holder", operation_id="receipt-operation",
-                thread=ThreadRef(SESSION_A, THREAD_A),
             )
         async with owner.operation(
             session_id=SESSION_A, thread_id=THREAD_A,

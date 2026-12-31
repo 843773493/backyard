@@ -44,6 +44,12 @@ test("只交接同一模型调用中唯一且已闭合的正文，保留仍在�
   const project = (blocks: typeof stream.blocks, responseItems: TurnResponseItem[] = [scalar]) =>
     applyMessageStreamProjection([{ ...turn, responseItems }], new Map([["stream", { ...stream, blocks }]]), "scope")[0].responseItems;
   expect(project([block])).toEqual([scalar]);
+  const reasoning = { ...scalar, kind: "reasoning" as const, source: { ...scalar.source,
+    message_group: { message_group_id: "message", ordinal: 0, size: 3 } } };
+  const pending = { ...block, carrier_type: "reasoning_content" };
+  expect(project([pending], [reasoning])).toEqual([reasoning]);
+  expect(project([{ ...pending, block_index: 1 }], [reasoning])).toHaveLength(2);
+  expect(project([{ ...pending, model_call_id: "other" }], [reasoning])).toHaveLength(2);
   expect(project([{ ...block, status: "running" }])).toHaveLength(2);
   expect(project([{ ...block, model_call_id: "other" }])).toHaveLength(2);
   expect(project([block, { ...block, block_index: 1, block_id: "another" }])).toHaveLength(3);
@@ -64,9 +70,9 @@ test("只交接同一模型调用中唯一且已闭合的正文，保留仍在�
 test("工具结果的历史请求载体与实时 attempt 只展示一次并保留执行摘要", () => {
   const stream = createMessageStreamState("session", "turn", "stream", "scope", "thread");
   const callId = "model:tool-call:read";
-  stream.toolCalls[callId] = { model_call_id: "model", tool_name: "read_file",
+  stream.toolCalls[callId] = { model_call_id: "model", tool_name: "read_file", completed_seq: 1,
     arguments_anchor: { item_id: "call", view_id: "view", view_revision: 4 },
-    result_anchor: { item_id: "attempt-result", view_id: "view", view_revision: 5 } };
+    result_anchor: { tool_attempt_id: "attempt", item_id: "attempt-result", view_id: "view", view_revision: 5 } };
   stream.toolExecutions = [{ tool_call_id: callId, tool_name: "read_file", tool_execution_id: "tool-execution",
     tool_invocation_id: "invocation", tool_attempt_id: "attempt", status: "completed", outcome: "success", started_seq: 1 }];
   const declared: TurnResponseItem = { kind: "tool_call", id: "call", projection: "detail", tool_call_id: "read",
@@ -84,4 +90,39 @@ test("工具结果的历史请求载体与实时 attempt 只展示一次并保�
   expect(parts[1]?.source).toEqual(result.source);
   expect(parts[1]?.tool_execution?.tool_attempt_id).toBe("attempt");
   expect(responseItemsToTimelineItems(parts)).toHaveLength(1);
+});
+
+test("历史先到、回执先到和声明已交接但未结束都只计算新增的一次工具", () => {
+  const stream = createMessageStreamState("session", "turn", "stream", "scope", "thread");
+  const call = "model:tool-call:read";
+  const history = { view_id: "view-15", view_revision: 15, snapshot_seq: 90,
+    tool_count: 15, reasoning_count: 3, subcall_count: 2, item_count: 33 };
+  const next = { ...history, view_id: "view-16", view_revision: 16, tool_count: 16, item_count: 35, snapshot_seq: 94 };
+  const turn: ConversationView = { conversationId: "turn", sessionId: "session", threadId: "thread", turnId: "turn",
+    jobId: "job", displayMode: "live", status: "running", userMessage: null, assistantMessages: [], events: [],
+    source: "turn", pending: false, sourceViewId: history.view_id, sourceViewRevision: history.view_revision,
+    activityStats: { counts: history, item_count: 33, duration_ms: null } };
+  const active = { ...stream, historyHandoff: history,
+    toolCalls: { [call]: { model_call_id: "model", tool_name: "read_file", arguments_complete: true } } };
+  const stats = (current: ConversationView, state: typeof stream) =>
+    applyMessageStreamProjection([current], new Map([["stream", state]]), "scope")[0].activityStats;
+  const declared: TurnResponseItem = { kind: "tool_call", id: "decl", projection: "summary", tool_call_id: "read",
+    source: { item_id: "decl", model_call_id: "model", message_sequence: 1, activity_group_item_id: "group" } };
+  const committed = { ...turn, responseItems: [declared], sourceViewId: next.view_id, sourceViewRevision: next.view_revision,
+    activityStats: { counts: next, item_count: 34, duration_ms: null } };
+  const finished = { ...stream, historyHandoff: next };
+  // 已保存的是模型声明，工具尚未开始。重开时正文和位置用历史，等待状态用本次快照。
+  for (const adopted of [false, true]) {
+    const state = { ...active, toolCalls: { [call]: { ...active.toolCalls[call], adopted } } };
+    const page = { ...committed, responseItems: [{ ...declared, status: "completed" as const,
+      projection: "detail" as const, arguments: "已冻结参数" }] };
+    const view = applyMessageStreamProjection([page], new Map([["stream", state]]), "scope")[0];
+    expect(view.messageStream?.waitingToolCount).toBe(adopted ? 1 : 0);
+    expect(view.responseItems).toMatchObject([{ id: "decl", arguments: "已冻结参数", status: adopted ? "pending" : "running" }]);
+  }
+  expect(stats(turn, active)).toMatchObject({ item_count: 34, counts: { tool_count: 16 } });
+  expect(stats(committed, active)).toMatchObject({ item_count: 34, counts: { tool_count: 16 } });
+  expect(stats(turn, finished)).toMatchObject({ item_count: 35, counts: { tool_count: 16 } });
+  expect(stats({ ...committed, activityStats: { counts: next, item_count: 35, duration_ms: null } }, finished))
+    .toMatchObject({ item_count: 35, counts: { tool_count: 16 } });
 });

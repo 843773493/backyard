@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { TOOL_TIMEOUT_MS, browserRuntimeFailure, normalizeToolResult, withTimeout } from "../browserRuntime.js";
 
 const PLAYWRIGHT_ACTION_TIMEOUT_RESERVE_MS = 250;
@@ -16,12 +17,17 @@ export const SENSITIVE_FORM_SELECTOR = [
 
 // 标签页的 ref 索引只保存当前可定位项；清空索引不能让已发出的编号重新指向其他元素。
 // 在 await 前预留本次最多需要的连续编号，摘要与元素检查共用同一分配入口。
-const nextElementRefNumbers = new WeakMap();
+const refNamespaces = new WeakMap();
 
-function reserveElementRefNumbers(refSelectors, count) {
-  const firstElementRefNumber = nextElementRefNumbers.get(refSelectors) ?? 1;
-  nextElementRefNumbers.set(refSelectors, firstElementRefNumber + count);
-  return firstElementRefNumber;
+function reserveElementRefs(refSelectors, revision, count) {
+  let sequence = refNamespaces.get(refSelectors);
+  if (!sequence) {
+    sequence = { namespace: randomBytes(8).toString("hex"), next: 1 };
+    refNamespaces.set(refSelectors, sequence);
+  }
+  const first = sequence.next;
+  sequence.next += count;
+  return { prefix: `r${revision}_${sequence.namespace}_e`, first };
 }
 
 function configurePlaywrightTimeoutBudget(page, timeoutMs) {
@@ -58,9 +64,6 @@ async function withLocatorAction(label, action) {
 }
 
 export function selectorFor(refSelectors, { ref, selector, fieldPrefix = "" }) {
-  if (selector) {
-    return selector;
-  }
   if (ref) {
     const mapped = refSelectors.get(ref);
     if (!mapped) {
@@ -70,6 +73,7 @@ export function selectorFor(refSelectors, { ref, selector, fieldPrefix = "" }) {
     }
     return typeof mapped === "string" ? mapped : mapped.selector;
   }
+  if (selector) return selector;
   throw new Error(`${fieldPrefix}ref 或 ${fieldPrefix}selector 必须提供一个`);
 }
 
@@ -81,7 +85,7 @@ async function locatorFor(page, refSelectors, target) {
     // selector 等待一次短暂的 DOM 稳定窗口，避免把可恢复的导航竞态
     // 误报成永久失效的元素引用。ref 不在这里自动复用，防止旧 ref
     // 被重新分配给另一个按钮。
-    if (target.selector && typeof page.waitForSelector === "function") {
+    if (!target.ref && target.selector && typeof page.waitForSelector === "function") {
       try {
         await page.waitForSelector(targetSelector, {
           state: "attached",
@@ -117,7 +121,7 @@ export async function runWithStaleSelectorRecovery(
   try {
     return await action();
   } catch (error) {
-    if (!isStaleElementError(error) || !target?.selector || !refreshPage) {
+    if (!isStaleElementError(error) || target?.ref || !target?.selector || !refreshPage) {
       throw error;
     }
     // selector 是稳定的调用意图；readPage 只刷新 ref 索引和文档状态，
@@ -136,8 +140,8 @@ export async function runWithStaleSelectorRecovery(
 }
 
 export async function readBrowserSummary(page, refSelectors, documentRevision = 0) {
-  const firstElementRefNumber = reserveElementRefNumbers(refSelectors, MAX_SUMMARY_ELEMENTS);
-  const result = await page.evaluate(({ revision, firstRefNumber, maxElements, sensitiveSelector }) => {
+  const { prefix, first } = reserveElementRefs(refSelectors, documentRevision, MAX_SUMMARY_ELEMENTS);
+  const result = await page.evaluate(({ revision, prefix, firstRefNumber, maxElements, sensitiveSelector }) => {
     const refAttribute = "data-backyard-ref";
     let nextElementRefNumber = firstRefNumber;
 
@@ -191,8 +195,8 @@ export async function readBrowserSummary(page, refSelectors, documentRevision = 
     const refs = [];
     for (const element of elements) {
       let ref = element.getAttribute(refAttribute);
-      if (!ref || !ref.startsWith(`r${revision}_`)) {
-        ref = `r${revision}_e${nextElementRefNumber++}`;
+      if (!ref || !ref.startsWith(prefix)) {
+        ref = `${prefix}${nextElementRefNumber++}`;
         element.setAttribute(refAttribute, ref);
       }
       refs.push({
@@ -223,7 +227,7 @@ export async function readBrowserSummary(page, refSelectors, documentRevision = 
     };
   }, {
     revision: documentRevision,
-    firstRefNumber: firstElementRefNumber,
+    prefix, firstRefNumber: first,
     sensitiveSelector: SENSITIVE_FORM_SELECTOR,
     maxElements: MAX_SUMMARY_ELEMENTS,
   });
@@ -271,8 +275,8 @@ export async function inspectPageElement(page, refSelectors, { x, y }, documentR
   if (!Number.isFinite(x) || !Number.isFinite(y)) {
     throw new Error(`元素命中坐标必须是有限数字: x=${x}, y=${y}`);
   }
-  const newElementRef = `r${documentRevision}_e${reserveElementRefNumbers(refSelectors, 1)}`;
-  const result = await page.evaluate(({ pointX, pointY, revision, newRef, sensitiveSelector }) => {
+  const { prefix, first } = reserveElementRefs(refSelectors, documentRevision, 1);
+  const result = await page.evaluate(({ pointX, pointY, revision, prefix, newRef, sensitiveSelector }) => {
     const element = document.elementFromPoint(pointX, pointY);
     if (!(element instanceof Element) || element.matches(sensitiveSelector) || element.querySelector(sensitiveSelector)) {
       return null;
@@ -280,7 +284,7 @@ export async function inspectPageElement(page, refSelectors, { x, y }, documentR
 
     const refAttribute = "data-backyard-ref";
     let ref = element.getAttribute(refAttribute);
-    if (!ref || !ref.startsWith(`r${revision}_`)) {
+    if (!ref || !ref.startsWith(prefix)) {
       ref = newRef;
       element.setAttribute(refAttribute, ref);
     }
@@ -519,7 +523,7 @@ export async function inspectPageElement(page, refSelectors, { x, y }, documentR
       },
       innerText: element.textContent || "",
     };
-  }, { pointX: x, pointY: y, revision: documentRevision, newRef: newElementRef, sensitiveSelector: SENSITIVE_FORM_SELECTOR });
+  }, { pointX: x, pointY: y, revision: documentRevision, prefix, newRef: `${prefix}${first}`, sensitiveSelector: SENSITIVE_FORM_SELECTOR });
 
   if (result) {
     refSelectors.set(result.ref, { selector: result.selector, documentRevision });

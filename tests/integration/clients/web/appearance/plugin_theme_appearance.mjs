@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { parse as parseJsonc, modify, applyEdits } from 'jsonc-parser';
+import { paneSample } from '../../../../support/workbench/scenarios/pane_appearance.mjs';
+import { saveAppearanceSettings } from './appearanceSettings.mjs';
+import { parse as parseJsonc } from 'jsonc-parser';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { testControl } from '../../../../support/e2e_control/browser_client.mjs';
@@ -95,7 +97,7 @@ const colorsAt = locator => locator.evaluate(node => {
   for (let ancestor = node; ancestor; ancestor = ancestor.parentElement ?? ancestor.getRootNode().host) {
     const { backgroundColor, backgroundImage } = getComputedStyle(ancestor);
     if (backgroundColor !== 'rgba(0, 0, 0, 0)' || backgroundImage !== 'none') {
-      backgrounds.push({ backgroundColor, backgroundImage });
+      backgrounds.push({ element: ancestor.className, backgroundColor, backgroundImage });
     }
   }
   return { text: node.textContent.trim(), color, borderBottomColor, outlineColor, outlineStyle, backgrounds, bounds };
@@ -491,33 +493,7 @@ try {
     assert.deepEqual(await receipt.jsonValue(), { type: 'backyard-mcp-oauth-callback:v1', code: 'fixture-code', state: 'fixture-state' });
     result.standaloneEntrypoints = { colors, startupRetry: true, callbackDelivered: true, orphanCallback: true };
   } finally { await standalone.close(); }
-  const saveAppearance = async (update, settingsEditor, nativeSettings = {}) => {
-    const read = async () => (await readSavedSettings(page))['/User/settings.json'];
-    const original = await read();
-    assert.equal(typeof original, 'string', '缺少用户设置正文');
-    await page.evaluate(async () => { await globalThis.workbench.commands.executeCommand('workbench.action.openSettingsJson'); });
-    const editor = page.locator('.editor-group-container.active .monaco-editor:visible').last();
-    await editor.locator('.view-lines').click();
-    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-    const current = parseJsonc(original)['backyard.appearance'] ?? {};
-    let edited = applyEdits(original, modify(original, ['backyard.appearance'], update(current), {}));
-    if (settingsEditor !== undefined) edited = applyEdits(edited, modify(edited, ['workbench.settings.editor'], settingsEditor, {}));
-    for (const [key, value] of Object.entries(nativeSettings)) edited = applyEdits(edited, modify(edited, [key], value, {}));
-    const marker = `theme-settings-edit-${result.settingsEdits.length + 1}`;
-    edited += `\n// ${marker}\n`;
-    const evidence = { original, edited };
-    result.settingsEdits.push(evidence);
-    // 走原生粘贴，避免合成键入触发 JSON 编辑器的自动补括号。
-    await page.evaluate(value => navigator.clipboard.writeText(value), edited);
-    await page.keyboard.press('ControlOrMeta+A');
-    await page.keyboard.press('ControlOrMeta+V');
-    await expect(editor.locator('.view-lines')).toContainText(marker);
-    await page.evaluate(async () => { await globalThis.workbench.commands.executeCommand('workbench.action.files.save'); });
-    // 以实际保存的原文为证据，不为每次编辑再复制两遍剪贴板。
-    await expect.poll(async () => (evidence.actual = await read())?.replaceAll('\r\n', '\n'))
-      .toBe(edited.replaceAll('\r\n', '\n'));
-    await page.evaluate(async () => { await globalThis.workbench.commands.executeCommand('workbench.action.closeActiveEditor'); });
-  };
+  const saveAppearance = (...args) => saveAppearanceSettings(page, result, ...args);
   result.phase = 'select';
   await choose(true);
   await expect(root).toHaveClass(/backyard-plugin-theme/);
@@ -541,8 +517,16 @@ try {
     await expect(thread.locator('#interruptButton')).toBeHidden({ timeout: 60000 });
   }
   const codeContrast = async () => {
-    const ratios = await Promise.all(['code:not(pre code)', 'pre code'].map(async selector =>
-      contrast(await colorsAt(thread.locator(`.chat-response-bubble.chat-markdown ${selector}`).last()))));
+    const ratios = await Promise.all(['code:not(pre code)', 'pre code'].map(async selector => {
+      // 最终历史替换流式 DOM 时，已经脱离文档的节点没有可测量样式。
+      const code = thread.locator(`.chat-response-bubble.chat-markdown ${selector}`).last();
+      let sample;
+      await expect.poll(async () => {
+        sample = await colorsAt(code);
+        return sample.bounds.width > 0 && sample.bounds.height > 0 && Boolean(sample.color);
+      }).toBe(true);
+      return contrast(sample);
+    }));
     assert(ratios.every(ratio => ratio >= 4.5), `Markdown 行内代码与代码块的对比度 ${ratios}`);
     return ratios;
   };
@@ -688,8 +672,13 @@ try {
     await expect(thread).toBeVisible();
     result.readingGlass = "preview, apply, shared editor filter, restore";
   }
-  const threadBackdrop = (await colorsAt(thread.locator('.native-thread-picker'))).backgrounds[0];
-  assert.equal(threadBackdrop.backgroundImage, active.background, '会话标题与壁纸之间不应有额外的遮挡底面');
+  // 标题自身有半透明阅读底色。单独查标题之后的遮挡和标题实际合成对比度。
+  const picker = thread.locator('.native-thread-picker');
+  result.threadTitle = await paneSample(picker, input.artifacts, 'thread-title');
+  const [toolbar, threadBackdrop] = (await colorsAt(picker)).backgrounds;
+  assert.equal(toolbar.element, 'native-thread-toolbar');
+  assert.match(toolbar.backgroundColor, /(?:\/ |, )0\.\d+\)$/);
+  assert.equal(threadBackdrop.backgroundImage, active.background, `会话标题与壁纸之间不应有额外的遮挡底面 ${JSON.stringify(threadBackdrop)}`);
   const activityColors = await colorsAt(thread.locator('.chat-activity-summary').first());
   const inputColors = await thread.locator('.new-chat-input-area').evaluate(node => {
     const textarea = node.querySelector('textarea');
@@ -711,7 +700,16 @@ try {
   assert(inputContrast >= 4.5 && activityContrast >= 4.5, JSON.stringify({ inputColors, inputContrast, activityContrast }));
   result.conversationContrast = { inputColors, inputContrast, activityColors, activityContrast };
   await expect(page.locator('.part.editor .editor-group-container > .title > .tabs-and-actions-container')).toHaveCSS('background-color', 'rgba(16, 54, 73, 0.13)');
-  await expect(page.locator('.part.editor .tab.active > .tab-fill')).toHaveCSS('background-color', 'rgba(199, 234, 255, 0.53)');
+  const alpineManifest = parseJsonc(await readFile('plugins/alpine-lake/plugin.jsonc', 'utf8'));
+  const alpineTheme = alpineManifest.plugins.flatMap(plugin => plugin.contributes.themes).find(theme => theme.id === 'alpine-lake');
+  const editorTab = alpineTheme.colors['modernEditorTab.activeBackground'];
+  assert.match(editorTab, /^#[a-f0-9]{8}$/i);
+  const tabColor = await page.evaluate(color => {
+    const probe = document.createElement('span');
+    probe.style.backgroundColor = color;
+    return probe.style.backgroundColor;
+  }, editorTab);
+  await expect(page.locator('.part.editor .tab.active > .tab-fill')).toHaveCSS('background-color', tabColor);
   result.workbenchClasses = await root.getAttribute('class');
   result.surfaces = await page.locator('.part.sidebar, .part.titlebar, .part.activitybar, .activitybar .action-item.checked .active-item-indicator, .new-chat-input-area').evaluateAll(nodes => nodes.map(node => ({
     className: node.className, background: getComputedStyle(node).backgroundColor, tint: getComputedStyle(node).backgroundImage, blur: getComputedStyle(node).backdropFilter,
@@ -1075,6 +1073,7 @@ try {
     await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.view.extensions'));
     await selectPluginScope(page, 'gateway');
     await themeRow.locator('.name').dblclick();
+    await expect(themeStatus).toContainText('雪峰溪谷 · Snowy Valley');
     await openAppearance();
     await expect(themePicker).toHaveText('雪峰溪谷 · Snowy Valley');
     await choosePluginTheme('雪山湖泊 · Alpine Lake');

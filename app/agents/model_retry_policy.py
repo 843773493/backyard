@@ -187,6 +187,7 @@ class ModelAttempt:
     previous_dispatch: bool = False
     dispatched: bool = False
     visible_text: bool = False
+    tool_adopted: bool = False
     response_rejected: bool = False
     retry_error: Exception | None = None
 
@@ -206,8 +207,12 @@ class ModelAttempt:
             self.started_at = self.cooldown.clock()
         self.sends += 1
 
+    @property
+    def committed_output(self) -> bool:
+        return self.visible_text or self.tool_adopted
+
     def can_retry(self) -> bool:
-        return not self.visible_text and (self.admission is None or self.cooldown.can_retry(self.admission))
+        return not self.committed_output and (self.admission is None or self.cooldown.can_retry(self.admission))
 
     def settle(self, *, accepted: bool, error: Exception | None) -> None:
         if self.admission is not None:

@@ -144,6 +144,12 @@ class ResourceActivationBodyStore:
             )
             if visible_refs is not None:
                 versions = tuple(v for v in versions if (v.contribution_id, v.revision) in visible_refs)
+                # Rewind 可回到尚未派发的检查点；此时按原重建合同安装当前获准来源。
+                if versions and not self._storage.executions.has_confirmed_dispatch(
+                    current.connection, assembly_id=cut_id, session_id=versions[0].session_id,
+                    thread_id=versions[0].thread_id,
+                ):
+                    return ()
             return self.read_versions(
                 current.connection, (current.session_id, current.thread_id), checkpoint_ns, source_id, cut_id,
                 versions, history=include_history,
@@ -202,7 +208,7 @@ class ResourceActivationBodyStore:
         self, connection: sqlite3.Connection, scope: tuple[str, str], checkpoint_ns: str,
         source_id: str, version: AppliedSourceVersion,
     ) -> object:
-        owner_session, owner_thread, revision = version.session_id, version.thread_id, version.revision
+        owner_session, owner_thread, revision = version.session_id, version.thread_id, version.rendered_revision or version.revision
         ref = DetailRef(owner_session, owner_thread, RESOURCE_BODY_OWNER,
                         resource_body_detail_id(checkpoint_ns, revision))
         try:

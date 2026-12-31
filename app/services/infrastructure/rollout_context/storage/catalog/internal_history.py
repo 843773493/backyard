@@ -69,11 +69,13 @@ _SURVIVOR_SQL = load_sql(
 
 _COORDINATES_SQL = load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/activity_coordinates.sql",
-).format(survivor=_SURVIVOR_SQL)
+).format(survivor=_SURVIVOR_SQL, group_stats=load_sql(
+    "app.services.infrastructure.rollout_context.storage", "migrations/history/activity_group_stats.sql",
+))
 
 
 def _response_coordinates(connection: sqlite3.Connection, view_id: str, execution_id: str,
-    snapshot_upper: int, item_ids: tuple[str, ...]) -> dict[str, dict[str, object]]:
+    snapshot_upper: int, item_ids: tuple[str, ...], missing_ids: tuple[str, ...]) -> dict[str, dict[str, object]]:
     """只在 SQLite 派生真实段首与组首，不加载正文、不以当前页首作为身份。"""
     candidates = f"""WITH page_candidates AS MATERIALIZED (
         SELECT :view_id AS view_id,membership.logical_item_ordinal,item.item_id,item.projection_manifest_json
@@ -87,13 +89,17 @@ def _response_coordinates(connection: sqlite3.Connection, view_id: str, executio
     )"""
     rows = connection.execute(candidates + _CARRIERS_SQL + _COORDINATES_SQL, {
         "view_id":view_id,"execution_id":execution_id,"snapshot_upper":snapshot_upper,
-        "coordinate_items":json.dumps(item_ids),
+        "coordinate_items":json.dumps(item_ids), "missing_item_ids":json.dumps(missing_ids),
     })
     result: dict[str, dict[str, object]] = {}
-    for item_id, segment, group, kind in rows:
-        coordinates = {"process_segment_item_id":segment}
+    for item_id, segment, group, kind, tools, thoughts, subcalls in rows:
+        coordinates: dict[str, object] = {"process_segment_item_id":segment}
         if kind in {"reasoning","reasoning_summary","reasoning_encrypted","tool_call","tool_result"}:
             coordinates["activity_group_item_id"] = group
+            if tools is not None:
+                coordinates["group_counts"] = {
+                    "tool_count": tools, "reasoning_count": thoughts, "subcall_count": subcalls,
+                }
         result[item_id] = coordinates
     return result
 
@@ -564,7 +570,7 @@ class InternalExecutionHistoryMixin:
                 continue
             coordinate_items.setdefault(row[2], []).append(item_id)
         for coordinate_execution, ids in coordinate_items.items():
-            coordinates.update(_response_coordinates(connection, view_id, coordinate_execution, snapshot_upper, tuple(ids)))
+            coordinates.update(_response_coordinates(connection, view_id, coordinate_execution, snapshot_upper, tuple(ids), tuple(gaps)))
         terminal_results = {
             execution_id: read_terminal_result(connection, execution_id=execution_id, turn_id=None)
             for execution_id in dict.fromkeys(row[2] for row in selected)

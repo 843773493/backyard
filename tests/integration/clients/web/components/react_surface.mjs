@@ -26,7 +26,7 @@ try {
       react: join(scope.projectRoot, "src/clients/web/node_modules/react"),
       "react-dom": join(scope.projectRoot, "src/clients/web/node_modules/react-dom"),
     } },
-    oxc: { jsx: { runtime: "automatic" } },
+    oxc: { decorator: { legacy: true }, jsx: { runtime: "automatic" } },
     // 首次挂载前固定共享 React 依赖，避免迟到预构建使同页持有两份模块实例。
     optimizeDeps: { entries: [join(dirname(file), "react_surface_harness.html")],
       include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"] },

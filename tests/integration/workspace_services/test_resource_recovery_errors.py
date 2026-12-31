@@ -52,8 +52,8 @@ async def test_real_recovery_preserves_completed_failure_and_original_unknown_le
         await owner.recover(ids)
         grant = owner._transport.issue_transport_grant
 
-        async def lost_grant(resource_id: str, *, owner_revision: int, association: str | None):
-            await grant(resource_id, owner_revision=owner_revision, association=association)
+        async def lost_grant(resource_id: str, *, owner_revision: int):
+            await grant(resource_id, owner_revision=owner_revision)
             raise ConnectionError("真实授权已签发，原回执未交付")
 
         record = owner._store.get(failed)

@@ -34,7 +34,7 @@ def test_async_network_failure_keeps_service_unavailable_and_unknown_after_resta
     caplog: pytest.LogCaptureFixture, resource_http, browser_plugin_client: BrowserPluginClient,
     terminal_plugin_client: TerminalPluginClient, kind: str, error_type: type[httpx.RequestError],
 ) -> None:
-    created = resource_api_client.post(f"/api/v1/resources/{kind}s", json={"session_id": SESSION_A})
+    created = resource_api_client.post(f"/api/v1/resources/{kind}s", json={"session_id": SESSION_A, "thread_id": THREAD_A})
     assert created.status_code == 200, created.text
     resource = created.json()["data"]
     rid = resource["resource_id"]
@@ -58,14 +58,14 @@ def test_async_network_failure_keeps_service_unavailable_and_unknown_after_resta
     bundle.restart()
     observed = resource_api_client.get(f"/api/v1/resources/{rid}").json()["data"]
     assert observed["reconciliation_status"] == "unknown"
-    assert observed["available_actions"] == (["stop", "terminal-appearance"] if kind == "terminal" else ["stop"])
+    assert observed["available_actions"] == (["stop", "delete", "terminal-appearance"] if kind == "terminal" else ["stop", "delete"])
     assert observed["error"] == failed.json()["detail"]
     pending, = bundle.leases.leases_for_resource(rid)
     assert pending.status == "reconcile_required"
     stale = resource_api_client.post(f"/api/v1/resources/{rid}/stop", json={"expected_revision": 1})
     assert stale.status_code == 409, stale.text
     denied = resource_api_client.post(f"/api/v1/resources/{rid}/transport-grant", json={
-        "expected_revision": observed["owner_revision"], "thread": observed["source_thread"],
+        "expected_revision": observed["owner_revision"],
     })
     assert denied.status_code == 409, denied.text
     assert len(attempts) == 1
@@ -243,13 +243,13 @@ def test_browser_api_real_operation_lease_uses_trace_and_exact_thread(
 ) -> None:
     resource = _create_browser_resource(resource_api_client)
     resource_id = resource["resource_id"]
-    assert resource["thread_associations"] == [{"session_id": SESSION_A, "thread_id": CHILD_THREAD_A}]
+    assert resource["source_thread"] == {"session_id": SESSION_A, "thread_id": CHILD_THREAD_A}
     observed: list[tuple[str, str]] = []
     perform = browser_owner_bundle.transport.perform
 
     async def checked(resource_id: str, action: str, payload: dict[str, object], *, actor: str) -> dict[str, object]:
         lease, = browser_owner_bundle.leases.leases_for_resource(resource_id)
-        assert lease.holder_thread_id == CHILD_THREAD_A
+        assert lease.holder_thread_id is None and lease.holder_session_id is None
         observed.append((lease.turn_stream_id, lease.operation_id))
         return await perform(resource_id, action, payload, actor=actor)
 
@@ -258,10 +258,10 @@ def test_browser_api_real_operation_lease_uses_trace_and_exact_thread(
         "action": "read", "expected_revision": 1,
         "thread": {"session_id": SESSION_A, "thread_id": THREAD_A},
     })
-    assert rejected.status_code == 409
+    assert rejected.status_code == 422
     assert observed == []
     receipt = resource_api_client.post(f"/api/v1/resources/{resource_id}/browser-operation", json={
-        "action": "read", "expected_revision": 1, "thread": resource["source_thread"],
+        "action": "read", "expected_revision": 1,
     })
     assert receipt.status_code == 200, receipt.text
     request_id = receipt.headers["X-Request-ID"]
@@ -276,10 +276,8 @@ def test_browser_owner_api_union_grant_promote_and_unassociated_delete(resource_
     resource_id = resource["resource_id"]
     listed = resource_api_client.get("/api/v1/resources").json()["data"]["items"]
     assert [item["resource_id"] for item in listed] == [resource_id]
-    missing = resource_api_client.post(f"/api/v1/resources/{resource_id}/transport-grant", json={"expected_revision": 1})
-    assert missing.status_code == 409
     granted = resource_api_client.post(f"/api/v1/resources/{resource_id}/transport-grant", json={
-        "expected_revision": 1, "thread": resource["source_thread"],
+        "expected_revision": 1,
     })
     assert granted.status_code == 200, granted.text
     grant = granted.json()["data"]
@@ -288,14 +286,8 @@ def test_browser_owner_api_union_grant_promote_and_unassociated_delete(resource_
     assert grant["service"]["service_id"] == "socket"
     assert grant["download_service"] == {**grant["service"], "service_id": "http"}
     promoted = resource_api_client.post(f"/api/v1/resources/{resource_id}/promote", json={"expected_revision": 1}).json()["data"]
-    detached = resource_api_client.post(f"/api/v1/resources/{resource_id}/detach", json={
-        "expected_revision": promoted["owner_revision"], "thread": resource["source_thread"],
-    })
-    assert detached.status_code == 200, detached.text
-    owner = detached.json()["data"]
-    assert owner["retention_scope"] == "workspace"
-    assert owner["thread_associations"] == []
-    assert owner["reclaim_at"] is None
+    owner = promoted
+    assert owner["retention_scope"] == "workspace" and owner["source_thread"] == resource["source_thread"]
     deleted = resource_api_client.post(f"/api/v1/resources/{resource_id}/delete", json={"expected_revision": owner["owner_revision"]})
     assert deleted.status_code == 200, deleted.text
     assert deleted.json()["data"]["status"] == "deleted"
@@ -309,7 +301,7 @@ def test_owner_api_preserves_live_browser_title_and_terminal_title(
     resource_id = resource["resource_id"]
     browser_owner_bundle.transport.records[resource_id]["title"] = "当前页面标题"
     terminal_response = resource_api_client.post("/api/v1/resources/terminals", json={
-        "session_id": SESSION_A, "title": "用户 Shell",
+        "retention_scope": "workspace", "title": "用户 Shell",
     })
     assert terminal_response.status_code == 200, terminal_response.text
     terminal_id = terminal_response.json()["data"]["resource_id"]
@@ -337,7 +329,7 @@ def test_failed_transition_receipt_blocks_following_operation(
         "error": "页面转换后状态未核实 token=test-transition-credential", "operation_outcome": "failed",
         "browser": browser_owner_bundle.transport.records[resource_id],
     })
-    command = {"action": "freeze", "expected_revision": 1, "thread": resource["source_thread"]}
+    command = {"action": "freeze", "expected_revision": 1}
     failed = resource_api_client.post(f"/api/v1/resources/{resource_id}/browser-operation", json=command)
     assert failed.status_code == 500, failed.text
     discovered = resource_api_client.get(f"/api/v1/resources/{resource_id}").json()["data"]
@@ -345,7 +337,7 @@ def test_failed_transition_receipt_blocks_following_operation(
     assert "页面转换后状态未核实" in discovered["error"] and "test-transition-credential" not in discovered["error"]
     assert discovered["metadata"]["resource_state"] == state
     assert discovered["reconciliation_status"] == "unknown"
-    assert discovered["available_actions"] == ["stop"]
+    assert discovered["available_actions"] == ["stop", "delete"]
     rejected = resource_api_client.post(f"/api/v1/resources/{resource_id}/browser-operation", json={**command, "action": "run"})
     assert rejected.status_code == 409, rejected.text
     assert len(browser_owner_bundle.transport.calls) == 1
@@ -368,7 +360,7 @@ def test_lost_browser_action_receipt_keeps_native_error_in_diagnostics(
     error = URLError(native) if wrapped else native
     browser_owner_bundle.transport.failure = error
     failed = resource_api_client.post(f"/api/v1/resources/{resource_id}/browser-operation", json={
-        "action": "run", "expected_revision": 1, "thread": resource["source_thread"], "payload": {},
+        "action": "run", "expected_revision": 1, "payload": {},
     })
     assert failed.status_code == 503
     detail = failed.json()["detail"]
@@ -388,14 +380,14 @@ def test_lost_browser_action_receipt_keeps_native_error_in_diagnostics(
     item = observed.json()["data"]
     assert item["error"] == detail
     assert item["reconciliation_status"] == "unknown"
-    assert item["available_actions"] == ["stop"]
+    assert item["available_actions"] == ["stop", "delete"]
     assert listed.json()["data"]["items"] == [item]
     assert len(browser_owner_bundle.transport.calls) == 1
     pending, = browser_owner_bundle.leases.leases_for_resource(resource_id)
     assert pending.status == "reconcile_required"
 
     rejected = resource_api_client.post(f"/api/v1/resources/{resource_id}/browser-operation", json={
-        "action": "run", "expected_revision": item["owner_revision"], "thread": item["source_thread"],
+        "action": "run", "expected_revision": item["owner_revision"],
     })
     assert rejected.status_code == 409, rejected.text
     assert len(browser_owner_bundle.transport.calls) == 1
@@ -416,7 +408,7 @@ def test_transport_failure_preserves_api_route_without_treating_it_as_native_pat
 
     resource_http(rejected)
     monkeypatch.setattr(browser_owner_bundle.transport, "perform", browser_plugin_client.perform)
-    command = {"action": "read", "expected_revision": 1, "thread": resource["source_thread"]}
+    command = {"action": "read", "expected_revision": 1}
     failed = resource_api_client.post(f"/api/v1/resources/{resource_id}/browser-operation", json=command)
     assert failed.status_code == 500, failed.text
     assert failed.headers["X-Request-ID"]
@@ -431,7 +423,7 @@ def test_transport_failure_preserves_api_route_without_treating_it_as_native_pat
     observed = resource_api_client.get(f"/api/v1/resources/{resource_id}").json()["data"]
     assert observed["error"] == detail
     assert observed["reconciliation_status"] == "unknown"
-    assert observed["available_actions"] == ["stop"]
+    assert observed["available_actions"] == ["stop", "delete"]
     assert attempted == [f"{RESOURCE_SERVICE_URLS['browser']}/api/browsers/{resource_id}/read?package_version=0.1.0&workspace_id={WORKSPACE_ID}"]
     pending, = browser_owner_bundle.leases.leases_for_resource(resource_id)
     assert pending.status == "reconcile_required"
@@ -457,7 +449,7 @@ def test_transport_timeout_api_preserves_recovery_details_and_durable_unknown(
     resource_http(timed_out)
     monkeypatch.setattr(browser_owner_bundle.transport, "perform", browser_plugin_client.perform)
     command = {"action": "run", "payload": {"timeoutMs": 25},
-               "expected_revision": resource["owner_revision"], "thread": resource["source_thread"]}
+               "expected_revision": resource["owner_revision"]}
     failed = resource_api_client.post(f"/api/v1/resources/{resource_id}/browser-operation", json=command)
     assert failed.status_code == 408, failed.text
     detail = failed.json()["detail"]
@@ -471,7 +463,7 @@ def test_transport_timeout_api_preserves_recovery_details_and_durable_unknown(
     observed = resource_api_client.get(f"/api/v1/resources/{resource_id}").json()["data"]
     assert observed["error"] == detail
     assert observed["reconciliation_status"] == "unknown"
-    assert observed["available_actions"] == ["stop"]
+    assert observed["available_actions"] == ["stop", "delete"]
     pending, = browser_owner_bundle.leases.leases_for_resource(resource_id)
     assert pending.status == "reconcile_required"
     rejected = resource_api_client.post(f"/api/v1/resources/{resource_id}/browser-operation", json=command)
@@ -479,7 +471,7 @@ def test_transport_timeout_api_preserves_recovery_details_and_durable_unknown(
     assert attempted == [f"{RESOURCE_SERVICE_URLS['browser']}/api/browsers/{resource_id}/run?package_version=0.1.0&workspace_id={WORKSPACE_ID}"]
 
 
-def test_browser_api_delete_rejects_thread_association_without_side_effects(
+def test_browser_api_delete_rejects_stale_revision_without_side_effects(
     resource_api_client: TestClient, browser_owner_bundle: BrowserOwnerFixture, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     created = _create_browser_resource(resource_api_client)
@@ -491,8 +483,8 @@ def test_browser_api_delete_rejects_thread_association_without_side_effects(
     assert associated["kind"] == "browser"
     assert associated["status"] == "running"
     assert associated["reconciliation_status"] == "verified"
-    assert associated["thread_associations"] == [created["source_thread"]]
-    assert "delete" not in associated["available_actions"]
+    assert associated["source_thread"] == created["source_thread"]
+    assert "delete" in associated["available_actions"]
 
     transport_revision = browser_owner_bundle.transport.records[resource_id]["transport_owner_revision"]
     transport_status = browser_owner_bundle.transport.records[resource_id]["status"]
@@ -506,7 +498,7 @@ def test_browser_api_delete_rejects_thread_association_without_side_effects(
     monkeypatch.setattr(browser_owner_bundle.transport, "delete_resource", record_delete)
     rejected = resource_api_client.post(
         f"/api/v1/resources/{resource_id}/delete",
-        json={"expected_revision": associated["owner_revision"]},
+        json={"expected_revision": associated["owner_revision"] + 1},
     )
     assert rejected.status_code == 409, rejected.text
 
@@ -520,27 +512,16 @@ def test_browser_api_delete_rejects_thread_association_without_side_effects(
     assert browser_owner_bundle.transport.deleted == []
     assert browser_owner_bundle.leases.leases_for_resource(resource_id) == []
 
-    association = associated["thread_associations"][0]
-    detached_response = resource_api_client.post(
-        f"/api/v1/resources/{resource_id}/detach",
-        json={"expected_revision": associated["owner_revision"], "thread": association},
-    )
-    assert detached_response.status_code == 200, detached_response.text
-    detached = detached_response.json()["data"]
-    assert detached["thread_associations"] == []
-    assert "delete" in detached["available_actions"]
-    assert detached["owner_revision"] == associated["owner_revision"] + 1
-    assert browser_owner_bundle.transport.records[resource_id]["transport_owner_revision"] == detached["owner_revision"]
 
     deleted_response = resource_api_client.post(
         f"/api/v1/resources/{resource_id}/delete",
-        json={"expected_revision": detached["owner_revision"]},
+        json={"expected_revision": associated["owner_revision"]},
     )
     assert deleted_response.status_code == 200, deleted_response.text
     deleted = deleted_response.json()["data"]
     assert deleted["status"] == "deleted"
-    assert deleted["thread_associations"] == []
-    assert deleted["owner_revision"] == detached["owner_revision"] + 1
+    assert "thread_associations" not in deleted
+    assert deleted["owner_revision"] == associated["owner_revision"] + 1
     assert browser_owner_bundle.transport.records[resource_id]["transport_owner_revision"] == deleted["owner_revision"]
     assert browser_owner_bundle.transport.records[resource_id]["status"] == "deleted"
     assert delete_calls == [resource_id]
@@ -549,3 +530,17 @@ def test_browser_api_delete_rejects_thread_association_without_side_effects(
     listed = resource_api_client.get("/api/v1/resources", params={"kind": "browser"})
     assert listed.status_code == 200, listed.text
     assert listed.json()["data"]["items"] == []
+
+
+@pytest.mark.parametrize("kind", ["terminal", "browser"])
+def test_explicit_session_resolves_main_but_workspace_creation_has_no_source(resource_api_client: TestClient, kind: str):
+    url = f"/api/v1/resources/{kind}s"
+    main = resource_api_client.post(url, json={"session_id": SESSION_A})
+    assert main.status_code == 200, main.text
+    assert main.json()["data"]["source_thread"] == {"session_id": SESSION_A, "thread_id": THREAD_A}
+    workspace = resource_api_client.post(url, json={"retention_scope": "workspace"})
+    assert workspace.status_code == 200, workspace.text
+    assert workspace.json()["data"].get("source_thread") is None
+    for invalid in ({}, {"thread_id": CHILD_THREAD_A}, {"session_id": SESSION_A, "retention_scope": "workspace"}):
+        assert resource_api_client.post(url, json=invalid).status_code == 422
+    assert len(resource_api_client.get("/api/v1/resources").json()["data"]["items"]) == 2

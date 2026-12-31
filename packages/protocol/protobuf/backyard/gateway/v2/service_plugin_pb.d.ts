@@ -2145,6 +2145,11 @@ export declare type PluginSlotStatusDTO = Message<"backyard.gateway.v2.PluginSlo
    * @generated from field: optional string operation_id = 14;
    */
   operationId?: string | undefined;
+
+  /**
+   * @generated from field: optional string binding_uri = 15;
+   */
+  bindingUri?: string | undefined;
 };
 
 /**

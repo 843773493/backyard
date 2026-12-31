@@ -79,14 +79,13 @@ class SessionStopService:
         async with self._sessions.session_read_admission(session_id):
             await self._sessions.resolve_thread(session_id, thread_id)
         if payload.action in {"pause", "resume"}:
-            async with self._jobs.thread_input_admission(session_id, thread_id):
-                result = await self._jobs.control_thread_advancement(
-                    session_id, thread_id, action=payload.action,
-                    expected_execution_id=payload.expected_execution_id if isinstance(payload, ThreadResumeControlRequest) else None,
-                    expected_pause_id=payload.expected_pause_id if isinstance(payload, ThreadResumeControlRequest) else None,
-                    operation_id=payload.operation_id if isinstance(payload, ThreadActivityControlRequest) else None,
-                    resume_execution=self._resume_execution,
-                )
+            result = await self._jobs.control_thread_advancement(
+                session_id, thread_id, action=payload.action,
+                expected_execution_id=payload.expected_execution_id if isinstance(payload, ThreadResumeControlRequest) else None,
+                expected_pause_id=payload.expected_pause_id if isinstance(payload, ThreadResumeControlRequest) else None,
+                operation_id=payload.operation_id if isinstance(payload, ThreadActivityControlRequest) else None,
+                resume_execution=self._resume_execution,
+            )
             self._advancement_changed()
             return result
         if isinstance(payload, ThreadActivityControlRequest):

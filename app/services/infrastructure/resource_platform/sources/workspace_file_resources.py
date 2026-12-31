@@ -69,6 +69,7 @@ class WorkspaceSkillDirectoryEntry:
     uri: str
     source_id: str
     entry_identity: str
+    distribution_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +88,7 @@ class _SkillDirectoryHandle:
     scope_id: str | None
     declared_entries: tuple[str, ...] | None
     uri_prefix: str
+    distribution_id: str | None
 
 
 @dataclass(slots=True, eq=False)
@@ -99,7 +101,7 @@ class FileSourceObservation:
     activated: asyncio.Event = field(default_factory=asyncio.Event)
     changed: asyncio.Event = field(default_factory=asyncio.Event)
     events: asyncio.Queue[WorkspaceFileChangeBatch] = field(default_factory=lambda: asyncio.Queue(maxsize=FILE_WATCH_QUEUE_SIZE))
-    subscriptions: dict[Path, asyncio.Task[None]] = field(default_factory=dict)
+    subscriptions: dict[tuple[Path, ...], asyncio.Task[None]] = field(default_factory=dict)
     task: asyncio.Task[None] | None = None
     next_poll_at: float | None = None
 
@@ -158,8 +160,10 @@ class WorkspaceFileResourceRegistry:
         self._gateway_instruction_home = gateway_instruction_home.absolute() if gateway_instruction_home is not None else None
         bundled_root = self._project_root / "resources" / "skills"
         self._bundled_skills_root = bundled_root.absolute()
+        self._distribution_id: str | None = None
         self._reconciler = SourceReconciler()
         self._file_handles_by_uri: dict[str, ObservedSourceHandle] = {}
+        self._entry_uris: dict[str, str] = {}
         self._snapshots: dict[str, WorkspaceFileResourceSnapshot] = {}
         self._skill_directories: dict[str, _SkillDirectoryHandle] = {}
         self._skill_directory_snapshots: dict[str, WorkspaceSkillDirectorySnapshot] = {}
@@ -215,11 +219,7 @@ class WorkspaceFileResourceRegistry:
             path = path.resolve()
             if not path.is_file() and path.exists():
                 raise mark_source_rejection(RuntimeError(f"工作区资源路径不是文件: uri={uri}"))
-        if any(
-            registered_uri != uri
-            and handle.descriptor.entry_identity == entry_identity
-            for registered_uri, handle in tuple(self._file_handles_by_uri.items())
-        ):
+        if self._entry_uris.get(entry_identity, uri) != uri:
             raise mark_source_rejection(ValueError(f"文件来源 entry_identity 冲突: entry_identity={entry_identity}"))
         allowed_root = self._gateway_instruction_home or self._allowed_root_for(path, reference=uri)
         handle = ObservedSourceHandle(
@@ -234,6 +234,7 @@ class WorkspaceFileResourceRegistry:
             allow_missing=optional,
         )
         self._reconciler.bind_handle(handle)
+        self._entry_uris[entry_identity] = uri
         self._file_handles_by_uri[uri] = handle
         snapshot = self._read_via_reconciler(uri)
         previous = self._snapshots.get(uri)
@@ -286,13 +287,17 @@ class WorkspaceFileResourceRegistry:
         except KeyError as error:
             raise KeyError(f"工作区资源尚未注册: uri={uri}") from error
 
+    def has_inline_skill(self, uri: str, distribution_id: str) -> bool:
+        snapshot = self._snapshots.get(uri)
+        return self._distribution_id == distribution_id and snapshot is not None and snapshot.available and snapshot.exists
+
     def observed_revision(self, source_id: str) -> ObservedSourceRevision:
         """向语义图提供原 reconciler 的 accepted 值，不暴露读取 handle。"""
         return self._reconciler.observed_revision(source_id)
 
     def register_skill_directory(
         self, *, root: Path, scope: str, scope_id: str | None,
-        declared_entries: tuple[str, ...] | None = None,
+        declared_entries: tuple[str, ...] | None = None, distribution_id: str | None = None,
     ) -> WorkspaceSkillDirectorySnapshot:
         """登记固定一层边界；后续发现仅由共享 watcher 的 dirty 事件触发。"""
         expected_roots = (
@@ -308,13 +313,17 @@ class WorkspaceFileResourceRegistry:
         expected_root = expected_roots.get(scope)
         if not codex and (expected_root is None or root != expected_root.absolute()):
             raise ValueError(f"Skill 目录必须是已知固定根: scope={scope}")
+        if scope == "inline":
+            if self._distribution_id is not None and self._distribution_id != distribution_id:
+                raise ValueError("运行期间发行身份变更，须重新加载内置 Skill")
+            self._distribution_id = distribution_id
         uri_prefix = CODEX_WORKSPACE_SKILL_URI_PREFIX if codex else ""
         identity_fields = [scope, scope_id, declared_entries]
         if uri_prefix:
             identity_fields.append(uri_prefix)
         identity = json.dumps(identity_fields, ensure_ascii=False, separators=(",", ":"))
         directory_id = "skill-directory:" + hashlib.sha256(identity.encode()).hexdigest()
-        handle = _SkillDirectoryHandle(root, scope, scope_id, declared_entries, uri_prefix)
+        handle = _SkillDirectoryHandle(root, scope, scope_id, declared_entries, uri_prefix, distribution_id)
         existing = self._skill_directories.get(directory_id)
         if existing is not None:
             if existing != handle:
@@ -335,7 +344,8 @@ class WorkspaceFileResourceRegistry:
         return self._skill_directory_snapshots[directory_id]
 
     def _reconcile_skill_directory(
-        self, directory_id: str, handle: _SkillDirectoryHandle,
+        self, directory_id: str, handle: _SkillDirectoryHandle, *,
+        changed: set[Path] | None = None, watch_ready: bool = False,
     ) -> WorkspaceSkillDirectorySnapshot:
         previous = self._skill_directory_snapshots.get(directory_id)
         entries: list[WorkspaceSkillDirectoryEntry] = []
@@ -352,7 +362,12 @@ class WorkspaceFileResourceRegistry:
                 raise mark_source_rejection(ValueError(f"Skill 固定根越出已知允许根: {reference}"))
             if root.exists() and not root.is_dir():
                 raise mark_source_rejection(RuntimeError(f"Skill 根路径不是目录: {reference}"))
-            if handle.declared_entries is not None:
+            # 已知条目的变更只复核对应一级目录。根替换、溢出和错误恢复仍完整枚举。
+            if changed is not None and previous is not None and previous.available:
+                candidates = tuple(sorted(changed))
+                entries.extend(entry for entry in previous.entries if entry.path.parent not in changed)
+                entry_watch_roots.extend(path for path in self._skill_entry_watch_roots[directory_id] if path not in changed)
+            elif handle.declared_entries is not None:
                 if not root.is_dir():
                     raise mark_source_rejection(RuntimeError(f"发行包内置 Skill 根目录不存在: {reference}"))
                 candidates = tuple(root / name for name in handle.declared_entries)
@@ -377,7 +392,7 @@ class WorkspaceFileResourceRegistry:
                     descriptor = self.source_descriptor_for_uri(uri)
                     if (descriptor.source_id, descriptor.entry_identity) != (source_id, entry_identity):
                         raise mark_source_rejection(ValueError(f"Skill 文件来源 owner identity 绑定冲突: uri={uri}"))
-                    self.refresh(uri)
+                    self.refresh(uri, watch_ready=watch_ready)
                 else:
                     self._bind_file(
                         uri=uri,
@@ -386,8 +401,16 @@ class WorkspaceFileResourceRegistry:
                         entry_identity=entry_identity,
                     )
                 entries.append(WorkspaceSkillDirectoryEntry(
-                    entry_dir.name, path, uri, source_id, entry_identity,
+                    entry_dir.name, path, uri, source_id, entry_identity, handle.distribution_id,
                 ))
+            if changed is not None:
+                if handle.declared_entries is None:
+                    entries.sort(key=lambda entry: entry.path)
+                    entry_watch_roots.sort()
+                else:
+                    order = {name: index for index, name in enumerate(handle.declared_entries)}
+                    entries.sort(key=lambda entry: order[entry.name])
+                    entry_watch_roots.sort(key=lambda path: order[path.name])
         except OSError as failure:
             error = failure_detail(
                 failure, stage="skill-directory-read",
@@ -424,18 +447,18 @@ class WorkspaceFileResourceRegistry:
         return snapshot
 
 
-    def refresh(self, uri: str) -> WorkspaceFileResourceSnapshot:
+    def refresh(self, uri: str, *, watch_ready: bool = False) -> WorkspaceFileResourceSnapshot:
         if uri not in self._file_handles_by_uri:
             raise KeyError(f"工作区资源尚未注册: uri={uri}")
-        snapshot = self._read_via_reconciler(uri)
+        snapshot = self._read_via_reconciler(uri, watch_ready=watch_ready)
         previous = self._snapshots.get(uri)
         self._snapshots[uri] = snapshot
         self._publish_observation(uri, previous, snapshot)
         return snapshot
 
-    def _read_via_reconciler(self, uri: str) -> WorkspaceFileResourceSnapshot:
+    def _read_via_reconciler(self, uri: str, *, watch_ready: bool = False) -> WorkspaceFileResourceSnapshot:
         """消费原来源 owner 的已观察事实；可选缺失与空文件保持独立 revision。"""
-        revision = self._reconciler.reconcile(self.source_id_for_uri(uri))
+        revision = self._reconciler.reconcile(self.source_id_for_uri(uri), watch_ready=watch_ready)
         return WorkspaceFileResourceSnapshot(
             uri=uri,
             revision=revision.revision or None,
@@ -523,7 +546,7 @@ class WorkspaceFileResourceRegistry:
             raise RuntimeError("文件观察候选不属于当前 owner")
         observation.check_running()
         # 来源读取是同步的；与代次切换在同一事件循环步内完成，不接受旧代次迟到事件。
-        self.reconcile()
+        self.reconcile(watch_ready=self._observation is None and observation.policy.uses_events)
         if self._observation is not None:
             self._observation.activated.clear()
         self._observation = observation
@@ -531,14 +554,14 @@ class WorkspaceFileResourceRegistry:
         observation.next_poll_at = asyncio.get_running_loop().time() + interval if interval is not None else None
         observation.activated.set()
 
-    def reconcile(self) -> None:
+    def reconcile(self, *, watch_ready: bool = False) -> None:
         """监听、周期、初始和手动更新共用同一来源读取及发布链路。"""
         skill_uris = {entry.uri for directory in self._skill_directory_snapshots.values() for entry in directory.entries}
         for uri in tuple(self._file_handles_by_uri):
             if uri not in skill_uris:
-                self.refresh(uri)
+                self.refresh(uri, watch_ready=watch_ready)
         for directory_id, handle in tuple(self._skill_directories.items()):
-            self._reconcile_skill_directory(directory_id, handle)
+            self._reconcile_skill_directory(directory_id, handle, watch_ready=watch_ready)
         self._watch_unavailable = False
 
     def check_running(self) -> None:
@@ -579,11 +602,14 @@ class WorkspaceFileResourceRegistry:
         try:
             await self._sync_watch_subscriptions(observation, publish=False)
             observation.ready.set()
+            sync_roots = True
             while True:
                 await observation.activated.wait()
                 if observation is not self._observation:
                     continue
-                await self._sync_watch_subscriptions(observation)
+                if sync_roots:
+                    await self._sync_watch_subscriptions(observation)
+                sync_roots = True
                 batch = await self._next_watch_event(observation)
                 if observation is not self._observation:
                     continue
@@ -605,22 +631,27 @@ class WorkspaceFileResourceRegistry:
                             ))
                     else:
                         changed_paths = {Path(change.path) for change in batch.changes}
-                        dirty_directories = tuple(
-                            directory_id for directory_id, handle in tuple(self._skill_directories.items())
-                            if batch.overflow or self._watch_unavailable or any(
-                                handle.root.is_relative_to(path)
-                                or (path.is_relative_to(handle.root) and (
-                                    len(path.relative_to(handle.root).parts) <= 1
-                                    or (len(path.relative_to(handle.root).parts) == 2 and path.name == "SKILL.md")
-                                ))
+                        reconcile_all_files = batch.overflow or self._watch_unavailable
+                        dirty_directories: dict[str, set[Path] | None] = {}
+                        for directory_id, handle in tuple(self._skill_directories.items()):
+                            if reconcile_all_files or any(handle.root.is_relative_to(path) for path in changed_paths):
+                                dirty_directories[directory_id] = None
+                                continue
+                            dirty = {
+                                path if path.parent == handle.root else path.parent
                                 for path in changed_paths
-                            )
-                        )
+                                if path.parent == handle.root or (
+                                    path.parent.parent == handle.root and path.name == "SKILL.md"
+                                )
+                            }
+                            if handle.declared_entries is not None:
+                                dirty.intersection_update(handle.root / name for name in handle.declared_entries)
+                            if dirty:
+                                dirty_directories[directory_id] = dirty
                         skill_uris = {
                             entry.uri for directory_id in dirty_directories
                             for entry in self.skill_directory_snapshot(directory_id).entries
                         }
-                        reconcile_all_files = batch.overflow or self._watch_unavailable
                         for uri, handle in tuple(self._file_handles_by_uri.items()):
                             if uri in skill_uris:
                                 continue
@@ -629,11 +660,15 @@ class WorkspaceFileResourceRegistry:
                                 path.is_relative_to(changed) for changed in changed_paths
                             ):
                                 self.refresh(uri)
-                        for directory_id in dirty_directories:
+                        for directory_id, changed in dirty_directories.items():
                             if observation is not self._observation:
                                 break
-                            directory = self._reconcile_skill_directory(directory_id, self._skill_directories[directory_id])
+                            directory = self._reconcile_skill_directory(
+                                directory_id, self._skill_directories[directory_id], changed=changed,
+                            )
                             for entry in directory.entries:
+                                if changed is not None and entry.path.parent not in changed:
+                                    continue
                                 snapshot = self.snapshot(entry.uri)
                                 await observe_phase(entry.uri, "workspace.source.watch.published", details={
                                     "revision": snapshot.revision, "available": snapshot.available,
@@ -641,6 +676,9 @@ class WorkspaceFileResourceRegistry:
                                     "subscriber_ids": self._observation_channel.subscriber_ids,
                                 })
                         if observation is self._observation:
+                            # 单文件编辑没有改变监听范围。目录登记变化另有 changed 通知。
+                            sync_roots = (reconcile_all_files or not changed_paths
+                                          or any(path.name != "SKILL.md" for path in changed_paths))
                             self._watch_unavailable = False
         finally:
             subscriptions = tuple(observation.subscriptions.values())
@@ -668,8 +706,11 @@ class WorkspaceFileResourceRegistry:
                 observation.next_poll_at = asyncio.get_running_loop().time() + interval
                 return None
             if config_task in done:
+                if batch_task in done:
+                    # 保留并发到达的登记通知，普通正文事件不会重建监听计划。
+                    return batch_task.result()
                 observation.changed.clear()
-                return batch_task.result() if batch_task in done else WorkspaceFileChangeBatch()
+                return WorkspaceFileChangeBatch()
             return batch_task.result()
         finally:
             pending = tuple(task for task in (batch_task, config_task) if not task.done())
@@ -683,27 +724,25 @@ class WorkspaceFileResourceRegistry:
         while True:
             # 注册目录可能较深，逐段解析路径不能占用执行与观察共用的事件循环。
             desired = await asyncio.to_thread(self._desired_watch_roots) if observation.policy.uses_events else set()
-            added: list[Path] = []
-            for root in sorted(desired):
-                task = observation.subscriptions.get(root)
+            added = []
+            for group in sorted(desired):
+                task = observation.subscriptions.get(group)
                 if task is not None and not task.done():
                     continue
                 if task is not None:
                     task.result()
-                task = asyncio.create_task(
-                    self._pump_watch_root(root, observation),
-                    name=f"backyard-resource-watch:{root}",
+                observation.subscriptions[group] = asyncio.create_task(
+                    self._pump_watch_roots(group, observation),
+                    name=f"backyard-resource-watch:{group[0]}:{len(group)}",
                 )
-                observation.subscriptions[root] = task
-                added.append(root)
-            if added:
+                added.append(group)
+            for group in added:
                 await self._watch_service.wait_until_ready(
-                    tuple(added), change_filter=self._watch_filter,
+                    group, change_filter=self._watch_filter, grouped=True,
                 )
-                for root in added:
-                    task = observation.subscriptions[root]
-                    if task.done():
-                        task.result()
+                task = observation.subscriptions[group]
+                if task.done():
+                    task.result()
 
             stale_keys = set(observation.subscriptions) - desired
             stale_tasks = [observation.subscriptions.pop(key) for key in stale_keys]
@@ -718,7 +757,8 @@ class WorkspaceFileResourceRegistry:
             if added:
                 # 父目录启动期间编译线程可能刚登记子目录。等这些监听一起就绪，
                 # 避免按父目录读一遍，随即又按同一批子目录重读。
-                ready.update(added)
+                # 旧组关闭时可能有尚未送达的去抖事件。交接后用句柄元数据复核整个换组范围。
+                ready.update(path for group in added for path in group)
                 continue
             if not ready:
                 return
@@ -739,18 +779,21 @@ class WorkspaceFileResourceRegistry:
             }
             for uri, handle in tuple(self._file_handles_by_uri.items()):
                 if uri not in skill_uris and self._handle_path(handle).parent in ready:
-                    self.refresh(uri)
+                    self.refresh(uri, watch_ready=True)
             for directory_id, handle in affected:
-                self._reconcile_skill_directory(directory_id, handle)
+                changed = None if any(handle.root.is_relative_to(root) for root in ready) else {
+                    root for root in ready if root.parent == handle.root
+                }
+                self._reconcile_skill_directory(directory_id, handle, changed=changed, watch_ready=True)
             ready.clear()
 
-    async def _pump_watch_root(self, root: Path, observation: FileSourceObservation) -> None:
+    async def _pump_watch_roots(self, roots: tuple[Path, ...], observation: FileSourceObservation) -> None:
         # subscribe_roots 已在首次交付前等候 ready；整批就绪由订阅同步入口确认。
-        async with aclosing(self._watch_service.subscribe_roots((root,), change_filter=self._watch_filter)) as batches:
+        async with aclosing(self._watch_service.subscribe_roots(roots, change_filter=self._watch_filter, grouped=True)) as batches:
             async for batch in batches:
                 await observation.events.put(batch)
 
-    def _desired_watch_roots(self) -> set[Path]:
+    def _desired_watch_roots(self) -> set[tuple[Path, ...]]:
         candidates: dict[Path, set[Path]] = {}
 
         def add_parents(directory: Path, boundary: Path) -> None:
@@ -777,7 +820,15 @@ class WorkspaceFileResourceRegistry:
                 resolved = path.resolve()
                 if any(resolved.is_relative_to(boundary) for boundary in boundaries):
                     roots.add(resolved)
-        return roots
+        # 一个 Skill 根的一级目录共用原生浅监听，父目录独立保留以观察根替换。
+        groups = set()
+        for entries in tuple(self._skill_entry_watch_roots.values()):
+            group = tuple(sorted(roots.intersection(entries)))
+            if group:
+                groups.add(group)
+                roots.difference_update(group)
+        groups.update((root,) for root in roots)
+        return groups
 
     def _is_relevant_change(self, change: WorkspaceFileChange) -> bool:
         """在 watcher 入队/溢出判断前屏蔽与已登记来源无关的文件事件。"""

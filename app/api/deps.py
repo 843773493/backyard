@@ -85,7 +85,7 @@ from app.services.infrastructure.workspace_service import WorkspaceService
 from app.services.infrastructure.workspace_state_store import WorkspaceActivityService
 from app.services.orchestration.agent_execution_service import AgentExecutionService
 from app.services.orchestration.communication.service import SessionCommunicationService
-from app.services.orchestration.execution_step.approval import ToolApprovalService
+from app.services.orchestration.execution.approval import ToolApprovalService
 from app.services.orchestration.persistent_tasks.runtime import PersistentTaskRuntime
 from app.services.orchestration.session_messages import SessionMessageOrchestrator
 from app.services.orchestration.session_stop import SessionStopService

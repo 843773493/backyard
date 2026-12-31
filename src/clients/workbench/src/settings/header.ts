@@ -51,7 +51,7 @@ export class SettingsContextHeader extends Disposable {
       status.append(summary, this.statusDetail, this.warning);
       const inheritance = document.createElement('div');
       status.append(inheritance);
-      this.inheritance = this._register(new ReactSurface(inheritance, [configurationStyles, treeStyles], diagnostic => this.log.error(diagnostic)));
+      this.inheritance = this._register(this.instantiation.createInstance(ReactSurface, inheritance, [configurationStyles, treeStyles], diagnostic => this.log.error(diagnostic)));
       const location = { ...source.location };
       this._register(this.instantiation.createInstance(Link, status, { label: t('settings.editor.sourceLocations'), href: '#' }, {
         opener: () => this.run(async () => {

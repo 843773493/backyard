@@ -62,7 +62,8 @@ from tests.support.session_catalog_owner import fixture_catalog_scope
 async def _restart_during_recovery(case: CommunicationCase, session: str, accepted: dict) -> dict:
     """第一次在业务窗口杀进程，第二次在启动恢复写完权威终态后退出。"""
     await asyncio.to_thread(terminate_process, case.backend.process, force=True)
-    with ExitStack() as cleanup, pytest.raises(RuntimeError, match=r"后端进程提前退出: .*returncode=68,"):
+    # 目标 Thread 的恢复独立于服务就绪；两个顺序都必须观察到注入的进程退出码。
+    try:
         recovering = await asyncio.to_thread(
             start_backend_process, workspace_root=str(case.workspace), port=case.backend.port,
             log_name="recovery-before-mirror", artifacts_dir=case.artifacts,
@@ -70,7 +71,14 @@ async def _restart_during_recovery(case: CommunicationCase, session: str, accept
             env_overrides={**case.replay.environment, "LITELLM_LOCAL_MODEL_COST_MAP": "true",
                            "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{case.gateway.port}"},
         )
-        cleanup.callback(close_backend_process, recovering)
+    except RuntimeError as error:
+        if "后端进程提前退出:" not in str(error) or "returncode=68," not in str(error):
+            raise
+    else:
+        try:
+            assert await asyncio.to_thread(recovering.process.wait, timeout=20) == 68
+        finally:
+            await asyncio.to_thread(close_backend_process, recovering)
     marker, = [event for event in case.replay.control.events if event["phase"] == "test.recovery.before_mirror"]
     details = marker["details"]
     assert (marker["operation_id"], details["execution"]) == (accepted["job_id"], accepted["execution_id"])
@@ -86,9 +94,14 @@ async def _restart_during_recovery(case: CommunicationCase, session: str, accept
     await case.hard_restart()
     with RolloutCheckpointSaver(sessions) as cold:
         assert cold.execution_terminal_result(admission) == terminal
-    after = await MessageStreamStore(path_resolver=get_session_path_resolver(sessions)).list_events(
-        session_id=session, turn_stream_id=details["stream"],
-    )
+    async with asyncio.timeout(15):
+        while True:
+            after = await MessageStreamStore(path_resolver=get_session_path_resolver(sessions)).list_events(
+                session_id=session, turn_stream_id=details["stream"],
+            )
+            if after and after[-1]["type"] == "stream.failed":
+                break
+            await asyncio.sleep(0.05)
     assert after[:-1] == before and after[-1]["type"] == "stream.failed"
     assert after[-1]["payload"]["terminal_commit_id"] == terminal.commit_id
     case.record("recovery-window", {"marker": marker, "failure": after[-1]})
@@ -215,6 +228,9 @@ async def test_send_once_across_tool_continuation_restart(communication_case: Co
 
     expected = [first, final] if received else [first]
     if window == "sent":
+        async with asyncio.timeout(15):
+            while (await case.client.get(f"/api/v1/jobs/{dispatch['job_id']}")).status_code == 404:
+                await asyncio.sleep(0.05)
         await _completed(case.client, dispatch["job_id"])
         expected.append(final)
     assert sum(event["operation_id"] == scoped_call and event["phase"] == "agent.tool.before_invoke"
@@ -239,8 +255,11 @@ async def test_send_once_across_tool_continuation_restart(communication_case: Co
         items = saver._storage.storage.read_items(source, thread)
         result, = [message for message in project_canonical_items(items, preserve_order=True) if isinstance(message, ToolMessage)]
         assert result.tool_call_id == "send-once"
-        assert json.loads(result.content)["communication_id"] == communication_id
+        assert json.loads(result.content)["result"]["communication_id"] == communication_id
+        notices = [item.item_id for item in items if item.item_id.startswith("item-checkpoint:execution_lost:")]
+        assert notices == ([] if window == "sent" else [f"item-checkpoint:execution_lost:{dispatch['execution_id']}"])
         if final in expected:
+            assert "上一次执行异常中止" not in str(case.request(final)["messages"])
             wire, = [entry for entry in case.request(final)["messages"] if entry["role"] == "tool"]
             assert (wire["tool_call_id"], wire["content"]) == (result.tool_call_id, result.content)
     history = await case.client.post(f"/api/v1/sessions/{source}/history", json={})
@@ -262,6 +281,7 @@ async def test_send_once_across_tool_continuation_restart(communication_case: Co
         messages = case.request(followup)["messages"]
         previous, = [entry for entry in messages if entry["role"] == "tool"]
         assert previous == wire
+        assert str(messages).count("上一次执行异常中止") == 1
         assert sum(entry["role"] == "user" and entry["content"] == "只投递一次" for entry in messages) == 1
         assert Counter(event["operation_id"] for event in control.events if event["phase"] == "model.request_received") == Counter(
             [target_call, *expected, followup]
@@ -488,10 +508,16 @@ async def test_crash_during_tail_recovery_keeps_only_committed_checkpoint(reader
             job_id="next-job", payload="新输入",
         )
     with RolloutCheckpointSaver(sessions) as reopened:
-        first, last = reopened.read_canonical_items(case.session, case.thread)
+        first, notice, last = reopened.read_canonical_items(case.session, case.thread)
         assert first == original
+        assert notice.item_id == f"item-checkpoint:execution_lost:{admission.execution_id}"
+        assert "上一次执行异常中止" in str(notice.payload)
         assert (last.item_id, last.payload) == (following["root_input_item_id"], "新输入")
-        assert json.loads(path.read_bytes()[len(prefix):])["payload"] == "新输入"
+        raw = path.read_bytes()
+        assert raw.startswith(prefix)
+        reminder, user = map(json.loads, raw[len(prefix):].splitlines())
+        assert reminder["item_id"] == notice.item_id
+        assert user["payload"] == "新输入"
 
 
 @pytest.mark.parametrize("order", [("fast", "slow"), ("slow", "fast")])
@@ -546,7 +572,9 @@ async def test_partial_read_batch_after_hard_restart(
     replies = {item["tool_call_id"]: item["content"] for item in results}
     assert "committed-before-restart" in replies["fast"]
     assert "must-not-be-read" not in replies["slow"]
-    assert "aborted" in replies["slow"]
+    assert json.loads(replies["slow"])["error"]["code"] == "tool_not_started"
+    assert str(messages).count("上一次执行异常中止") == 1
+    assert history.json()["data"]["items"][0]["activity_stats"]["counts"]["tool_count"] == 2
     turn, = history.json()["data"]["items"]
     assert turn["activity_stats"]["item_count"] == 3
     assert {item["tool_call_id"]: item.get("tool_outcome") for item in turn["response_items"]

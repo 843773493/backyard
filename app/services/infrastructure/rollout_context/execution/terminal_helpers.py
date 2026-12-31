@@ -83,7 +83,8 @@ def interrupted_tool_receipt(
         "call_item_id": call_item_id, "terminal_commit_id": str(terminal.commit_id),
         "outcome": "not_executed" if undispatched else (
             "not_started" if terminal.outcome == ControlOutcome.EXECUTION_LOST
-            and isinstance(details, dict) and details.get("verified_tool_stream") else "interrupted"
+            and isinstance(details, dict) and details.get("verified_tool_stream")
+            and scoped_tool_call_id(model, raw_id) not in details.get("interrupted_observations", ()) else "interrupted"
         ),
     }
 

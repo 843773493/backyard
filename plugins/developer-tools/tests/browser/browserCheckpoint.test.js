@@ -51,14 +51,15 @@ describe("浏览器检查点的运行时失败", () => {
 describe("浏览器检查点恢复地址", () => {
   test("显式导航不访问已失效的活动页，仍恢复其他页，普通唤醒仍报告故障", async () => {
     const visited = [];
+    let nextId = 0;
     const session = {
       id: "browser_test", record: {}, acquireRuntime: async () => {}, releaseRuntime: async () => {},
-      createRuntimePage: async id => ({
-        goto: async url => { visited.push(url); if (id === "old") throw new Error("旧服务已关闭"); },
-        evaluate: async () => { expect(id).toBe("other"); },
+      createRuntimePage: async () => ({
+        goto: async url => { visited.push(url); if (url.includes("127.0.0.1")) throw new Error("旧服务已关闭"); },
+        evaluate: async () => { expect(visited.at(-1)).toBe("https://example.org/"); },
       }),
-      registerPage: async () => ({}), bindContextPageEvents() {},
-      activatePage: async id => { expect(id).toBe("old"); },
+      registerPage: async () => ({ pageId: `new_${++nextId}` }), bindContextPageEvents() {},
+      activatePage: async id => { expect(id).toBe("new_2"); },
     };
     const checkpoint = { version: 1, browser_id: session.id, active_page_id: "old",
       pages: [{ page_id: "other", url: "https://example.org/" }, { page_id: "old", url: "http://127.0.0.1:42617/" }] };

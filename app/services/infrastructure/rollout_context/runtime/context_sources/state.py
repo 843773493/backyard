@@ -75,9 +75,11 @@ class SourceState:
         if current is not None and (
             current.source_id, current.source_kind, current.name, current.internal_locator,
             current.resource_uri, current.root_placement, current.policy_key,
+            current.replaces_retained_history, current.inherit_cut, current.read_frozen,
         ) != (
             descriptor.source_id, descriptor.source_kind, descriptor.name, descriptor.internal_locator,
             descriptor.resource_uri, descriptor.root_placement, descriptor.policy_key,
+            descriptor.replaces_retained_history, descriptor.inherit_cut, descriptor.read_frozen,
         ):
             raise ValueError(
                 "ContextSourceManager source descriptor 冲突: "

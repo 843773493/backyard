@@ -624,6 +624,7 @@ describe("message stream reducer", () => {
       }));
       expect(state.toolExecutions[0]?.status).toBe("completed");
       expect(state.toolExecutions[0]?.outcome).toBe(item.expected);
+      expect(state.activeState?.outcome).toBe(item.expected);
 
       const parts = messageStreamToResponseItems(state);
       const toolPart = parts.find((part) => part.kind === "tool_call");
@@ -883,7 +884,7 @@ describe("message stream reducer", () => {
     expect(parts[0]?.completion_reason).toBe("user_interrupt");
   });
 
-  test("四个阶段的 snapshot hydration 都保留完整活动实体投影", () => {
+  test("snapshot hydration 保留活动实体与未确认的执行结果", () => {
     const cases = [
       {
         phase: "reasoning",
@@ -906,6 +907,12 @@ describe("message stream reducer", () => {
         activeState: { kind: "tool_execution", phase: "running", entity_id: "exec_1", status: "running" },
         blocks: [],
         tool_executions: [{ tool_execution_id: "exec_1", tool_call_id: "call_1", tool_name: "shell", status: "running" }],
+      },
+      {
+        phase: "tool_execution",
+        activeState: { kind: "tool_execution", phase: "stopping", entity_id: "exec_1", status: "completed", outcome: "outcome_unknown" },
+        blocks: [],
+        tool_executions: [{ tool_execution_id: "exec_1", tool_call_id: "call_1", tool_name: "shell", status: "completed", outcome: "outcome_unknown" }],
       },
     ] satisfies Array<Record<string, unknown>>;
 
@@ -930,6 +937,7 @@ describe("message stream reducer", () => {
       expect(state.activeState?.phase).toBe(
         (item.activeState as { phase: string }).phase,
       );
+      expect(state.activeState?.outcome).toBe(state.toolExecutions[0]?.outcome);
       expect(state.blocks.length + Object.keys(state.toolCalls).length + state.toolExecutions.length).toBeGreaterThan(0);
     }
   });
@@ -2035,6 +2043,7 @@ describe("active state kind 对齐", () => {
     "phase",
     "entity_id",
     "status",
+    "outcome",
     "last_kind",
     "last_phase",
     "reason",
@@ -2316,6 +2325,7 @@ describe("active state kind 对齐", () => {
       tool_call_id: "c1",
       tool_invocation_id: "inv1",
       status: "completed",
+      outcome: "success",
     });
 
     const snapshotState = activeStateOf(snapshotOf(3, {
@@ -2326,6 +2336,7 @@ describe("active state kind 对齐", () => {
       tool_call_id: "c1",
       tool_invocation_id: "inv1",
       status: "completed",
+      outcome: "success",
     }));
     for (const field of FIELDS) {
       expect(activeStateOf(state)?.[field] ?? null).toBe(snapshotState?.[field] ?? null);
@@ -2675,6 +2686,7 @@ describe("active_state 越界写入收口", () => {
     "tool_invocation_id",
     "tool_attempt_id",
     "status",
+    "outcome",
     "last_kind",
     "last_phase",
     "reason",

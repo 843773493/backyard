@@ -18,7 +18,6 @@ from app.agents.tools.terminal import (
     create_exec_command_tool,
     create_write_stdin_tool,
 )
-from app.services.business.workspace_resources.records import ThreadRef
 from tests.harness.python.developer_tools_gateway import (
     DeveloperToolsGateway,
     developer_tools_gateway_for_workspace,
@@ -164,15 +163,6 @@ async def test_lost_creation_receipt_recovers_completed_command(
     assert (gateway.context.workspace_root / "launch-receipt").read_text() == "started\n"
     assert not owner._leases.leases_for_resource(rid)
     revision = current["owner_revision"]
-    assert type(revision) is int
-    binding = context.thread_binding
-    assert binding is not None
-    detached = await owner.command(
-        rid, action="detach", expected_revision=revision, thread=ThreadRef(
-            session_id=binding.session_id, thread_id=binding.thread_id,
-        ), holder_id="request:independent-detach", operation_id="independent-detach",
-    )
-    revision = detached["owner_revision"]
     assert type(revision) is int
     await owner.command(rid, action="delete", expected_revision=revision,
                         holder_id="request:independent-delete", operation_id="independent-delete")

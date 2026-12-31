@@ -312,6 +312,8 @@ class RolloutInternalConvergenceMixin:
             execution_id=execution_id, outcome=outcome,
         )
 
+        if outcome == ControlOutcome.EXECUTION_LOST and not derived and interrupt is None and not checkpoint_ns:
+            self._record_execution_loss(connection, session_id, thread_id, execution_id, failure)
         last_item_row = connection.execute(
             "SELECT last_item_sequence FROM database_meta WHERE singleton_id = 1"
         ).fetchone()

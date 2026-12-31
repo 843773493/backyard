@@ -37,8 +37,8 @@ class BrowserTransportFake:
             "status": "running", "reconciliation_status": "verified",
             "transport_owner_revision": owner_revision,
             "created_at": "2026-10-05T00:00:00Z", "updated_at": "2026-10-05T00:00:00Z",
-            "active_page_id": "page_internal", "pages": [{
-                "page_id": "page_internal", "title": "Example", "url": "https://example.test", "active": True,
+            "active_page_id": "page_" + browser_id.removeprefix("browser_"), "pages": [{
+                "page_id": "page_" + browser_id.removeprefix("browser_"), "title": "Example", "url": "https://example.test", "active": True,
             }], **options,
         }
         return dict(self.records[browser_id])
@@ -65,12 +65,11 @@ class BrowserTransportFake:
         return dict(self.records[resource_id])
 
     async def sync_owner_revision(
-        self, resource_id: str, owner_revision: int, *, for_stop: bool,
-        retained_associations: list[str | None] | None = None,
+        self, resource_id: str, owner_revision: int, *, for_stop: bool, for_delete: bool = False,
     ) -> None:
         self.records[resource_id]["transport_owner_revision"] = owner_revision
 
-    async def issue_transport_grant(self, resource_id: str, *, owner_revision: int, association: str | None) -> dict[str, object]:
+    async def issue_transport_grant(self, resource_id: str, *, owner_revision: int) -> dict[str, object]:
         assert self.records[resource_id]["transport_owner_revision"] == owner_revision
         instance = {
             "gateway_id": "gateway_00000000000040008000000000000001", "workspace_id": WORKSPACE_ID,

@@ -305,7 +305,7 @@ async def test_repeated_same_argument_subcalls_get_distinct_stable_operation_ids
             assert "private-secret" not in json.dumps(records)
             assert [item["sequence"] for item in records] == list(range(len(records)))
 
-        async def prepare_tool_execution(self, _model_call_id):
+        async def prepare_tool_execution(self, _model_call_id, _tool_call_id):
             return None
 
         async def record_tool_subcall(self, *values):
@@ -358,7 +358,7 @@ async def test_same_parent_tool_call_id_in_later_model_call_gets_new_subcall_ide
             assert "private-secret" not in json.dumps(records)
             assert [item["sequence"] for item in records] == list(range(len(records)))
 
-        async def prepare_tool_execution(self, _model_call_id):
+        async def prepare_tool_execution(self, _model_call_id, _tool_call_id):
             return None
 
         async def record_tool_subcall(self, *values):
@@ -598,7 +598,12 @@ async def test_disabled_tool_is_not_started_and_parallel_child_cancellation_is_p
         content="", response_metadata={"model_call_id": "019bca51-0199-7381-8b63-e9d44c0e94f5"},
         tool_calls=[{
             "name": "run_code",
-            "args": {"code": 'import asyncio\nawait asyncio.gather(*[call(name, args) for name, args in [("lookup", {"value": 1}), ("cancel_once", {})]])'},
+            "args": {"code": """import asyncio
+async def probe():
+    ok, failed = await asyncio.gather(call("lookup", {"value": 1}), call("cancel_once", {}))
+    return {"value": ok["result"], "code": failed["error"]["code"]}
+await probe()
+"""},
             "id": "parent", "type": "tool_call",
         }],
     )]}
@@ -611,8 +616,11 @@ async def test_disabled_tool_is_not_started_and_parallel_child_cancellation_is_p
         request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
     )
 
-    assert json.loads(result.content)["status"] == "partial"
-    assert json.loads(result.content)["error"]["affected"][0]["error"]["code"] == "aborted"
+    report = json.loads(result.content)
+    assert report["status"] == "partial"
+    assert report["result"] == {"value": "1", "code": "aborted"}
+    assert report["error"]["succeeded"] == 1
+    assert report["error"]["affected"][0]["error"]["code"] == "aborted"
     assert calls == [1]
 
 
@@ -629,7 +637,7 @@ async def test_parent_cancellation_records_every_started_parallel_child_terminal
             assert "private-secret" not in json.dumps(records)
             assert [item["sequence"] for item in records] == list(range(len(records)))
 
-        async def prepare_tool_execution(self, _model_call_id):
+        async def prepare_tool_execution(self, _model_call_id, _tool_call_id):
             return None
 
         async def record_tool_subcall(self, *values):
@@ -682,7 +690,8 @@ async def test_parent_cancellation_records_every_started_parallel_child_terminal
     assert sorted(event[2] for event in terminal) == [0, 1]
 
 
-async def test_pause_between_programmatic_calls_blocks_the_next_child_until_resume(program_pool):
+@pytest.mark.parametrize("interrupt", [False, True])
+async def test_pause_between_programmatic_calls_blocks_next_child(program_pool, interrupt):
     import asyncio
 
     pause = ExecutionPause()
@@ -698,7 +707,7 @@ async def test_pause_between_programmatic_calls_blocks_the_next_child_until_resu
             first_finished.set()
         return value
 
-    context = ToolInvocationContext(program_pool=program_pool, thread_binding=ThreadRuntimeBinding(
+    context = ToolInvocationContext(program_pool=program_pool, tool_timeout_seconds=0.5, thread_binding=ThreadRuntimeBinding(
         "session", "thr_00000000400070008000000000000002",
     ))
     run_code = create_run_code_tool(invocation_context=context)
@@ -723,9 +732,19 @@ async def test_pause_between_programmatic_calls_blocks_the_next_child_until_resu
             request, lambda child: node._execute_tool_async(child, "tool_calls", child.runtime.config),
         ))
         await asyncio.wait_for(first_finished.wait(), timeout=1)
-        await asyncio.sleep(0)
+        await asyncio.wait_for(pause.wait_state_change("pausing"), timeout=1)
+        assert pause.state == "paused"
+        # 超过工具的整个执行预算，静止等待不能消耗父调用的时间。
+        await asyncio.sleep(0.65)
         assert calls == [1]
         assert not task.done()
+        if interrupt:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            pause.resume()
+            assert calls == [1]
+            return
         pause.resume()
         result = await asyncio.wait_for(task, timeout=1)
 
@@ -778,7 +797,7 @@ async def test_subcall_events_and_settings_receipt_keep_only_public_fields(progr
             assert "private-secret" not in json.dumps(records)
             assert [item["sequence"] for item in records] == list(range(len(records)))
 
-        async def prepare_tool_execution(self, _model_call_id):
+        async def prepare_tool_execution(self, _model_call_id, _tool_call_id):
             return None
 
         async def record_tool_subcall(self, *values):

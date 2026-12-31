@@ -18,7 +18,7 @@ from app.schemas.event import (
 )
 from app.services.infrastructure.session_trace.recorder import TraceEventRecorder
 from app.services.infrastructure.session_trace.store import TraceEventStore
-from app.services.orchestration.execution_step.stream_bindings import StepEventPublisher
+from app.services.orchestration.execution.stream_bindings import ExecutionEventPublisher
 from app.services.orchestration.message_stream.trace_observer import (
     MessageStreamTraceObserver,
 )
@@ -81,7 +81,7 @@ async def test_trace_records_block_boundaries_without_persisting_fragments(trace
     store, directory = trace_event_store_factory(session_id)
     bus = JobEventBus()
     recorder = TraceEventRecorder(bus=bus, store=store)
-    publisher = StepEventPublisher(bus, job_id="trace_stream", agent_id="default")
+    publisher = ExecutionEventPublisher(bus, job_id="trace_stream", agent_id="default")
     observer = MessageStreamTraceObserver(publisher.publish)
 
     def files():
@@ -175,7 +175,7 @@ async def test_recorder_resolves_lifecycle_event_without_job_created_mapping(
                      "dispatch": running_job_dispatch_snapshot(session_id, main_thread_id, "job_direct", queued_job_count=0, queue_snapshot_version=1)},
             agent_id="job_service",
         )
-        publisher = StepEventPublisher(bus, job_id="job_direct", agent_id="default")
+        publisher = ExecutionEventPublisher(bus, job_id="job_direct", agent_id="default")
         for event_type, payload in step_event_flow:
             await publisher.publish(event_type, payload)
         await bus.publish(

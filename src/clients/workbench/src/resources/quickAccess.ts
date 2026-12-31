@@ -487,9 +487,7 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
           this.restore(run, value);
           return;
         }
-        const thread = selected.action === 'attach' && run.thread?.owner.gatewayId === owner.gatewayId && run.thread.owner.workspaceId === owner.workspaceId
-          ? { session_id: run.thread.session_id, thread_id: run.thread.thread_id } : undefined;
-        await this.commands.executeCommand(resourceActionCommand(selected.action), { owner, resource, thread });
+        await this.commands.executeCommand(resourceActionCommand(selected.action), { owner, resource });
       });
   }
   private report(operation: Promise<unknown>): void { void operation.catch(cause => this.notifications.error(cause)); }

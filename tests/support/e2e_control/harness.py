@@ -377,6 +377,19 @@ class E2ETestControlHarness:
         if action == "release":
             self.release(cast(str, request["operation_id"]), cast(str, request["phase"]))
             return None
+        if action == "plan_responses":
+            from app.testing.model_stream import build_cassette, responses_frames
+
+            model = cast(str, request["model"])
+            responses = cast(list[list[dict[str, object]]], request["outputs"])
+            interactions = [build_cassette(
+                asset_id="planned-responses", model=model, url=cast(str, request["url"]), protocol="openai_responses_sse",
+                frames=responses_frames(response_id=f"resp-{index}", model=model, output=output),
+            ).raw["interactions"][0] for index, output in enumerate(responses)]
+            return self.plan_model_calls(
+                cast(str, request["session_id"]), cast(str, request["thread_id"]),
+                [{**interaction, "protocol": "openai_responses_sse"} for interaction in interactions],
+            )
         if action == "plan_chat":
             from app.testing.model_stream import build_cassette, chat_completion_frames
 

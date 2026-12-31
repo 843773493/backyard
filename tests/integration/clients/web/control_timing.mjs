@@ -18,7 +18,7 @@ const summary = samples => Object.fromEntries(Object.keys(samples[0].ms).map(key
 }));
 
 export async function measureControls({ result, api, pages, section, session, threadRoot, control,
-  responseAt, modelRequest, chooseInterrupt, controlEvents, run, turnFor, endpoint }) {
+  responseAt, modelRequest, chooseInterrupt, controlEvents, run, turnFor, checkControlContrast, artifact, endpoint }) {
   const [, action, load] = process.env.BACKYARD_STEERING_SCENARIO.split('-');
   const pause = action === 'pause';
   const thread = session.thread_id, page = pages[0];
@@ -58,6 +58,165 @@ export async function measureControls({ result, api, pages, section, session, th
   const job = id => api('/api/v1/jobs/' + id);
   const read = id => ({ id, name: 'read_file', arguments: { path: 'README.md', max_lines: 1 } });
   const details = result.controlMeasurement = { action, load, samples: [], clock: 'Unix ms, same host' };
+
+  if (load === 'tools' || load === 'overlap') {
+    const overlap = load === 'overlap';
+    result.phase = 'control-pause-tools';
+    const ids = ['control-a', 'control-b', 'control-c', 'control-d', 'control-e'];
+    const gates = await Promise.all(ids.slice(0, 2).map(id => hold(id, 'control.read')));
+    const tools = ids.map((id, index) => {
+        if (index === 2) return {id, name: 'write_file', arguments: {file_path: 'pause-once.txt', content: 'once'}};
+        const call = read(id);
+        call.arguments.timeout_ms = 30000;
+        return call;
+    });
+    const answer = '五项工具都已结算。';
+    const requests = overlap ? await testControl({
+      action: 'plan_responses', session_id: session.session_id, thread_id: thread, model: 'fixture-responses',
+      url: endpoint + '/responses', outputs: [
+        tools.map(call => ({type: 'function_call', id: 'fc-' + call.id, call_id: call.id, name: call.name,
+          status: 'completed', arguments: JSON.stringify(call.arguments)})),
+        [{type: 'message', id: 'msg-final', role: 'assistant', status: 'completed',
+          content: [{type: 'output_text', text: answer, annotations: []}]}],
+      ],
+    }) : await plan([{label: 'five-tools', calls: tools}, {label: 'after-tools', text: answer}]);
+    const tail = overlap ? await hold(requests[0], 'model.response_frame/14') : null;
+    await submit('同时读取两次，再执行写入和后续两次读取。');
+    await Promise.all(gates.map(gate => gate.wait()));
+    if (tail) {
+      await tail.wait();
+      result.phase = 'overlap-two-running';
+      await expect(send(page)).toHaveAttribute('aria-label', '暂停');
+      await send(page).click();
+      for (const target of pages) await expect(section(target)).toContainText('正在暂停，等待模型和 2 个工具结束');
+      const previous = await api(control);
+      if (!pause) {
+        result.phase = 'overlap-interrupt';
+        await send(page).click({button: 'right'});
+        const menu = page.getByRole('menu', {name: '执行控制', exact: true});
+        const receipt = page.waitForResponse(commandResponse);
+        await menu.getByRole('menuitem', {name: '打断', exact: true}).click();
+        const stopped = await (await receipt).json();
+        details.interruptResponse = stopped;
+        expect(stopped.data, JSON.stringify(stopped)).toBeTruthy();
+        expect(stopped.data.interrupt_receipt.execution_id).toBe(previous.execution_id);
+        details.interruption = stopped.data.interrupt_receipt;
+        await Promise.all([...gates, tail].map(gate => gate.release()));
+        await waitIdle();
+        for (const target of pages) {
+          await expect(section(target).locator('[data-status-kind="user-interrupted"], [data-status-kind="cancelled"]').first()).toBeVisible();
+        }
+        const finished = await events();
+        expect(calls(finished)).toEqual(requests.slice(0, 1));
+        for (const id of ids.slice(2)) expect(matches(finished, id, 'control.return')).toHaveLength(0);
+        return;
+      }
+      await send(pages[1]).click();
+      await expect(send(page)).toHaveAttribute('aria-label', '暂停');
+      await gates[0].release();
+      await observation(ids[0], 'control.return');
+      details.previous = previous;
+    }
+    await expect(send(page)).toHaveAttribute('aria-label', '暂停');
+    await send(page).click();
+    for (const target of pages) {
+      await expect(section(target)).toContainText(overlap ? '正在暂停，等待模型和 1 个工具结束' : '正在暂停，等待 2 个工具结束');
+      await expect(send(target)).toHaveAttribute('aria-label', '继续');
+    }
+    const group = section(page).locator('.chat-activity-group').last();
+    const heading = group.locator(':scope > button');
+    if (await heading.getAttribute('aria-expanded') !== 'true') await heading.press('Enter');
+    const rows = group.locator('.chat-tool-row');
+    if (tail) {
+      result.phase = 'overlap-four';
+      await expect(rows).toHaveCount(4);
+      await expect(rows.filter({hasText: '等待执行'})).toHaveCount(1);
+      await expect(rows.filter({hasText: '参数生成中'})).toHaveCount(1);
+      await expect(group.locator('.is-complete .chat-live-activity-duration')).toHaveCount(1);
+      await expect(group.locator('.is-active .chat-live-activity-duration')).toHaveCount(1);
+      await expect(heading).toContainText('工具 4');
+      details.four = await heading.innerText();
+      await page.screenshot({path: artifact('tools-four.png')});
+      await tail.release();
+    }
+    await expect(rows).toHaveCount(5);
+    await expect(rows.filter({ hasText: '等待执行' })).toHaveCount(3);
+    await expect(group.locator('.is-active .chat-live-activity-duration')).toHaveCount(overlap ? 1 : 2);
+    await expect(group.locator('.is-declared .chat-live-activity-duration')).toHaveCount(0);
+    if (tail) {
+      await expect(heading).toContainText('工具 5');
+      details.five = await heading.innerText();
+    }
+    if (!overlap) await gates[1].release();
+    for (const target of pages) await expect(section(target)).toContainText('正在暂停，等待 1 个工具结束');
+    details.handoff = await heading.innerText();
+    await expect(heading).toHaveAttribute('aria-expanded', 'true');
+    await expect(group.locator('.is-active .chat-live-activity-duration')).toHaveCount(1);
+    await expect(group.locator('.is-complete .chat-live-activity-duration')).toHaveCount(1);
+    // 重开观察端只有快照，没有亲历本次开始的单调时钟样本。另一端的计时不得中断。
+    const observer = pages[1];
+    await observer.reload({ waitUntil: 'domcontentloaded' });
+    await expect(section(observer)).toContainText('正在暂停，等待 1 个工具结束', {timeout: 30000});
+    const restored = section(observer).locator('.chat-activity-group').last();
+    const toggle = restored.locator(':scope > button');
+    await expect(toggle).toBeVisible();
+    if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.press('Enter');
+    await expect(restored.locator('.chat-tool-row')).toHaveCount(5);
+    await expect(restored.locator('.chat-tool-row.is-active')).toHaveCount(1);
+    await expect(restored.locator('.is-active .chat-live-activity-duration')).toHaveCount(0);
+    await expect(restored.locator('.is-complete .chat-live-activity-duration')).toHaveCount(1);
+    await expect(group.locator('.is-active .chat-live-activity-duration')).toHaveCount(1);
+    await observer.screenshot({path: artifact('tools-reopened.png')});
+    await gates[overlap ? 1 : 0].release();
+    for (const target of pages) {
+      await expect(section(target)).toContainText('已暂停 · 3 个工具等待执行');
+      await expect(section(target)).toContainText('已完成 2 · 等待 3');
+    }
+    const clock = section(page).locator('.chat-activity-duration-text').first();
+    const frozen = await clock.innerText();
+    const paused = await api(control);
+    expect(paused.state).toBe('paused');
+    expect(paused.paused_at).toBeTruthy();
+    if (overlap) {
+      expect(details.previous.pause_id).toBeTruthy();
+      expect(paused.pause_id).not.toBe(details.previous.pause_id);
+      const rejected = await api(control, {action:'resume', expected_execution_id:paused.execution_id,
+        expected_pause_id:details.previous.pause_id}).then(value => ({value}), error => String(error));
+      details.oldResume = rejected;
+      expect(rejected).toContain('\"status\":409');
+      expect((await api(control)).pause_id).toBe(paused.pause_id);
+    }
+    const quiet = await events();
+    expect(calls(quiet)).toEqual(requests.slice(0, 1));
+    for (const id of ids.slice(2)) expect(matches(quiet, id, 'control.return')).toHaveLength(0);
+    const fixed = group.locator('.is-complete .chat-live-activity-duration');
+    await expect(fixed).toHaveCount(2);
+    const settledTimes = await fixed.allTextContents();
+    await page.bringToFront();
+    await page.screenshot({path: artifact('tools-paused.png')});
+    await checkControlContrast('tools-paused', '.backyard-react-surface >> .chat-activity-group, .composer-actions');
+    await page.setViewportSize({width: 830, height: 760});
+    await expect(group).toBeVisible();
+    await page.screenshot({path: artifact('tools-paused-narrow.png')});
+    expect(await group.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+    await expect(fixed).toHaveText(settledTimes);
+    expect(await clock.innerText()).toBe(frozen);
+    await send(pages[1]).press('Enter');
+    await Promise.all(pages.map(target => expect(section(target)).toContainText('五项工具都已结算。')));
+    await waitIdle();
+    const finished = await events();
+    expect(calls(finished)).toEqual(requests);
+    const received = await modelRequest(requests[1]);
+    const replies = overlap ? received.input.filter(item => item.type === 'function_call_output')
+      .map(item => ({tool_call_id: item.call_id, content: item.output})) : received.messages.filter(item => item.role === 'tool');
+    expect(replies.map(item => item.tool_call_id)).toEqual(ids);
+    for (const id of ids) expect(matches(finished, id, 'control.return')).toHaveLength(1);
+    expect(JSON.parse(replies[2].content).status).toBe('success');
+    details.paused = paused;
+    details.frozen = frozen;
+    details.completed = replies.map(item => item.tool_call_id);
+    return;
+  }
 
   if (!load) {
     result.phase = 'control-' + action;

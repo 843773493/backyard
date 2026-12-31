@@ -1,3 +1,4 @@
+import { IInstantiationService } from '../../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import messages from '../../../../shared/core/i18n/messages/en.json';
@@ -13,7 +14,6 @@ import { IEditorService } from '../../../upstream/src/vs/workbench/services/edit
 import { ITelemetryService } from '../../../upstream/src/vs/platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../upstream/src/vs/platform/theme/common/themeService.js';
 import { IStorageService } from '../../../upstream/src/vs/platform/storage/common/storage.js';
-import { ILayoutService } from '../../../upstream/src/vs/platform/layout/browser/layoutService.js';
 import { Action2, MenuId, registerAction2 } from '../../../upstream/src/vs/platform/actions/common/actions.js';
 import type { ServicesAccessor } from '../../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import type { Dimension } from '../../../upstream/src/vs/base/browser/dom.js';
@@ -54,7 +54,7 @@ class ProviderUsagePane extends EditorPane {
   private container!: HTMLElement;
   private surface?: ReactSurface;
   constructor(group: IEditorGroup, @ITelemetryService telemetry: ITelemetryService, @IThemeService themes: IThemeService,
-    @IStorageService storage: IStorageService, @ILayoutService private readonly layoutService: ILayoutService,
+    @IStorageService storage: IStorageService, @IInstantiationService private readonly instantiation: IInstantiationService,
     @IEditorService private readonly editors: IEditorService) { super(ProviderUsagePane.ID, group, telemetry, themes, storage); }
   protected override createEditor(parent: HTMLElement) {
     this.container = parent.ownerDocument.createElement('section');
@@ -65,7 +65,7 @@ class ProviderUsagePane extends EditorPane {
     this.clearInput();
     await super.setInput(input, options, context, token);
     if (token.isCancellationRequested || this.input !== input) return;
-    this.surface = new ReactSurface(this.container, [styles], undefined, this.layoutService);
+    this.surface = this.instantiation.createInstance(ReactSurface, this.container, [styles], undefined);
     this.surface.render(<ProviderUsage input={input} editors={this.editors} />);
   }
   override layout(size: Dimension) { this.container.style.height = size.height + 'px'; }

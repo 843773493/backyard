@@ -20,6 +20,10 @@ export async function checkStreamingTextRecovery({ a, b, result, session, thread
     observations.push({ phase, backend, clients: observers.map(read => read()) });
     return backend;
   };
+  // 监听已登记时第二端的初始读取仍可能未返回。以两端实收首帧为分屏前的采样边界。
+  for (const frames of [transcript.a, transcript.b]) {
+    await expect.poll(() => frames.some(frame => frame.event === 'transcript.history_version')).toBe(true);
+  }
   const before = await observe('dual', 1, 1);
   expect(before.samples).toBeGreaterThan(0);
   await command(a, 'workbench.action.splitEditorRight');

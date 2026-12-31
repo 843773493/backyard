@@ -56,7 +56,7 @@ from app.services.infrastructure.rollout_history.errors import StaleTurnCursorEr
 from app.services.infrastructure.rollout_history.reader import RolloutHistoryReader
 from app.services.mapping.itemized.canonical_langchain import project_canonical_items
 from app.services.mapping.itemized.prefix_frames import project_canonical_prefix_frames
-from app.services.orchestration.execution_step.model_call import StepModelCallAdapter
+from app.services.orchestration.execution.model_call import ExecutionModelCallAdapter
 from tests.support.rollout.view_mutations import mutate_view_members
 
 
@@ -1184,6 +1184,9 @@ def test_tool_coordinates_follow_selected_view_without_reading_sibling_bodies(tm
         source_view_id=page.source_view_id, source_view_revision=page.source_view_revision,
     ))
     projected, = selected.items[0].response_items
+    counts = selected.items[0].activity_stats
+    assert counts.counts.tool_count == (2 if excluded == "result" else 1)
+    assert counts.groups[projected.source.activity_group_item_id] == counts.counts
     assert projected.source.item_id == selector and projected.tool_call_id == "call-1"
     assert projected.tool_execution is None
     assert projected.tool_outcome == (None if excluded == "result" else "failure")
@@ -1343,7 +1346,7 @@ def complete_final_group(tmp_path, group_case, frozen_provider_activation, froze
         thread = saver._storage.storage.main_thread_id(session_id)
         jsonl = saver._storage.storage.jsonl_path(session_id, "", thread_id=thread)
         original_body = jsonl.read_bytes()
-        adapter = StepModelCallAdapter(checkpointer=saver, session_id=session_id,
+        adapter = ExecutionModelCallAdapter(checkpointer=saver, session_id=session_id,
                                       thread_id=thread, job_id="job-group", checkpoint_ns="")
         key = "mixed-final:create"
         activation = frozen_provider_activation(saver, plan_creation_idempotency_key=key,

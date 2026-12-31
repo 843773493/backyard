@@ -4,7 +4,7 @@
 
 ## What Changes
 
-- **BREAKING** 退役普通队列的 `supplement` 策略及绑定 execution 的独立 steer API、工具参数与待采用通道。同时删除 `after_execution_interrupt`、仍可接收的 `interrupt_then_send` 残留、策略下拉及对应设置。Composer 待发项直接显示「引导」按钮。显式用户引导可替换正在响应的模型请求，已准入工具批次完整收尾。显式停止继续由现有执行控制负责。
+- **BREAKING** 退役普通队列的 `supplement` 策略及绑定 execution 的独立 steer API、工具参数与待采用通道。同时删除 `after_execution_interrupt`、仍可接收的 `interrupt_then_send` 残留、策略下拉及对应设置。Composer 待发项直接显示「引导」按钮。显式用户引导可截断在途响应的未采用部分，逐项采用的工具全部沿原身份收尾，包括尚未启动的成员。显式停止继续由现有执行控制负责。
 - 「引导」以 Thread 为收件目标。共用 `start_or_steer_turn` 语义，由后端在可采用的边界决定加入活动轮或开启新轮。引导有独立的待投递顺序，复用 Thread owner、现有模型准备、持久化和实时通道。
 - Composer 草稿及未领取待发项、授权的 Thread 协作消息和确有继续执行意图的后台消息使用同一引导操作。普通排队、执行停止与恢复、只发布上下文和仅收件各由原 owner 受理。已结算历史和可核实升级证据按原身份读取。
 - 待发项转引导与领取、重排和撤回原子裁决。复用正文、附件、原消息身份及权威回执，按实际采用边界显示历史。

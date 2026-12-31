@@ -48,7 +48,7 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 )
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.mapping.itemized.thread_seed import frozen_thread_seed
-from app.services.orchestration.execution_step.approval import ToolApprovalService
+from app.services.orchestration.execution.approval import ToolApprovalService
 from app.services.orchestration.owner_thread_creation_factory import (
     OwnerThreadCreationFactory,
 )

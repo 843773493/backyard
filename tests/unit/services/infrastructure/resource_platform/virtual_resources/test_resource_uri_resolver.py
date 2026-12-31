@@ -252,16 +252,16 @@ def test_user_scope_binding_accepts_local_and_rejects_other() -> None:
     # app/core/user_identity.py）：与 workspace/gateway/inline 同纪律，显式携带并
     # 参与绑定校验，既非硬编码跳过、也非悬空 scope。
     require_scope_binding(
-        "user", "local", ResolutionContext(user_scope_id="local")
+        "user", "local", ResolutionContext(user_scope_id="local"), kind="skills"
     )
     with pytest.raises(ResourceUriResolveError) as excinfo:
         require_scope_binding(
-            "user", "local", ResolutionContext(user_scope_id="someone")
+            "user", "local", ResolutionContext(user_scope_id="someone"), kind="skills"
         )
     assert excinfo.value.reason_code == "scope_mismatch"
     # 未绑定（None）同样拒绝，MUST NOT 回退到隐含上下文补全。
     with pytest.raises(ResourceUriResolveError) as excinfo:
-        require_scope_binding("user", "local", ResolutionContext())
+        require_scope_binding("user", "local", ResolutionContext(), kind="skills")
     assert excinfo.value.reason_code == "scope_mismatch"
 
 

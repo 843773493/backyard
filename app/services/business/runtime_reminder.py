@@ -131,6 +131,18 @@ def build_runtime_reminder_decision(
     )
 
 
+def execution_lost_reminder(session_id: str, thread_id: str, execution_id: str) -> ApplySourceLifecycleDecision:
+    """只在原执行终态事务中冻结，不从重启时的时钟或工具状态重建。"""
+    return build_runtime_reminder_decision(
+        session_id=session_id, thread_id=thread_id, execution_id=execution_id,
+        checkpoint_source="execution_lost", event_identity=execution_id,
+        response_metadata={"source": "execution_lost", "execution_id": execution_id},
+        reminder="上一次执行异常中止。已保存的历史可能缺少部分模型输出、工具调用或结果。"
+                 "某些操作可能已经生效。请保留已确认的结果，继续相关工作前先核实实际状态，"
+                 "避免重复执行可能产生副作用的操作。",
+    )
+
+
 def submit_runtime_reminder(
     *, checkpointer: object, session_id: str, thread_id: str, reminder: str,
     response_metadata: Mapping[str, object], checkpoint_source: str,
@@ -161,7 +173,7 @@ def submit_execution_interruption_reminder(
     event_identity: str,
     execution_id: str,
 ) -> None:
-    """用户中断、执行超时或执行丢失时提交 pending runtime reminder。
+    """用户中断或执行超时时提交 pending runtime reminder。执行丢失由终态事务提交。
 
     半成品 assistant 文本由 stream/canonical producer 独立收敛；本函数只负责
     reminder source，避免把半成品 assistant 与 reminder 拼成第二份 checkpoint
@@ -178,14 +190,17 @@ def submit_execution_interruption_reminder(
             active_tool_name=active_tool_name,
             interrupted_at=interrupted_at,
         )
-    elif checkpoint_source == "job_timeout":
-        reminder = (
-            f"AgentLoop 在 {interrupted_at} 因长时间没有真实进展而停止。"
-            "请保留此前已完成的工具结果，根据最新用户请求继续或明确报告失败。"
-        )
     else:
+        reason = {
+            "job_startup_timeout": "启动超时",
+            "job_timeout": "长时间没有真实进展",
+            "scope_deadline_exceeded": "达到执行时限",
+            "tool_dispatch_timeout": "工具分派超时",
+        }.get(checkpoint_source)
+        if reason is None:
+            raise ValueError(f"不支持的中断提醒来源: {checkpoint_source}")
         reminder = (
-            f"AgentLoop 在 {interrupted_at} 因内部执行丢失而停止，未收到用户中断请求。"
+            f"AgentLoop 在 {interrupted_at} 因{reason}而停止。"
             "请保留此前已完成的工具结果，根据最新用户请求继续或明确报告失败。"
         )
     submit_runtime_reminder(
@@ -207,6 +222,7 @@ def submit_execution_interruption_reminder(
 __all__ = [
     "build_runtime_reminder_decision",
     "build_user_interrupt_reminder",
+    "execution_lost_reminder",
     "submit_execution_interruption_reminder",
     "submit_runtime_reminder",
 ]

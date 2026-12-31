@@ -37,6 +37,7 @@ interface MessageStreamEventEnvelope {
   turn_id: string;
   turn_stream_id: string;
   event_seq: number;
+  history_handoff?: MessageStreamSnapshot["history_handoff"];
   emitted_at?: string;
   workspace_id?: string;
   model_call_id?: string;
@@ -50,6 +51,8 @@ interface MessageStreamEventEnvelope {
 }
 
 export interface MessageStreamDataEvent extends MessageStreamEventEnvelope {
+  /** 本次真实开始样本在当前页面的接收时刻，不能由快照重建。 */
+  receivedAt?: number;
   type: Exclude<MessageStreamEventType, "stream.snapshot">;
   payload: Record<string, unknown>;
 }
@@ -84,9 +87,11 @@ export interface MessageStreamBlock extends MessageStreamLifecycle {
   completion_reason?: string;
   partial?: boolean;
   historySource?: TurnResponseItem["source"];
+  pendingAnchor?: TurnResponseItem["source"];
 }
 
 export interface MessageStreamToolExecution extends MessageStreamLifecycle {
+  sampleReceivedAt?: number;
   ui?: TurnResponseItem["ui"];
   /** 真实完成观察；completed_at 仍是事件镜像发布时间。 */
   execution_completed_at?: string;
@@ -134,6 +139,7 @@ export interface MessageStreamActiveState {
   activity_id?: string;
   activity_kind?: string;
   status: string;
+  outcome?: MessageStreamToolExecution["outcome"];
   last_kind?: string;
   last_phase?: string;
   reason?: string;
@@ -150,6 +156,7 @@ export interface MessageStreamState {
   turnId: string;
   turnStreamId: string;
   streamEpoch?: string;
+  historyHandoff?: MessageStreamSnapshot["history_handoff"];
   executionId?: string;
   startedAt?: string;
   lastEventSeq: number;

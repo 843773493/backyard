@@ -14,7 +14,7 @@ import commentjson
 import pytest
 from langchain_core.messages import ToolMessage
 
-from app.core.resource_uri import resource_display_uri
+from app.core.resource_uri import parse_resource_uri, resource_display_uri
 from app.gateway.credentials import FederationCredentialStore
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from tests.integration.backend.agents.test_resource_navigation import _tracking_counts
@@ -32,6 +32,7 @@ from tests.support.communication.cases import (
     communication_triad as communication_triad,  # noqa: PLC0414 - 正式 fixture 按当前测试文件隔离
 )
 from tests.support.communication.workspace import prepare_communication_workspace
+from tests.support.developer_tools import enable_developer_tools_plugins
 from tests.support.e2e_control.harness import control_request
 
 
@@ -220,6 +221,56 @@ async def test_navigation_uses_original_star_channels_and_fixed_owner(communicat
     evidence.append({"executor": sibling_id, "local_read": local_read.json(), "relay_read": remote_read.json(),
                      "stopped_local": local_rejected.json(), "stopped_relay": remote_rejected.json()})
     (artifacts / "navigation-federation.json").write_text(json.dumps({"requests": evidence, "rejected": missing_codes}, ensure_ascii=False, indent=2) + "\n")
+
+
+@pytest.mark.parametrize("communication_triad", [{"browser_plugin_nodes": ("c",)}], indirect=True)
+async def test_model_reads_retained_terminal_by_uri_across_gateways(communication_triad, prepared_developer_tools_package):
+    case = communication_triad
+    source, target = case.nodes["b"], case.nodes["c"]
+    await enable_developer_tools_plugins(
+        target.client, gateway_id=target.gateway_id, workspace_id=target.workspace_id,
+        package_version=prepared_developer_tools_package.name, plugin_ids=("terminal",),
+    )
+
+    async def invoke(node, name, args):
+        session = await create_session(node.client, f"终端 URI {name}")
+        calls = await case.plan(node, session, [_tool(name, args, f"terminal-{name}"), {"content": "完成"}])
+        accepted = await node.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
+            "message": {"content": f"验证终端 {name}"}, "run": {"mode": "single_agent", "agent_id": "default"},
+        }))
+        opened = await wait_for_opened_message(node.client, accepted.raise_for_status().json()["data"])
+        await _completed(node.client, opened["job_id"])
+        result, = [item for item in case.request(calls[-1])["messages"] if item["role"] == "tool"]
+        body = json.loads(result["content"])
+        assert body["status"] == "success", body
+        return body["result"]
+
+    marker = f"TERMINAL_{uuid4().hex}"
+    command = await invoke(target, "exec_command", {"cmd": f"echo {marker}", "retention_scope": "workspace"})
+    uri = command["uri"]
+    assert "terminal_id" not in command and "terminal_uri" not in command
+    assert uri == resource_display_uri(
+        scope="workspace", scope_id=target.workspace_id, kind="terminal",
+        tail_segments=parse_resource_uri(uri).tail_segments, gateway_authority=target.gateway_id,
+    )
+    assert marker in await invoke(source, "read_file", {"path": uri})
+
+    # 用目标端自己的交互式 Shell 核实默认名称，再从另一条 Gateway 路由读取真实输出。
+    created = await target.client.post("/api/v1/resources/terminals", json={"retention_scope": "workspace"})
+    terminal = created.raise_for_status().json()["data"]
+    assert terminal["source_thread"] is None
+    rid = terminal["resource_id"]
+    address = resource_display_uri(
+        scope="workspace", scope_id=target.workspace_id, kind="terminal",
+        tail_segments=(rid,), gateway_authority=target.gateway_id,
+    )
+    try:
+        await invoke(target, "write_stdin", {"uri": address, "chars": 'printf "REMOTE_%s_%s\\n" SHELL "${0##*/}"\r',
+                                              "yield_time_ms": 1000})
+        assert "REMOTE_SHELL_" + terminal["metadata"]["title"] in await invoke(source, "read_file", {"path": address})
+    finally:
+        deleted = await target.client.post(f"/api/v1/resources/{rid}/delete", json={"expected_revision": terminal["owner_revision"]})
+        deleted.raise_for_status()
 
 
 async def test_model_file_tools_execute_on_fixed_federated_owner(communication_triad) -> None:

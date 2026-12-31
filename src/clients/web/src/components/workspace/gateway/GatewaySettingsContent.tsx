@@ -5,23 +5,22 @@ import { gatewayRequestKey, type GatewayRequestTarget } from '../../../api/works
 import { getGatewayHealth } from '../../../gatewayApi';
 import { errorSummary } from '../../../utils/errorMessage';
 import type { GatewayHealth, GatewayWorkspace, GatewayWorkspaceList } from '../../../types/backend';
-import type { ChannelBindingTarget } from '@backyard/protocol/json/gateway/v2/channels';
+import type { ChannelSettingsProps } from './channels/ChannelSettingsPage.js';
 import type { ConnectionMenuAction } from './GatewayConnectionsPanel';
 const Connections = lazy(() => import('./GatewayConnectionsPanel'));
 const Devices = lazy(() => import('./GatewayInboundAccessPanel'));
 const DeviceAuthorizationDialog = lazy(() => import('./GatewayDeviceAuthorizationDialog'));
-const Channels = lazy(() => import('./channels/GatewayChannelsPanel'));
+const Channels = lazy(() => import('./channels/ChannelSettingsPage'));
 
 export type GatewaySettingsPage = 'connections' | 'credentials' | 'channels';
-export interface GatewaySettingsContentProps {
-  page: GatewaySettingsPage;
+export type GatewaySettingsContentProps = (
+  | { page: 'connections' } | { page: 'credentials' }
+  | ({ page: 'channels' } & Pick<ChannelSettingsProps, 'channelPlugins' | 'onInstallPlugins' | 'revealChannelAccount'>)
+) & {
   entryGatewayId: string;
   workspaces: GatewayWorkspace[];
   revision: number;
   target: GatewayRequestTarget;
-  channelPlugins?: import('./channels/GatewayChannelsPanel.js').ChannelPluginActions;
-  onInstallPlugins: () => void;
-  revealChannelAccount?: { id: string };
   revealConnection?: { id: string };
   dialog?: 'ssh' | 'external-device';
   onCloseDialog: () => void;
@@ -31,8 +30,7 @@ export interface GatewaySettingsContentProps {
   onOpenConfiguration: () => Promise<void>;
   onOpenLogs: (gatewayConnectionId: string) => void;
   onShowConnectionActions: (anchor: HTMLElement, actions: ConnectionMenuAction[]) => void;
-  onOpenChannelThread: (target: ChannelBindingTarget) => Promise<void>;
-}
+};
 
 /** 只渲染原设置 Pane 的管理内容；分类、范围与工具栏均由原生 Workbench 持有。 */
 export default function GatewaySettingsContent(props: GatewaySettingsContentProps) {
@@ -63,7 +61,7 @@ export default function GatewaySettingsContent(props: GatewaySettingsContentProp
         : <Channels key={gatewayRequestKey(props.target)}
           target={{ gateway_id: props.target.gateway_id, gateway_connection_id: props.target.gateway_connection_id }} revision={props.revision}
           channelPlugins={props.channelPlugins} onInstallPlugins={props.onInstallPlugins} revealChannelAccount={props.revealChannelAccount}
-          workspaces={props.workspaces} onShowActions={props.onShowConnectionActions} onOpenThread={props.onOpenChannelThread} />}
+          onShowActions={props.onShowConnectionActions} />}
       {props.dialog === 'external-device' ? <DeviceAuthorizationDialog open apiPort={0} onClose={props.onCloseDialog}
         onDeviceConnectionsChanged={props.onChanged} /> : null}
     </Suspense>

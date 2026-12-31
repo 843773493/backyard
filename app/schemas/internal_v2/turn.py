@@ -259,6 +259,14 @@ class TurnResponseItemDTO(BaseModel):
         return self
 
 
+class TurnActivityCountsDTO(BaseModel):
+    """同一历史视图中按可见行计数，工具声明与配对回执只计一次。"""
+
+    tool_count: int = Field(ge=0)
+    reasoning_count: int = Field(ge=0)
+    subcall_count: int = Field(ge=0)
+
+
 class TurnActivityStatsDTO(BaseModel):
     """Turn 折叠行使用的可展开中间 item 统计，不包含 Item 正文。
 
@@ -269,6 +277,8 @@ class TurnActivityStatsDTO(BaseModel):
 
     duration_ms: int | None = Field(default=None, ge=0)
     item_count: int = Field(default=0, ge=0)
+    counts: TurnActivityCountsDTO | None = None
+    groups: dict[str, TurnActivityCountsDTO] = Field(default_factory=dict)
     first_item_sequence: int | None = Field(default=None, ge=1, description="所属 rollout 中已选 activity 成员的物理 item_sequence 最小值；空 activity 为 null，不表示连续成员区间或跨副本稳定身份。")
     last_item_sequence: int | None = Field(default=None, ge=1, description="所属 rollout 中已选 activity 成员的物理 item_sequence 最大值；空 activity 为 null，不表示连续成员区间或跨副本稳定身份。")
 
@@ -692,6 +702,7 @@ class InternalExecutionHistoryDTO(BaseModel):
     ] = Field(description="对应 executions.outcome 的独立 internal execution 历史结果，不是 Job 或 Turn 状态。")
     created_at: datetime = Field(description="对应 executions 持久记录不可变的 UTC 创建时刻，接口按 ISO8601 表达，复制保留源值。")
     updated_at: datetime = Field(description="对应 executions.updated_at 的来源更新时刻，接口按 ISO8601 表达；fork 保留全部历史行的原始时间，不用目标安装、发布或取消时间覆盖。")
+    groups: dict[str, TurnActivityCountsDTO] = Field(default_factory=dict)
     response_items: list[TurnResponseItemDTO] = Field(default_factory=list, max_length=640)
 
     @model_validator(mode="after")

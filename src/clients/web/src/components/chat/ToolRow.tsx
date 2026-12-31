@@ -1,8 +1,9 @@
 import { useDelayedBusy } from "../feedback/ActionButton";
-import { useTranscriptDisclosure, useDisclosureFocus } from "./TranscriptViewContext";
+import { useActivityDisclosure, useDisclosureFocus } from "./TranscriptViewContext";
 import { itemPresentationNode, nodeAttributes, nodeKey, responseNode, responseNodeMembers, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 import { t } from "../../../../shared/core/i18n/index.js";
 import React from "react";
+import { formatItemDuration, ToolDuration } from "./turn/LiveActivityLabel";
 import { deriveToolRowDisplay, type McpToolReference } from "../../state/display/toolDisplay";
 import type { TimelineItem } from "../../state/timeline/timelineTypes";
 import MarkdownContent from "./MarkdownContent";
@@ -59,7 +60,10 @@ function toolStatus(item: ToolItem, toolLabel?: string): {
     };
   }
   if (item.declared) {
-    return { icon: "codicon-tools", label: t("chat.tool.declared", name), className: "is-declared" };
+    const phase = item.responseSources?.[0]?.status;
+    const label = phase === "pending" ? t("chat.tool.waiting", name)
+      : phase === "running" ? t("chat.tool.assembling", name) : t("chat.tool.declared", name);
+    return { icon: "codicon-tools", label, className: "is-declared" };
   }
   return {
     icon: "codicon-check",
@@ -87,7 +91,7 @@ function ToolRow({
   const inputSource = item.responseSources?.find(part => part.kind === "tool_call");
   const inputPoint = inputSource?.source.fork_point;
   const key = inputSource ? responseNode(inputSource, "header") : itemPresentationNode(item, "header");
-  const [open, setOpen] = useTranscriptDisclosure(key);
+  const [open, setOpen] = useActivityDisclosure(key, inputSource);
   const focus = useDisclosureFocus(open);
   const exactId = locatedToolId ?? locatedItem?.item_id;
   const exactSource = exactId ? item.responseSources?.find(entry => entry.source.item_id === exactId) : undefined;
@@ -150,6 +154,9 @@ function ToolRow({
         >
           <span className={`codicon ${loadingVisible ? "codicon-loading codicon-modifier-spin" : status.icon}`} aria-hidden="true" />
           <span className="chat-tool-label">{status.label}</span>
+          {item.active && item.toolAttemptId ? <ToolDuration attempt={item.toolAttemptId} />
+            : !item.active && item.toolElapsedMs != null
+              ? <span className="chat-live-activity-duration">{formatItemDuration(item.toolElapsedMs)}</span> : null}
           {!download || !fileReferences ? <span className="chat-tool-preview">{item.active ? calls.summary : previewText || calls.summary}</span> : null}
           {hasDetails ? (
             <span

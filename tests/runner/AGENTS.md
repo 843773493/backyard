@@ -52,7 +52,7 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 
 `integration-tool-source-closure` 通过真实 ASGI 消息、Agent 工具和 model_stream 验证并行成功／失败结果的部分历史只读、来源 pending、完整配对后的逻辑顺序及选集冷投影与实收输入的一致性；固定120秒／4GiB与原集成独占闸门，不代表 Gateway 业务代理、独立进程重启、Web、Windows或延期团队验收。
 
-`integration-file-read-ahead` 经真实 Workspace、LiteLLM 与本机 Responses HTTP 验逐项读取、整组交接及取消。独立 Gateway 与 Workspace 进程用逐帧回放验证强退和 Fork。限 960 秒及 4 GiB，包含集成闸门等待，不代表真实上游或原单工具时延预算。
+`integration-itemized-tool-execution` 经真实 Workspace、LiteLLM 与本机 Responses HTTP 验逐项工具执行、引导和取消。另用 `integration-itemized-tool-overlap` 记录逐项和整批对照。独立 Gateway 与 Workspace 进程用逐帧回放验证强退和 Fork。限 960 秒及 4 GiB，包含集成闸门等待，不代表真实上游或原单工具时延预算。
 
 `integration-debug-cold-recovery` 复用真实调试 API、Node/Inspector 与冷 service，核对 claim／OS 身份／恢复审计的原生等待、同 owner 竞争及取消结算，固定90秒／4GiB与原集成闸门；准入沿现有替身，不代 Session 删除 gate、Gateway、进程硬重启或 Windows。
 
@@ -150,8 +150,8 @@ Quick Access 的 `contracts-search-publication`、`unit-search-federation` 和 `
 - `integration-context-source-seal`经真实Saver准入、Skill激活与SQLite/JSONL封存验证来源更新保留已接受及已封存选择次序、幂等冷读，以及原assembly提交/失败回滚/CAS/epoch合同，固定60秒/4GiB；关键输入由Saver装具生成，不代完整Agent、Backend进程重启、Gateway/Web或Windows验收。
 - `integration-execution-input-commit`经Saver准入、真实SQLite/JSONL及冷Saver核对内部输入在提交前/后失败或取消时的正文、准入和队列原子性，以及原身份重试不重复写入；复跑既有队列投影/显式迁移及checkpoint提交窗口，固定60秒/4GiB，不代表完整消息执行、Backend进程重启、Gateway/Web或Windows实机。
 - `integration-rollout-snapshot-release`经真实SQLite/JSONL与Saver准入验证快照建立、取消及关闭失败后的连接／文件锁释放，并复跑原硬退出恢复与独立reader合同，固定60秒/4GiB；不代表完整消息执行、Gateway/Web或Windows实机验收。
-- `integration-fork-live-diagnostics`通过产品执行历史、ASGI公开fork和真实文件循环／日志故障核对unknown租约、已提交关联及同key恢复，固定180秒/4GiB并保留原fork watchdog；外设传输为替身，不代表真实PTY/Chromium、Gateway/Web或Backend重启。
-- `integration-fork-live-deadline`经产品消息执行、ASGI公开fork、真实原owner锁竞争及同key重试核对已发布目标、未派发回执与唯一关联，固定90秒/4GiB和集成独占闸门；仅推进原关联预算，不覆盖原fork watchdog。外设传输为替身，不代真实PTY/Chromium、Gateway/Web或Backend重启。
+- `integration-fork-live-diagnostics` 通过真实执行历史及 ASGI 公开 Fork 验证旧的运行资源附加选择在创建前拒绝。限 180 秒及 4 GiB。
+- `integration-fork-live-deadline` 持有运行资源锁，经公开 Fork 和同键重试验证切点 URI 原样保留，且没有获取资源锁和写入。限 90 秒及 4 GiB。两组均保留原 Fork watchdog，外设传输为替身，真实 PTY 与 Chromium 另验。
 - `integration-fork-export-diagnostics`通过产品消息／Agent生成来源及公开fork验证已发布目标、释放pending、原取消、冷catalog与周期恢复，固定120秒/4GiB并保留原60秒fork watchdog；传输为进程内替身，不代真实网络、Backend重启或Web验收。
 - `integration-fork-source-intent-errors`通过产品消息与真实Agent生成来源，验证远端intent字段拒绝、真实日志写入次错、零目标副作用及原key重试，固定180秒/4GiB并保留原fork watchdog；传输为进程内替身，不代真实HTTP、Gateway/Web或Backend重启验收。
 - `integration-skill-catalog-publication`经真实文件watcher、目录owner、catalog派生及SQLite封存装具验证来源失败/日志次错后的继续发布与同名覆盖历史绑定，固定60秒/4GiB；Gateway来源是显式替身，不代产品执行、HTTP、独立Backend重启或Web验收。

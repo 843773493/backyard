@@ -30,6 +30,7 @@ class SkillDerivationEntry:
     priority: int = 0
     plugin: PluginSkillSourceDTO | None = None
     codex_frontmatter: bool = False
+    distribution_id: str | None = None
 
     def resource_id(self, facet: str) -> str:
         return f"{self.entry_identity}:{facet}"
@@ -73,6 +74,7 @@ class SkillFacetLoader:
         if self.facet == "activation":
             return SemanticPayload(payload={
                 "body": content[parsed.body_offset :],
+                **({"distribution_id": self.entry.distribution_id} if self.entry.distribution_id else {}),
                 **({"plugin": self.entry.plugin.model_dump(mode="json")} if self.entry.plugin is not None else {}),
             })
         return SemanticPayload(

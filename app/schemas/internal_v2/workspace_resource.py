@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.gateway.service_plugin import PluginServiceReference
@@ -32,20 +32,15 @@ class WorkspaceResourceDTO(BaseModel):
     workspace_id: str
     kind: Literal["terminal", "browser"]
     retention_scope: Literal["thread", "workspace"]
-    # 资源创建时记录的来源 Thread，是起源事实，不随显式关联的增删而改变。
+    # 资源创建时记录的来源 Thread，是起源事实，提升时不改变。
     source_thread: ResourceThreadRef | None
-    # 当前显式关联列表，可变且可空；Thread 级资源为空时，查询仍可按 source_thread 筛选。
-    # 该列表只记录关联，不代表操作租约持有者或完整准入结果。
-    thread_associations: list[ResourceThreadRef]
     # owner 持久化的传输授权版本，用于版本校验，并与外部 transport_owner_revision 对账。
     owner_revision: int = Field(description="owner 持久化的传输授权版本，用于版本校验，并与外部 transport_owner_revision 对账。")
     # 生命周期状态；观察时来自外部运行快照，创建、停止或删除期间也可处于过渡状态。
     status: str
     # 外部状态及前次操作结果的核实状态，与生命周期状态分开。
     reconciliation_status: str
-    unattached_since: str | None
-    reclaim_at: str | None
-    # 候选管理动作按核实状态、外部观察和持久关联过滤，未知资源可显式停止；仍须核 lease 与版本。
+    # 候选管理动作按核实状态、外部观察和保留范围过滤，未知资源可显式停止；仍须核 lease 与版本。
     available_actions: list[str]
     metadata: PublicResourceMetadata
     created_at: str
@@ -67,19 +62,23 @@ class WorkspaceResourceListDTO(BaseModel):
 
 
 class _ResourceCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     session_id: CanonicalSessionId | None = None
     thread_id: CanonicalThreadId | None = None
     retention_scope: Literal["thread", "workspace"] = "thread"
 
     @model_validator(mode="after")
     def validate_source(self) -> Self:
-        if self.session_id is None and (self.thread_id is not None or self.retention_scope == "thread"):
-            raise ValueError("临时资源或指定 Thread 的创建请求必须提供来源 Session")
+        if self.retention_scope == "thread":
+            if self.session_id is None:
+                raise ValueError("临时资源必须提供来源 Session")
+        elif self.session_id is not None or self.thread_id is not None:
+            raise ValueError("用户新建工作区资源不能指定来源 Thread")
         return self
 
 
 class TerminalResourceCreateRequest(_ResourceCreateRequest):
-    title: str = "用户终端"
+    title: str = ""
     cwd_relative: str | None = None
     cols: int = Field(default=100, gt=0)
     rows: int = Field(default=30, gt=0)
@@ -98,8 +97,8 @@ class TerminalAppearanceRequest(BaseModel):
 
 
 class WorkspaceResourceCommandRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     expected_revision: int = Field(gt=0)
-    thread: ResourceThreadRef | None = None
 
 
 class ResourceTransportGrantDTO(BaseModel):

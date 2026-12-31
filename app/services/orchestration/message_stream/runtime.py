@@ -47,13 +47,16 @@ NormalizedBlockObserver = Callable[[str, Mapping[str, object]], Awaitable[None]]
 
 
 class CanonicalItemSink(Protocol):
-    async def __call__(self, items: Sequence[CanonicalItemRecord], *, context_selected: bool = True) -> None: ...
+    async def __call__(
+        self, items: Sequence[CanonicalItemRecord], *, context_selected: bool = True,
+        blocks: Sequence[tuple[str, str, int, str]] = (),
+    ) -> None: ...
 
 
 ToolResultSink = Callable[[ToolResultCompletion], Awaitable[CanonicalItemRecord]]
 ModelCallRegistrar = Callable[[str, int, str], Awaitable[str | None]]
 class ModelCallOutcomeSink(Protocol):
-    async def __call__(self, model_call_id: str, outcome: str, *, completion_reason: str | None = None) -> None: ...
+    async def __call__(self, model_call_id: str, outcome: str, *, exclude_output: bool = False) -> None: ...
 
 
 class MessageStreamRuntime(
@@ -93,6 +96,7 @@ class MessageStreamRuntime(
         self._model_execution_ids: dict[str, str] = {}
         self._pending_model_starts: dict[str, asyncio.Future[None]] = {}
         self._completed_model_call_ids: set[str] = set()
+        self._adopted_calls: set[str] = set()
         self._pending_canonical_blocks: list[dict[str, object]] = []
         self.current_model_call_id: str | None = None
         self.current_attempt = 0
@@ -214,6 +218,9 @@ class MessageStreamRuntime(
                     execution_id = execution["tool_execution_id"]
                     if call_id in self._resuming_tool_executions:
                         raise RuntimeError("同一 pending tool call 存在多个原 attempt")
+                    # 已开始的 attempt 证明声明已分派。历史交接后快照可以只保留 attempt，
+                    # pending write 也可能直接交付结果，不再经过 on_tool_start。
+                    self._completed_tool_call_ids.add(call_id)
                     self._resuming_tool_executions[call_id] = execution_id
                     if execution["status"] == "running":
                         self._active_tool_executions[execution_id] = ActiveToolExecution(

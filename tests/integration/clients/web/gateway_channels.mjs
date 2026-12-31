@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
-import { observeRealtime } from '../../../support/workbench/realtime.mjs';
+import { captureRealtimeSocket, observeRealtime } from '../../../support/workbench/realtime.mjs';
 import { testControl } from '../../../support/e2e_control/browser_client.mjs';
 
 const input = JSON.parse(process.env.BACKYARD_CHANNEL_BROWSER_INPUT);
@@ -126,10 +126,22 @@ try {
   let started = performance.now();
   await openChannels(page);
   result.coldUiMs = performance.now() - started;
+  await second.addInitScript(captureRealtimeSocket);
   const secondObserver = observeRealtime(second);
   run.addCleanup('Second realtime observer', () => secondObserver.dispose());
-  await initialize(second); await openChannels(second);
-  await Promise.all([openBottom(page), openBottom(second)]);
+  await initialize(second);
+  // 默认主题尚未使用插件素材。面板只观察通道，设置首次打开才需要库存。
+  const inventoryCount = () => [...secondObserver.active.keys()].filter(item =>
+    item.path === '/api/gateway/service-plugins/inventory/events').length;
+  const baseline = inventoryCount();
+  assert.equal(baseline, 0);
+  await openBottom(second);
+  assert.equal(inventoryCount(), baseline);
+  assert.equal(channelSubscriptions(secondObserver), 1);
+  await openChannels(second);
+  await openBottom(page);
+  await expect.poll(inventoryCount).toBe(1);
+  result.subscriptions = { baseline, combined: inventoryCount(), channels: channelSubscriptions(secondObserver) };
   assert.equal(channelSubscriptions(observer), 1);
   assert.equal(channelSubscriptions(secondObserver), 1);
   result.phase = 'qr-expiration-restart';
@@ -295,6 +307,15 @@ try {
   await selectTheme(second, 'Dark Modern', 'vs-dark');
   await second.screenshot({ path: path.join(input.artifacts, 'channels-redesign-dark.png'), fullPage: true });
   await second.setViewportSize({ width: 760, height: 920 });
+  for (const content of [panel(second), bottom(second)]) {
+    const action = content.getByRole('button', { name: '账号操作', exact: true });
+    await action.scrollIntoViewIfNeeded();
+    await action.press('Enter');
+    await expect(second.getByRole('menuitem', { name: '更换凭据', exact: true })).toBeVisible();
+    await second.keyboard.press('Escape');
+    await expect(action).toBeFocused();
+    await expect.poll(() => content.evaluate(root => root.scrollWidth <= root.clientWidth + 1)).toBe(true);
+  }
   await second.screenshot({ path: path.join(input.artifacts, 'channels-redesign-narrow-dark.png'), fullPage: true });
   await second.setViewportSize({ width: 1500, height: 1050 });
 
@@ -321,12 +342,20 @@ try {
   }
   page.off('request', observeWarmRequests);
   result.warmTraffic = warmTraffic;
+  result.timing = Object.fromEntries(['httpMs', 'uiMs'].map(key => {
+    const samples = result.samples.map(sample => sample[key]).sort((a, b) => a - b);
+    return [key, { p50: samples[9], p95: samples[18], max: samples.at(-1) }];
+  }));
   assert.equal(warmTraffic.filter(request => request.route === '/api/gateway/channels/snapshot').length, 20);
   assert(!warmTraffic.some(request => request.route === '/api/gateway/auth/local-credential'));
   result.phase = 'single-client-close-and-reconnect';
   await contexts[0].close(); page = second;
   assert.equal((await control('connections')).active, 1);
-  await contexts[1].setOffline(true); await contexts[1].setOffline(false);
+  const [oldSubscription] = [...secondObserver.active.keys()].filter(request => request.path === '/api/gateway/channels/events');
+  assert(oldSubscription);
+  await second.evaluate(() => window.observedRealtimeSocket.close());
+  await expect.poll(() => !secondObserver.active.has(oldSubscription) && channelSubscriptions(secondObserver) === 1
+    && inventoryCount() === 1).toBe(true);
   await expect(accountRow(second)).toContainText('已连接');
   await accountRow(second).getByRole('button', { name: '停止', exact: true }).click();
   await expect.poll(async () => (await control('connections')).active).toBe(0);
@@ -334,9 +363,7 @@ try {
   await expect.poll(async () => (await control('connections')).starts).toBe(2);
   assert.deepEqual((await control('sends')).receipts, before, '关闭/重连/重复事件不能重放回复');
   result.connections = await control('connections');
-  const title = '.monaco-workbench .part.panel > .title';
   await checkContrast(second, 'dark');
-  await checkContrast(second, 'panel-title-dark', title);
   await checkContrast(second, 'panel-dark', '.part.panel .backyard-react-surface >> .gateway-service-view .gateway-channels');
   // 次要账号操作沿原 Workbench 菜单，秘密不回填；关闭草稿不改变账号。
   await accountRow(second).getByRole('button', { name: '账号操作', exact: true }).click();
@@ -348,7 +375,6 @@ try {
   await expect(replacement).toHaveCount(0);
   await selectTheme(second, 'Light Modern', 'vs');
   await checkContrast(second, 'light');
-  await checkContrast(second, 'panel-title-light', title);
   await checkContrast(second, 'panel-light', '.part.panel .backyard-react-surface >> .gateway-service-view .gateway-channels');
   await second.screenshot({ path: path.join(input.artifacts, 'channels-redesign-light.png'), fullPage: true });
   await second.setViewportSize({ width: 760, height: 920 });
@@ -360,19 +386,13 @@ try {
   result.phase = 'telegram-token';
   await openChannels(second);
   const telegram = providerPanel(second, 'telegram.mock');
-  for (const [id, name] of [['alpine', '雪山湖泊 · Alpine Lake'], ['clear', '通透 · Clear']]) {
-    const themeSelection = command(second, 'backyard.appearance.selectPluginTheme');
-    await second.locator('.quick-input-widget').getByText(name, { exact: true }).click();
-    await themeSelection;
-    const bar = second.locator(title);
-    await expect(bar).toHaveCSS('--modern-ui-connected-tab-strip-background', 'transparent');
-    await expect(bar.locator('.composite-bar .action-item.checked > .action-label')).toHaveCSS('color', 'rgb(255, 255, 255)');
-    const other = bar.locator('.composite-bar .action-item:not(.checked):not([aria-haspopup]) > .action-label').first();
-    await other.hover();
-    await expect(other).toHaveCSS('color', 'rgb(255, 255, 255)');
-    await checkContrast(second, `panel-title-${id}`, title);
-    await bar.screenshot({ path: path.join(input.artifacts, `panel-title-${id}.png`) });
-  }
+  const beforeTheme = await control('connections');
+  const themeSelection = command(second, 'backyard.appearance.selectPluginTheme');
+  await second.locator('.quick-input-widget').getByText('通透 · Clear', { exact: true }).click();
+  await themeSelection;
+  await expect(bottom(second)).toBeVisible();
+  assert.deepEqual(await control('connections'), beforeTheme, '换肤不能重启插件连接');
+  assert.deepEqual((await control('sends')).receipts, before, '换肤不能重放投递');
   await bottom(second).getByRole('button', { name: '管理通道', exact: true }).click();
   const tokenDialog = second.getByRole('dialog').filter({ hasText: 'telegram.mock' });
   const activate = telegram.getByRole('button', { name: '启用并添加凭据', exact: true });

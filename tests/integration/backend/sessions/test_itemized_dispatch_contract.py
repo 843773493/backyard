@@ -146,8 +146,8 @@ from app.services.infrastructure.rollout_context.storage.catalog import (
 )
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.infrastructure.tool_selection_store import ToolSelectionStore
-from app.services.orchestration.execution_step.model_call import StepModelCallAdapter
-from app.services.orchestration.execution_step.stream_bindings import CanonicalItemSink
+from app.services.orchestration.execution.model_call import ExecutionModelCallAdapter
+from app.services.orchestration.execution.stream_bindings import CanonicalItemSink
 from app.services.orchestration.resource_activation import ResourceActivationCoordinator
 from app.testing.model_stream import build_cassette
 from app.tool_testing.definitions import PreparedToolTest, ToolTestEvaluation
@@ -1234,7 +1234,7 @@ async def _run_agents_graph(sessions, session, turn, endpoint, api_key, cut=None
 
         async def dispatch(prepared, messages, tools):
             nonlocal attempt
-            step = StepModelCallAdapter(
+            step = ExecutionModelCallAdapter(
                 checkpointer=saver, session_id=session, thread_id=thread,
                 job_id="native-http-job", checkpoint_ns="",
             )
@@ -2850,7 +2850,7 @@ async def test_cold_dispatch_reference_reads_exact_payload_without_preparation(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("target_format", ["responses", "chat_completions"])
 @pytest.mark.parametrize("callback_mismatch", [False, True], ids=["matched-callback", "stale-callback"])
-async def test_sealed_retry_callback_reference_reaches_real_step_adapter(
+async def test_sealed_retry_callback_reference_reaches_real_execution_adapter(
     native_toolset_dispatch_case, target_format, callback_mismatch, monkeypatch,
 ):
     """真实 HTTP 失败后重试同一 payload；每次 callback 精确消费自己的引用。"""
@@ -2865,7 +2865,7 @@ async def test_sealed_retry_callback_reference_reaches_real_step_adapter(
         return consume(*args, **kwargs)
 
     monkeypatch.setattr(case.saver, "consume_pending_sealed_dispatch", consume_actual)
-    adapter = StepModelCallAdapter(
+    adapter = ExecutionModelCallAdapter(
         checkpointer=case.saver, session_id=case.session, thread_id=case.thread,
         job_id=admission.job_id, checkpoint_ns="",
     )

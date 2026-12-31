@@ -1820,7 +1820,7 @@ async function sendPrompt(owner, prompt, { expectQueued = false } = {}) {
 }
 
 // 精确舍入由格式化单测覆盖，集成测试核对后端耗时及 Workbench 中的展示。
-const activityDurationLabel = /^耗时 \d+(?:,\d{3})*(?:\.\d+)?(?:ms|s|m|h|d)$/;
+const activityDurationLabel = /^耗时 (?:\d{1,3}ms|\d{1,2}\.\ds|\d{1,2}m[0-5]\ds|\d{1,2}h[0-5]\dm|\d+d(?:[01]\d|2[0-3])h)$/;
 
 function expectedTurnBoundary(turn) {
   const states = [
@@ -5491,11 +5491,6 @@ async function readForkDurableHistory(targetSurface, payload, deadline) {
   }
 }
 
-function liveForkResources(payload) {
-  return (Array.isArray(payload?.data?.resources) ? payload.data.resources : [])
-    .filter((resource) => resource.owner_reference && resource.action !== "omit");
-}
-
 function assertForkResponseRequestId(response, payload, description) {
   const requestId = response.headers()["x-request-id"];
   assert.ok(requestId, `${description} 缺少 X-Request-ID`);
@@ -5572,27 +5567,6 @@ function forkResponseTargetsFrozenRequest(payload, request, localGatewayId) {
   return true;
 }
 
-function sameForkOwnerReference(left, right) {
-  return left?.kind === right?.kind && left?.resource_id === right?.resource_id
-    && left?.workspace_id === right?.workspace_id && left?.expected_revision === right?.expected_revision;
-}
-
-function hasTerminalForkOwnerReceipt(payload, request, localGatewayId) {
-  if (!forkResponseTargetsFrozenRequest(payload, request, localGatewayId)) return false;
-  const requested = Array.isArray(request.resources) ? request.resources.filter((resource) => resource.owner_reference) : [];
-  const receipts = Array.isArray(payload.data.resources)
-    ? payload.data.resources.filter((resource) => resource.owner_reference) : [];
-  if (receipts.length !== requested.length) return false;
-  return requested.every((choice) => {
-    const matches = receipts.filter((receipt) => receipt.action === choice.action
-      && sameForkOwnerReference(receipt.owner_reference, choice.owner_reference));
-    if (matches.length !== 1) return false;
-    const [receipt] = matches;
-    return choice.action === "omit" ? receipt.operation_state === "not_dispatched"
-      : ["committed", "rejected"].includes(receipt.operation_state);
-  });
-}
-
 async function finishForkDeadline(deadline) {
   await deadline.complete();
   deadline.backendCompleted = true;
@@ -5603,28 +5577,9 @@ async function remainingForkDeadlineMs(deadline) {
   return deadline.backendCompleted ? null : deadline.remainingMs();
 }
 
-function isTerminalForkRejection(status, payload, request) {
-  if (status < 400 || status >= 500) return false;
-  const selected = Array.isArray(request?.resources)
-    ? request.resources.filter((resource) => resource.owner_reference && resource.action !== "omit") : [];
-  if (selected.length > 0) {
-    return status === 400 && typeof payload?.detail === "string"
-      && payload.detail.startsWith("fork_live_resource_rejected:");
-  }
-  return liveForkResources(payload).every((resource) => resource.operation_state === "not_dispatched");
-}
-
 async function classifyForkResponse(deadline, status, payload, request, localGatewayId) {
   if (status >= 500 || status < 200 || status >= 300 && status < 400) return "unknown";
-  if (status >= 400) {
-    if (isTerminalForkRejection(status, payload, request)) {
-      await finishForkDeadline(deadline);
-      return "completed";
-    }
-    return "known";
-  }
-
-  if (hasTerminalForkOwnerReceipt(payload, request, localGatewayId)) {
+  if (status >= 400 || (status !== 202 && forkResponseTargetsFrozenRequest(payload, request, localGatewayId))) {
     await finishForkDeadline(deadline);
     return "completed";
   }
@@ -5644,7 +5599,7 @@ async function runForkDeadlineClassifierSelfTest() {
     testDeadlines.push(deadline);
     return deadline;
   };
-  const request = { idempotency_key: "first-partial",
+  const request = { idempotency_key: "first-submission",
     source_uri: "backyard://workspace/ws-source/resources/session/ses-source/threads/thr-source",
     source_view_id: "view-source", source_view_revision: 7, anchor_item_id: null, mode: "full_rollout_copy",
     creation_kind: "new_session_main", target_container_uri: "backyard://workspace/ws-target/resources/session",
@@ -5658,67 +5613,21 @@ async function runForkDeadlineClassifierSelfTest() {
     source_view_id: request.source_view_id,
     source_view_revision: request.source_view_revision, anchor_item_id: anchorItemId, mode, resources,
   } });
-  const rejectedResource = { owner_reference: { kind: "terminal", resource_id: "term-1",
-    workspace_id: "ws-target", expected_revision: 4 },
-    action: "reuse_reference", operation_state: "rejected", availability: "unavailable" };
-  const committedResource = { owner_reference: { kind: "browser", resource_id: "browser-1",
-    workspace_id: "ws-target", expected_revision: 9 },
-    action: "reuse_reference", operation_state: "committed", availability: "available" };
-
   const rejected = createDeadline("rejected-4xx");
   assert.equal(await classifyForkResponse(rejected, 422, { request_id: "req-4xx", detail: "invalid request" }, null, localGatewayId), "completed");
-  assert.equal(rejected.completed, 1, "无 live resource 的明确 4xx 必须结束预算");
-
-  const resourceRequest = { ...request, resources: [
-    { owner_reference: rejectedResource.owner_reference, action: "reuse_reference" },
-  ] };
-  const resourceRejection = createDeadline("selected-resource-rejection");
-  assert.equal(await classifyForkResponse(resourceRejection, 400,
-    { request_id: "req-resource-rejected", detail: "fork_live_resource_rejected: target mismatch" },
-    resourceRequest, localGatewayId), "completed");
-  assert.equal(resourceRejection.completed, 1, "后端明确拒绝已选 live resource 时必须结束原预算");
-  assert.equal(await remainingForkDeadlineMs(resourceRejection), null,
-    "明确的 live-resource 前置拒绝结束后不再读取 inactive deadline");
-  assert.equal(forkOperationDeadlines.has(resourceRejection.operationKey), false,
-    "明确的 live-resource 前置拒绝必须移除对应 watchdog token");
-
-  const unclassifiedResourceFailure = createDeadline("unclassified-selected-resource-4xx");
-  assert.equal(await classifyForkResponse(unclassifiedResourceFailure, 400,
-    { request_id: "req-resource-unknown", detail: "fork_live_revision_conflict: revision changed" },
-    resourceRequest, localGatewayId), "known");
-  assert.equal(unclassifiedResourceFailure.completed, 0,
-    "其它带资源的 4xx 不能仅凭状态码结束预算");
-  assert.equal(await remainingForkDeadlineMs(unclassifiedResourceFailure), 12_345,
-    "其它带资源的 4xx 仍保留活动 deadline");
-  assert.equal(forkOperationDeadlines.has(unclassifiedResourceFailure.operationKey), true,
-    "未识别的资源拒绝不能清除 watchdog token");
-
-  const wrongStatusResourceRejection = createDeadline("wrong-status-resource-rejection");
-  assert.equal(await classifyForkResponse(wrongStatusResourceRejection, 422,
-    { request_id: "req-resource-wrong-status", detail: "fork_live_resource_rejected: target mismatch" },
-    resourceRequest, localGatewayId), "known");
-  assert.equal(wrongStatusResourceRejection.completed, 0,
-    "只有后端约定的 HTTP 400 才能结算 live-resource 前置拒绝");
-  assert.equal(await remainingForkDeadlineMs(wrongStatusResourceRejection), 12_345,
-    "相同错误前缀但不是 HTTP 400 时仍保留活动 deadline");
-  assert.equal(forkOperationDeadlines.has(wrongStatusResourceRejection.operationKey), true,
-    "相同错误前缀但不是 HTTP 400 时不能清除 watchdog token");
+  assert.equal(rejected.completed, 1, "明确 4xx 必须结束预算");
 
   const serverFailure = createDeadline("server-5xx");
   assert.equal(await classifyForkResponse(serverFailure, 503, { request_id: "req-5xx" }, null, localGatewayId), "unknown");
   assert.equal(serverFailure.completed, 0, "5xx 不得结束预算");
 
-  const firstPartial = createDeadline("first-partial");
-  request.resources = [
-    { owner_reference: rejectedResource.owner_reference, action: "reuse_reference" },
-    { owner_reference: committedResource.owner_reference, action: "reuse_reference" },
-  ];
-  const firstPartialPayload = makePayload([rejectedResource, committedResource]);
-  assert.equal(await classifyForkResponse(firstPartial, 200, firstPartialPayload, request, localGatewayId), "completed");
-  assert.equal(firstPartial.completed, 1, "目标匹配且所有 live owner receipt 已提交或拒绝时结束首次 deadline");
-  assert.equal(await remainingForkDeadlineMs(firstPartial), null,
+  const firstSubmission = createDeadline("first-submission");
+  const firstSubmissionPayload = makePayload();
+  assert.equal(await classifyForkResponse(firstSubmission, 200, firstSubmissionPayload, request, localGatewayId), "completed");
+  assert.equal(firstSubmission.completed, 1, "目标与冻结来源匹配时结束首次 deadline");
+  assert.equal(await remainingForkDeadlineMs(firstSubmission), null,
     "终态回执结束原预算后，不再向 watchdog 查询 inactive token");
-  assert.equal(firstPartial.remainingReads, 0, "终态预算不再读取 active 剩余时间");
+  assert.equal(firstSubmission.remainingReads, 0, "终态预算不再读取 active 剩余时间");
   assert.equal(forkOperationDeadlines.has(request.idempotency_key), false);
 
   const contextForkRequest = { ...request, idempotency_key: "context-fork-safe-anchor",
@@ -5795,33 +5704,26 @@ async function runForkDeadlineClassifierSelfTest() {
   assert.equal(explicitAnchorMismatch.completed, 0);
 
   const retry = createDeadline(request.idempotency_key);
-  const replayable = makePayload([
-    { ...rejectedResource, operation_state: "dispatching" }, committedResource,
-  ]);
+  const replayable = makePayload();
   assert.equal(await classifyForkResponse(retry, 202, replayable, request, localGatewayId), "pending");
-  assert.equal(retry.completed, 0, "HTTP 202 与 dispatching owner receipt 不得结束新重试的 deadline");
+  assert.equal(retry.completed, 0, "HTTP 202 不得结束新重试的 deadline");
   assert.equal(await remainingForkDeadlineMs(retry), 12_345,
     "HTTP 202 pending receipt 仍必须读取且保留 active 操作预算");
   assert.equal(retry.remainingReads, 1);
   assert.equal(forkOperationDeadlines.has(retry.operationKey), true,
     "HTTP 202 pending receipt 必须保留 watchdog token");
-  const notDispatched = makePayload([
-    { ...rejectedResource, operation_state: "not_dispatched" }, committedResource,
-  ]);
-  assert.equal(await classifyForkResponse(retry, 200, notDispatched, request, localGatewayId), "pending");
-  assert.equal(retry.completed, 0, "not_dispatched owner receipt 不得结束新重试的 deadline");
-  assert.equal(await classifyForkResponse(retry, 503, firstPartialPayload, request, localGatewayId), "unknown");
-  assert.equal(retry.completed, 0, "partial retry 的 5xx 不得结束预算");
+  assert.equal(await classifyForkResponse(retry, 503, firstSubmissionPayload, request, localGatewayId), "unknown");
+  assert.equal(retry.completed, 0, "原操作重试的 5xx 不得结束预算");
 
-  assert.equal(await classifyForkResponse(retry, 200, firstPartialPayload, request, localGatewayId), "completed");
-  assert.equal(retry.completed, 1, "后续同 key 重试使用新 deadline，并凭 rejected terminal receipt 结束");
+  assert.equal(await classifyForkResponse(retry, 200, firstSubmissionPayload, request, localGatewayId), "completed");
+  assert.equal(retry.completed, 1, "后续同 key 重试使用新 deadline，并凭原目标回执结束");
   assert.equal(await remainingForkDeadlineMs(retry), null,
     "后续同 key 重试收到终态回执后也不再查询 inactive deadline");
   assert.equal(retry.remainingReads, 1, "重试的终态完成不额外读取 active 剩余时间");
   assert.equal(forkOperationDeadlines.has(retry.operationKey), false);
 
   const wrongTarget = createDeadline("wrong-target");
-  const wrongTargetPayload = makePayload([rejectedResource, committedResource]);
+  const wrongTargetPayload = makePayload();
   wrongTargetPayload.data.thread_uri = "backyard://gateway/workspace/ws-other/resources/session/ses-target/threads/thr-target";
   assert.equal(await classifyForkResponse(wrongTarget, 200, wrongTargetPayload, request, localGatewayId), "pending");
   assert.equal(wrongTarget.completed, 0, "不属于冻结目标 workspace 的响应必须继续受 operation deadline 约束");
@@ -5829,7 +5731,7 @@ async function runForkDeadlineClassifierSelfTest() {
   const sourceAuthorityMismatch = createDeadline("source-authority-mismatch");
   const qualifiedSourceRequest = { ...request,
     source_uri: "backyard://gateway-request/workspace/ws-source/resources/session/ses-source/threads/thr-source" };
-  const sourceAuthorityMismatchPayload = makePayload([rejectedResource, committedResource]);
+  const sourceAuthorityMismatchPayload = makePayload();
   sourceAuthorityMismatchPayload.data.source_uri =
     "backyard://gateway-response/workspace/ws-source/resources/session/ses-source/threads/thr-source";
   assert.equal(await classifyForkResponse(sourceAuthorityMismatch, 200, sourceAuthorityMismatchPayload,
@@ -5839,7 +5741,7 @@ async function runForkDeadlineClassifierSelfTest() {
   const remoteTarget = createDeadline("remote-target");
   const remoteTargetRequest = { ...request,
     target_container_uri: "backyard://gateway-target/workspace/ws-target/resources/session" };
-  const remoteTargetPayload = makePayload([rejectedResource, committedResource]);
+  const remoteTargetPayload = makePayload();
   remoteTargetPayload.data.thread_uri =
     "backyard://gateway-target/workspace/ws-target/resources/session/ses-target/threads/thr-target";
   assert.equal(remoteTargetPayload.data.session.uri,
@@ -5852,29 +5754,8 @@ async function runForkDeadlineClassifierSelfTest() {
   const qualifiedTargetRequest = { ...request,
     target_container_uri: "backyard://gateway-request/workspace/ws-target/resources/session" };
   assert.equal(await classifyForkResponse(targetAuthorityMismatch, 200,
-    makePayload([rejectedResource, committedResource]), qualifiedTargetRequest, localGatewayId), "pending");
+    makePayload(), qualifiedTargetRequest, localGatewayId), "pending");
   assert.equal(targetAuthorityMismatch.completed, 0, "显式目标 Gateway authority 不一致必须继续等待");
-
-  const missingReceipt = createDeadline("missing-receipt");
-  assert.equal(await classifyForkResponse(missingReceipt, 200, makePayload([]), request, localGatewayId), "pending");
-  assert.equal(missingReceipt.completed, 0, "缺少已选 live owner receipt 必须继续等待");
-
-  for (const [field, value] of [["kind", "browser"], ["resource_id", "term-other"],
-    ["workspace_id", "ws-other"], ["expected_revision", 5]]) {
-    const identityMismatch = createDeadline(`owner-identity-mismatch-${field}`);
-    const mismatchPayload = makePayload([
-      { ...rejectedResource, owner_reference: { ...rejectedResource.owner_reference, [field]: value } },
-      committedResource,
-    ]);
-    assert.equal(await classifyForkResponse(identityMismatch, 200, mismatchPayload, request, localGatewayId), "pending",
-      `owner receipt 的 ${field} 不匹配必须继续等待`);
-    assert.equal(identityMismatch.completed, 0, `owner receipt 的 ${field} 不匹配不得结束预算`);
-  }
-
-  const resourceConflict = createDeadline("resource-4xx");
-  assert.equal(await classifyForkResponse(resourceConflict, 409,
-    { data: { resources: [rejectedResource] } }, null, localGatewayId), "known");
-  assert.equal(resourceConflict.completed, 0, "资源相关 4xx 不能冒充无资源副作用的明确拒绝");
 
   for (const deadline of testDeadlines) forkOperationDeadlines.delete(deadline.operationKey);
 }
@@ -6292,7 +6173,7 @@ async function publishedForkOwner(source, request, fork, sourceEvidence, targetS
   assert.deepEqual([frozen.mode, frozen.creation_kind, frozen.source_view_id, frozen.source_view_revision, frozen.anchor_item_id, frozen.anchor_mode, frozen.relationship, frozen.target_main_thread_id],
     [request.mode, request.creation_kind, request.source_view_id, request.source_view_revision, anchorItemId, request.anchor_mode, request.relationship, main.thread_id]);
   assert.deepEqual(frozen.resources.map((choice) => [choice.resource_uri, choice.action]),
-    request.resources.filter((choice) => !choice.owner_reference).map((choice) => [choice.resource_uri, choice.action]));
+    request.resources.map((choice) => [choice.resource_uri, choice.action]));
   const mappings = await readAttachmentSql(targetSurface,
     "SELECT m.source_file_id,m.target_session_id,m.target_thread_id,m.snapshot_json,r.attachment_id,r.state AS owner_state,b.availability AS directory_availability,f.digest AS original_digest,f.length AS original_length,c.claim_id,c.state AS claim_state FROM attachment_directory_fork_aliases m LEFT JOIN attachment_directory_associations r ON r.attachment_id=json_extract(m.snapshot_json,'$.target_attachment_id') AND r.session_id=m.target_session_id AND r.thread_id=m.target_thread_id LEFT JOIN attachment_directories b ON b.attachment_id=r.attachment_id LEFT JOIN attachment_directory_files f ON f.attachment_id=b.attachment_id AND f.relative_path='original/content' LEFT JOIN attachment_directory_fork_claims c ON c.claim_id=json_extract(m.snapshot_json,'$.claim_id') WHERE m.copy_operation_id=? AND m.target_session_id=? AND m.target_thread_id=? ORDER BY m.source_file_id",
     [capture.copy_operation_id, target.sessionId, target.threadId]);
@@ -6316,33 +6197,8 @@ async function publishedForkOwner(source, request, fork, sourceEvidence, targetS
       target_uri: snapshot.availability === "available" ? snapshot.target_file_id : null,
       reason: snapshot.availability === "available" ? null : snapshot.unavailable_reason });
   }
-  assert.deepEqual(fork.resources.filter((resource) => !resource.owner_reference), resources,
+  assert.deepEqual(fork.resources, resources,
     "完整静态资源结果只能来自目标 owner 已发布的映射，不得省略默认继承附件或回读来源");
-  const liveChoices = request.resources.filter((choice) => choice.owner_reference);
-  const liveResults = fork.resources.filter((resource) => resource.owner_reference);
-  assert.equal(fork.resources.length, resources.length + liveChoices.length, "静态与运行资源必须逐项结算且不能混入 checkpoint copy");
-  assert.deepEqual(liveResults.map((resource) => [resource.owner_reference, resource.action]),
-    liveChoices.map((choice) => [choice.owner_reference, choice.action]));
-  for (const resource of liveResults) {
-    assert.equal(Object.hasOwn(resource, "resource_uri"), false, "运行资源只能使用原 owner 的 typed 引用");
-    assert.equal(resource.target_uri, null);
-    if (resource.action === "omit") {
-      assert.equal(resource.operation_state, "not_dispatched");
-      assert.equal(resource.availability, "unavailable");
-      continue;
-    }
-    const current = (await ownerApi(target, `/api/v1/resources/${resource.owner_reference.resource_id}`)).data;
-    assert.ok(resource.owner_resource, "已结算运行资源必须返回原 owner 的完整当前投影");
-    for (const field of ["resource_id", "workspace_id", "kind", "retention_scope", "source_thread", "thread_associations", "owner_revision", "status", "reconciliation_status", "available_actions"])
-      assert.deepEqual(resource.owner_resource[field], current[field]);
-    assert.ok(["dispatching", "committed", "rejected"].includes(resource.operation_state));
-    if (resource.availability === "available") {
-      assert.equal(resource.operation_state, "committed");
-      assert.equal(resource.committed_revision, resource.owner_reference.expected_revision + 1);
-      assert.equal(current.reconciliation_status, "verified");
-      assert.ok(current.thread_associations.some((ref) => ref.session_id === target.sessionId && ref.thread_id === target.threadId));
-    } else assert.equal(typeof resource.reason, "string");
-  }
   await openOwner(target);
   const displayed = await verifyOwnerTurns(target);
   const targetEvidence = await forkHistoryEvidence(target);
@@ -7892,29 +7748,28 @@ async function runCopyMissingAttachment(surface, owners) {
 }
 
 async function runLiveResourceForks(surface, owners) {
-  const source = await createProductSession(surface, "真实运行资源的显式上下文分支");
+  const source = await createProductSession(surface, "带有运行资源 URI 的上下文分支");
   owners.push(source);
-  await completeOwnerTurn(source, "建立运行资源 fork 的冻结来源。", [finalResponse("live-fork-source", "运行资源来源已完成。")]);
   const sourceRef = { session_id: source.sessionId, thread_id: source.threadId };
   const created = [];
   const get = async (resourceId) => (await ownerApi(source, `/api/v1/resources/${resourceId}`)).data;
-  const command = async (resourceId, action, thread) => {
+  const command = async (resourceId, action) => {
     const current = await get(resourceId);
     return (await ownerApi(source, `/api/v1/resources/${resourceId}/${action}`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ expected_revision: current.owner_revision, ...(thread ? { thread } : {}) }),
+      body: JSON.stringify({ expected_revision: current.owner_revision }),
     })).data;
   };
   for (const kind of ["terminal", "browser"]) {
     for (const retention_scope of ["workspace", "thread"]) {
       const resource = (await ownerApi(source, `/api/v1/resources/${kind === "terminal" ? "terminals" : "browsers"}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...sourceRef, retention_scope, title: `${kind} ${retention_scope} fork` }),
+        body: JSON.stringify({ ...(retention_scope === "thread" ? sourceRef : {}), retention_scope, title: `${kind} ${retention_scope} fork` }),
       })).data;
       assert.equal(resource.kind, kind);
       assert.equal(resource.workspace_id, source.workspaceId);
-      assert.deepEqual(resource.source_thread, sourceRef);
-      assert.deepEqual(resource.thread_associations, [sourceRef]);
+      assert.deepEqual(resource.source_thread, retention_scope === "thread" ? sourceRef : null);
+      assert.equal("thread_associations" in resource, false);
       assert.equal(resource.reconciliation_status, "verified");
       created.push(resource);
     }
@@ -7924,11 +7779,11 @@ async function runLiveResourceForks(surface, owners) {
   const browser = reusable.find((resource) => resource.kind === "browser");
   assert.ok(Number.isInteger(terminal.metadata.os_pid) && terminal.metadata.os_pid > 0, "真实 Terminal 必须已启动 PTY");
   assert.ok(browser.metadata.runtime_generation && browser.metadata.active_page_id, "真实 Browser 必须已创建运行实例和页面");
-  const browserRun = async (code, thread) => {
+  const browserRun = async (code) => {
     const current = await get(browser.resource_id);
     return (await ownerApi(source, `/api/v1/resources/${browser.resource_id}/browser-operation`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ expected_revision: current.owner_revision, action: "run", payload: { code }, ...(thread ? { thread } : {}) }),
+      body: JSON.stringify({ expected_revision: current.owner_revision, action: "run", payload: { code } }),
     })).data;
   };
   const marker = `fork-instance:${source.sessionId}`;
@@ -7937,6 +7792,9 @@ async function runLiveResourceForks(surface, owners) {
     ? [resource.metadata.os_pid, resource.metadata.process_start_time, resource.metadata.pty_worker_pid]
     : [resource.metadata.runtime_generation, resource.metadata.active_page_id];
   const instances = new Map(reusable.map((resource) => [resource.resource_id, instance(resource)]));
+  const root = `backyard://${source.gatewayId}/workspace/${source.workspaceId}/resources`;
+  const references = [`${root}/terminal/${terminal.resource_id}`, `${root}/browser/${browser.resource_id}/tabs/${browser.metadata.active_page_id}`];
+  await completeOwnerTurn(source, references.join(" "), [finalResponse("live-fork-source", "运行资源来源已完成。")]);
   const choice = (resource) => ({ owner_reference: { kind: resource.kind, resource_id: resource.resource_id,
     workspace_id: resource.workspace_id, expected_revision: resource.owner_revision }, action: "reuse_reference" });
   const countsQuery = "SELECT (SELECT COUNT(*) FROM nodes) AS nodes,(SELECT COUNT(*) FROM session_creation_records) AS sessions,(SELECT COUNT(*) FROM fork_source_captures) AS captures";
@@ -7945,30 +7803,16 @@ async function runLiveResourceForks(surface, owners) {
     const request = await freezeForkRequest(source, { resources: [choice(resource)] });
     const before = await readCatalog(source, countsQuery);
     const rejected = await requestForkResponse(source, request);
-    assert.equal(rejected.status, 400);
+    assert.equal(rejected.status, 422);
     assert.equal(rejected.backendState, "completed", "已返回明确资源前置拒绝后必须结束该 fork deadline");
     assert.equal(rejected.remainingMs, null, "明确资源前置拒绝完成后不能继续向 watchdog 暴露剩余时间");
-    assert.match(rejected.body.detail, /^fork_live_resource_rejected:/);
+    assert.ok(rejected.body.detail.some((error) => error.loc.includes("owner_reference")));
     assert.deepEqual(await readCatalog(source, countsQuery), before, "thread 范围资源拒绝必须先于目标发布");
     assert.equal((await get(resource.resource_id)).retention_scope, "thread", "fork 不得自动 promote 原资源");
     invalid.push({ request, rejected: rejected.body });
   }
-  const defaults = [];
+  const branches = [];
   for (const creationKind of ["new_session_main", "new_child_thread"]) {
-    const before = await Promise.all(reusable.map((resource) => get(resource.resource_id)));
-    const fork = await forkOwner(source, { creationKind });
-    owners.push(fork.owner);
-    assert.deepEqual(fork.result.resources, [], "默认 fork 不得隐式关联任何 live 资源");
-    for (const resource of before) {
-      const current = await get(resource.resource_id);
-      assert.equal(current.owner_revision, resource.owner_revision);
-      assert.deepEqual(current.thread_associations, resource.thread_associations);
-      assert.deepEqual(instance(current), instances.get(resource.resource_id));
-    }
-    defaults.push({ request: fork.request, result: fork.result });
-  }
-  const explicit = [];
-  for (const [creationKind, partial] of [["new_session_main", false], ["new_child_thread", false], ["new_session_main", true]]) {
     await openOwner(source);
     const evidence = await forkHistoryEvidence(source);
     const pointPending = source.page.waitForResponse((response) => response.request().method() === "GET"
@@ -7980,119 +7824,50 @@ async function runLiveResourceForks(surface, owners) {
     const point = (await pointReply.json()).data;
     const dialog = source.page.getByRole("dialog", { name: "创建上下文分支", exact: true });
     await dialog.waitFor({ state: "visible" });
-    for (const resource of created) {
-      const candidate = point.live_resources.find((item) => item.resource_id === resource.resource_id);
-      assert.ok(candidate?.metadata && Array.isArray(candidate.available_actions), "picker 必须消费真实 source-point 的完整资源事实");
-      assert.deepEqual(candidate.source_thread, sourceRef);
-      const checkbox = dialog.getByRole("checkbox", { name: `关联${resource.kind === "terminal" ? "终端" : "浏览器"} ${resource.resource_id}`, exact: true });
-      assert.equal(await checkbox.isChecked(), false, "每次新请求默认不选运行资源");
-      assert.equal(await checkbox.isDisabled(), resource.retention_scope === "thread");
-      if (resource.retention_scope === "workspace") await checkbox.check();
-    }
+    assert.equal("live_resources" in point, false);
+    assert.equal(await dialog.getByRole("checkbox", { name: /关联终端|关联浏览器/ }).count(), 0);
     await dialog.getByLabel("创建位置", { exact: true }).selectOption(creationKind);
     await waitUntil(async () => await dialog.getByRole("button", { name: "创建分支", exact: true }).isEnabled(), "live picker 的真实候选与目标容器收敛");
-    const barrierId = `live-fork-partial:${source.sessionId}`;
-    if (partial) await testControl({ action: "arm_match", barrier_id: barrierId,
-      phase: "fork.live.before_attach.terminal", details: { resource_id: terminal.resource_id } });
     const submission = await beginForkUiSubmission(source.page, source, source, source.sessionId,
       (options) => dialog.getByRole("button", { name: "创建分支", exact: true }).click(options));
-    if (partial) {
-      await testControl({ action: "acknowledged_match", barrier_id: barrierId });
-      await command(terminal.resource_id, "attach", sourceRef);
-      await testControl({ action: "release_match", barrier_id: barrierId });
-    }
     const { response: reply, request, payload, deadline: submissionDeadline } = await submission.waitForResponse();
     assert.equal(reply.status(), 200, JSON.stringify(payload));
     const fork = payload.data;
     result.forkRequests.push(structuredClone(request));
-    assert.deepEqual(request.resources, point.live_resources.filter((resource) => reusable.some((item) => item.resource_id === resource.resource_id)).map(choice),
-      "真实 Dialog 必须提交冻结 owner_revision 与 typed identity，不创建伪 URI");
-    const live = fork.resources.filter((resource) => resource.owner_reference);
-    assert.equal(live.length, 2);
-    assert.deepEqual(live.map((resource) => [resource.owner_reference.kind, resource.operation_state, resource.availability]),
-      [["terminal", partial ? "rejected" : "committed", partial ? "unavailable" : "available"], ["browser", "committed", "available"]]);
-    const counts = await readCatalog(source, countsQuery);
-    const revisions = await Promise.all(reusable.map(async (resource) => (await get(resource.resource_id)).owner_revision));
-    if (partial) {
-      await dialog.getByRole("alert").waitFor({ state: "visible" });
-      assert.ok((await dialog.getByRole("alert").innerText()).includes(`目标已创建（${fork.thread_id}）`));
-      assert.equal(submissionDeadline.backendCompleted, true,
-        "终态 rejected receipt 必须结束首次 operation deadline");
-      assert.equal(forkOperationDeadlines.has(request.idempotency_key), false,
-        "终态 rejected receipt 完成后不得保留首个 deadline");
-      const retrySubmission = await beginForkUiSubmission(source.page, source, source, source.sessionId,
-        (options) => dialog.getByRole("button", { name: "重试原请求", exact: true }).click(options));
-      const { response: retried, request: retriedRequest, payload: retriedPayload,
-        backendState: retryBackendState, durableHistory: retryDurableHistory,
-        deadline: retryDeadline } = await retrySubmission.waitForResponse();
-      assert.equal(retried.status(), 200, JSON.stringify(retriedPayload));
-      assert.equal(retryBackendState, "completed", "原 key 的 partial retry 必须返回可判定的终态");
-      assert.deepEqual(retriedRequest, request, "部分失败重试必须使用原 key 与原 expected_revision");
-      const retry = retriedPayload.data;
-      assert.deepEqual([retry.session.session_id, retry.thread_id], [fork.session.session_id, fork.thread_id]);
-      assert.deepEqual(retry.resources.map((resource) => [resource.owner_reference, resource.operation_state, resource.availability]),
-        fork.resources.map((resource) => [resource.owner_reference, resource.operation_state, resource.availability]));
-      assert.ok(retryDurableHistory, "partial retry 必须读回目标 Thread 的持久历史");
-      assert.deepEqual([retryDurableHistory.sessionId, retryDurableHistory.threadId],
-        [retry.session.session_id, retry.thread_id], "partial retry 必须读回同一目标 Thread 的持久历史");
-      assert.equal(typeof retryDurableHistory.sourceViewId, "string", "持久目标历史必须返回实际读取 view");
-      assert.ok(Number.isSafeInteger(retryDurableHistory.sourceViewRevision), "持久目标历史必须有可核验 view revision");
-      assert.ok(retryDurableHistory.turnCount > 0, "持久目标历史必须包含来源 Turn");
-      const retryTerminal = retry.resources.find((resource) => resource.owner_reference?.kind === "terminal");
-      assert.ok(retryTerminal, "partial retry 必须返回原 Terminal 操作终态");
-      assert.deepEqual([retryTerminal.operation_state, retryTerminal.availability], ["rejected", "unavailable"],
-        "partial retry 只能在 live resource 的 rejected 终态得到确认后结束 deadline");
-      await dialog.getByRole("alert").waitFor({ state: "visible" });
-      assert.notEqual(retryDeadline, submissionDeadline, "终态拒绝之后的用户重试必须使用新 deadline");
-      assert.equal(retryDeadline.backendCompleted, true, "重试响应的 terminal receipt 必须结束新 deadline");
-      assert.equal(forkOperationDeadlines.has(request.idempotency_key), false,
-        "用户重试完成后不得保留 active deadline");
-      await dialog.getByRole("button", { name: "取消", exact: true }).click();
-      await dialog.waitFor({ state: "hidden" });
-    } else {
-      await dialog.waitFor({ state: "hidden" });
-      const retry = (await requestFork(source, request)).data;
-      assert.deepEqual([retry.session.session_id, retry.thread_id], [fork.session.session_id, fork.thread_id]);
-      assert.deepEqual(retry.resources.map((resource) => [resource.owner_reference, resource.operation_state, resource.committed_revision]),
-        live.map((resource) => [resource.owner_reference, resource.operation_state, resource.committed_revision]));
-    }
-    assert.deepEqual(await readCatalog(source, countsQuery), counts, "重试不得创建第二个目标或 capture");
-    assert.deepEqual(await Promise.all(reusable.map(async (resource) => (await get(resource.resource_id)).owner_revision)), revisions,
-      "committed/rejected 原 operation 重试不得再 attach 或推进 owner revision");
+    assert.equal(submissionDeadline.backendCompleted, true);
+    assert.deepEqual(request.resources, []);
+    assert.deepEqual(fork.resources, []);
     const published = await publishedForkOwner(source, request, fork, evidence);
     owners.push(published.owner);
-    for (const resource of reusable) assert.deepEqual(instance(await get(resource.resource_id)), instances.get(resource.resource_id));
-    if (!partial) assert.equal((await browserRun("return await page.evaluate(() => window.__forkInstance);",
-      { session_id: published.owner.sessionId, thread_id: published.owner.threadId })).result, marker,
-    "显选关联必须继续使用原 Playwright 页面的内存状态");
-    explicit.push({ request, result: fork, target: published.owner });
+    const history = JSON.stringify(await loadCompleteThreadHistory(published.owner));
+    for (const uri of references) assert.ok(history.includes(uri), "切点保留原文 URI");
+    const retry = (await requestFork(source, request)).data;
+    assert.deepEqual([retry.session.session_id, retry.thread_id], [fork.session.session_id, fork.thread_id]);
+    for (const resource of created) {
+      const current = await get(resource.resource_id);
+      assert.equal(current.owner_revision, resource.owner_revision);
+      assert.deepEqual(current.source_thread, resource.source_thread);
+      assert.deepEqual(instance(current), instance(resource));
+    }
+    branches.push({ request, result: fork });
   }
-  const main = explicit[0];
-  const child = explicit[1];
-  await command(terminal.resource_id, "detach", { session_id: child.target.sessionId, thread_id: child.target.threadId });
-  const detachedRevision = (await get(terminal.resource_id)).owner_revision;
-  const detachedRetry = (await requestFork(source, child.request)).data;
-  const detachedTerminal = detachedRetry.resources.find((resource) => resource.owner_reference?.kind === "terminal");
-  assert.deepEqual([detachedTerminal.operation_state, detachedTerminal.availability, detachedTerminal.owner_resource.owner_revision],
-    ["committed", "unavailable", detachedRevision], "后来 detach 不能令原 fork operation 再次 attach");
+  const main = branches[0];
   const sourceDelete = await deleteOwner(source);
   for (const resource of reusable) {
     const current = await get(resource.resource_id);
-    assert.deepEqual(current.source_thread, sourceRef);
+    assert.equal(current.source_thread, null);
     assert.equal(current.retention_scope, "workspace");
     assert.equal(current.reconciliation_status, "verified");
     assert.deepEqual(instance(current), instances.get(resource.resource_id), "来源删除后工作区资源仍使用原实例");
-    assert.ok(current.thread_associations.some((ref) => ref.session_id !== source.sessionId));
+    assert.equal("thread_associations" in current, false);
   }
-  assert.equal((await browserRun("return await page.evaluate(() => window.__forkInstance);",
-    { session_id: main.target.sessionId, thread_id: main.target.threadId })).result, marker);
+  assert.equal((await browserRun("return await page.evaluate(() => window.__forkInstance);")).result, marker);
   const afterDeleteRetry = (await requestFork(source, main.request)).data;
-  assert.deepEqual([afterDeleteRetry.session.session_id, afterDeleteRetry.thread_id], [main.target.sessionId, main.target.threadId]);
+  assert.deepEqual([afterDeleteRetry.session.session_id, afterDeleteRetry.thread_id], [main.result.session.session_id, main.result.thread_id]);
   // 验收结束后通过原 owner 显式停止实例；避免影响后续已有的冷恢复场景。
   const stopped = [];
   for (const resource of reusable) stopped.push(await command(resource.resource_id, "stop"));
-  return { source: source.sessionId, created, instances: [...instances], invalid, defaults,
-    explicit: explicit.map(({ request, result }) => ({ request, result })), detachedRetry, sourceDelete, afterDeleteRetry, stopped };
+  return { source: source.sessionId, created, instances: [...instances], invalid, references, branches, sourceDelete, afterDeleteRetry, stopped };
 }
 
 async function runPublicForks(surfaces) {
@@ -8761,13 +8536,13 @@ async function runRuntimeSharedResources(surface) {
   ]) {
     const resource = (await ownerApi(child, `/api/v1/resources/${kind === "terminal" ? "terminals" : "browsers"}`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...thread, retention_scope: retentionScope, title: `scope-${retentionScope}-${kind}` }),
+      body: JSON.stringify({ ...(retentionScope === "thread" ? thread : {}), retention_scope: retentionScope, title: `scope-${retentionScope}-${kind}` }),
     })).data;
     assert.equal(resource.kind, kind);
-    assert.deepEqual(resource.source_thread, thread);
+    assert.deepEqual(resource.source_thread, retentionScope === "thread" ? thread : null);
     assert.equal(resource.retention_scope, retentionScope);
     assert.equal(resource.status, "running");
-    assert.deepEqual(resource.thread_associations, [thread]);
+    assert.equal("thread_associations" in resource, false);
     if (kind === "terminal") {
       assert.ok(Number.isInteger(resource.metadata.os_pid) && resource.metadata.os_pid > 0);
       assert.ok(resource.metadata.process_start_time, "临时与持久终端都必须真实启动PTY");
@@ -8831,8 +8606,9 @@ async function runRuntimeSharedResources(surface) {
       assert.equal(current.retention_scope, original.retention_scope);
       assert.equal(current.status, original.retention_scope === "thread" ? "deleted" : "running");
       assert.equal(current.reconciliation_status, "verified", "资源状态必须由实际 owner 核实");
-      assert.ok(current.owner_revision > original.owner_revision, "释放关联必须推进 owner revision");
-      assert.deepEqual(current.thread_associations, []);
+      if (original.retention_scope === "thread") assert.ok(current.owner_revision > original.owner_revision);
+      else assert.equal(current.owner_revision, original.owner_revision);
+      assert.equal("thread_associations" in current, false);
       if (original.retention_scope === "workspace") {
         const fields = current.kind === "terminal" ? ["os_pid", "process_start_time", "pty_worker_pid"] : ["runtime_generation", "active_page_id"];
         for (const field of fields) assert.equal(current.metadata[field], original.metadata[field], "卸载不能停止或重建 workspace 外部实例");
@@ -8856,16 +8632,10 @@ async function runRuntimeSharedResources(surface) {
     assert.equal((await graphLifecycle(parent)).acquired.length, consumerBefore.acquired.length, "watch 发布必须先于下一次模型准入");
     await testControl({ action: "release", ...hold });
     await waitForJobStatus(parent, held.jobId);
-    const parentThread = { session_id: parent.sessionId, thread_id: parent.threadId };
-    const terminalBeforeUse = await getResource(terminal.resource_id);
-    const attached = (await ownerApi(parent, `/api/v1/resources/${terminal.resource_id}/attach`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ expected_revision: terminalBeforeUse.owner_revision, thread: parentThread }),
-    })).data;
-    assert.deepEqual(attached.thread_associations, [parentThread]);
+    const uri = `backyard://${parent.gatewayId}/workspace/${parent.workspaceId}/resources/terminal/${terminal.resource_id}`;
     const observed = await completeOwnerTurn(parent, "核对已跟踪 Skill 的当前正文，并向保留的 workspace 终端写入后读取输出。", [
-      toolResponse("scope-pty-write", "write_stdin", { session_id: terminal.resource_id, chars: "printf 'SCOPE_%s_%s\\n' 'PTY' 'ALIVE'\n" }),
-      toolResponse("scope-pty-read", "write_stdin", { session_id: terminal.resource_id }),
+      toolResponse("scope-pty-write", "write_stdin", { uri, chars: "printf 'SCOPE_%s_%s\\n' 'PTY' 'ALIVE'\n" }),
+      toolResponse("scope-pty-read", "write_stdin", { uri }),
       finalResponse("scope-watch-observed", "共享监听已发布新正文，原 PTY 仍可操作。"),
     ]);
     const observedRequest = await modelRequest(observed.calls[0]);
@@ -8875,11 +8645,7 @@ async function runRuntimeSharedResources(surface) {
     const terminalAfterUse = await getResource(terminal.resource_id);
     assert.equal(terminalAfterUse.metadata.os_pid, terminal.metadata.os_pid);
     assert.equal(terminalAfterUse.metadata.process_start_time, terminal.metadata.process_start_time);
-    const detached = (await ownerApi(parent, `/api/v1/resources/${terminal.resource_id}/detach`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ expected_revision: terminalAfterUse.owner_revision, thread: parentThread }),
-    })).data;
-    assert.deepEqual(detached.thread_associations, []);
+    assert.equal(terminalAfterUse.owner_revision, terminal.owner_revision);
     assert.ok(JSON.stringify(observedRequest.request.messages).includes(changedMarker), "另一个已订阅消费者必须收到卸载后的真实文件变化");
     const consumerAfter = await graphLifecycle(parent);
     assert.equal(consumerAfter.compiled.length, 1, "来源更新必须由原 resident consumer 接收");
@@ -8891,7 +8657,7 @@ async function runRuntimeSharedResources(surface) {
     await writeFile(skillPath, skillBytes);
   }
   const coldBeforeResume = (await ownerApi(child, `/api/v1/sessions/${child.sessionId}/child-threads`)).data.items.find((entry) => entry.thread_id === child.threadId).runtime;
-  assert.equal(coldBeforeResume.residency, "cold", "资源关联、PTY读写及解除关联不得唤醒child");
+  assert.equal(coldBeforeResume.residency, "cold", "跨 Thread 读写保留的 PTY 不得唤醒来源 child");
   assert.equal((await graphLifecycle(child)).compiled.length, 1, "只有后续真实消息准入才能重建child graph");
   const resumed = await completeOwnerTurn(child, "重新加载原 child 并读取 README.md。", [
     toolResponse("scope-resumed-read", "read_file", { path: "README.md" }),
@@ -10646,7 +10412,7 @@ async function runTeamActivation(surface, boundary, foreign) {
     assert.equal(foreignMember.turn.response_items.filter((part) => part.kind === "final_text").length, 0);
     const log = (await readFile(owner.backendLog, "utf8")).split("\n");
     const diagnostics = [
-      ["app.services.orchestration.execution_step.runner", publicMembershipError],
+      ["app.services.orchestration.execution.runner", publicMembershipError],
       ["app.core.failures", toolMembershipError],
     ].map(([logger, message]) => {
       const entries = log.map((line, index) => ({ line, index })).filter(({ line }) => line.includes("[ERROR]")

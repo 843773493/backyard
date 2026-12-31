@@ -15,8 +15,9 @@ from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.abstractions.workspace_resources import (
     ResourceAdmissionTimeout,
-    ResourceAssociationMissing,
+    ResourceAlreadyDeleted,
     ResourceRequestNotDispatched,
+    ResourceRevisionRejected,
     ResourceSnapshot,
 )
 from app.core.shielded_cleanup import run_sync_shielded
@@ -78,26 +79,11 @@ async def resource_operation_dispatch(
     try:
         yield
     except BaseException as error:
-        if single_request and isinstance(error, ResourceRequestNotDispatched):
-            # 一个请求明确未发出才可撤回准备；多步操作可能已执行先前的请求。
+        if isinstance(error, ResourceRevisionRejected) or (single_request and isinstance(error, ResourceRequestNotDispatched)):
+            # 首步撤权明确拒绝或唯一请求未发出时可撤回准备。
             await run_cleanup_shielded(settle_unstarted)
             raise
-        saved = owner._store.get(record.resource_id)
-        if saved is not None and any(
-            receipt.state == "committed" and receipt.lease_id == lease_id
-            for receipt in saved.fork_attachments.values()
-        ):
-            async def confirm_committed() -> None:
-                # 原writer可能已提交fork回执、await尚未返回；只有精确原lease可消费此证明。
-                await owner._sync_ledger(saved)
-                await run_sync_shielded(owner._release_committed_fork_leases, saved)
-
-            try:
-                await run_cleanup_shielded(confirm_committed)
-            except BaseException as failure:
-                raise error from failure
-        else:
-            await owner._unknown(record, error, lease_id=lease_id, creating=creating)
+        await owner._unknown(record, error, lease_id=lease_id, creating=creating)
         raise
     else:
         confirming = asyncio.create_task(run_sync_shielded(owner._leases.finish_operation_dispatch, lease_id))
@@ -163,7 +149,7 @@ class ResourceOperations:
             )
 
     @asynccontextmanager
-    async def _resource(self, resource_id: str, *, source_only: bool = False) -> AsyncIterator[OwnedResourceRecord]:
+    async def _resource(self, resource_id: str, *, allow_deleted: bool = False) -> AsyncIterator[OwnedResourceRecord]:
         self._assert_open()
         # 只限制本次资源准入；锁继续覆盖真实调用，不能把准入到期当作外部终止。
         # TODO(5.4)：其它同步 writer、不合作取消与整个工具operation总期限仍须原owner核实。
@@ -180,9 +166,9 @@ class ResourceOperations:
                     self._assert_open()
                     record = self._owner._require_owned_resource_record(resource_id)
                     self._owner._verified(record, before_dispatch=True)
-                    if source_only and (record.source_thread != self._thread or self._thread not in record.thread_associations):
-                        raise ResourceAssociationMissing(f"终端回执不属于当前来源 Thread: {resource_id}")
-                    if self._thread is None or record.status in {"deleted", "deleting", "stopping", "creating"}:
+                    if record.status == "deleted" and not allow_deleted:
+                        raise ResourceAlreadyDeleted(f"资源当前不能操作: {resource_id}, status=deleted")
+                    if self._thread is None or record.status in {"deleting", "stopping", "creating"}:
                         raise ResourceRequestNotDispatched(f"资源当前不能操作: {resource_id}, status={record.status}")
                     if resource_id not in self._lease_refs:
                         await self._acquire_lease(record, creating=False)

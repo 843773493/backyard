@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.abstractions.terminal.resources import ManagedTerminalCommand
 from app.core.resource_uri import resource_display_uri
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
 from app.services.infrastructure.external_resource_leases import (
@@ -37,7 +38,7 @@ class TerminalTransportFake:
         self.creates = 0
         self.deleted: list[str] = []
         self.revisions: dict[str, int] = {}
-        self.grants: dict[str, tuple[str, int, str | None]] = {}
+        self.grants: dict[str, tuple[str, int]] = {}
         self.fail_delete = False
         self.changed = asyncio.Event()
 
@@ -50,7 +51,7 @@ class TerminalTransportFake:
 
     async def create_terminal(
         self, *, terminal_id: str, owner_revision: int, title: str, agent_id: str | None,
-        cwd: str, cols: int, rows: int,
+        cwd: str, cols: int, rows: int, managed: ManagedTerminalCommand | None = None,
     ) -> dict[str, object]:
         if terminal_id in self.records:
             raise ValueError("Terminal身份已登记，不能再次创建")
@@ -87,7 +88,7 @@ class TerminalTransportFake:
     async def get_resource(self, terminal_id: str) -> dict[str, object]:
         return dict(self.records[terminal_id])
 
-    async def sync_owner_revision(self, terminal_id: str, owner_revision: int, *, for_stop: bool, retained_associations: list[str | None] | None = None) -> None:
+    async def sync_owner_revision(self, terminal_id: str, owner_revision: int, *, for_stop: bool, for_delete: bool = False) -> None:
         self.revisions[terminal_id] = owner_revision
         self.records[terminal_id]["transport_owner_revision"] = owner_revision
         self.grants = {
@@ -96,10 +97,10 @@ class TerminalTransportFake:
         }
 
     async def issue_transport_grant(
-        self, terminal_id: str, *, owner_revision: int, association: str | None,
+        self, terminal_id: str, *, owner_revision: int,
     ) -> dict[str, object]:
         token = f"grant-{terminal_id}-{owner_revision}"
-        self.grants[token] = (terminal_id, owner_revision, association)
+        self.grants[token] = (terminal_id, owner_revision)
         return {
             "resource_id": terminal_id, "owner_revision": owner_revision,
             "grant_token": token, "expires_at": "2026-10-05T00:00:30Z",

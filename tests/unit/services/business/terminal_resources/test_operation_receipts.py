@@ -50,7 +50,11 @@ def invoke(entry: str) -> Callable[[TerminalOperations, str], Awaitable[Resource
 
 @pytest.fixture
 async def resource(terminal_owner: TerminalOwnerFixture) -> tuple[str, ResourceSnapshot]:
-    created = await terminal_owner.create(scope="workspace")
+    async with terminal_owner.owner.operation(
+        session_id=SESSION_A, thread_id=THREAD_A, holder_id="command", operation_id="event", source_execution_id="exec",
+    ) as origin:
+        created = await origin.create_terminal(retention_scope="workspace", title="命令",
+            managed={"command": "pwd", "tty": False, "login": False, "shell": None})
     rid = str(created["resource_id"])
     await terminal_owner.command(rid, action="promote", expected_revision=1)
     return rid, dict(terminal_owner.transport.records[rid])
@@ -89,7 +93,7 @@ async def test_unverified_receipt_cannot_succeed_or_release_the_original_operati
     with monkeypatch.context() as patch:
         patch.setattr(terminal_owner.transport, reply_method, returned, raising=False)
         async with terminal_owner.owner.operation(
-            session_id=SESSION_A, thread_id=THREAD_A, holder_id="receipt-holder", operation_id="receipt-call",
+            session_id=SESSION_A, thread_id=THREAD_A, holder_id="receipt-holder", source_execution_id="exec", operation_id="event",
         ) as operation:
             with pytest.raises((ValueError, RuntimeError)):
                 await invoke(operation, rid)
@@ -120,7 +124,7 @@ async def test_verified_current_receipt_preserves_envelope_and_normal_operation_
 
     monkeypatch.setattr(terminal_owner.transport, reply_method, returned, raising=False)
     async with terminal_owner.owner.operation(
-        session_id=SESSION_A, thread_id=THREAD_A, holder_id="current-holder", operation_id="current-call",
+        session_id=SESSION_A, thread_id=THREAD_A, holder_id="current-holder", source_execution_id="exec", operation_id="event",
     ) as operation:
         result = await invoke(operation, rid)
         projection = result["terminal"] if entry in {"read", "claim", "finish"} else result
@@ -149,7 +153,7 @@ async def test_complete_and_other_transport_failures_keep_the_exact_lease(
 
     monkeypatch.setattr(terminal_owner.transport, reply_method, returned, raising=False)
     async with terminal_owner.owner.operation(
-        session_id=SESSION_A, thread_id=THREAD_A, holder_id="missing-holder", operation_id="missing-call",
+        session_id=SESSION_A, thread_id=THREAD_A, holder_id="missing-holder", source_execution_id="exec", operation_id="event",
     ) as operation:
         with pytest.raises(ConnectionError) as caught:
             await invoke(operation, rid)
@@ -163,14 +167,18 @@ async def test_complete_and_other_transport_failures_keep_the_exact_lease(
 async def test_workspace_completion_commits_verified_terminal_state_and_settles_only_directory_use(
     terminal_owner: TerminalOwnerFixture, managed_directory: str, entry: str,
 ) -> None:
-    created = await terminal_owner.create(scope="workspace")
+    async with terminal_owner.owner.operation(
+        session_id=SESSION_A, thread_id=THREAD_A, holder_id="command", operation_id="event", source_execution_id="exec",
+    ) as origin:
+        created = await origin.create_terminal(retention_scope="workspace", title="命令",
+            managed={"command": "pwd", "tty": False, "login": False, "shell": None})
     rid = str(created["resource_id"])
     attachment = parse_resource_uri(managed_directory).tail_segments[0]
     directory_lease, = terminal_owner.leases.leases_for_resource(attachment)
     peer = await terminal_owner.create(scope="workspace")
     peer_id = str(peer["resource_id"])
     async with terminal_owner.owner.operation(
-        session_id=SESSION_A, thread_id=THREAD_A, holder_id="complete-holder", operation_id="complete-call",
+        session_id=SESSION_A, thread_id=THREAD_A, holder_id="complete-holder", operation_id="complete-call", source_execution_id="exec",
     ) as operation:
         await operation.get_resource(rid)
         terminal_owner.transport.records[rid]["status"] = "terminated"
@@ -189,6 +197,6 @@ async def test_workspace_completion_commits_verified_terminal_state_and_settles_
         active, = terminal_owner.leases.leases_for_resource(rid)
         assert active.status == "active"
         assert (active.turn_stream_id, active.operation_id) == ("complete-holder", "complete-call")
-        assert result["retention_scope"] == "workspace" and result["thread_associations"]
+        assert result["retention_scope"] == "workspace" and result["source_thread"]["thread_id"] == THREAD_A
     assert terminal_owner.leases.get_lease(active.lease_id).status == "released"
     assert not terminal_owner.transport.deleted

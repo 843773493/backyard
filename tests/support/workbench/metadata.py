@@ -61,6 +61,12 @@ async def metadata_case(
     clear_test_provider_api_keys(config, endpoint=f"http://127.0.0.1:{provider_port}/v1")
     settings = config["settings"]["workspace"]
     settings["llm"]["model_plans"]["default"]["fallbacks"] = []
+    if options.get("responses"):
+        settings["llm"]["providers"]["primary"]["models"]["default"]["model"] = "fixture-responses"
+        config["profiles"]["provider.primary"]["settings"]["model_options"]["api_mode"] = {
+            "protocol": "responses", "model_info": {"supports_function_calling": True, "supports_reasoning": True},
+            "supports_reasoning": {"reasoning_items": {"summary": True, "encrypted_content": True}},
+        }
     if options.get("name_suggestions", False):
         settings["agents"]["default"]["derived_tasks"] = {
             "session_naming": {"suggestion": {"enabled": True, "model_plan_id": "default"}},

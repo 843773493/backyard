@@ -39,6 +39,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceDescriptor,
     ContextSourceManager,
 )
+from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
+    rendered_content,
+)
 
 InstructionProducerId = Literal["R01", "R02", "R04", "R05", "R06", "R07", "R10", "R11", "R12"]
 """设计表 4.6 列出的初始 instruction producer 与 CSM 协议身份。"""
@@ -225,6 +228,7 @@ def instruction_producer_descriptor(
         internal_locator=f"instruction-producer://{spec.producer_id}",
         root_placement=spec.root_placement,
         policy_key=spec.policy_key,
+        read_frozen="special" if spec.producer_id in {"R10", "R11"} else rendered_content,
     )
 
 

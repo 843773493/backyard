@@ -17,7 +17,7 @@ from app.services.infrastructure.rollout_context.fork import snapshot_copy
 from app.services.infrastructure.rollout_context.storage.catalog.unreferenced_content import (
     collect_unreferenced_content,
 )
-from app.services.orchestration.execution_step import runner
+from app.services.orchestration.execution import runner
 from tests.support.e2e_control.backend_app import app
 from tests.support.e2e_control.tool_observations import ObservedCanonicalItemSink
 

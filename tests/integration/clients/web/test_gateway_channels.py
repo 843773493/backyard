@@ -23,6 +23,7 @@ from tests.support.channel_gateway import (
 from tests.support.paths import chromium_temporary_environment
 from tests.support.plugin_package import install_plugin_async
 from tests.support.ports import integration_ports_for_file
+from tests.support.target_gateway_network import read_http_observations
 
 
 @pytest.fixture(autouse=True)
@@ -78,3 +79,38 @@ async def test_channel_management_binding_and_reply_in_real_workbench(
     assert len(result["samples"]) == 20
     assert result["telegram"]["field"] == "bot_token"
     assert result["connections"]["active"] == result["connections"]["event_stream_active"] == 1
+
+
+def test_channel_targets_are_independent(target_gateway_network) -> None:
+    """两台真实 Gateway，配对和隧道沿 loopback 装具；仅在浏览器端延迟与拒绝库存订阅。"""
+    network = target_gateway_network
+    context = network.context
+    entry, _remote = network.clients
+    topology = json.loads((context.artifacts_dir / "topology.json").read_text())
+    entry.post("/api/gateway/remote-gateways", json={
+        "name": "通道管理测试端", "host": "127.0.0.1", "port": 22, "username": "channel",
+        "private_key_path": topology["private_key"], "remote_gateway_port": topology["ports"][3],
+    }).raise_for_status()
+    targets = entry.get("/api/gateway/management/gateways").raise_for_status().json()["data"]["items"]
+    peer = next(item for item in targets if item["gateway_id"] == network.gateway_ids[1])
+    local = {"gateway_id": network.gateway_ids[0], "name": "本地", "connection_kind": "local"}
+    executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
+    assert executable
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "120",
+               "--", "bun", "tests/integration/clients/web/channel_targets.mjs"]
+    with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
+        completed = subprocess.run(command, cwd=context.project_root, capture_output=True, text=True, timeout=135,
+            check=False, env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
+                "BACKYARD_CHANNEL_TARGETS": json.dumps({"url": str(entry.base_url), "peer": peer, "local": local,
+                                                    "artifacts": str(context.artifacts_dir)})})
+    (context.artifacts_dir / "targets.log").write_text(completed.stdout + completed.stderr, encoding="utf-8")
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    result = json.loads((context.artifacts_dir / "jump.json").read_text(encoding="utf-8"))
+    assert result["phase"] == "complete"
+    for phase in ("unique", "explicit-second"):
+        observation, = read_http_observations(network.observation_paths["gateway-b"], result[phase]["requestId"])
+        assert observation["path"] == "/api/gateway/service-plugins/inventory"
+        assert observation["status"] == 200 and observation["workspace_id"] is None
+        assert observation["target_gateway_id"] == peer["gateway_id"]
+        assert observation["sender_gateway_id"] == local["gateway_id"]
+    assert not read_http_observations(network.observation_paths["gateway-b"], result["local"]["requestId"])

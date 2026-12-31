@@ -22,6 +22,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.core.resource_uri import plugin_binding_uri
 from app.schemas.canonical_params import CanonicalWorkspaceId
 from app.schemas.gateway.channels import ChannelCredentialField
 from app.schemas.gateway.plugin_hooks import (
@@ -605,6 +606,16 @@ class PluginSlotStatusDTO(_PluginValue):
     workspace_attempt_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     workspace_config_revision: str | None = Field(default=None, exclude_if=lambda value: value is None)
     log_id: str | None = None
+    binding_uri: str | None = None
+
+    @model_validator(mode="after")
+    def check_binding_uri(self) -> PluginSlotStatusDTO:
+        binding = self.binding
+        uri = plugin_binding_uri(self.gateway_id, binding.workspace_id, binding.package_id, binding.plugin_id)
+        if self.binding_uri is not None and self.binding_uri != uri:
+            raise ValueError("插件 URI 与实际绑定不符")
+        object.__setattr__(self, "binding_uri", uri)
+        return self
 
 
 class PluginBindingUi(_PluginValue):

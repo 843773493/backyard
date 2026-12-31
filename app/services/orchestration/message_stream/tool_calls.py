@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from backyard_plugin_sdk.tool_ui import ToolCallUi
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import ToolCall, ToolMessage
 
 from app.abstractions.turn_terminal_status import (
     ToolResultCompletion,
@@ -59,6 +59,39 @@ class PendingToolCompletion:
 class MessageStreamToolCallsMixin:
     _tool_call_names_by_id: dict[str, str]
 
+    async def adopt_tool(self, model_call_id: str, call: ToolCall) -> None:
+        """协议已确认的调用先交原写入队列，副作用仍由工具入口等待必要提交。"""
+        async with self._stream_state_lock:
+            if self._canonical_item_sink is None or model_call_id in self._completed_model_call_ids:
+                raise RuntimeError("工具声明缺少可用的模型写入边界")
+            key = self._tool_call_ids_by_provider_key[model_call_id, call["id"]]
+            arguments, complete = self._read_tool_call_arguments(key)
+            if not complete or self._tool_call_names_by_id[key] != call["name"] or arguments != call["args"]:
+                raise RuntimeError(f"工具项确认与原声明不符: {key}")
+            accumulator = self._canonical_block_accumulators[model_call_id]
+            accumulator.accept({"block_id": key, "block_index": self._tool_call_indexes_by_id[key],
+                                "carrier_type": "tool_call", "args": arguments, "arguments_complete": True})
+            items = accumulator.finalize(first_item_sequence=1, confirmed_call=key)
+            await self._canonical_item_sink(items)
+            await self._publish_adopted_call(model_call_id, call["id"])
+
+    async def _publish_adopted_call(self, model_call_id: str, tool_call_id: str) -> None:
+        """参数可解析不代表采用。只沿原声明追加采用事实，不重发参数。"""
+        raw = provider_tool_call_id(ItemProjectionIdentity(model_call_id=model_call_id), tool_call_id)
+        call_id = self._tool_call_ids_by_provider_key[(model_call_id, raw)]
+        if call_id in self._adopted_calls:
+            return
+        self._adopted_calls.add(call_id)
+        if self.writer is None:
+            return
+        invocation = self._tool_invocation_id_for(call_id)
+        await self.writer.emit(
+            "tool_call.delta",
+            {"tool_call_id": call_id, "tool_name": self._tool_call_names_by_id[call_id],
+             "tool_invocation_id": invocation, "adopted": True},
+            model_call_id=model_call_id, tool_call_id=call_id, tool_invocation_id=invocation,
+        )
+
     async def complete_tool_without_execution(
         self, message: ToolMessage, *, model_call_id: str, reason: ToolNonExecutionReason,
     ) -> None:
@@ -66,7 +99,8 @@ class MessageStreamToolCallsMixin:
         call_id = self.claim_tool_call_id(model_call_id, message.tool_call_id)
         attempt_id = f"{call_id}:approval" if reason == "user_approval" else f"{call_id}:{reason}"
         tool_name = self._tool_call_names_by_id[call_id]
-        await self.start_tool(tool_execution_id=attempt_id, tool_call_id=call_id, tool_name=tool_name)
+        # 策略拒绝和等待超时没有真实启动，不登记虚构的在途 attempt。
+        await self._close_declaration(call_id, tool_name, reason)
         successful = tool_output_status(message) == "success"
         await self.complete_tool(
             tool_execution_id=attempt_id, tool_call_id=call_id, tool_name=tool_name,
@@ -74,6 +108,47 @@ class MessageStreamToolCallsMixin:
             artifact=message.artifact, outcome="success" if successful else "provider_error",
             completion_reason=reason, error=None if successful else tool_result_content_text(message.content),
         )
+
+    def release_tool_callback(self, run_id: str) -> None:
+        """工具事件入口已消费最后一条回调，下一次请求可以释放该批索引。"""
+        self._tool_call_bindings_by_callback_run_id.pop(run_id, None)
+
+    def _forget_closed_calls(self) -> None:
+        # ToolMessage 可能先于 on_tool_end 交付。只清理结果和事件双方都已结清的调用。
+        referenced = {
+            future.result().tool_call_id for future in self._tool_call_bindings_by_callback_run_id.values()
+            if future.done() and not future.cancelled() and future.exception() is None
+        }
+        referenced.update(active.tool_call_id for active in self._active_tool_executions.values())
+        retained = []
+        for call_id in self._tool_call_order:
+            # 上次模型已封存。结果先到、回调仍排队时只需保留关联身份。
+            if call_id in self._completed_tool_result_call_ids:
+                self._tool_call_arguments.pop(call_id, None)
+            if call_id in referenced or call_id not in self._completed_tool_call_ids or (
+                call_id in self._claimed_tool_call_ids and call_id not in self._completed_tool_result_call_ids
+            ):
+                retained.append(call_id)
+                continue
+            source = self._tool_call_model_call_ids.pop(call_id)
+            index = self._tool_call_indexes_by_id.pop(call_id)
+            self._tool_call_ids_by_index.pop((source, index))
+            provider_id = self._provider_tool_call_ids_by_id.pop(call_id, None)
+            if provider_id is not None:
+                self._tool_call_ids_by_provider_key.pop((source, provider_id))
+            self._tool_call_names_by_id.pop(call_id, None)
+            self._tool_call_arguments.pop(call_id, None)
+            self._tool_call_arguments_complete.pop(call_id, None)
+            self._tool_invocation_ids_by_call_id.pop(call_id, None)
+            self._resuming_tool_executions.pop(call_id, None)
+            self._claimed_tool_call_ids.discard(call_id)
+            self._adopted_calls.discard(call_id)
+            self._completed_tool_call_ids.discard(call_id)
+            self._completed_tool_result_call_ids.discard(call_id)
+            attempt = self._completed_tool_result_execution_by_call_id.pop(call_id, None)
+            if attempt is not None:
+                self._completed_tool_execution_ids.discard(attempt)
+        self._tool_call_order = retained
 
     def _tool_call_binding(self, callback_run_id: str) -> asyncio.Future[ToolCallbackBinding]:
         binding = self._tool_call_bindings_by_callback_run_id.get(callback_run_id)
@@ -216,6 +291,30 @@ class MessageStreamToolCallsMixin:
             raise RuntimeError("子操作必须归属真实的 run_code attempt")
         return attempt
 
+    async def _close_declaration(self, tool_call_id: str, tool_name: str, reason: str) -> None:
+        model_call_id = self._tool_call_model_call_ids[tool_call_id]
+        tool_invocation_id = self._tool_invocation_id_for(tool_call_id)
+        if tool_call_id not in self._completed_tool_call_ids:
+            if self.writer is not None:
+                await self.writer.emit(
+                    "tool_call.completed",
+                    {
+                        "tool_call_id": tool_call_id,
+                        "tool_invocation_id": tool_invocation_id,
+                        "tool_name": tool_name,
+                        "status": "completed",
+                        "completion_reason": reason,
+                        "arguments_complete": self._tool_call_arguments_complete.get(
+                            tool_call_id,
+                            False,
+                        ),
+                    },
+                    model_call_id=model_call_id,
+                    tool_call_id=tool_call_id,
+                    tool_invocation_id=tool_invocation_id,
+                )
+            self._completed_tool_call_ids.add(tool_call_id)
+
     async def start_tool(
         self,
         *,
@@ -239,26 +338,7 @@ class MessageStreamToolCallsMixin:
         tool_invocation_id = self._tool_invocation_id_for(tool_call_id)
         evidence = None
         try:
-            if tool_call_id not in self._completed_tool_call_ids:
-                if self.writer is not None:
-                    await self.writer.emit(
-                        "tool_call.completed",
-                        {
-                            "tool_call_id": tool_call_id,
-                            "tool_invocation_id": tool_invocation_id,
-                            "tool_name": tool_name,
-                            "status": "completed",
-                            "completion_reason": "tool_started",
-                            "arguments_complete": self._tool_call_arguments_complete.get(
-                                tool_call_id,
-                                False,
-                            ),
-                        },
-                        model_call_id=model_call_id,
-                        tool_call_id=tool_call_id,
-                        tool_invocation_id=tool_invocation_id,
-                    )
-                self._completed_tool_call_ids.add(tool_call_id)
+            await self._close_declaration(tool_call_id, tool_name, "tool_started")
             if self.writer is not None:
                 event = await self.writer.emit(
                     "tool.started",
@@ -392,7 +472,8 @@ class MessageStreamToolCallsMixin:
         return {
             self._provider_tool_call_ids_by_id[call_id] for call_id in self._tool_call_order
             if self._tool_call_model_call_ids[call_id] == model_call_id and call_id not in self._completed_tool_result_call_ids
-            and (call_id not in self._completed_tool_call_ids or call_id in self._claimed_tool_call_ids)
+            and (call_id not in self._completed_tool_call_ids or call_id in self._claimed_tool_call_ids
+                 or call_id in self._resuming_tool_executions)
         }
 
     async def reject_invalid_tool_call(self, model_call_id: str, tool_call_id: str, error: str) -> None:

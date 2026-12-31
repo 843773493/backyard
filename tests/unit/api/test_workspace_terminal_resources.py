@@ -13,7 +13,7 @@ from tests.support.resource_owners.terminal import TerminalOwnerFixture
 
 def _create_terminal_resource(terminal_resource_api_client: TestClient, *, scope: str = "thread") -> dict[str, object]:
     response = terminal_resource_api_client.post("/api/v1/resources/terminals", json={
-        "session_id": SESSION_A, "thread_id": THREAD_A,
+        **({"session_id": SESSION_A, "thread_id": THREAD_A} if scope == "thread" else {}),
         "retention_scope": scope, "title": "真实管理请求",
     })
     assert response.status_code == 200, response.text
@@ -42,7 +42,7 @@ def test_create_and_control_use_trace_request_identity_for_actual_lease(
 
     monkeypatch.setattr(terminal_owner_bundle.transport, "create_terminal", create_checked)
     monkeypatch.setattr(terminal_owner_bundle.transport, "sync_owner_revision", sync_checked)
-    response = terminal_resource_api_client.post("/api/v1/resources/terminals", json={"session_id": SESSION_A})
+    response = terminal_resource_api_client.post("/api/v1/resources/terminals", json={"session_id": SESSION_A, "thread_id": THREAD_A})
     resource = response.json()["data"]
     resource_id = resource["resource_id"]
     promoted = terminal_resource_api_client.post(f"/api/v1/resources/{resource_id}/promote", json={"expected_revision": 1})
@@ -55,7 +55,7 @@ def test_create_and_control_use_trace_request_identity_for_actual_lease(
     assert terminal_owner_bundle.leases.leases_for_resource(resource_id) == []
 
 
-def test_api_conflict_keeps_owner_record_and_exact_associations(terminal_resource_api_client: TestClient, terminal_owner_bundle: TerminalOwnerFixture) -> None:
+def test_api_conflict_keeps_owner_record_and_exact_source(terminal_resource_api_client: TestClient, terminal_owner_bundle: TerminalOwnerFixture) -> None:
     resource = _create_terminal_resource(terminal_resource_api_client)
     resource_id = resource["resource_id"]
     conflict = terminal_resource_api_client.post(f"/api/v1/resources/{resource_id}/promote", json={"expected_revision": 99})
@@ -64,12 +64,10 @@ def test_api_conflict_keeps_owner_record_and_exact_associations(terminal_resourc
         resource_id=resource_id, holder_id="actual-tool", operation_id="pending-read",
         holder_session_id=SESSION_A, holder_thread_id=THREAD_A,
     )
-    blocked = terminal_resource_api_client.post(f"/api/v1/resources/{resource_id}/detach", json={
-        "expected_revision": 1, "thread": {"session_id": SESSION_A, "thread_id": THREAD_A},
-    })
+    blocked = terminal_resource_api_client.post(f"/api/v1/resources/{resource_id}/delete", json={"expected_revision": 1})
     assert blocked.status_code == 409
     unchanged = terminal_resource_api_client.get(f"/api/v1/resources/{resource_id}").json()["data"]
-    assert unchanged["thread_associations"] == resource["thread_associations"]
+    assert unchanged["source_thread"] == resource["source_thread"]
     assert unchanged["owner_revision"] == 1
     terminal_owner_bundle.leases.release(lease.lease_id)
 
@@ -87,7 +85,7 @@ def test_lost_creation_receipt_is_not_an_admission_rejection(
         raise failure(f"创建后丢失回执: {terminal_owner_bundle.root}/private/key")
 
     monkeypatch.setattr(transport, "create_terminal", lose_receipt)
-    response = terminal_resource_api_client.post("/api/v1/resources/terminals", json={"session_id": SESSION_A})
+    response = terminal_resource_api_client.post("/api/v1/resources/terminals", json={"session_id": SESSION_A, "thread_id": THREAD_A})
     assert response.status_code == 503, response.text
     detail = response.json()["detail"]
     assert detail["code"] == "resource_creation_unknown" and detail["outcome"] == "unknown"
@@ -100,16 +98,11 @@ def test_api_unknown_delete_reports_503_without_leaking_path_or_disappearing(
 ) -> None:
     resource = _create_terminal_resource(terminal_resource_api_client)
     resource_id = resource["resource_id"]
-    detached = terminal_resource_api_client.post(f"/api/v1/resources/{resource_id}/detach", json={
-        "expected_revision": 1, "thread": {"session_id": SESSION_A, "thread_id": THREAD_A},
-    })
-    assert detached.status_code == 200
-
     async def lose_receipt(terminal_id: str) -> dict[str, object]:
         raise ConnectionError(f"PTY 回执丢失: {terminal_owner_bundle.root}/private/key")
 
     monkeypatch.setattr(terminal_owner_bundle.transport, "delete_resource", lose_receipt)
-    failed = terminal_resource_api_client.post(f"/api/v1/resources/{resource_id}/delete", json={"expected_revision": 2})
+    failed = terminal_resource_api_client.post(f"/api/v1/resources/{resource_id}/delete", json={"expected_revision": 1})
     assert failed.status_code == 503
     assert str(terminal_owner_bundle.root) not in failed.text
     listed = terminal_resource_api_client.get("/api/v1/resources").json()["data"]["items"]
@@ -118,7 +111,7 @@ def test_api_unknown_delete_reports_503_without_leaking_path_or_disappearing(
     assert listed[0]["status"] != "deleted"
 
 
-def test_terminal_api_delete_rejects_thread_association_without_side_effects(
+def test_terminal_delete_directly_and_reject_retired_commands(
     terminal_resource_api_client: TestClient, terminal_owner_bundle: TerminalOwnerFixture, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     created = _create_terminal_resource(terminal_resource_api_client)
@@ -138,10 +131,9 @@ def test_terminal_api_delete_rejects_thread_association_without_side_effects(
     assert associated["kind"] == "terminal"
     assert associated["status"] == "running"
     assert associated["reconciliation_status"] == "verified"
-    assert associated["thread_associations"] == [
-        {"session_id": SESSION_A, "thread_id": THREAD_A},
-    ]
-    assert "delete" not in associated["available_actions"]
+    assert associated["source_thread"] == {"session_id": SESSION_A, "thread_id": THREAD_A}
+    assert not {"thread_associations", "unattached_since", "reclaim_at"} & associated.keys()
+    assert "delete" in associated["available_actions"]
 
     transport_revision = terminal_owner_bundle.transport.revisions[resource_id]
     transport_status = terminal_owner_bundle.transport.records[resource_id]["status"]
@@ -153,11 +145,12 @@ def test_terminal_api_delete_rejects_thread_association_without_side_effects(
         return await delete_resource(terminal_id)
 
     monkeypatch.setattr(terminal_owner_bundle.transport, "delete_resource", record_delete)
-    rejected = terminal_resource_api_client.post(
-        f"/api/v1/resources/{resource_id}/delete",
-        json={"expected_revision": associated["owner_revision"]},
-    )
-    assert rejected.status_code == 409, rejected.text
+    for obsolete in ("attach", "detach"):
+        rejected = terminal_resource_api_client.post(
+            f"/api/v1/resources/{resource_id}/{obsolete}",
+            json={"expected_revision": associated["owner_revision"], "thread": associated["source_thread"]},
+        )
+        assert rejected.status_code == 422, rejected.text
 
     unchanged_response = terminal_resource_api_client.get(f"/api/v1/resources/{resource_id}")
     assert unchanged_response.status_code == 200, unchanged_response.text
@@ -170,26 +163,15 @@ def test_terminal_api_delete_rejects_thread_association_without_side_effects(
     assert terminal_owner_bundle.transport.deleted == []
     assert terminal_owner_bundle.leases.leases_for_resource(resource_id) == []
 
-    association = associated["thread_associations"][0]
-    detached_response = terminal_resource_api_client.post(
-        f"/api/v1/resources/{resource_id}/detach",
-        json={"expected_revision": associated["owner_revision"], "thread": association},
-    )
-    assert detached_response.status_code == 200, detached_response.text
-    detached = detached_response.json()["data"]
-    assert detached["thread_associations"] == []
-    assert "delete" in detached["available_actions"]
-    assert detached["owner_revision"] == associated["owner_revision"] + 1
-
     deleted_response = terminal_resource_api_client.post(
         f"/api/v1/resources/{resource_id}/delete",
-        json={"expected_revision": detached["owner_revision"]},
+        json={"expected_revision": associated["owner_revision"]},
     )
     assert deleted_response.status_code == 200, deleted_response.text
     deleted = deleted_response.json()["data"]
     assert deleted["status"] == "deleted"
-    assert deleted["thread_associations"] == []
-    assert deleted["owner_revision"] == detached["owner_revision"] + 1
+    assert deleted["source_thread"] == associated["source_thread"]
+    assert deleted["owner_revision"] == associated["owner_revision"] + 1
     assert terminal_owner_bundle.transport.revisions[resource_id] == deleted["owner_revision"]
     assert terminal_owner_bundle.transport.records[resource_id]["status"] == "deleted"
     assert delete_calls == [resource_id]
@@ -200,14 +182,13 @@ def test_terminal_api_delete_rejects_thread_association_without_side_effects(
     assert listed.json()["data"]["items"] == []
 
 
-def test_grant_requires_real_association_and_cannot_create_one(terminal_resource_api_client: TestClient) -> None:
+def test_grant_needs_only_target_and_revision(terminal_resource_api_client: TestClient) -> None:
     resource = _create_terminal_resource(terminal_resource_api_client)
     resource_id = resource["resource_id"]
-    missing_thread = terminal_resource_api_client.post(f"/api/v1/resources/{resource_id}/transport-grant", json={"expected_revision": 1})
-    assert missing_thread.status_code == 409
-    granted = terminal_resource_api_client.post(f"/api/v1/resources/{resource_id}/transport-grant", json={
-        "expected_revision": 1, "thread": {"session_id": SESSION_A, "thread_id": THREAD_A},
-    })
-    assert granted.status_code == 200
-    assert granted.json()["data"]["resource"]["thread_associations"] == resource["thread_associations"]
+    granted = terminal_resource_api_client.post(f"/api/v1/resources/{resource_id}/transport-grant", json={"expected_revision": 1})
+    assert granted.status_code == 200, granted.text
+    assert granted.json()["data"]["resource"]["source_thread"] == resource["source_thread"]
     assert granted.json()["data"]["grant_token"]
+    stale = terminal_resource_api_client.post(f"/api/v1/resources/{resource_id}/transport-grant", json={"expected_revision": 9})
+    assert stale.status_code == 409
+    assert _create_terminal_resource(terminal_resource_api_client, scope="workspace")["source_thread"] is None

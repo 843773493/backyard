@@ -1,15 +1,18 @@
 {
   "compilerOptions": {
-    "target": "ES2020",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "target": "ES2024",
+    "experimentalDecorators": true,
+    "useDefineForClassFields": false,
+    "lib": ["ES2024", "ESNext.Disposable", "DOM", "DOM.Iterable"],
     "strict": true,
+    "useUnknownInCatchVariables": false,
     "allowSyntheticDefaultImports": true,
     "skipLibCheck": true,
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "jsx": "react-jsx",
-    "types": ["react", "react-dom"],
-    "typeRoots": ["../../../../../src/clients/web/node_modules/@types"],
+    "types": ["react", "react-dom", "trusted-types"],
+    "typeRoots": ["../../../../../src/clients/web/node_modules/@types", "../../../../../src/clients/workbench/node_modules/@types"],
     "paths": {
       "react": ["../../../../../src/clients/web/node_modules/@types/react/index.d.ts"],
       "react/*": ["../../../../../src/clients/web/node_modules/@types/react/*"],
@@ -17,5 +20,5 @@
       "react-dom/*": ["../../../../../src/clients/web/node_modules/@types/react-dom/*"]
     }
   },
-  "include": ["react_surface_harness.tsx", "../../../../../src/clients/workbench/src/react/styles.d.ts"]
+  "include": ["react_surface_harness.tsx", "../../../../../src/clients/workbench/upstream/src/typings/*.d.ts", "../../../../../src/clients/workbench/src/react/styles.d.ts"]
 }

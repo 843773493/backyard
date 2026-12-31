@@ -1,12 +1,10 @@
-import { statusLabel } from "../../state/display/resourceDisplay";
 import ListFeedback from '../feedback/ListFeedback.js';
 import { ActionButton } from '../feedback/ActionButton.js';
 import PanelFeedback from '../feedback/PanelFeedback.js';
-import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { t } from '../../../../shared/core/i18n/index.js';
 import React, { useEffect, useId, useMemo, useState } from "react";
 import ModalDialog from "./ModalDialog";
-import type { Agent, GatewayWorkspace, SessionForkCreationKind, SessionForkMode, SessionForkRequest, SessionForkResourceChoice } from "../../types/backend";
+import type { Agent, GatewayWorkspace, SessionForkCreationKind, SessionForkMode, SessionForkRequest } from "../../types/backend";
 import { forkAnchorLabel, type SessionForkDialogSelection, type SessionForkDialogState } from "../../hooks/shell/useSessionForkDialog";
 import { gatewayWorkspaceKey, workspaceRequestKey, workspaceRequestTargetFromKey } from "../../api/workspaceIdentity";
 import { listAgents } from "../../api/workspace";
@@ -34,7 +32,6 @@ export default function SessionContextForkDialog({
   const [useTargetIdleTiming, setUseTargetIdleTiming] = useState(false);
   const [branchInstructions, setBranchInstructions] = useState("");
   const [resourceChoices, setResourceChoices] = useState<Record<string, "copy_snapshot" | "omit">>({});
-  const [liveChoices, setLiveChoices] = useState<Set<string>>(() => new Set());
   const [includeGoal, setIncludeGoal] = useState(false);
   const [tokenBudget, setTokenBudget] = useState("");
   const [taskPreviewKey, setTaskPreviewKey] = useState<string>();
@@ -84,7 +81,6 @@ export default function SessionContextForkDialog({
     setDestination(undefined);
     setLocationFeedback(undefined);
     setResourceChoices({});
-    setLiveChoices(new Set());
     setIncludeGoal(false);
     setTokenBudget("");
     setTaskChoices(new Set());
@@ -94,11 +90,6 @@ export default function SessionContextForkDialog({
   useEffect(() => {
     if (!state?.sourcePoint || state.loading) return;
     const resources = state.sourcePoint.resources;
-    setLiveChoices((prior) => new Set(state.sourcePoint!.live_resources
-      .filter((resource) => prior.has(`${resource.kind}:${resource.resource_id}`)
-        && resource.retention_scope === "workspace" && resource.reconciliation_status === "verified"
-        && resource.available_actions.includes("attach"))
-      .map((resource) => `${resource.kind}:${resource.resource_id}`)));
     setResourceChoices((prior) => {
       const current: Record<string, "copy_snapshot" | "omit"> = {};
       for (const resource of resources) {
@@ -153,11 +144,6 @@ export default function SessionContextForkDialog({
       resources: [
         ...sourcePoint.resources.flatMap((resource) => resourceChoices[resource.resource_uri]
           ? [{ resource_uri: resource.resource_uri, action: resourceChoices[resource.resource_uri] }] : []),
-        ...sourcePoint.live_resources.flatMap((resource): SessionForkResourceChoice[] =>
-          tasksSameWorkspace && liveChoices.has(`${resource.kind}:${resource.resource_id}`) && (resource.kind === "terminal" || resource.kind === "browser")
-            ? [{ owner_reference: { kind: resource.kind, resource_id: resource.resource_id,
-              workspace_id: resource.workspace_id, expected_revision: resource.owner_revision }, action: "reuse_reference" }]
-            : []),
       ],
       goal: creationKind === "new_session_main" && includeGoal
         ? { token_budget: tokenBudget ? Number(tokenBudget) : undefined } : null,
@@ -331,28 +317,6 @@ export default function SessionContextForkDialog({
                 </select>
               </label>
             ))}
-            </fieldset>
-          </details> : null}
-          {tasksSameWorkspace && sourcePoint.live_resources.length ? <details>
-            <summary>{t('navigation.fork.runtimeResources')} <span className="fork-secondary">{liveChoices.size} / {sourcePoint.live_resources.length}</span></summary>
-            <fieldset className="fork-option-content" disabled={locked || !resourcesReady}>
-            <p>{t('navigation.fork.runtimeResourcesDescription')}</p>
-            {sourcePoint.live_resources.map((resource) => {
-              const key = `${resource.kind}:${resource.resource_id}`;
-              const eligible = resource.retention_scope === "workspace" && resource.reconciliation_status === "verified"
-                && resource.available_actions.includes("attach");
-              return <label className="session-name-field" key={key}>
-                <span className="fork-task-choice"><input type="checkbox" aria-label={t('navigation.fork.attachResource', resource.kind === "terminal" ? t('navigation.fork.terminal') : t('navigation.fork.browser'), resource.resource_id)}
-                  checked={liveChoices.has(key)} disabled={!eligible}
-                  onChange={(event) => setLiveChoices((prior) => {
-                    const next = new Set(prior);
-                    if (event.target.checked) next.add(key); else next.delete(key);
-                    return next;
-                  })} />{resource.kind === "terminal" ? t('navigation.fork.terminal') : t('navigation.fork.browser')} · {resource.resource_id}</span>
-                <span>{resource.retention_scope === "workspace" ? t('resources.retainedInWorkspace') : t('navigation.fork.sourceThreadOnly')} · {statusLabel(resource.status)} · {resource.reconciliation_status === "verified" ? t("resources.verified") : t("resources.notVerified", resource.reconciliation_status)}</span>
-                {resource.error ? <span className="failure-summary" role="status">{failureSummary(resource.error)}</span> : null}
-              </label>;
-            })}
             </fieldset>
           </details> : null}
           </div>

@@ -314,15 +314,35 @@ async def test_web_dependency_failure_keeps_native_diagnostics_out_of_execution_
 
 
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
-async def test_tool_configuration_failure_before_first_item_keeps_one_terminal_reason(
-    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+async def test_tool_configuration_failure_pauses_before_consuming_input(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """真实发送在工具配置解析失败；快照、回放和历史读取同一原提交。"""
     case = source_case
     session_id, thread_id, _ = await _target(case)
     monkeypatch.setattr(case.container.config_service, "get_agent_tool_config",
         lambda _agent_id: {"custom": [{"name": "broken", "factory": 7}]})
-    accepted = await _send(case, session_id, "工具配置错误应保留具体原因。")
+    with caplog.at_level(logging.ERROR):
+        accepted = await _send(case, session_id, "工具配置错误应保留具体原因。")
+    assert accepted["disposition"] == "queued" and accepted["job_id"] is None
+    control = await case.client.get("/api/v1/jobs/control", params={"session_id": session_id, "thread_id": thread_id})
+    assert control.raise_for_status().json()["data"]["state"] == "paused"
+    assert "factory" in caplog.text and case.call_count(session_id, thread_id) == 0
+    assert case.sql(session_id, thread_id, "SELECT count(*) FROM turn_records") == [(0,)]
+
+
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+async def test_source_configuration_failure_before_first_item_keeps_one_terminal_reason(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """准入后、资源冻结前的失败仍经原终态同步至快照、回放和历史。"""
+    case = source_case
+    session_id, thread_id, _ = await _target(case)
+
+    def unavailable(_agent_id):
+        raise ValueError("指令配置来源已失效")
+
+    monkeypatch.setattr(case.container.config_service, "require_instruction_sources_available", unavailable)
+    accepted = await _send(case, session_id, "指令配置错误应保留具体原因。")
     await _job(case, str(accepted["job_id"]), expected="failed")
     turn_id = str(accepted["turn_id"])
     root = f"/api/v1/sessions/{session_id}/turns/{turn_id}/message-stream"
@@ -331,7 +351,7 @@ async def test_tool_configuration_failure_before_first_item_keeps_one_terminal_r
     snapshot = response.json()["data"]
     assert snapshot["stream_status"] == "failed" and snapshot["blocks"] == []
     failure = {key: snapshot["failure"][key] for key in ("code", "message", "details")}
-    assert failure["code"] == "execution_error" and "factory" in failure["message"]
+    assert failure["code"] == "execution_error" and "指令配置来源已失效" in failure["message"]
     assert failure["details"]["error_type"] == "ValueError"
     assert case.call_count(session_id, thread_id) == 0
     history_url = f"/api/v1/sessions/{session_id}/threads/{thread_id}/history"

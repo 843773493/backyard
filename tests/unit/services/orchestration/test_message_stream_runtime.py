@@ -80,6 +80,8 @@ async def test_refusal_without_sdk_callback_settles_original_call_once(tool_fail
     assert case.runtime.unsettled_tool_calls_for_model("original-model") == {"sibling"}
     terminal, = [call.args[1] for call in case.writer.emit.await_args_list if call.args[0] == "tool.completed"]
     assert terminal["completion_reason"] == reason and terminal["result"] == message.content
+    assert not any(call.args[0] == "tool.started" for call in case.writer.emit.await_args_list)
+    assert completion.tool_execution is None and "started_at" not in terminal
 
 
 @pytest.mark.parametrize("request_first", [False, True])
@@ -1424,7 +1426,7 @@ async def test_steer_closes_only_original_call_and_rejects_late_output(stream_wr
     canonical = [item for call in items.await_args_list for item in call.args[0]]
     assert [item.status for item in canonical if item.semantic_kind == "assistant_output"] == ["partial", "completed"]
     assert "迟到" not in str([item.payload for item in canonical])
-    outcomes.assert_awaited_once_with("old", "interrupted", completion_reason="steer")
+    outcomes.assert_awaited_once_with("old", "interrupted", exclude_output=True)
     state = {"stream_status": "open"}
     for sequence, call in enumerate(writer.emit.await_args_list, 1):
         event_type, payload = call.args

@@ -41,10 +41,16 @@ from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protoc
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.agents_md_context import (
     WORKSPACE_AGENTS,
-    recover_agents_history,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
+    ContextSourceDescriptor,
     HistoricalSourceFrame,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.skill_catalog import (
+    SKILL_CATALOG,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.source_history import (
+    recover_source_history,
 )
 from app.services.infrastructure.rollout_context.runtime.detail_store import (
     ContextPlanDetailStore,
@@ -829,19 +835,27 @@ class RolloutCompactionCandidates:
         ref = detail_ref_from_key(result)
         return self.decode_summary_result(ref, body)
 
-    def retained_agents_history(
+    def retained_source_histories(
         self, connection: sqlite3.Connection, scope: tuple[str, str], checkpoint_ns: str,
         assembly_id: str | None, tail_ids: Sequence[str],
-    ) -> tuple[HistoricalSourceFrame, ...]:
-        """原选集只需读保留更新和它实际依赖的前一版。提交和重开共用这条规则。"""
+        sources: Sequence[ContextSourceDescriptor] = (WORKSPACE_AGENTS, SKILL_CATALOG),
+    ) -> tuple[tuple[HistoricalSourceFrame, ...], ...]:
         if not assembly_id or not tail_ids:
             return ()
-        source = WORKSPACE_AGENTS
+        positions = {item_id: i for i, item_id in enumerate(tail_ids)}
+        return tuple(history for source in sources if (history := self._retained_history(
+            connection, scope, checkpoint_ns, assembly_id, positions, source,
+        )))
+
+    def _retained_history(
+        self, connection: sqlite3.Connection, scope: tuple[str, str], checkpoint_ns: str,
+        assembly_id: str, positions: dict[str, int], source: ContextSourceDescriptor,
+    ) -> tuple[HistoricalSourceFrame, ...]:
+        """原选集只需读保留更新和它实际依赖的前一版。提交和重开共用这条规则。"""
         versions = self._context.assemblies.applied_source_versions(
             connection, scope, source_id=source.source_id, source_kind=source.source_kind,
             assembly_id=assembly_id, inherited_by=None, include_history=True,
         )
-        positions = {item_id: i for i, item_id in enumerate(tail_ids)}
         first = next((i for i, v in enumerate(versions)
                       if v.kind == "notice" and v.after_item_id in positions), None)
         if first is None:
@@ -858,7 +872,7 @@ class RolloutCompactionCandidates:
             connection, scope, checkpoint_ns, source.source_id, assembly_id,
             versions[first - 1 if promote else first:], history=True,
         )
-        return recover_agents_history(source, payloads, promote_first=promote)
+        return recover_source_history(source, payloads, promote_first=promote)
 
     def consume_application(
         self, connection: sqlite3.Connection, intent: ApplyCompactionCandidateIntent, *, view_id: str, summary_item_id: str,

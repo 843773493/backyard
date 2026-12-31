@@ -185,12 +185,12 @@ def test_gateway_scope_uri_passes_binding_with_injected_identity(
     require_scope_binding(
         parsed.scope,
         parsed.scope_id,
-        ResolutionContext(workspace_id="ws-1", gateway_id=FAKE_GATEWAY_ID),
+        ResolutionContext(workspace_id="ws-1", gateway_id=FAKE_GATEWAY_ID), kind=parsed.kind,
     )
     # 仅有 workspace principal（无 gateway_id）→ 绑定不成立，必然拒绝。
     with pytest.raises(ResourceUriResolveError) as excinfo:
         require_scope_binding(
-            parsed.scope, parsed.scope_id, ResolutionContext(workspace_id="ws-1")
+            parsed.scope, parsed.scope_id, ResolutionContext(workspace_id="ws-1"), kind=parsed.kind
         )
     assert excinfo.value.reason_code == "scope_mismatch"
 
@@ -274,7 +274,7 @@ def test_gateway_identity_flows_from_request_header_into_catalog(
         require_scope_binding(
             parsed.scope,
             parsed.scope_id,
-            ResolutionContext(workspace_id="ws-1", gateway_id=bound),
+            ResolutionContext(workspace_id="ws-1", gateway_id=bound), kind=parsed.kind,
         )
         return {"bound": bound, "scope_id": parsed.scope_id}
 
@@ -390,9 +390,9 @@ def test_build_workspace_skill_catalog_uses_inline_manifest(tmp_path, monkeypatc
     assert [entry.name for entry in catalog.entries] == ["gateway-context"]
     inline_entry = catalog.entries[0]
     assert inline_entry.layer == "inline"
-    # scope_id 由 manifest 的 distribution + version 真实推导（非硬编码 local）。
+    assert catalog.sources[0].distribution_id == "source-development-0_0_2"
     assert inline_entry.display_uri == (
-        "backyard://inline/source-development-0_0_2/resources/skills/"
+        "backyard://inline/source-development/resources/skills/"
         "gateway-context/SKILL.md"
     )
     activation = catalog.source_path(inline_entry.name)

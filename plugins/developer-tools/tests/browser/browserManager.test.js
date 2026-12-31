@@ -481,9 +481,9 @@ describe("浏览器状态持久化", () => {
       status: "running", transport_owner_revision: 1, reconciliation_status: "verified",
     } });
     manager.browsersById.set(browser.id, browser);
-    const arguments_ = { ownerRevision: 1, association: { session_id: "ses_owner", thread_id: "thr_owner" } };
+    const arguments_ = { ownerRevision: 1 };
     const single = manager.issueTransportGrant(browser.id, arguments_);
-    expect(manager.consumeTransportGrant(browser.id, single.grant_token).association).toEqual(arguments_.association);
+    expect(manager.consumeTransportGrant(browser.id, single.grant_token).transportOwnerRevision).toBe(1);
     expect(() => manager.consumeTransportGrant(browser.id, single.grant_token)).toThrow("已消费");
     const expired = manager.issueTransportGrant(browser.id, arguments_);
     manager.transportGrants.get(expired.grant_token).expiresAtUnixMs = Date.now() - 1;
@@ -503,13 +503,13 @@ describe("浏览器状态持久化", () => {
       status: "running", transport_owner_revision: 2, reconciliation_status: "verified",
     } });
     manager.browsersById.set(browser.id, browser);
-    const existing = { browserId: browser.id, transportOwnerRevision: 2, expiresAtUnixMs: 1, association: null };
+    const existing = { browserId: browser.id, transportOwnerRevision: 2, expiresAtUnixMs: 1 };
     manager.transportGrants.set("existing", existing);
     for (const [status, transportOwnerRevision] of [["running", 1], ["closed", 2], ["deleted", 2]]) {
       browser.record.status = status;
       let rejection;
       try {
-        manager.issueTransportGrant(browser.id, { ownerRevision: transportOwnerRevision, association: null });
+        manager.issueTransportGrant(browser.id, { ownerRevision: transportOwnerRevision });
       } catch (error) {
         rejection = error;
       }
@@ -532,7 +532,7 @@ describe("浏览器状态持久化", () => {
       status: "running", transport_owner_revision: 1, reconciliation_status: "verified",
     } });
     manager.browsersById.set(browser.id, browser);
-    const grant = manager.issueTransportGrant(browser.id, { ownerRevision: 1, association: null });
+    const grant = manager.issueTransportGrant(browser.id, { ownerRevision: 1 });
     let release;
     let enter;
     const barrier = new Promise((resolve) => { release = resolve; });
@@ -577,7 +577,7 @@ describe("浏览器状态持久化", () => {
       status: "running", transport_owner_revision: 1, reconciliation_status: "verified",
     } });
     manager.browsersById.set(browser.id, browser);
-    const grant = manager.issueTransportGrant(browser.id, { ownerRevision: 1, association: null });
+    const grant = manager.issueTransportGrant(browser.id, { ownerRevision: 1 });
     let release;
     const original = browser.operationQueue.track(new Promise((resolve) => { release = resolve; }));
     const accepted = [...browser.operationQueue.acceptedOperationExecutions];

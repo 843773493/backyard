@@ -104,6 +104,7 @@ export function observeTranscript(
     if (controller.signal.aborted) return;
     let firstPosition = true;
     let baselineFor: string | null = null;
+    let baselineRevision = 0;
     void streamThreadTranscript(port, owner, {
       signal: controller.signal,
       cursor: () => current?.streamEpoch && !current.requiresSnapshot && position?.active_turn_stream_id === current.turnStreamId
@@ -128,6 +129,7 @@ export function observeTranscript(
         position = next;
         if (initial) {
           baselineFor = next.active_turn_stream_id;
+          baselineRevision = next.history_view_revision;
           if (current && (current.turnStreamId !== baselineFor || current.streamEpoch !== next.stream_epoch)) {
             current = null;
             jobId = undefined;
@@ -168,7 +170,8 @@ export function observeTranscript(
           jobId = undefined;
         }
         baselineFor = null;
-        const next = applyMessageStreamEvent(source, event);
+        const next = applyMessageStreamEvent(source, event.type === "tool.started"
+          ? { ...event, receivedAt: performance.now() } : event);
         if (next.connectionStatus === "gap") {
           // 同代重播从缺口前的水位继续。队列超限则撤销续点，由服务端重新交付基线。
           if (next.requiresSnapshot || (next.pendingEvents.length && !notices)) current = next;
@@ -187,7 +190,7 @@ export function observeTranscript(
           ...next,
           streamEpoch: position?.stream_epoch ?? undefined,
           contextNotices,
-          lastEventReceivedAt: (event.type === "tool.started" || event.type === "block.started")
+          lastEventReceivedAt: event.type === "block.started"
             ? performance.now() : undefined,
         };
         if (!messageStreamProjectionFits(projection)) {
@@ -197,6 +200,14 @@ export function observeTranscript(
         }
         jobId = event.job_id ?? jobId;
         publish(projection);
+        // 同一订阅也可能因重播超窗收到精简快照。它替换了旧实体，只对新交接范围核对一次历史窗口。
+        const handoff = event.type === "stream.snapshot" && event.payload.history_handoff;
+        if (handoff && position?.active_turn_stream_id === event.turn_stream_id
+          && handoff.view_revision > baselineRevision) {
+          baselineRevision = Math.max(position.history_view_revision, handoff.view_revision);
+          position = { ...position, history_view_revision: baselineRevision, internal_execution_id: null };
+          for (const subscriber of listeners) subscriber.position?.(position, true);
+        }
       },
     }).catch(error => {
       if (controller.signal.aborted) return;

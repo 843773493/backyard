@@ -539,17 +539,27 @@ export class BrowserStateStore {
   }
 
   async saveDisplayScreenshot(frame) {
-    const target = await this.openCapture(".jpg");
+    let stage = "目录准备";
     try {
-      await target.file.writeFile(frame.jpeg);
-      await target.publish();
-    } catch (cause) {
-      await target.discard().catch(error => {
-        throw new AggregateError([cause, error], "浏览器截图保存和临时文件清理失败", { cause });
-      });
-      throw cause;
+      const target = await this.openCapture(".jpg");
+      try {
+        stage = "正文保存";
+        await target.file.writeFile(frame.jpeg);
+        stage = "产物发布";
+        await target.publish();
+      } catch (cause) {
+        await target.discard().catch(error => {
+          throw new AggregateError([cause, error], "浏览器截图保存和临时文件清理失败", { cause });
+        });
+        throw cause;
+      }
+      return { id: target.id, uri: target.uri, bytes: frame.jpeg.byteLength, mediaType: "image/jpeg" };
+    } catch (error) {
+      const browserId = frame.browserId;
+      const cause = recordStorageFailure(this.workspaceId, "[browser-state-store] 保存所见画面失败", { browserId, stage }, error);
+      const code = error?.code || "browser_capture_write_failed";
+      throw Object.assign(new Error(`保存所见画面失败: browser_id=${browserId}, stage=${stage}, code=${code}`, { cause }), { code });
     }
-    return { id: target.id, uri: target.uri, bytes: frame.jpeg.byteLength, mediaType: "image/jpeg" };
   }
 
   async pruneAbandonedCaptures() {

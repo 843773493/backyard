@@ -71,6 +71,7 @@ const SNAPSHOT_FIELDS = new Set([
   "workspace_id",
   "snapshot_seq",
   "stream_epoch",
+  "history_handoff",
   "terminal_commit_id",
   "terminal_outcome",
   "execution_id",
@@ -92,6 +93,17 @@ const SNAPSHOT_FIELDS = new Set([
   "recovery",
 ]);
 
+export function validateHistoryHandoff(handoff: unknown, sequence: number): MessageStreamSnapshot["history_handoff"] {
+  if (handoff !== undefined && (!isRecord(handoff) || typeof handoff.view_id !== "string" || !handoff.view_id
+    || !isNonNegativeInteger(handoff.view_revision) || !isNonNegativeInteger(handoff.snapshot_seq)
+    || handoff.snapshot_seq === 0 || handoff.snapshot_seq > sequence
+    || !isNonNegativeInteger(handoff.tool_count) || !isNonNegativeInteger(handoff.reasoning_count)
+    || !isNonNegativeInteger(handoff.subcall_count) || !isNonNegativeInteger(handoff.item_count))) {
+    throw new Error("消息流快照历史交接范围无效");
+  }
+  return handoff as MessageStreamSnapshot["history_handoff"];
+}
+
 export function validateMessageStreamSnapshotPayload(value: unknown): MessageStreamSnapshot {
   if (!isRecord(value)) throw new Error("消息流快照必须是对象");
   for (const field of Object.keys(value)) {
@@ -111,6 +123,7 @@ export function validateMessageStreamSnapshotPayload(value: unknown): MessageStr
   if (!isNonNegativeInteger(value.snapshot_seq) || !isNonNegativeInteger(value.current_attempt)) {
     throw new Error("消息流快照序号字段必须是非负整数");
   }
+  validateHistoryHandoff(value.history_handoff, value.snapshot_seq);
   if (typeof value.resumable !== "boolean") throw new Error("消息流快照 resumable 必须是布尔值");
   for (const field of [
     "blocks",

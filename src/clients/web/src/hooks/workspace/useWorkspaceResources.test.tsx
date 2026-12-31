@@ -23,8 +23,7 @@ function resource(revision = 1, id = "term_current"): WorkspaceResourceDTO {
   return {
     resource_id: id, workspace_id: "backend-uuid", kind: "terminal", retention_scope: "thread",
     source_thread: { session_id: "ses_owner", thread_id: "thr_actual" },
-    thread_associations: [{ session_id: "ses_owner", thread_id: "thr_actual" }],
-    owner_revision: revision, status: "running", reconciliation_status: "verified", available_actions: ["promote", "detach"],
+    owner_revision: revision, status: "running", reconciliation_status: "verified", available_actions: ["promote", "stop"],
     metadata: { title: `版本 ${revision}` }, created_at: "2026-10-05T00:00:00Z", updated_at: "2026-10-05T00:00:00Z",
   };
 }
@@ -163,7 +162,7 @@ describe("工作区连接 owner 镜像", () => {
 
   test("原按钮通过统一命令的临时句柄执行，仅写一次并完整替换回执", async () => {
     stubList();
-    const promoted = { ...resource(2), retention_scope: "workspace", thread_associations: [] };
+    const promoted = { ...resource(2), retention_scope: "workspace" };
     const control = spyOn(api, "controlWorkspaceResource").mockResolvedValue(promoted);
     restores.push(() => control.mockRestore());
     const seen: WorkspaceResourceActionSource[] = [];
@@ -217,7 +216,7 @@ describe("工作区连接 owner 镜像", () => {
   });
 
   test("Browser 使用相同控制器按明确种类查询、创建并替换完整 owner", async () => {
-    const browser: WorkspaceResourceDTO = { ...resource(3, "browser_current"), kind: "browser", retention_scope: "workspace", thread_associations: [] };
+    const browser: WorkspaceResourceDTO = { ...resource(3, "browser_current"), kind: "browser", retention_scope: "workspace" };
     const list = stubList().mockResolvedValue({ workspace_id: "backend-uuid", items: [browser] });
     const created: WorkspaceResourceDTO = { ...browser, resource_id: "browser_created", owner_revision: 1 };
     const createBrowser = spyOn(api, "createWorkspaceBrowser").mockResolvedValue(created);
@@ -361,9 +360,9 @@ describe("工作区连接 owner 镜像", () => {
     const control = spyOn(api, "controlWorkspaceResource").mockRejectedValue(new Error("409 版本冲突"));
     restores.push(() => control.mockRestore());
     const mounted = await mount();
-    const authoritative = { ...resource(4), thread_associations: [] };
+    const authoritative = { ...resource(4) };
     list.mockResolvedValue({ workspace_id: "backend-uuid", items: [authoritative] });
-    await act(async () => { await expect(mounted.current().runResourceAction(resource(), "detach")).rejects.toThrow("版本冲突"); });
+    await act(async () => { await expect(mounted.current().runResourceAction(resource(), "stop")).rejects.toThrow("版本冲突"); });
     expect(mounted.current().items).toEqual([authoritative]);
     await act(async () => { await mounted.current().refresh(false); });
     expect(mounted.current().error).toContain("409 版本冲突");

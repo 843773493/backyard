@@ -35,15 +35,14 @@ async def test_failed_sync_remains_manageable_without_replaying_an_unknown_opera
     assert owner is not None
     record = owner._store.get(rid)
     assert record is not None
-    detached = await bundle.command(rid, action="detach", expected_revision=1, thread=record.source_thread)
-    revision = detached["owner_revision"]
+    revision = record.owner_revision
     assert isinstance(revision, int)
     frozen = revision + 1
     operation_failure = ConnectionError("原授权回执丢失")
     grant = bundle.transport.issue_transport_grant
 
-    async def lose_operation(resource_id: str, *, owner_revision: int, association: str | None) -> dict[str, object]:
-        await grant(resource_id, owner_revision=owner_revision, association=association)
+    async def lose_operation(resource_id: str, *, owner_revision: int) -> dict[str, object]:
+        await grant(resource_id, owner_revision=owner_revision)
         raise operation_failure
 
     with monkeypatch.context() as patch:

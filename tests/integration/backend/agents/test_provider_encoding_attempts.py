@@ -6,6 +6,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from contextvars import copy_context
+from datetime import UTC, datetime, timedelta
 from threading import Event
 from types import SimpleNamespace
 
@@ -271,6 +272,21 @@ async def test_hot_reload_and_steering_during_real_stream(tcp_job, execution_pro
     next_job = await send_job(client, session, "按新配置继续")
     await wait_for_job_done(client, next_job["job_id"], max_attempts=30)
     assert len(state.requests) == 4
+    # 使用实际 TCP 收包数校验计量。装具在创建帧已报告用量，中断也须计入且终帧不重复计算。
+    meter = case.container.provider_usage.store
+    now = datetime.now(UTC)
+    async with asyncio.timeout(10):
+        while True:
+            rows = [row for row in meter.details(
+                start_day=(now - timedelta(days=1)).date().isoformat(), end_day=now.date().isoformat(),
+            ) if row.session_id == session]
+            if len(rows) >= len(state.requests):
+                break
+            await asyncio.sleep(0.05)
+    rows.sort(key=lambda row: row.started_at)
+    assert len({row.attempt_id for row in rows}) == len(state.requests)
+    assert [row.status for row in rows] == ["cancelled", "succeeded", "succeeded", "succeeded"]
+    assert [(row.quantities["input_tokens"], row.quantities["output_tokens"]) for row in rows] == [(10, 1)] * 4
     bodies = [request["body"] for request in state.requests]
     for index, body in enumerate(bodies):
         content = json.dumps(body["input"], ensure_ascii=False)
@@ -609,8 +625,14 @@ async def test_lost_eligibility_encoding_failure_and_disconnect(observed_model, 
             assert await _send(model, sealed, options)
         # 接收完整请求后只发首帧，关闭 TCP 连接。
         state.after_frame = lambda *_: False
-        with pytest.raises(sdk.litellm.exceptions.MidStreamFallbackError, match="peer closed connection"):
+        with pytest.raises(sdk.litellm.exceptions.MidStreamFallbackError) as interrupted:
             await _send(model, sealed, options)
+        # Chat SDK 会把断流包装为 APIConnectionError，原始收包不足仍须出现在原因链。
+        cause = interrupted.value
+        while not isinstance(cause, httpx.RemoteProtocolError):
+            cause = cause.__cause__ or cause.__context__
+            assert cause is not None, "没有收到 HTTP 响应截断的证据"
+        assert "peer closed connection" in str(cause)
         assert offsets == [(0, cut), (cut, 5), (cut, 10)]
         assert len(state.raw_requests) == 4 and state.raw_requests[-1] == state.raw_requests[-2]
         assert len(callbacks) == 6 and callbacks[-1] == callbacks[-2]

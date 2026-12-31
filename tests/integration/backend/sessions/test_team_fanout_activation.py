@@ -44,7 +44,6 @@ from app.domain.itemized.execution_queue import ComposerQueueInput
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.resource_activation import ResourceActivationPolicySnapshot
-from app.domain.itemized.runtime_wakeup import runtime_source_operation_digest
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.internal_v2.job import JobDispatchSnapshotDTO
 from app.schemas.internal_v2.message import MessageRunAccepted
@@ -1365,7 +1364,7 @@ async def test_cancelling_queued_team_continuation_releases_original_pause(team_
                 tool_set=ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=()))
         selected = {ref.ref_id for ref in plan.refs}
         assert f"item-{original_record.input.message_id}" in selected
-        resume_hint = f"item-resume-{runtime_source_operation_digest(SESSION, child, pause.pause_id)}"
+        resume_hint = f"item-resume-{pause.execution_id}"
         assert resume_hint not in selected
     finally:
         await jobs.stop_session_jobs(SESSION, thread_id=child, delete_records=False)

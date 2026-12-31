@@ -1,6 +1,6 @@
 """发行包运行时身份：从 runtime manifest 推导稳定的 distribution_id。
 
-``distribution_id`` 是 URI ``inline`` scope 的 ``scope_id``，其唯一 owner 是
+``distribution_id`` 是发行包的精确身份，内置 Skill 的逻辑地址只使用发行类型，其唯一 owner 是
 ``add-unified-virtual-resource-addressing`` 的 requirement「inline scope 的
 scope_id 由 manifest 的 distribution 与 version 定稿推导」：只依赖发行包
 runtime manifest 的 ``distribution`` 与 ``version`` 两个字段，因此同一发行包
@@ -19,6 +19,7 @@ import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import NamedTuple
 
 logger = logging.getLogger(__name__)
 MANIFEST_ENV = "BACKYARD_RUNTIME_MANIFEST"
@@ -46,8 +47,17 @@ def encode_version(version: str) -> str:
     return version.replace(".", "_")
 
 
+class DistributionIdentity(NamedTuple):
+    distribution: str
+    distribution_id: str
+
+
 def load_distribution_id(manifest_path: Path | str | None = None) -> str:
-    """推导当前发行包的 distribution_id（inline scope 的 scope_id）。
+    return load_distribution_identity(manifest_path).distribution_id
+
+
+def load_distribution_identity(manifest_path: Path | str | None = None) -> DistributionIdentity:
+    """从同一份 manifest 取得逻辑发行类型和精确发行身份。
 
     manifest 缺失、字段缺失或字段非法一律 fail-closed 抛出，绝不回退到
     ``local`` 一类虚假默认值。
@@ -64,7 +74,7 @@ def load_distribution_id(manifest_path: Path | str | None = None) -> str:
         raise ValueError(_manifest_failure(resolved_path, "validate",
             "runtime manifest.version 只允许 [A-Za-z0-9.-]（semver 形态，不含下划线）",
             field="version", value=version))
-    return f"{distribution}-{encode_version(version)}"
+    return DistributionIdentity(distribution, f"{distribution}-{encode_version(version)}")
 
 
 def _manifest_failure(path: Path, stage: str, reason: str, *, field: str | None = None,

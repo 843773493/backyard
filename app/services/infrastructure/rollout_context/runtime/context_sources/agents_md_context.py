@@ -3,13 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
-from typing import TYPE_CHECKING
 
 from app.core.resource_uri import gateway_agent_spec_display_uri
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
-from app.domain.itemized.hashing import contribution_content_hash
-from app.domain.itemized.plans.contributions import ContextContribution, SourceBinding
 from app.domain.itemized.resource_activation import (
     ResourceActivationSnapshotRef,
     ResourceProvenanceRef,
@@ -24,7 +20,6 @@ from app.services.infrastructure.resource_platform.sources.user_data_observation
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.activation_context import (
     ABSENT_SOURCE,
-    ReadAppliedSource,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
     ContextSourceRebuildState,
@@ -32,92 +27,16 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
 )
-from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
-    render_source_change,
-    source_content_hash,
-)
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
-    ContextSourceDelta,
     ContextSourceDescriptor,
-    HistoricalSourceFrame,
-    PendingContextSourceBatch,
-    full_source_id,
 )
-
-if TYPE_CHECKING:
-    from app.services.infrastructure.rollout_context.assembly.reader import (
-        AppliedSourceVersion,
-    )
-
 
 WORKSPACE_AGENTS = ContextSourceDescriptor(
     source_id=WORKSPACE_AGENTS_SOURCE_ID, source_kind="workspace_agents", name="AGENTS.md",
     description="当前工作区已登记的 AGENTS 指令链", internal_locator=WORKSPACE_AGENTS_RESOURCE_ID,
     root_placement="root_eligible", inactive_revision=ABSENT_SOURCE[1],
+    read_frozen=agents_content, allow_missing_on_new_turn=True,
 )
-
-
-def recover_agents_history(
-    descriptor: ContextSourceDescriptor, versions: tuple[tuple[AppliedSourceVersion, object], ...],
-    *, promote_first: bool = False,
-) -> tuple[HistoricalSourceFrame, ...]:
-    """资源正文按原版本读取，重建的每段模型输入由原贡献哈希验证。"""
-    frames: list[HistoricalSourceFrame] = []
-    for version, payload in versions:
-        if version.root_placement != descriptor.root_placement or version.kind not in {"notice", "prompt"}:
-            raise RuntimeError("source-cut-frontier-conflict: AGENTS 历史来源角色不一致")
-        content = agents_content(payload)
-        if promote_first and not frames:
-            if descriptor.root_placement != "root_eligible" or not content:
-                raise RuntimeError("source-cut-frontier-conflict: 无法提升摘要所需的来源基准")
-            version = version._replace(
-                contribution_id=full_source_id(descriptor.source_id, version.revision), kind="prompt",
-                content_hash=contribution_content_hash("prompt", content),
-            )
-        if version.kind == "prompt" and frames:
-            raise RuntimeError("source-cut-frontier-conflict: AGENTS 历史缺少唯一完整基准")
-        body = content
-        operation = "activate"
-        if not frames and version.kind == "notice" and version.revision == descriptor.inactive_revision:
-            _, body = render_source_change(descriptor, version.revision, content, None, None)
-            operation = "update"
-        if frames:
-            previous = frames[-1]
-            kind, body = render_source_change(
-                descriptor, version.revision, content, previous.contribution.source_revision, previous.content,
-            )
-            operation = "update" if kind == "delta" else "replace"
-        contribution = ContextContribution(
-            contribution_id=version.contribution_id, source_kind=descriptor.source_kind,
-            source_revision=version.revision, contribution_kind=version.kind, body=body,
-            content_hash=version.content_hash, source_binding=SourceBinding(source_ref=descriptor.source_id),
-            root_placement=descriptor.root_placement,
-        )
-        frames.append(HistoricalSourceFrame(contribution, version.after_item_id, content, operation))
-    return tuple(frames)
-
-
-def reconcile_agents_cut(
-    batch: PendingContextSourceBatch, history: tuple[HistoricalSourceFrame, ...], transition_id: str,
-) -> PendingContextSourceBatch:
-    """控制回执仍以原 CAS 为准，模型只需看切点到当前的净变化。"""
-    source = next(s for s in batch.sources if s.descriptor.source_id == WORKSPACE_AGENTS_SOURCE_ID)
-    baseline = history[-1]
-    deltas = [d for d in batch.deltas if d.source_id != WORKSPACE_AGENTS_SOURCE_ID]
-    if source.content != baseline.content:
-        revision = baseline.contribution.source_revision
-        _, body = render_source_change(source.descriptor, source.revision, source.content, revision, baseline.content)
-        existing = next((d for d in batch.deltas if d.source_id == WORKSPACE_AGENTS_SOURCE_ID
-                         and d.kind == "delta" and d.content == body and d.previous_revision == revision), None)
-        deltas.append(replace(existing, inherited_base=(revision, baseline.content)) if existing else ContextSourceDelta(
-            source_id=WORKSPACE_AGENTS_SOURCE_ID, source_name=source.descriptor.name,
-            source_kind=source.descriptor.source_kind, revision=source.revision,
-            previous_revision=source.applied_revision, content=body, content_hash=source_content_hash(body),
-            kind="delta", update_key=transition_id, inherited_base=(revision, baseline.content),
-        ))
-    return replace(batch, deltas=tuple(deltas), sources=tuple(
-        replace(item, history=history) if item is source else item for item in batch.sources
-    ))
 
 
 def read_frozen_agents_md_chain(
@@ -140,34 +59,19 @@ def read_frozen_agents_md_chain(
 def install_frozen_agents_md_chain(
     manager: ContextSourceManager,
     chain: tuple[str, str] | None,
-    read_committed_source: ReadAppliedSource,
     *,
     rebuild: ContextSourceRebuildState | None,
-    inherit: bool,
-) -> dict[str, tuple[str, str]]:
+) -> None:
     """读取快照释放后再登记观察，历史基准只按已应用版本恢复。"""
     if chain is None:
         if any(source.source_id == WORKSPACE_AGENTS_SOURCE_ID for source in manager.descriptors()):
             raise RuntimeError("resource-activation-snapshot-conflict: 冻结快照缺少 AGENTS chain")
-        return {}
+        return
     current_revision, content = chain
     descriptor = WORKSPACE_AGENTS
     manager.register(descriptor, tracking_status="tracked", rebuild=rebuild)
 
-    def read_prior(revision: str) -> str | None:
-        if current_revision == revision:
-            return content
-        committed = read_committed_source(descriptor, revision)
-        return None if committed is None else agents_content(committed[1])
-
-    # Rewind／压缩用已裁剪的选集和本次授权的完整来源，不拿切点后的版本计算差分。
-    if rebuild is None and content:
-        manager.restore_committed_baseline(WORKSPACE_AGENTS_SOURCE_ID, read_prior)
     manager.observe(WORKSPACE_AGENTS_SOURCE_ID, content, revision=current_revision, rebuild=rebuild).require_tracked()
-    inherited = read_committed_source(descriptor, None) if inherit else None
-    if inherited is None or inherited[0] == current_revision:
-        return {}
-    return {WORKSPACE_AGENTS_SOURCE_ID: (inherited[0], agents_content(inherited[1]))}
 
 
 USER_INSTRUCTIONS_KIND = "user_instructions"

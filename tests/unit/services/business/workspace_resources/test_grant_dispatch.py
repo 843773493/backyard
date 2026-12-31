@@ -11,7 +11,6 @@ from app.core.filesystem import native_io_path
 from app.services.infrastructure.external_resource_leases import ResourceLease
 from tests.support.resource_owners.browser import BrowserOwnerFixture
 from tests.support.resource_owners.lease_storage import observe_lease_commits
-from tests.support.resource_owners.sessions import SESSION_A, THREAD_A
 from tests.support.resource_owners.terminal import TerminalOwnerFixture
 from tests.unit.services.business.workspace_resources.test_transport_grant_deadline import (
     bundle as bundle,  # noqa: PLC0414
@@ -64,7 +63,7 @@ async def test_failed_unknown_persistence_cannot_release_an_unconfirmed_grant(
         assert failures == 1, "管理finally不得尝试释放未核实授权并用次错覆盖原失败"
     lease, = observed
     assert (lease.resource_id, lease.turn_stream_id, lease.operation_id, lease.holder_session_id,
-            lease.holder_thread_id) == (rid, "request:grant-under-test", "grant-under-test", SESSION_A, THREAD_A)
+            lease.holder_thread_id) == (rid, "request:grant-under-test", "grant-under-test", None, None)
     assert len(issued) == 1 and issued[0]["resource_id"] == rid and issued[0]["owner_revision"] == 1
     assert issued[0]["grant_token"] and bundle.transport.records[rid]["status"] == "running"
     # 原管理context已收尾；随后普通Turn收尾也不能丢掉未核实签发。
@@ -73,12 +72,12 @@ async def test_failed_unknown_persistence_cannot_release_an_unconfirmed_grant(
     assert protected is not None and protected.status == ("dispatching" if storage == "ledger" else "reconcile_required")
     recovered_owner = bundle.restart() if restart else owner
     current = await recovered_owner.get_resource(rid)
-    assert current["reconciliation_status"] != "verified" and current["available_actions"] == ["stop"]
+    assert current["reconciliation_status"] != "verified" and current["available_actions"] == (["stop", "delete", "terminal-appearance"] if isinstance(bundle, TerminalOwnerFixture) else ["stop", "delete"])
     retained = bundle.leases.get_lease(lease.lease_id)
     assert retained is not None and retained.status in {"dispatching", "reconcile_required"}
     assert (retained.lease_id, retained.resource_id, retained.turn_stream_id, retained.operation_id,
             retained.holder_session_id, retained.holder_thread_id) == (
-        lease.lease_id, rid, lease.turn_stream_id, lease.operation_id, SESSION_A, THREAD_A,
+        lease.lease_id, rid, lease.turn_stream_id, lease.operation_id, None, None,
     )
     stopped = await bundle.command(rid, action="stop", expected_revision=current["owner_revision"])
     assert stopped["reconciliation_status"] == "verified"

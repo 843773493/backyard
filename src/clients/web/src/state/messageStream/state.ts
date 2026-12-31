@@ -98,12 +98,17 @@ export function committedItemAnchor(point: unknown) {
     return {
       item_id: point.item_id, view_id: point.view_id, view_revision: point.view_revision,
       ...(point.carrier_type === "image" ? { carrier_type: point.carrier_type } : {}),
+      ...(typeof point.tool_attempt_id === "string" ? { tool_attempt_id: point.tool_attempt_id } : {}),
     };
   }
 }
 
-export function committedToolAnchor(call: Record<string, unknown> | undefined, field: "arguments_anchor" | "result_anchor") {
-  return committedItemAnchor(call?.[field]);
+export function committedToolAnchor(call: Record<string, unknown> | undefined, field: "arguments_anchor" | "result_anchor",
+  attempt?: string) {
+  if (field === "arguments_anchor" && lifecycleSequence(call, "completed_seq") === null) return;
+  const anchor = committedItemAnchor(call?.[field]);
+  if (attempt && anchor?.tool_attempt_id && anchor.tool_attempt_id !== attempt) return;
+  return anchor;
 }
 
 export function committedBlockSource(block: Pick<MessageStreamBlock, "block_index" | "model_call_id">,

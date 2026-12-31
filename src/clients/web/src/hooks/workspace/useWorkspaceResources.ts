@@ -203,13 +203,13 @@ export function useWorkspaceResources(apiPort: number, workspaceId: WorkspaceReq
       if (scopeRef.current.writes === writes) setPendingOperations(new Set(writes));
     }
   }, [workspaceId, writes]);
-  const runResourceAction = useCallback(async (resource: WorkspaceResourceDTO, action: ResourceAction, thread?: ResourceThreadRef) => {
-    const run = (selected: ResourceAction, ref?: ResourceThreadRef) =>
+  const runResourceAction = useCallback(async (resource: WorkspaceResourceDTO, action: ResourceAction) => {
+    const run = (selected: ResourceAction) =>
       writeResource(resourceWriteKey(resource), resource.resource_id, selected,
-        () => controlWorkspaceResource(apiPort, workspaceId!, resource, selected, ref));
+        () => controlWorkspaceResource(apiPort, workspaceId!, resource, selected));
     const route = typeof workspaceId === "string" ? undefined : workspaceId ?? undefined;
     const workspaceKey = route ? gatewayWorkspaceKey(route) : workspaceId as string;
-    const result = await dispatchControl(action, { workspaceKey, route, resource, run }, thread);
+    const result = await dispatchControl(action, { workspaceKey, route, resource, run });
     // 原组件只在写入确已执行时消费完整回执；命令取消不伪造资源。
     if (!result) throw new Error(t("resources.errors.operationCancelled"));
     return result;

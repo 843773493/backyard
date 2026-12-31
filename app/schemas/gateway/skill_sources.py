@@ -45,6 +45,10 @@ class PluginSkillSourceDTO(BaseModel):
     workspace_id: CanonicalWorkspaceId | None = None
     tool_bindings: list[PluginToolBinding] = Field(default_factory=list)
 
+    @property
+    def binding_revision(self) -> str:
+        return f"{self.package_version}@sha256:{self.package_digest}"
+
 
 class GatewaySkillSourceEntryDTO(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)

@@ -5,9 +5,9 @@ from backyard_plugin_sdk.request_context import (
     set_current_request_id,
 )
 
+from app.abstractions.job_agent_execution_port import JobAgentExecutionPort
 from app.abstractions.job_event_bus import JobEventBusProtocol
 from app.abstractions.job_executor import JobRuntimeStateProtocol
-from app.abstractions.job_step_executor import JobStepExecutor
 from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
@@ -22,7 +22,7 @@ class JobExecutionService:
     def __init__(
         self,
         *,
-        agent_execution_service: JobStepExecutor,
+        agent_execution_service: JobAgentExecutionPort,
         job_event_bus: JobEventBusProtocol,
     ) -> None:
         self._agent_execution_service = agent_execution_service
@@ -41,7 +41,7 @@ class JobExecutionService:
 
         with bind_execution_pause(job.execution_pause):
             try:
-                result = await self._agent_execution_service.run_step(
+                result = await self._agent_execution_service.run_execution(
                     job.session_id,
                     job.message,
                     thread_id=job.thread_id,

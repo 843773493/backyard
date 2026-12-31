@@ -173,9 +173,9 @@ def stub_resources(request: Request) -> JSONResponse:
     owner = request.headers["X-Backyard-Workspace-Id"]
     resource = {
         "resource_id": f"browser-{owner}", "workspace_id": owner, "kind": "browser", "retention_scope": "workspace",
-        "source_thread": {"session_id": SESSION_A, "thread_id": THREAD_A}, "thread_associations": [],
+        "source_thread": {"session_id": SESSION_A, "thread_id": THREAD_A},
         "owner_revision": 3, "status": "running", "reconciliation_status": "verified",
-        "unattached_since": None, "reclaim_at": None, "available_actions": ["stop", "delete"],
+        "available_actions": ["stop", "delete"],
         "metadata": {"title": "查询用浏览器"}, "created_at": "2026-10-05T00:00:00Z",
         "updated_at": "2026-10-05T00:00:00Z", "error": None,
     }

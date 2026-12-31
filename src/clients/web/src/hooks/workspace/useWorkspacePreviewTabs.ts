@@ -12,7 +12,6 @@ import type {
 } from "../../types/backend";
 import type { WorkspacePreviewTab } from "../../components/workspace/WorkspaceFilePreviewArea";
 import { buildGatewayAttachUrl } from "../../utils/attachUrls";
-import type { ResourceThreadRef } from "../../api/workspaceResources";
 import type {
   WorkspaceFileReference,
   WorkspaceFileSelection,
@@ -405,7 +404,7 @@ export function useWorkspacePreviewTabs({
     openWorkspaceFileContent(content, reference.selection);
   }, [beginFileOpenIntent, openWorkspaceFileContent]);
 
-  const openTerminalPreview = (terminalId: string, thread?: ResourceThreadRef) => {
+  const openTerminalPreview = (terminalId: string) => {
     if (!workspaceId) {
       throw new Error(t("workspace.preview.errors.terminalNeedsWorkspace"));
     }
@@ -422,13 +421,13 @@ export function useWorkspacePreviewTabs({
         path: tabPath,
         name: `${t("workspace.runtime.terminal")} ${terminalId.slice(0, 8)}`,
         terminalId,
-        attachUrl: buildGatewayAttachUrl("terminal", workspaceId, terminalId, true, thread),
+        attachUrl: buildGatewayAttachUrl("terminal", workspaceId, terminalId, true),
       },
     ]);
     onStatusChange(t("workspace.preview.status.terminalSelected", terminalId));
   };
 
-  const openBrowserPreview = (browserId: string, thread?: ResourceThreadRef) => {
+  const openBrowserPreview = (browserId: string) => {
     if (!workspaceId) {
       throw new Error(t("workspace.preview.errors.browserNeedsWorkspace"));
     }
@@ -445,7 +444,7 @@ export function useWorkspacePreviewTabs({
         path: tabPath,
         name: `${t("workspace.runtime.browser")} ${browserId.slice(0, 8)}`,
         browserId,
-        attachUrl: buildGatewayAttachUrl("browser", workspaceId, browserId, true, thread),
+        attachUrl: buildGatewayAttachUrl("browser", workspaceId, browserId, true),
       },
     ]);
     onStatusChange(t("workspace.preview.status.browserSelected", browserId));

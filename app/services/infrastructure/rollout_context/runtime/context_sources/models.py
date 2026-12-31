@@ -13,7 +13,8 @@ from app.domain.itemized.epoch.root_compilation import (
     RootPlacement,
     SourcePolicyKey,
 )
-from app.domain.itemized.plans.contributions import ContextContribution
+from app.domain.itemized.hashing import sha256_jcs
+from app.domain.itemized.plans.contributions import ContextContribution, SourceBinding
 from app.schemas.gateway.skill_sources import PluginSkillSourceDTO
 
 SkillLoadMode = Literal["snapshot", "tracked", "untrack"]
@@ -53,6 +54,12 @@ class PublishedContextSourceRevision:
             raise TypeError("PublishedContextSourceRevision.content 必须是字符串")
 
 
+def rendered_content(payload: object) -> str:
+    if not isinstance(payload, Mapping) or set(payload) != {"content"} or not isinstance(payload["content"], str):
+        raise ValueError("source-cut-frontier-conflict: 无效的冻结来源正文")
+    return payload["content"]
+
+
 @dataclass(frozen=True, slots=True)
 class ContextSourceDescriptor:
     """来源的内部描述；locator 只存在于服务端。"""
@@ -71,6 +78,15 @@ class ContextSourceDescriptor:
     inactive_revision: str | None = None
     # 成员有独立身份的来源由 owner 表达当前集合的变化。
     render_update: Callable[[str, str], str] | None = None
+    # 普通来源默认由版本库保留正文。已有资源直接投影原 facet，专属模式由原 owner 处理。
+    read_frozen: Callable[[object], str] | Literal["special", "canonical"] = rendered_content
+    inherit_cut: bool = True
+    allow_missing_on_new_turn: bool = False
+
+    def binding(self, content: str) -> SourceBinding:
+        return SourceBinding(source_ref=self.source_id, rendered_revision=(
+            sha256_jcs({"content": content}) if self.read_frozen is rendered_content else None
+        ))
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -82,6 +98,8 @@ class ContextSourceDescriptor:
             value = getattr(self, field_name)
             if not isinstance(value, str) or not value:
                 raise ValueError(f"ContextSourceDescriptor.{field_name} 必须是非空字符串")
+        if not callable(self.read_frozen) and self.read_frozen not in ("special", "canonical"):
+            raise ValueError(f"tracked-source-unavailable: {self.source_id} 缺少冻结版本读取能力")
         if not isinstance(self.description, str):
             raise TypeError("ContextSourceDescriptor.description 必须是字符串")
         if self.root_placement not in {"root_eligible", "tail_only"}:
@@ -261,6 +279,7 @@ class SkillCatalogBinding:
     body: str
     description: str = ""
     plugin: PluginSkillSourceDTO | None = None
+    distribution_id: str | None = None
     content_hash: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -336,6 +355,7 @@ class HistoricalSourceFrame:
     after_item_id: str | None
     content: str
     operation: Literal["activate", "update", "replace"]
+    ordinal: int
 
 
 @dataclass(frozen=True, slots=True)

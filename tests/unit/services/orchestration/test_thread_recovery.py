@@ -17,6 +17,7 @@ from app.services.orchestration.thread_recovery import (
     RecoveryStep,
     RecoverySteps,
     ThreadRecovery,
+    ThreadRecoveryPendingError,
 )
 
 
@@ -85,6 +86,34 @@ async def test_one_damaged_thread_does_not_block_next_page_or_sibling(store, sco
     assert sorted(completed) == ids
     assert store.pending_thread_recoveries() == []
     assert not recovery.failures
+
+
+async def test_read_during_failed_recovery_observes_same_failure_without_retry(store, scope):
+    key = ("session", "child")
+    store.register_thread_recovery(*key)
+    recovery = ThreadRecovery(store)
+    entered, release = asyncio.Event(), asyncio.Event()
+    attempts = 0
+
+    async def prepare(*_):
+        nonlocal attempts
+        attempts += 1
+        entered.set()
+        await release.wait()
+        raise ValueError("原目标目录已丢失")
+
+    await _start(recovery, scope, prepare=prepare)
+    await entered.wait()
+    reading = asyncio.create_task(recovery.ensure_ready(*key, observe=True))
+    await asyncio.sleep(0)
+    assert not reading.done()
+    release.set()
+    await reading
+    await recovery.ensure_ready(*key, observe=True)
+    assert attempts == 1 and recovery.failure(*key)["message"] == "原目标目录已丢失"
+    with pytest.raises(ThreadRecoveryPendingError, match="原目标目录已丢失"):
+        await recovery.ensure_ready(*key)
+    assert attempts == 2 and store.has_thread_recovery(*key)
 
 
 async def test_write_during_final_check_is_not_removed_by_stale_callback(store, scope):

@@ -40,7 +40,7 @@ Thread 当前定位由 ThreadEditorSurface 的单个互斥引用持有，Pane �
 
 资源页复用会话资源 loader 的可见性轮询；隐藏、切换标签或释放 owner 时停止调度。没有运行时预览时必须传空槽，不能传入内部返回 null 的 React 元素而启用预览列。Gateway 生命周期操作复用既有完整组确认，控制中心不得遮挡业务确认浮层。
 
-右侧 Session 资源的保留、关联、解除关联，以及终端／Browser 停止同样交资源 Command，只传明确 owner、资源 ID、选中 revision 和精确 Thread；读取完整资源后核关联，版本或凭据改变则拒绝写入，最终沿原 loader 强制重读。Browser wake 和后台任务控制保留各自 Session 业务合同。
+右侧 Session 资源的保留、删除以及终端／Browser 停止同样交资源 Command，只传明确 owner、资源 ID、选中 revision，读取完整资源后核身份，版本或凭据改变则拒绝写入，最终沿原 loader 强制重读。Browser wake 和后台任务控制保留各自 Session 业务合同。
 
 调试 Thread 导航通过原版 editor options 传递展开资源并选择调试的意图；新建与复用编辑器均应用该意图，保留其余展示态。
 

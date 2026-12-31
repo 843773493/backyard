@@ -108,7 +108,7 @@ async def preparation(
 def assert_unstarted_closed(bundle: TerminalOwnerFixture, resource_id: str) -> None:
     record = bundle.owner._store.get(resource_id)
     assert record is not None and record.status == "deleted" and record.reconciliation_status == "verified"
-    assert record.owner_revision == 1 and not record.thread_associations
+    assert record.owner_revision == 1 and record.source_thread is not None
     assert bundle.transport.creates == 0 and not bundle.transport.records and not bundle.transport.deleted
     cold = ExternalResourceLeaseLedger(state_path=bundle.leases._state_path)
     original = [lease for lease in cold._leases.values() if lease.resource_id == resource_id]

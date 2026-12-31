@@ -20,10 +20,8 @@ export interface WorkspaceOwner {
   workspaceId: string;
 }
 
-/** 跨会话复制的地址始终带所属 Gateway，不包含临时连接。 */
-export function workspaceResourceUri(owner: WorkspaceOwner): string {
-  return `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}`;
-}
+export { workspaceResourceUri, runtimeResourceUri } from "../../../shared/web-ui/attach/resourceUri.js";
+import { workspaceResourceUri } from "../../../shared/web-ui/attach/resourceUri.js";
 
 export function catalogResourceUri(owner: WorkspaceOwner, kind: "session" | "folder", id: string): string {
   return `${workspaceResourceUri(owner)}/resources/${kind}/${id}`;

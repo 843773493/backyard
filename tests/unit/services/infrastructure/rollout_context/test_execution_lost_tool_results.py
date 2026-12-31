@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import multiprocessing
+import os
 from contextlib import nullcontext
 from dataclasses import replace
 from typing import cast
@@ -100,6 +102,73 @@ def test_explicit_execution_loss_reuses_original_terminal_on_retry(storage, carr
     assert storage.storage.jsonl_path(SESSION_ID, thread_id=thread).read_bytes() == before
 
 
+def _crash_on_loss(sessions_dir, thread, boundary):
+    from tests.support.session_catalog_owner import fixture_catalog_scope
+
+    with fixture_catalog_scope(), RolloutCheckpointSaver(sessions_dir) as saver, pytest.MonkeyPatch.context() as patch:
+        storage = saver._storage.storage
+        commit = storage._commit_connection
+
+        def insert(*args, **kwargs):
+            os._exit(71)
+
+        def stop(connection):
+            if not connection.execute(
+                "SELECT 1 FROM executions WHERE execution_id=? AND outcome='execution_lost'", (MODEL_CALL_ID,),
+            ).fetchone():
+                return commit(connection)
+            if boundary == "after_commit":
+                commit(connection)
+            os._exit(71)
+
+        if boundary == "after_append":
+            patch.setattr(storage, "_insert_canonical_item", insert)
+        else:
+            patch.setattr(storage, "_commit_connection", stop)
+        saver.mark_execution_lost(SESSION_ID, thread_id=thread, turn_id=TURN_ID, execution_id=MODEL_CALL_ID)
+
+
+@pytest.mark.parametrize("boundary", ["after_append", "before_commit", "after_commit"])
+def test_execution_loss_crash_commits_reminder_and_terminal_together(storage, tool_result_owner, boundary):
+    thread, _ = tool_result_owner
+    path = storage.storage.jsonl_path(SESSION_ID, thread_id=thread)
+    before = path.read_bytes()
+    process = multiprocessing.get_context("spawn").Process(
+        target=_crash_on_loss, args=(storage.storage.sessions_dir, thread, boundary),
+    )
+    process.start()
+    process.join(45)
+    if process.is_alive():
+        process.kill()
+        process.join()
+    assert process.exitcode == 71
+    assert path.read_bytes().startswith(before) and path.stat().st_size > len(before)
+    with RolloutCheckpointSaver(storage.storage.sessions_dir) as cold:
+        def inspect():
+            with cold._storage.storage.read_connection(SESSION_ID, thread) as connection:
+                return connection.execute(
+                    "SELECT e.outcome,item.item_id,item.turn_scope,item.turn_id,item.commit_id,terminal.commit_id "
+                    "FROM executions e LEFT JOIN item_catalog item ON item.execution_id=e.execution_id "
+                    "AND item.semantic_kind='runtime_notice' LEFT JOIN storage_commits terminal "
+                    "ON terminal.commit_kind='terminal_convergence' WHERE e.execution_id=?", (MODEL_CALL_ID,),
+                ).fetchall()
+
+        initial = inspect()
+        if boundary != "after_commit":
+            assert initial == [("unknown", None, None, None, None, None)]
+        for _ in range(2):
+            cold.mark_execution_lost(SESSION_ID, thread_id=thread, turn_id=TURN_ID, execution_id=MODEL_CALL_ID)
+        rows = inspect()
+        if boundary == "after_commit":
+            assert rows == initial
+        (outcome, item_id, scope, turn_id, notice, terminal), = rows
+        assert (outcome, item_id, scope, turn_id) == (
+            "execution_lost", f"item-checkpoint:execution_lost:{MODEL_CALL_ID}", "pending_next_turn", None,
+        )
+        assert notice < terminal
+        assert path.read_bytes().count(item_id.encode()) == 1
+
+
 def test_loss_rollback_and_retry_do_not_create_a_result(storage, carrier_saver, tool_result_owner, monkeypatch):
     thread, _completion = tool_result_owner
     original = storage.storage._commit_connection
@@ -188,6 +257,8 @@ def test_mixed_interruption_only_pairs_missing_members_in_responses(
 
         prepared = prepare("new-prepare")
         wire = prepared["native_projection"]["request"]["input"]
+        (notice,) = [i for i, item in enumerate(wire) if "上一次执行异常中止" in str(item)]
+        assert notice < next(i for i, item in enumerate(wire) if "仅核对，不重做" in str(item))
         replies = [item for item in wire if item.get("type") == "function_call_output"]
         assert [item["call_id"] for item in replies] == [call["id"] for call in calls]
         assert "aborted" in replies[0]["output"]
@@ -303,7 +374,8 @@ async def test_active_toolset_change_keeps_history_gap_without_tool_receipts(
     # 仅损坏已结束的声明，选集中只有缺口提示，没有任何工具回执。
     path = storage.storage.jsonl_path(session, thread_id=thread)
     lines = path.read_bytes().splitlines(keepends=True)
-    lines[-1] = b"!" + lines[-1][1:]
+    declaration, = [i for i, line in enumerate(lines) if b"stream-0" in line]
+    lines[declaration] = b"!" + lines[declaration][1:]
     path.write_bytes(b"".join(lines))
     carrier_saver.accept_turn(
         session, thread_id=thread, accepted_ingress_id="next", acceptance_idempotency_key="next-accept",
@@ -333,6 +405,7 @@ async def test_active_toolset_change_keeps_history_gap_without_tool_receipts(
         assert not any(entry.is_tool_receipt for entry in snapshot.contributions)
         assert any(entry.source_kind == "history_gap" for entry in snapshot.contributions)
     assert "部分历史记录无法读取" in str(second["messages"])
+    assert str(second["messages"]).count("上一次执行异常中止") == 1
 
 
 @pytest.mark.parametrize("call_count,stream", [(1, False), (2, False), (2, True), (3, True)])

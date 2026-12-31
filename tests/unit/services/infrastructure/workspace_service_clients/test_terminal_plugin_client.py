@@ -175,9 +175,8 @@ async def test_selected_summaries_preserve_gateway_scope_and_send_resource_filte
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("for_stop", [False, True])
-@pytest.mark.parametrize("retained", [None, [], ["session/thread", None]])
 async def test_revision_and_one_use_grant_consume_internal_owner_transport(
-    terminal_plugin_client: TerminalPluginClient, monkeypatch: pytest.MonkeyPatch, for_stop: bool, retained,
+    terminal_plugin_client: TerminalPluginClient, monkeypatch: pytest.MonkeyPatch, for_stop: bool,
 ) -> None:
     calls: list[tuple[str, str, object]] = []
 
@@ -190,14 +189,14 @@ async def test_revision_and_one_use_grant_consume_internal_owner_transport(
         return {"data": {"grant_token": "single-use", "owner_revision": 4}}
 
     monkeypatch.setattr(terminal_plugin_client, "_json_request", request)
-    await terminal_plugin_client.sync_owner_revision(TERMINAL_ID, 4, for_stop=for_stop, retained_associations=retained)
-    result = await terminal_plugin_client.issue_transport_grant(TERMINAL_ID, owner_revision=4, association="session/thread")
+    await terminal_plugin_client.sync_owner_revision(TERMINAL_ID, 4, for_stop=for_stop)
+    result = await terminal_plugin_client.issue_transport_grant(TERMINAL_ID, owner_revision=4)
     assert result["grant_token"] == "single-use"
     assert calls == [
         ("POST", f"/api/terminals/{TERMINAL_ID}/owner-revision", {
-            "owner_revision": 4, "for_stop": for_stop, "retained_associations": retained,
+            "owner_revision": 4, "for_stop": for_stop,
         }),
-        ("POST", f"/api/terminals/{TERMINAL_ID}/transport-grant", {"owner_revision": 4, "association": "session/thread"}),
+        ("POST", f"/api/terminals/{TERMINAL_ID}/transport-grant", {"owner_revision": 4}),
     ]
 
 
@@ -227,7 +226,7 @@ async def test_response_protocol_failures_preserve_diagnostics_and_fail_at_the_c
         elif operation == "read":
             await terminal_plugin_client.read_terminal(TERMINAL_ID)
         elif operation == "grant":
-            await terminal_plugin_client.issue_transport_grant(TERMINAL_ID, owner_revision=3, association=None)
+            await terminal_plugin_client.issue_transport_grant(TERMINAL_ID, owner_revision=3)
         else:
             await terminal_plugin_client.get_resource(TERMINAL_ID)
     assert str(caught.value) == f"终端管理器响应协议错误: stage={stage}；请查看工作区终端服务日志"

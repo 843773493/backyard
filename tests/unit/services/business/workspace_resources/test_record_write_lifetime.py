@@ -12,12 +12,10 @@ import pytest
 
 from app.core.filesystem import native_io_path
 from app.services.business.workspace_resources import records as records_module
-from app.services.business.workspace_resources.records import ThreadRef
 from tests.support.resource_owners.browser import (
     BrowserOwnerFixture,
     build_browser_owner_fixture,
 )
-from tests.support.resource_owners.sessions import SESSION_B, THREAD_B
 from tests.support.resource_owners.terminal import (
     TerminalOwnerFixture,
     build_terminal_owner_fixture,
@@ -157,7 +155,7 @@ async def test_initial_record_publication_keeps_original_lock_and_closes_unstart
             await asyncio.wait_for(creating, 3)
         record = owner._store.get(rid)
         assert record is not None and record.status == "deleted" and record.owner_revision == 1
-        assert record.reconciliation_status == "verified" and not record.thread_associations
+        assert record.reconciliation_status == "verified" and record.source_thread is not None
         assert not owner._resource_lock(rid).locked() and resource_owner.transport.creates == 0
         external = owner._leases.get(rid)
         assert external is not None and external.status == "stopped"
@@ -314,13 +312,13 @@ async def test_unstarted_creation_cleanup_survives_repeated_cancellation_and_exp
     if outcome == "record_error":
         row, = rows
         assert row["resource_id"] == rid and row["status"] == "creating" and row["owner_revision"] == 1
-        assert row["reconciliation_status"] == "unknown" and row["available_actions"] == ["stop"]
+        assert row["reconciliation_status"] == "unknown" and row["available_actions"] == (["stop", "terminal-appearance"] if cold.kind == "terminal" else ["stop"])
         cancelled = await cold.command(
             rid, action="stop", expected_revision=1,
             holder_id="request:cancel-unstarted", operation_id="cancel-unstarted",
         )
         assert cancelled["status"] == "deleted" and cancelled["reconciliation_status"] == "verified"
-        assert cancelled["thread_associations"] == [] and cancelled["available_actions"] == []
+        assert "thread_associations" not in cancelled and cancelled["available_actions"] == []
         assert (await cold.get_resource(rid))["status"] == "deleted" and await cold.list_resources() == []
         external = cold._leases.get(rid)
         assert external is not None and external.status == "stopped"
@@ -370,53 +368,6 @@ async def test_cancelled_cold_preparation_finishes_single_frozen_version_before_
         release.set()
         await asyncio.gather(*recovering, return_exceptions=True)
 
-
-@pytest.mark.parametrize("stage", ["dispatching", "committed"])
-async def test_cancelled_fork_publication_preserves_exact_persistent_receipt(
-    resource_owner: OwnerFixture, write_barrier: WriteBarrier, stage: str,
-) -> None:
-    resource = await resource_owner.create(scope="workspace")
-    rid, owner = str(resource["resource_id"]), resource_owner.owner
-    assert owner is not None
-    target = ThreadRef(SESSION_B, THREAD_B)
-    entered, release, _writers, install = write_barrier
-    install(1 if stage == "dispatching" else 3)
-    command = asyncio.create_task(owner.attach_for_fork(
-        rid, creation_key="native-write-fork", expected_revision=1, thread=target,
-    ))
-    try:
-        await asyncio.wait_for(entered.wait(), 2)
-        command.cancel("fork原生写入期间取消")
-        await asyncio.sleep(0)
-        assert not command.done() and owner._resource_lock(rid).locked()
-        lease, = owner._leases.leases_for_resource(rid)
-        assert lease.status == "dispatching"
-        release.set()
-        with pytest.raises(asyncio.CancelledError, match="fork原生写入期间取消"):
-            await asyncio.wait_for(command, 3)
-        record = owner._store.get(rid)
-        assert record is not None
-        receipt = owner.fork_attach_receipt(rid, creation_key="native-write-fork", expected_revision=1, thread=target)
-        assert receipt is not None and receipt.state == stage and receipt.lease_id == lease.lease_id
-        saved_lease = owner._leases.get_lease(lease.lease_id)
-        assert saved_lease is not None
-        if stage == "committed":
-            assert record.reconciliation_status == "verified" and target in record.thread_associations
-            assert record.owner_revision == receipt.committed_revision == 2
-            assert saved_lease.status == "released"
-        else:
-            assert record.reconciliation_status == "unknown" and target not in record.thread_associations
-            assert record.owner_revision == 1 and receipt.committed_revision is None
-            assert saved_lease.status == "reconcile_required"
-        snapshot, retry = await owner.attach_for_fork(
-            rid, creation_key="native-write-fork", expected_revision=1, thread=target,
-        )
-        assert retry == receipt and snapshot["owner_revision"] == record.owner_revision
-        assert resource_owner.transport.creates == 1
-        assert resource_owner.restart()._store.get(rid) == record
-    finally:
-        release.set()
-        await asyncio.gather(command, return_exceptions=True)
 
 
 async def test_cancel_during_failure_record_publication_keeps_original_batch_error(

@@ -55,7 +55,7 @@ export class SearchDropdown extends Disposable {
   private view?: ContextView;
   private anchor?: HTMLElement;
 
-  constructor(private readonly layout: ILayoutService, private readonly hoverService?: IHoverService) { super(); }
+  constructor(private readonly layout: Pick<ILayoutService, 'getContainer' | 'onDidLayoutContainer'>, private readonly hoverService?: IHoverService) { super(); }
 
   toggle<T extends SearchDropdownChoice>(anchor: HTMLElement | IAnchor, options: DropdownOptions<T>):
     ((content: DropdownContent<T>, preserveScroll?: boolean) => void) | undefined {

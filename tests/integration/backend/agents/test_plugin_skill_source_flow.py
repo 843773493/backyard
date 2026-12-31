@@ -15,6 +15,8 @@ import commentjson
 import httpx
 import pytest
 
+from app.core.text_diff import apply_source_unified_diff
+from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -404,18 +406,23 @@ async def test_plugin_skill_tracked_version_switch_untrack_and_cold_uninstalled_
             await _bind(client, gateway_id, workspace_id, "2.0.0")
             second = await _published(client, gateway_id, workspace_id, "2.0.0")
             new_entry, = [entry for entry in second["entries"] if entry.get("plugin")]
-            assert new_entry["entry_identity"] != old_entry["entry_identity"]
-            # 原来源已撤销时，必须在模型调用前失败，不能猜测同名 v2。
-            before_dispatch = set(plugin_model.artifacts.glob("*.json"))
-            rejected = await _completed(client, workspace_id, await _send(client, workspace_id, session_id), failed=True)
-            assert "tracked-source-unavailable" in rejected["error_message"]
-            assert set(plugin_model.artifacts.glob("*.json")) == before_dispatch
+            assert new_entry["entry_identity"] == old_entry["entry_identity"]
+            assert new_entry["display_uri"] == old_entry["display_uri"]
+            switched, = plugin_model.plan(session_id, thread_id, load=False)
+            await _completed(client, workspace_id, await _send(client, workspace_id, session_id))
+            updates = [block for msg in plugin_model.request(switched)["messages"]
+                       if isinstance(msg["content"], str) and msg["content"].startswith("<context_sources")
+                       for block in parse_source_blocks(msg["content"])
+                       if block.source_kind == "skill" and block.name == NAME]
+            original, change = updates
+            assert original.body == BODIES["1.0.0"] and change.representation == "unified_diff"
+            assert apply_source_unified_diff(original.body, change.body) == BODIES["2.0.0"]
             untrack = await _data(await client.post(
                 f"/api/v1/sessions/{session_id}/threads/{thread_id}/skills/untrack",
                 headers={"X-Backyard-Workspace-Id": workspace_id}, json={"name": NAME},
             ))
             assert untrack["status"] == "loaded" and untrack["tracked"] is False and untrack["error"] is None
-            assert untrack["revision"] == old_receipt["revision"]
+            assert untrack["revision"] != old_receipt["revision"]
 
             new_calls = plugin_model.plan(session_id, thread_id, load=True, mode="tracked",
                                           skill_call_id="call_plugin_skill_v2")
@@ -478,7 +485,7 @@ async def test_plugin_skill_tracked_version_switch_untrack_and_cold_uninstalled_
             (artifacts / "tracked-version-lifecycle.json").write_text(json.dumps({
                 "gateway_id": gateway_id, "workspace_id": workspace_id, "session_id": session_id,
                 "thread_id": thread_id, "original": old_receipt, "replacement": new_receipt,
-                "withdrawn_source_error": rejected["error_message"], "untrack": frozen_receipt,
+                "tracked_switch": switched, "untrack": frozen_receipt,
                 "cold_model_call_id": retained[0], "uninstalled_versions": list(BODIES),
             }, ensure_ascii=False, indent=2) + "\n")
     finally:

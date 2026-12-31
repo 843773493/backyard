@@ -4,7 +4,7 @@ export const resourceAppearanceColors = [
   'input-background', 'input-foreground', 'input-border', 'input-placeholder',
   'button-secondary-background', 'button-secondary-foreground', 'button-secondary-hover-background',
   'hover-background', 'hover-foreground', 'active-selection-background', 'active-selection-foreground',
-  'menu-background', 'menu-foreground', 'menu-border', 'focus-border',
+  'menu-background', 'menu-foreground', 'menu-border', 'focus-border', 'toolbar-active-background', 'text-disabled',
   'link-foreground', 'status-danger', 'status-warning', 'status-success',
   'error-palette-background', 'error-palette-foreground',
 ];

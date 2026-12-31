@@ -58,26 +58,10 @@ def check_resource_target(
             raise ValueError(f"context_required_resource: 必需正文不能遗漏: {facts.resource_uri}")
         return ResourceTargetDecision(facts.resource_uri, "omit", False, "用户未继承该资源")
     same_domain = facts.storage_domain_id == target.storage_domain_id
-    if facts.lifecycle == "runtime":
-        runtime = facts.runtime
-        if runtime is None or facts.resource_uri is not None:
-            raise ValueError("运行资源目标检查缺少 typed owner 事实")
-        if choice is None:
-            return ResourceTargetDecision(None, "omit", False, "运行资源默认不继承", runtime=runtime)
-        reason = None
-        if choice != "reuse_reference":
-            reason = "运行资源只能复用原身份与实例"
-        elif not same_domain or runtime.workspace_id != target.workspace_id:
-            reason = "跨工作区不支持复制 live Terminal/Browser 实例"
-        elif runtime.retention_scope != "workspace" and runtime.source_thread != (target.owner_session_id, target.owner_thread_id):
-            reason = "thread 范围资源不能关联其它 Thread；fork 不自动 promote"
-        elif not facts.available or runtime.reconciliation_status != "verified" or "attach" not in runtime.available_actions:
-            reason = "原 owner 未核实资源或不允许 attach"
-        return ResourceTargetDecision(None, "unsupported" if reason else "reuse_reference", reason is None, reason, runtime=runtime)
     existing = target.existing_reference
     if (
         existing is not None and (same_domain or choice is not None or facts.required_for_context)
-        and existing.available and existing.lifecycle != "runtime" and _has_target_retention(existing, target)
+        and existing.available and _has_target_retention(existing, target)
         and existing.storage_domain_id == target.storage_domain_id
         and facts.revision is not None and facts.content_hash is not None and facts.content_length is not None
         and (existing.revision, existing.content_hash, existing.content_length)
@@ -139,7 +123,7 @@ def resource_navigation_node(
             raise ResourceUriResolveError("capability_denied", "已公布的资源根必须是目录")
         if resource_shape not in {"directory", "file"}:
             raise ResourceUriResolveError("capability_denied", "文件树节点不能作为领域对象")
-    elif parsed.kind in {"agent-spec", "config", "browser-captures"} or parsed.session_artifact_kind is not None:
+    elif parsed.kind in {"agent-spec", "config", "browser-captures", "terminal"} or parsed.session_artifact_kind is not None:
         if resource_shape != "file" or (parsed.kind == "config" and len(parsed.tail_segments) != 1):
             raise ResourceUriResolveError("capability_denied", "单文件引用不允许追加子路径")
     elif resource_shape != "domain_object":
@@ -238,14 +222,14 @@ class TrackedResourceBinding:
 
 
 def require_scope_binding(
-    scope: str, scope_id: str, context: ResolutionContext
+    scope: str, scope_id: str, context: ResolutionContext, *, kind: str
 ) -> None:
     """校验 URI scope 与该 principal 绑定一致；不一致显式结构化拒绝。"""
     bound = {
         "workspace": context.workspace_id,
         "user": context.user_scope_id,
         "gateway": context.gateway_id,
-        "inline": context.distribution_id,
+        "inline": context.distribution if kind == "skills" else context.distribution_id,
     }.get(scope)
     if bound != scope_id:
         raise ResourceUriResolveError(
@@ -272,7 +256,7 @@ class ResourceUriResolver:
         if parsed.gateway_authority is not None:
             raise ResourceUriResolveError("scope_mismatch", "远端资源 URI 必须经 Gateway 的原联邦 owner 解析")
         uri = parsed.display_uri
-        self._check_scope(parsed.scope, parsed.scope_id, context)
+        require_scope_binding(parsed.scope, parsed.scope_id, context, kind=parsed.kind)
         try:
             binding = self._catalog.bindings[uri]
         except KeyError as error:
@@ -323,9 +307,3 @@ class ResourceUriResolver:
                 f"名称未在当前 catalog 登记: scope={scope!r} name={logical_name!r}",
             ) from error
         return self.resolve(uri, operation=operation, context=context)
-
-    @staticmethod
-    def _check_scope(
-        scope: str, scope_id: str, context: ResolutionContext
-    ) -> None:
-        require_scope_binding(scope, scope_id, context)

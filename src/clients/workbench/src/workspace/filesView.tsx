@@ -33,7 +33,6 @@ import layoutStyles from '../../../web/src/styles/foundation/workbenchLayout.css
 import surfaceStyles from '../../../web/src/styles/foundation/panelShared.css?text';
 import menuStyles from '../../../web/src/styles/session/agentSessionsPanel.css?text';
 import filesStyles from './filesView.css?text';
-import actionButtonStyles from '@backyard/ui/action-button.css?text';
 
 export const filesViewId = 'backyard.workspace.files';
 
@@ -118,7 +117,7 @@ export class WorkspaceFilesView extends ViewPane {
 
   protected override renderBody(container: HTMLElement): void {
     super.renderBody(container);
-    this.surface = this._register(new ReactSurface(container, [actionButtonStyles, workspaceStyles, layoutStyles, fileTreeStyles, surfaceStyles, menuStyles, filesStyles]));
+    this.surface = this._register(this.services.createInstance(ReactSurface, container, [workspaceStyles, layoutStyles, fileTreeStyles, surfaceStyles, menuStyles, filesStyles], undefined));
     this.observe(this.isBodyVisible());
   }
 

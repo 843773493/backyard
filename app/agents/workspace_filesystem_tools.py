@@ -22,19 +22,12 @@ from deepagents.middleware.permissions import FilesystemPermission
 from langchain.tools import ToolRuntime
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import InjectedToolArg, StructuredTool
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.abstractions.resource_file_content import ResourceFileReader
-from app.agents.file_read_ahead import (
-    PreparedRead,
-    WorkspaceReadTool,
-    current_file_read,
-)
 from app.agents.middleware_prompts import FILESYSTEM_TOOL_DESCRIPTIONS
-from app.agents.tool_invocation_context import tool_execution_boundary
 from app.agents.tool_result_text import model_tool_message
 from app.core.execution_identity import require_current_gateway_id
-from app.core.execution_pause import current_execution_pause, recheck_execution_pause
 from app.core.failures import (
     file_access_error_detail,
     mark_public_failure,
@@ -45,11 +38,11 @@ from app.core.resource_uri import (
     ParsedResourceUri,
     ResourceUriGrammarError,
     parse_resource_uri,
+    skill_display_uri,
 )
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.turn_execution_scope import (
     ScopeCancelledError,
-    get_current_turn_execution_scope,
 )
 from app.protocol.federation import FederationError
 from app.runtime.image_preparation import prepare_image
@@ -253,6 +246,7 @@ def configure_workspace_filesystem_tools(
     resource_navigation: ResourceNavigation,
     text_mutations: WorkspaceTextMutationOwner,
     artifact_reader: ResourceFileReader | None = None,
+    skill_revision_resolver: Callable[[str], str] | None = None,
     response_byte_limit: int = 50 * 1024,
 ) -> None:
     """普通目录和文件读取交共享 owner；产物继续交其独立业务 owner。"""
@@ -294,51 +288,24 @@ def configure_workspace_filesystem_tools(
         return tuple(ResourceNavigationReadRule(paths=tuple(rule.paths), mode=rule.mode)
                      for rule in middleware._permissions if "read" in rule.operations)
 
+    def frozen_revision(uri: str) -> str | None:
+        if skill_revision_resolver is None or "/resources/skills/" not in uri:
+            return None
+        parsed = parse_resource_uri(uri, local_gateway_id=require_current_gateway_id("Skill"))
+        if parsed.gateway_authority is not None or parsed.kind != "skills":
+            return None
+        name = parsed.tail_segments[0]
+        if parsed.scope != "inline" and not (parsed.scope == "gateway" and name.startswith("plugin_")):
+            return None
+        return skill_revision_resolver(skill_display_uri(scope=parsed.scope, scope_id=parsed.scope_id, skill_name=name))
+
     def read_request(uri: str, line_offset: int, max_lines: int | None, max_bytes: int,
                      max_response_bytes: int, timeout_ms: int) -> ResourceNavigationRequest:
         return ResourceNavigationRequest(
-            uri=uri, operation="read", read_format="auto", line_offset=line_offset, read_rules=read_rules(),
+            uri=uri, binding_revision=frozen_revision(uri), operation="read", read_format="auto", line_offset=line_offset, read_rules=read_rules(),
             max_lines=max_lines or DEFAULT_MAX_LINES, max_bytes=max_bytes,
             max_response_bytes=max_response_bytes, timeout_ms=timeout_ms,
         )
-
-    async def prepare_read(
-        tool: WorkspaceReadTool, arguments: dict[str, object], tool_deadline: float | None,
-        permitted: Callable[[], bool],
-    ) -> PreparedRead | None:
-        if "runtime" in arguments or (pause := current_execution_pause()) and pause.requested:
-            return None
-        try:
-            options = WorkspaceReadFileSchema.model_validate({**arguments, "runtime": None})
-        except ValidationError:
-            # 非法参数仍由原工具框架拒绝，不提前产生结果。
-            return None
-        deadline = time.monotonic() + options.timeout_ms / 1000
-        if tool_deadline is not None:
-            deadline = min(deadline, tool_deadline)
-        gateway_id = require_current_gateway_id("read_file")
-        async with tool_execution_boundary(tool), asyncio.timeout(max(0, deadline - time.monotonic())):
-            parsed = await asyncio.to_thread(resource_navigation.workspace_text_target, options.path, gateway_id)
-            if parsed is None:
-                return None
-            request = read_request(parsed.display_uri, options.line_offset, options.max_lines, options.max_bytes,
-                                   options.max_response_bytes, options.timeout_ms)
-            version = await asyncio.to_thread(
-                resource_navigation.workspace_read_version, parsed, request, inline_limit=response_byte_limit,
-            )
-            if version is None or not permitted() or pause and pause.requested or request.read_rules != read_rules():
-                return None
-            if scope := get_current_turn_execution_scope():
-                scope.raise_if_cancelled()
-            try:
-                result = await resource_navigation.navigate(
-                    request, local_gateway_id=gateway_id, deadline=deadline, pre_read_version=version,
-                )
-            except ResourceFileOperationError as error:
-                if error.reason != "file_changed":
-                    raise
-                result = None
-            return PreparedRead(result, version, deadline, permitted)
 
     async def async_read_file(
         path: str,
@@ -351,35 +318,11 @@ def configure_workspace_filesystem_tools(
         try:
             gateway_id = require_current_gateway_id("read_file")
             async with asyncio.timeout(max(0, deadline - time.monotonic())):
-                task = current_file_read.get()
-                prepared = await task if task is not None else None
-                if prepared is not None:
-                    deadline = min(deadline, prepared.deadline)
-                    await recheck_execution_pause()
-                    if scope := get_current_turn_execution_scope():
-                        scope.raise_if_cancelled()
-                # 等待预读或暂停期间，路径、链接和读取规则都可能改变。
                 uri = path if is_resource_uri_input(path) else await asyncio.to_thread(resource_navigation.input_uri, path)
                 request = read_request(uri, line_offset, max_lines, max_bytes, max_response_bytes, timeout_ms)
-                result = None
-                if prepared is not None:
-                    parsed = parse_resource_uri(uri, local_gateway_id=gateway_id)
-                    if prepared.result is not None and prepared.result.node.uri == parsed.display_uri:
-                        version = await asyncio.to_thread(
-                            resource_navigation.workspace_read_version, parsed, request, inline_limit=response_byte_limit,
-                        )
-                        if version == prepared.version:
-                            result = prepared.result
-                    if not prepared.permitted():
-                        raise ResourceUriResolveError("capability_denied", "文件工具权限或检查策略已变化")
-                    # 版本核验在线程池执行，期间若规则变动，让正式读取按新规则重新准入。
-                    if request.read_rules != (current_rules := read_rules()):
-                        request = request.model_copy(update={"read_rules": current_rules})
-                        result = None
-                if result is None:
-                    result = await resource_navigation.navigate(
-                        request, local_gateway_id=gateway_id, artifact_reader=artifact_reader, deadline=deadline,
-                    )
+                result = await resource_navigation.navigate(
+                    request, local_gateway_id=gateway_id, artifact_reader=artifact_reader, deadline=deadline,
+                )
                 message = await run_sync_shielded(_read_navigation_message, result, runtime, max_response_bytes)
                 if time.monotonic() >= deadline:
                     raise TimeoutError
@@ -449,7 +392,7 @@ def configure_workspace_filesystem_tools(
         # 资源端按紧凑 JSON 逐项计费。只扣除将被实际结果替换的 null 四个字节。
         empty = model_tool_message(ToolMessage(content="null", name=tool_name, tool_call_id=runtime.tool_call_id))
         return ResourceNavigationRequest(
-            uri=uri, operation="list" if overview else "search", query=pattern,
+            uri=uri, binding_revision=frozen_revision(uri), operation="list" if overview else "search", query=pattern,
             search_mode="path" if overview else "glob" if tool_name == "glob" else "content",
             file_glob=glob, limit=limit, cursor=cursor, timeout_ms=10000, scan_limit=50000,
             max_response_bytes=search_byte_limit, max_bytes=10 * 1024 * 1024, max_snippet_bytes=512,
@@ -529,8 +472,7 @@ def configure_workspace_filesystem_tools(
         if replacement is None:
             continue
         sync_implementation, async_implementation, schema = replacement
-        tool_type = WorkspaceReadTool if schema is WorkspaceReadFileSchema else StructuredTool
-        middleware.tools[index] = tool_type.from_function(
+        middleware.tools[index] = StructuredTool.from_function(
             name=tool.name,
             metadata={"ui": {"activity": activities[tool.name]},
                       "backyard_read_only": tool.name in {"read_file", "glob", "grep"},
@@ -540,7 +482,6 @@ def configure_workspace_filesystem_tools(
             coroutine=async_implementation,
             infer_schema=False,
             args_schema=schema,
-            **({"prepare_read": prepare_read} if tool_type is WorkspaceReadTool else {}),
         )
 
 

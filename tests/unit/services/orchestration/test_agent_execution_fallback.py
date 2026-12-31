@@ -528,9 +528,9 @@ def agent_execution_dependencies(
         kwargs["on_queued"](record)
         return AcceptedExecutionInput(admission, message, checkpointed=True)
 
-    monkeypatch.setattr("app.services.orchestration.execution_step.runner.checkpoint_accepted_execution_input", consume_input)
+    monkeypatch.setattr("app.services.orchestration.execution.runner.checkpoint_accepted_execution_input", consume_input)
     monkeypatch.setattr(
-        "app.services.orchestration.execution_step.runner.finalize_assistant_checkpoint",
+        "app.services.orchestration.execution.runner.finalize_assistant_checkpoint",
         finalize_original,
     )
     dependency_provider.get_checkpointer.return_value = saver
@@ -570,7 +570,7 @@ def agent_execution_dependencies(
 @pytest.mark.parametrize(
     "missing", [None, "register_model_call", "mark_execution_lost"]
 )
-async def test_step_requires_v2_owner_before_opening_stream(agent_execution_dependencies, missing):
+async def test_execution_requires_v2_owner_before_opening_stream(agent_execution_dependencies, missing):
     provider = agent_execution_dependencies["dependency_provider"]
     if missing is None:
         provider.get_checkpointer.return_value = None
@@ -578,7 +578,7 @@ async def test_step_requires_v2_owner_before_opening_stream(agent_execution_depe
         setattr(provider.get_checkpointer.return_value, missing, None)
     service = _build_agent_execution_service(agent_execution_dependencies)
     with pytest.raises((TypeError, RuntimeError), match="checkpointer|缺少可调用端口"):
-        await service.run_step(
+        await service.run_execution(
             session_id="ses_missing",
             message="用户输入",
             agent_id="test_agent",
@@ -643,22 +643,22 @@ def _user_execution_binding(job_id: str) -> TurnExecutionIdentity:
     )
 
 
-async def _run_accepted_step(service, agent_execution_dependencies, **step_args):
-    """先登记真实 owner/job/message 输入，再从正式 Step 入口执行。"""
-    execution_binding = step_args["execution_binding"]
+async def _run_accepted_execution(service, agent_execution_dependencies, **execution_args):
+    """先登记真实 owner/job/message 输入，再从正式 Execution 入口执行。"""
+    execution_binding = execution_args["execution_binding"]
     if not isinstance(execution_binding, TurnExecutionIdentity):
         raise TypeError("测试 helper 只接受已登记的用户执行身份")
     agent_execution_dependencies["accepted_user_inputs"].accept(
-        session_id=step_args["session_id"],
-        thread_id=step_args["thread_id"],
-        job_id=step_args["job_id"],
-        message_id=step_args["message_id"],
-        message=step_args["message"],
-        message_created_at=step_args["message_created_at"],
-        message_metadata=step_args.get("message_metadata"),
+        session_id=execution_args["session_id"],
+        thread_id=execution_args["thread_id"],
+        job_id=execution_args["job_id"],
+        message_id=execution_args["message_id"],
+        message=execution_args["message"],
+        message_created_at=execution_args["message_created_at"],
+        message_metadata=execution_args.get("message_metadata"),
         execution_binding=execution_binding,
     )
-    return await service.run_step(**step_args)
+    return await service.run_execution(**execution_args)
 
 
 def _build_agent_execution_service(dependencies):
@@ -693,7 +693,7 @@ def _build_agent_execution_service(dependencies):
 
 
 @pytest.mark.asyncio
-async def test_run_step_pins_snapshot_through_async_tool_stage(
+async def test_run_execution_pins_snapshot_through_async_tool_stage(
     agent_execution_dependencies,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -746,11 +746,11 @@ async def test_run_step_pins_snapshot_through_async_tool_stage(
             side_effect=fake_build_agent,
         ) as build_agent,
         patch(
-            "app.services.orchestration.execution_step.retry.process_agent_event_stream",
+            "app.services.orchestration.execution.retry.process_agent_event_stream",
             side_effect=fake_process_events,
         ) as process_events,
     ):
-        result = await _run_accepted_step(service, agent_execution_dependencies,
+        result = await _run_accepted_execution(service, agent_execution_dependencies,
             session_id="ses_test",
             message="test",
             agent_id="test_agent",
@@ -832,11 +832,11 @@ async def test_delegated_report_is_not_enforced_by_default(agent_execution_depen
             return_value=MagicMock(),
         ),
         patch(
-            "app.services.orchestration.execution_step.retry.process_agent_event_stream",
+            "app.services.orchestration.execution.retry.process_agent_event_stream",
             new=AsyncMock(return_value=stream_result),
         ) as process,
     ):
-        result = await _run_accepted_step(service, agent_execution_dependencies,
+        result = await _run_accepted_execution(service, agent_execution_dependencies,
             session_id="ses_child",
             message="委派任务",
             agent_id="test_agent",
@@ -879,12 +879,12 @@ async def test_delegated_first_turn_fails_after_two_missing_tool_reports(
             return_value=MagicMock(),
         ),
         patch(
-            "app.services.orchestration.execution_step.retry.process_agent_event_stream",
+            "app.services.orchestration.execution.retry.process_agent_event_stream",
             new=AsyncMock(side_effect=stream_results),
         ) as process,
     ):
         with pytest.raises(RuntimeError, match="没有通过 send_message_to_thread"):
-            await _run_accepted_step(service, agent_execution_dependencies,
+            await _run_accepted_execution(service, agent_execution_dependencies,
                 session_id="ses_child",
                 message="委派任务",
                 agent_id="test_agent",
@@ -936,12 +936,12 @@ async def test_delegated_progress_only_cannot_replace_final_result(
             return_value=MagicMock(),
         ),
         patch(
-            "app.services.orchestration.execution_step.retry.process_agent_event_stream",
+            "app.services.orchestration.execution.retry.process_agent_event_stream",
             new=AsyncMock(side_effect=stream_results),
         ),
     ):
         with pytest.raises(RuntimeError, match="没有通过 send_message_to_thread"):
-            await _run_accepted_step(service, agent_execution_dependencies,
+            await _run_accepted_execution(service, agent_execution_dependencies,
                 session_id="ses_child",
                 message="委派任务",
                 agent_id="test_agent",
@@ -999,11 +999,11 @@ async def test_cross_session_question_retries_until_correlated_tool_reply(
             return_value=MagicMock(),
         ),
         patch(
-            "app.services.orchestration.execution_step.retry.process_agent_event_stream",
+            "app.services.orchestration.execution.retry.process_agent_event_stream",
             side_effect=process_side_effect,
         ),
     ):
-        result = await _run_accepted_step(service, agent_execution_dependencies,
+        result = await _run_accepted_execution(service, agent_execution_dependencies,
             session_id="ses_answerer",
             message="跨会话问题",
             agent_id="test_agent",
@@ -1065,7 +1065,7 @@ async def test_primary_success_no_fallback(stream_agent, agent_execution_depende
         mock_agent.astream_events = mock_events
         mock_build.return_value = mock_agent
 
-        result = await _run_accepted_step(service, agent_execution_dependencies,
+        result = await _run_accepted_execution(service, agent_execution_dependencies,
             session_id="test",
             message="test",
             agent_id="test_agent",
@@ -1157,7 +1157,7 @@ async def test_reasoning_stream_not_mixed_into_final_text(stream_agent, agent_ex
         mock_agent.astream_events = mock_events
         mock_build.return_value = mock_agent
 
-        result = await _run_accepted_step(service, agent_execution_dependencies,
+        result = await _run_accepted_execution(service, agent_execution_dependencies,
             session_id="test",
             message="test",
             agent_id="test_agent",
@@ -1225,7 +1225,7 @@ async def test_model_event_stream_does_not_recreate_legacy_text_events(
         mock_agent.astream_events = mock_events
         mock_build.return_value = mock_agent
 
-        result = await _run_accepted_step(service, agent_execution_dependencies,
+        result = await _run_accepted_execution(service, agent_execution_dependencies,
             session_id="test",
             message="test",
             agent_id="test_agent",
@@ -1325,7 +1325,7 @@ async def test_reasoning_only_response_retries_with_system_reminder(stream_agent
         mock_agent.astream_events = mock_events
         mock_build.return_value = mock_agent
 
-        result = await _run_accepted_step(service, agent_execution_dependencies,
+        result = await _run_accepted_execution(service, agent_execution_dependencies,
             session_id="test",
             message="test",
             agent_id="test_agent",
@@ -1433,7 +1433,7 @@ async def test_requested_custom_tool_missing_result_retries_with_system_reminder
             "app.services.orchestration.agent_execution_service.assemble_agent"
         ) as mock_build,
         patch(
-            "app.services.orchestration.execution_step.retry.process_agent_event_stream"
+            "app.services.orchestration.execution.retry.process_agent_event_stream"
         ) as mock_process,
     ):
         mock_build.return_value = MagicMock()
@@ -1444,7 +1444,7 @@ async def test_requested_custom_tool_missing_result_retries_with_system_reminder
 
         mock_process.side_effect = process_side_effect
 
-        result = await _run_accepted_step(service, agent_execution_dependencies,
+        result = await _run_accepted_execution(service, agent_execution_dependencies,
             session_id="test",
             message="请调用 test_tool_2、web_search、read_context、start_debugging、muted_tool 和 mcp_tool",
             agent_id="test_agent",
@@ -1523,7 +1523,7 @@ async def test_standard_content_blocks_stream_split_reasoning_and_text(
         mock_agent.astream_events = mock_events
         mock_build.return_value = mock_agent
 
-        result = await _run_accepted_step(service, agent_execution_dependencies,
+        result = await _run_accepted_execution(service, agent_execution_dependencies,
             session_id="test",
             message="test",
             agent_id="test_agent",
@@ -1683,7 +1683,7 @@ async def test_tool_events_use_tool_start_input_and_tool_message_content(
         mock_agent.get_graph = None
         mock_build.return_value = mock_agent
 
-        result = await _run_accepted_step(service, agent_execution_dependencies,
+        result = await _run_accepted_execution(service, agent_execution_dependencies,
             session_id="test",
             message="test",
             agent_id="test_agent",
@@ -1720,7 +1720,7 @@ async def test_tool_events_use_tool_start_input_and_tool_message_content(
             "execution_id": "run_python_exec",
             "tool_call_id": "call_1",
             "tool_name": "python_exec",
-            "result": '{"stdout":"LC_BLOCK_OK_2\\n"}',
+            "result": '{"status":"success","result":{"stdout":"LC_BLOCK_OK_2\\n"}}',
             "status": "success",
             "failed": False,
             "agent_id": "test_agent",
@@ -1782,7 +1782,7 @@ async def test_execution_builds_single_agent_runtime_without_model_override(
 
             mock_build.side_effect = create_mock_agent
 
-            result = await _run_accepted_step(service, agent_execution_dependencies,
+            result = await _run_accepted_execution(service, agent_execution_dependencies,
                 session_id="test",
                 message="test",
                 agent_id="test_agent",
@@ -1804,7 +1804,7 @@ async def test_resume_rejects_moved_checkpoint_before_running_tools(agent_execut
     saver = deps["dependency_provider"].get_checkpointer.return_value
     saver.aget_tuple = AsyncMock(return_value=CheckpointTuple(config={}, checkpoint=empty_checkpoint(), metadata={}))
     with pytest.raises(CheckpointRecoveryRejectedError, match="已不是当前执行头"):
-        await _run_accepted_step(
+        await _run_accepted_execution(
             _build_agent_execution_service(deps), deps,
             session_id="test", thread_id="thr_test", agent_id="test_agent", message="仅恢复原工具",
             job_id="job_test", execution_binding=_user_execution_binding("job_test"),
@@ -1827,7 +1827,7 @@ async def test_agent_runtime_build_exception_propagates(agent_execution_dependen
         mock_build.side_effect = Exception("Agent runtime 构建失败")
 
         with pytest.raises(Exception, match="Agent runtime 构建失败"):
-            await _run_accepted_step(service, agent_execution_dependencies,
+            await _run_accepted_execution(service, agent_execution_dependencies,
                 session_id="test",
                 message="test",
                 agent_id="test_agent",
@@ -1879,7 +1879,7 @@ async def test_successful_agent_stream_publishes_agent_start_once(stream_agent, 
 
             mock_build.side_effect = create_mock_agent
 
-            await _run_accepted_step(service, agent_execution_dependencies,
+            await _run_accepted_execution(service, agent_execution_dependencies,
                 session_id="test",
                 message="test",
                 agent_id="test_agent",
@@ -1940,11 +1940,11 @@ async def test_agent_loop_retry_keeps_model_attempt_boundaries(
             return_value=MagicMock(),
         ),
         patch(
-            "app.services.orchestration.execution_step.retry.process_agent_event_stream",
+            "app.services.orchestration.execution.retry.process_agent_event_stream",
             side_effect=process_with_retry,
         ),
     ):
-        result = await _run_accepted_step(service, agent_execution_dependencies,
+        result = await _run_accepted_execution(service, agent_execution_dependencies,
             session_id="ses_retry",
             message="重试",
             agent_id="test_agent",
@@ -2008,11 +2008,11 @@ async def test_committed_success_wins_when_interrupt_arrives_before_stream_mirro
             return_value=MagicMock(),
         ),
         patch(
-            "app.services.orchestration.execution_step.retry.process_agent_event_stream",
+            "app.services.orchestration.execution.retry.process_agent_event_stream",
             side_effect=process_success,
         ),
     ):
-        result = await _run_accepted_step(service, agent_execution_dependencies,
+        result = await _run_accepted_execution(service, agent_execution_dependencies,
             session_id="ses_race",
             message="竞态",
             agent_id="test_agent",
@@ -2046,15 +2046,15 @@ async def test_cancelled_without_user_interrupt_persists_checkpoint_and_closes_a
             return_value=MagicMock(),
         ),
         patch(
-            "app.services.orchestration.execution_step.retry.process_agent_event_stream",
+            "app.services.orchestration.execution.retry.process_agent_event_stream",
             side_effect=process_cancelled,
         ),
         patch(
-            "app.services.orchestration.execution_step.failures.submit_execution_interruption_reminder",
+            "app.services.orchestration.execution.failures.submit_execution_interruption_reminder",
         ) as persist_checkpoint,
     ):
         with pytest.raises(asyncio.CancelledError):
-            await _run_accepted_step(service, agent_execution_dependencies,
+            await _run_accepted_execution(service, agent_execution_dependencies,
                 session_id="ses_cancelled",
                 message="取消",
                 agent_id="test_agent",
@@ -2086,15 +2086,15 @@ async def test_scope_job_timeout_cancelled_error_keeps_job_timeout_code(
             return_value=MagicMock(),
         ),
         patch(
-            "app.services.orchestration.execution_step.retry.process_agent_event_stream",
+            "app.services.orchestration.execution.retry.process_agent_event_stream",
             side_effect=process_job_timeout,
         ),
         patch(
-            "app.services.orchestration.execution_step.failures.submit_execution_interruption_reminder",
+            "app.services.orchestration.execution.failures.submit_execution_interruption_reminder",
         ),
         pytest.raises(asyncio.CancelledError),
     ):
-        await _run_accepted_step(service, agent_execution_dependencies,
+        await _run_accepted_execution(service, agent_execution_dependencies,
             session_id="ses_scope_job_timeout",
             message="总超时",
             agent_id="test_agent",
@@ -2127,15 +2127,15 @@ async def test_scope_deadline_failure_persists_checkpoint_without_user_interrupt
             return_value=MagicMock(),
         ),
         patch(
-            "app.services.orchestration.execution_step.retry.process_agent_event_stream",
+            "app.services.orchestration.execution.retry.process_agent_event_stream",
             side_effect=process_scope_deadline,
         ),
         patch(
-            "app.services.orchestration.execution_step.failures.submit_execution_interruption_reminder",
+            "app.services.orchestration.execution.failures.submit_execution_interruption_reminder",
         ) as persist_checkpoint,
         pytest.raises(ScopeCancelledError, match="scope_deadline_exceeded"),
     ):
-        await _run_accepted_step(service, agent_execution_dependencies,
+        await _run_accepted_execution(service, agent_execution_dependencies,
             session_id="ses_scope_deadline",
             message="在预算内完成",
             agent_id="test_agent",
@@ -2184,15 +2184,15 @@ async def test_cancelled_with_complete_tool_call_closes_as_dispatch_timeout(
             return_value=MagicMock(),
         ),
         patch(
-            "app.services.orchestration.execution_step.retry.process_agent_event_stream",
+            "app.services.orchestration.execution.retry.process_agent_event_stream",
             side_effect=process_cancelled,
         ),
         patch(
-            "app.services.orchestration.execution_step.failures.submit_execution_interruption_reminder",
+            "app.services.orchestration.execution.failures.submit_execution_interruption_reminder",
         ),
         pytest.raises(asyncio.CancelledError),
     ):
-        await _run_accepted_step(service, agent_execution_dependencies,
+        await _run_accepted_execution(service, agent_execution_dependencies,
             session_id="ses_dispatch_timeout_cancelled",
             message="分派超时",
             agent_id="test_agent",
@@ -2223,12 +2223,12 @@ async def test_job_timeout_cancel_closes_stream_as_timed_out(
             return_value=MagicMock(),
         ),
         patch(
-            "app.services.orchestration.execution_step.retry.process_agent_event_stream",
+            "app.services.orchestration.execution.retry.process_agent_event_stream",
             side_effect=process_timed_out,
         ),
         pytest.raises(asyncio.CancelledError),
     ):
-        await _run_accepted_step(service, agent_execution_dependencies,
+        await _run_accepted_execution(service, agent_execution_dependencies,
             session_id="ses_job_timeout_stream",
             message="总超时",
             agent_id="test_agent",
@@ -2248,7 +2248,7 @@ async def test_job_timeout_cancel_closes_stream_as_timed_out(
 
 @pytest.mark.asyncio
 async def test_checkpoint_failure_after_open_settles_stream_before_dispatch(agent_execution_dependencies, monkeypatch):
-    from app.services.orchestration.execution_step import runner
+    from app.services.orchestration.execution import runner
 
     deps = agent_execution_dependencies
     consume = runner.checkpoint_accepted_execution_input
@@ -2270,7 +2270,7 @@ async def test_checkpoint_failure_after_open_settles_stream_before_dispatch(agen
         patch("app.services.orchestration.agent_execution_service.assemble_agent") as assemble,
         pytest.raises(RuntimeError, match="输入检查点提交失败"),
     ):
-        await _run_accepted_step(
+        await _run_accepted_execution(
             _build_agent_execution_service(deps), deps,
             session_id="test", thread_id="thr_test", agent_id="test_agent", message="测试",
             job_id="job_test", execution_binding=_user_execution_binding("job_test"),
@@ -2287,10 +2287,10 @@ async def test_interrupt_accepted_before_scope_registration_prevents_first_dispa
     try:
         with (
             patch("app.services.orchestration.agent_execution_service.assemble_agent") as assemble,
-            patch("app.services.orchestration.execution_step.retry.process_agent_event_stream") as dispatch,
+            patch("app.services.orchestration.execution.retry.process_agent_event_stream") as dispatch,
             pytest.raises(asyncio.CancelledError),
         ):
-            await _run_accepted_step(service, agent_execution_dependencies,
+            await _run_accepted_execution(service, agent_execution_dependencies,
                 session_id="ses_early_interrupt", message="打断", agent_id="test_agent",
                 job_id="job_early_interrupt", execution_binding=_user_execution_binding("job_early_interrupt"),
                 message_id="msg_early_interrupt", message_created_at="2026-07-20T00:00:00+00:00", thread_id="thr_test",
@@ -2323,12 +2323,12 @@ async def test_cancelled_after_user_interrupt_leaves_terminal_to_job(
                 return_value=MagicMock(),
             ),
             patch(
-                "app.services.orchestration.execution_step.retry.process_agent_event_stream",
+                "app.services.orchestration.execution.retry.process_agent_event_stream",
                 side_effect=process_user_cancelled,
             ),
             pytest.raises(asyncio.CancelledError),
         ):
-            await _run_accepted_step(service, agent_execution_dependencies,
+            await _run_accepted_execution(service, agent_execution_dependencies,
                 session_id="ses_user_cancelled",
                 message="用户打断",
                 agent_id="test_agent",
@@ -2363,12 +2363,12 @@ async def test_agent_exception_persists_stream_failure_before_rethrow(
             return_value=MagicMock(),
         ),
         patch(
-            "app.services.orchestration.execution_step.retry.process_agent_event_stream",
+            "app.services.orchestration.execution.retry.process_agent_event_stream",
             side_effect=process_failed,
         ),
     ):
         with pytest.raises(RuntimeError, match="上游异常") as raised:
-            await _run_accepted_step(service, agent_execution_dependencies,
+            await _run_accepted_execution(service, agent_execution_dependencies,
                 session_id="ses_execution_error",
                 message="异常",
                 agent_id="test_agent",
@@ -2383,7 +2383,7 @@ async def test_agent_exception_persists_stream_failure_before_rethrow(
     (failure_record,) = [
         record
         for record in caplog.records
-        if record.name == "app.services.orchestration.execution_step.runner"
+        if record.name == "app.services.orchestration.execution.runner"
         and record.getMessage().startswith("上游异常\n")
     ]
     assert (failure_record.session_id, failure_record.thread_id, failure_record.job_id,
@@ -2410,7 +2410,7 @@ async def test_runtime_generation_uses_the_execution_graph_selector(
     original_graph = replace(DEEP_AGENT_GRAPH_BINDING, graph_revision=DEEP_AGENT_GRAPH_BINDING.graph_revision - 1)
     try:
         with patch("app.agents.graph_binding.GRAPH_FACTORY_REGISTRY.resolve", return_value=builder) as resolve:
-            lease = await service._acquire_step_agent(
+            lease = await service._acquire_execution_agent(
                 admission=ExecutionAdmission(
                     session_id="ses_frozen_graph", thread_id="thr_test",
                     execution_id="exec_frozen_graph", job_id="job_frozen_graph",
@@ -2444,7 +2444,7 @@ async def test_generation_reactor_release_is_isolated_per_thread(agent_execution
         return object()
 
     async def acquire(session_id: str, job_id: str):
-        return await service._acquire_step_agent(
+        return await service._acquire_execution_agent(
             admission=ExecutionAdmission(
                 session_id=session_id,
                 thread_id="thr_test",
@@ -2511,7 +2511,7 @@ async def test_mcp_catalog_change_updates_resident_registry_without_rebuilding_r
         return object()
 
     async def acquire(job_id: str, mcp_enabled: bool | None = None):
-        return await service._acquire_step_agent(
+        return await service._acquire_execution_agent(
             admission=ExecutionAdmission(
                 session_id="ses_mcp_resident", thread_id="thr_test",
                 execution_id=f"exec_{job_id}", job_id=job_id,
@@ -2571,7 +2571,7 @@ async def test_environment_key_rotation_during_build_cannot_mislabel_resident_mo
         return workspace_config_service.expand_llm_model(model_plan["models"][0])["api_key"]
 
     async def acquire(job_id):
-        return await service._acquire_step_agent(
+        return await service._acquire_execution_agent(
             admission=ExecutionAdmission(
                 session_id="ses_environment", thread_id="thr_test", execution_id=f"exec_{job_id}",
                 job_id=job_id, admission_idempotency_key=f"adm_{job_id}", execution_origin="turn", turn_id=f"turn_{job_id}",
@@ -2636,7 +2636,7 @@ async def test_named_secret_rotation_rebuilds_resident_model_on_next_turn(agent_
     service = _build_agent_execution_service(dependencies)
 
     async def acquire(job_id):
-        return await service._acquire_step_agent(admission=ExecutionAdmission(
+        return await service._acquire_execution_agent(admission=ExecutionAdmission(
             session_id="ses_named_secret", thread_id="thr_test", execution_id=f"exec_{job_id}", job_id=job_id,
             admission_idempotency_key=f"adm_{job_id}", execution_origin="turn", turn_id=f"turn_{job_id}"),
             agent_id="test_agent", execution_overrides={}, model_visibility_overrides={},

@@ -16,12 +16,16 @@ ResourceSnapshot = dict[str, object]
 ResourceChanges = frozenset[str] | None
 
 
-class ResourceAssociationMissing(ValueError):
-    """调用的精确 Thread 已不再关联该资源；原操作未派发。"""
-
-
 class ResourceRequestNotDispatched(ValueError):
     """原传输在发出外部请求前明确拒绝了本次操作。"""
+
+
+class ResourceRevisionRejected(ResourceRequestNotDispatched):
+    """外部 owner 核实撤权前的冲突，原授权与资源保持不变。"""
+
+
+class ResourceAlreadyDeleted(ResourceRequestNotDispatched):
+    """资源已核实删除，早先观察到的待领取事件不再有效。"""
 
 
 class ResourceAdmissionTimeout(TimeoutError):
@@ -83,8 +87,7 @@ class ResourceTransport(Protocol):
     async def delete_resource(self, resource_id: str) -> ResourceSnapshot: ...
 
     async def sync_owner_revision(
-        self, resource_id: str, owner_revision: int, *, for_stop: bool,
-        retained_associations: list[str | None] | None = None,
+        self, resource_id: str, owner_revision: int, *, for_stop: bool, for_delete: bool = False,
     ) -> None: ...
 
-    async def issue_transport_grant(self, resource_id: str, *, owner_revision: int, association: str | None) -> ResourceSnapshot: ...
+    async def issue_transport_grant(self, resource_id: str, *, owner_revision: int) -> ResourceSnapshot: ...

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 from deepagents.backends.protocol import BackendProtocol
@@ -106,14 +107,14 @@ def build_deep_agent_tool_middleware(
     *, backend: BackendProtocol, workspace_root: Path,
     resource_navigation: ResourceNavigation, text_mutations: WorkspaceTextMutationOwner,
     artifact_reader: ResourceFileReader | None, permissions: list[FilesystemPermission] | None,
-    response_byte_limit: int = 50 * 1024,
+    skill_revision_resolver: Callable[[str], str] | None = None, response_byte_limit: int = 50 * 1024,
 ) -> tuple[SourceOwnedTodoListMiddleware, FilesystemMiddleware]:
     """完整构造模型无关的工具；执行可见性在声明检查后应用。"""
     todo_middleware = SourceOwnedTodoListMiddleware(system_prompt="", tool_description=TODO_TOOL_DESCRIPTION)
     return todo_middleware, build_workspace_filesystem_middleware(
         backend=backend, workspace_root=workspace_root, resource_navigation=resource_navigation,
         text_mutations=text_mutations, artifact_reader=artifact_reader, permissions=permissions,
-        response_byte_limit=response_byte_limit,
+        skill_revision_resolver=skill_revision_resolver, response_byte_limit=response_byte_limit,
     )
 
 
@@ -121,7 +122,7 @@ def build_workspace_filesystem_middleware(
     *, backend: BackendProtocol, workspace_root: Path,
     resource_navigation: ResourceNavigation, text_mutations: WorkspaceTextMutationOwner,
     artifact_reader: ResourceFileReader | None, permissions: list[FilesystemPermission] | None,
-    response_byte_limit: int = 50 * 1024,
+    skill_revision_resolver: Callable[[str], str] | None = None, response_byte_limit: int = 50 * 1024,
 ) -> FilesystemMiddleware:
     """正式 Thread 与派生执行共用唯一文件工具构造和权限装配。"""
     filesystem_middleware = _WorkspaceFilesystemMiddleware(
@@ -136,7 +137,7 @@ def build_workspace_filesystem_middleware(
         workspace_root=workspace_root,
         resource_navigation=resource_navigation,
         text_mutations=text_mutations,
-        artifact_reader=artifact_reader, response_byte_limit=response_byte_limit,
+        artifact_reader=artifact_reader, skill_revision_resolver=skill_revision_resolver, response_byte_limit=response_byte_limit,
     )
     _filter_middleware_tools(
         filesystem_middleware,

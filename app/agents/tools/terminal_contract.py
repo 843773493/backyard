@@ -69,7 +69,6 @@ def classify_terminal_environment_issue(
 
 def tool_output(
     *,
-    terminal_id: str,
     terminal: dict[str, object],
     wall_time_seconds: float,
     output: str,
@@ -82,7 +81,6 @@ def tool_output(
     )
     result: dict[str, Any] = {
         "chunk_id": token_hex(3),
-        "terminal_id": terminal_id,
         "wall_time_seconds": wall_time_seconds,
         "original_token_count": original_token_count,
         "output": truncated_output,
@@ -95,7 +93,6 @@ def tool_output(
         if (issue := classify_terminal_environment_issue(output, exit_code)) is not None:
             result["environment_issue"] = issue
     elif terminal.get("status") == "running" and terminal.get("last_command_status") in {None, "running"}:
-        result["session_id"] = terminal_id
         result["status"] = "interactive" if terminal.get("last_command") is None else "running"
         if not output:
             result["hint"] = ("暂无新增输出，交互 Shell 仍活动。" if result["status"] == "interactive" else

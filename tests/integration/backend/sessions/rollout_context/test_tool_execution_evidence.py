@@ -36,7 +36,7 @@ from app.services.infrastructure.rollout_context.storage.catalog.tool_result_ide
     read_tool_result_summaries,
 )
 from app.services.orchestration.event_stream.processor import process_agent_event_stream
-from app.services.orchestration.execution_step.stream_bindings import CanonicalItemSink
+from app.services.orchestration.execution.stream_bindings import CanonicalItemSink
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 from tests.integration.backend.sessions.rollout_context.test_turn_execution_recovery import (
     SESSION_ID,

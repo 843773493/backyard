@@ -34,6 +34,19 @@ test("独立文档在窄工具栏保留按钮名称、焦点、键盘操作和�
     await toolbar.evaluate(node => node.style.setProperty("--bkyd-focus-border", "#124567"));
     expect(await button.evaluate(node => getComputedStyle(node).outlineColor)).toBe("rgb(18, 69, 103)");
     expect(oldFocus).not.toBe("rgb(18, 69, 103)");
+    await toolbar.evaluate(node => node.style.removeProperty("--bkyd-focus-border"));
+    expect(await button.evaluate(node => getComputedStyle(node).outlineColor)).toBe(oldFocus);
+    await toolbar.evaluate(node => {
+      node.style.setProperty("--bkyd-toolbar-hover-background", "#345678");
+      node.style.setProperty("--bkyd-toolbar-active-background", "#123456");
+      node.style.setProperty("--bkyd-text-disabled", "#56789a");
+    });
+    await button.hover();
+    expect(await button.evaluate(node => getComputedStyle(node).backgroundColor)).toBe("rgb(52, 86, 120)");
+    await page.mouse.down();
+    expect(await button.evaluate(node => getComputedStyle(node).backgroundColor)).toBe("rgb(18, 52, 86)");
+    await page.mouse.up();
+    expect(await button.evaluate(node => getComputedStyle(node).backgroundColor)).toBe("rgb(52, 86, 120)");
     await button.evaluate(node => {
       node.addEventListener("click", () => { node.dataset.activated = "yes"; });
     });
@@ -42,6 +55,13 @@ test("独立文档在窄工具栏保留按钮名称、焦点、键盘操作和�
     await button.evaluate(node => { node.disabled = true; delete node.dataset.activated; });
     await page.keyboard.press("Enter");
     expect(await button.getAttribute("data-activated")).toBeNull();
+    expect(await button.evaluate(node => getComputedStyle(node).color)).toBe("rgb(86, 120, 154)");
+    await toolbar.evaluate(node => {
+      for (const role of ["text-disabled", "toolbar-hover-background", "toolbar-active-background"]) {
+        node.style.removeProperty("--bkyd-" + role);
+      }
+    });
+    expect(await button.evaluate(node => getComputedStyle(node).color)).not.toBe("rgb(86, 120, 154)");
     await toolbar.evaluate(node => { node.style.width = "360px"; });
     expect(await label.isVisible()).toBe(true);
   } finally {

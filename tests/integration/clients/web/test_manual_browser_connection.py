@@ -552,10 +552,8 @@ async def test_browser_html_and_bounded_recording_through_real_ssh(
         resource_url = f"/api/v1/resources/{result['browser_id']}"
         resource = (await source.client.get(resource_url, headers=headers)).raise_for_status().json()["data"]
         assert resource["retention_scope"] == "workspace"
-        detached = (await source.client.post(f"{resource_url}/detach", headers=headers,
-            json={"expected_revision": resource["owner_revision"], "thread": resource["source_thread"]})).raise_for_status().json()["data"]
         deleted = await source.client.post(f"{resource_url}/delete", headers=headers,
-            json={"expected_revision": detached["owner_revision"]})
+            json={"expected_revision": resource["owner_revision"]})
         assert deleted.is_success, deleted.text
         for capture_id in capture_ids:
             response = await source.client.get(download_url, headers=headers,
@@ -601,7 +599,9 @@ async def test_browser_html_and_bounded_recording_through_real_ssh(
         forwarded = (await source.client.get(prepared)).raise_for_status()
         assert forwarded.content == (published / recording["id"]).read_bytes()
         (await source.client.delete(f"/api/gateway/remote-gateways/{alternate_id}")).raise_for_status()
-        assert (await source.client.get(prepared)).status_code == 404
+        stale_binding = await source.client.get(prepared)
+        assert stale_binding.status_code == 409, stale_binding.text
+        assert forwarded.content != stale_binding.content
         still_available = (await source.client.get(download_url, headers=headers, params=params)).raise_for_status()
         assert still_available.content == forwarded.content
 

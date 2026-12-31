@@ -41,7 +41,7 @@ async def test_cold_peer_recovers_while_first_real_listing_receipt_is_pending(
         created = []
         for index in range(2):
             response = await api.post(f"/api/v1/resources/{kind}s", json={
-                "session_id": sid, "retention_scope": "workspace", "title": f"cold-peer-{index}",
+                "retention_scope": "workspace", "title": f"cold-peer-{index}",
             })
             assert response.status_code == 200, response.text
             created.append(response.json()["data"])
@@ -144,18 +144,14 @@ async def test_cold_management_can_close_context_after_cancelled_recovery(
         resources = []
         for _ in range(2):
             created = await api.post("/api/v1/resources/browsers", json={
-                "session_id": sid, "retention_scope": "workspace", "url": "about:blank",
+                "retention_scope": "workspace", "url": "about:blank",
             })
             assert created.status_code == 200, created.text
             resources.append(created.json()["data"])
         first, peer = resources
         rid = first["resource_id"]
-        detached = await api.post(f"/api/v1/resources/{rid}/detach", json={
-            "expected_revision": first["owner_revision"], "thread": first["source_thread"],
-        })
-        assert detached.status_code == 200, detached.text
         operation = await api.post(f"/api/v1/resources/{rid}/browser-operation", json={
-            "expected_revision": detached.json()["data"]["owner_revision"],
+            "expected_revision": first["owner_revision"],
             "action": "run", "payload": {
                 "code": (
                     f"console.error({json.dumps(started_marker)}); "

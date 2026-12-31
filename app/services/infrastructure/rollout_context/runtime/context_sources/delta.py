@@ -77,7 +77,7 @@ class SourceDeltaMixin:
                 content = internal_message_factory.build(kind="csm_protocol_update", control=content).content
             elif kind == "delta":
                 kind, content = render_source_change(
-                    state.descriptor, state.latest_revision, content, state.latest_visible_committed_revision, previous_content,
+                    state.descriptor, state.latest_revision, content, inherited_revision or state.latest_visible_committed_revision, previous_content,
                 )
             update_key = None
             if inherited_revision is not None:

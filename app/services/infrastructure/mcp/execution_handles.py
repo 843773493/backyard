@@ -54,6 +54,7 @@ class _Reservation:
     lease_ids: tuple[str, ...]
     deadline: datetime
     pending_operations: dict[str, bool] | None = None
+    receiving: bool = True
     programmatic_parent_call_ids: set[str] | None = None
     timer: asyncio.TimerHandle | None = None
     binding_ref: ExtensionCatalogBindingRef | None = None
@@ -201,8 +202,8 @@ class McpExecutionHandles:
 
         def retain(calls: Sequence[ToolCall]) -> None:
             with self._lock:
-                if reservation.pending_operations is not None:
-                    raise RuntimeError("MCP 模型输出资格只能收窄一次")
+                if not reservation.receiving:
+                    raise RuntimeError("MCP 模型输出资格已关闭")
                 # 生成期间到期仍交付真实响应；ToolNode 随后返回原调用的配对失败。
                 if self._reservations.get(key) is not reservation:
                     return
@@ -231,18 +232,22 @@ class McpExecutionHandles:
                         "mcp_call", session_id, thread_id, model_call_id,
                         provider_tool_call_id(identity, call_id),
                     )] = False
-                reservation.pending_operations = operations
-                reservation.programmatic_parent_call_ids = programmatic_parent_call_ids
+                if reservation.pending_operations is None:
+                    reservation.pending_operations = {}
+                    reservation.programmatic_parent_call_ids = set()
+                for operation in operations:
+                    reservation.pending_operations.setdefault(operation, False)
+                assert reservation.programmatic_parent_call_ids is not None
+                reservation.programmatic_parent_call_ids.update(programmatic_parent_call_ids)
                 # HITL 的显式 edit 可改为原封存目录内其它目标；不能只保留模型
                 # 初选目标。未进入 MCP 的调用在 canonical 结果提交后结算。
-                if not handles or (not reservation.pending_operations and not programmatic_parent_call_ids):
-                    self._release(key, reservation)
 
         try:
             yield retain
         finally:
             with self._lock:
-                if reservation.pending_operations is None:
+                reservation.receiving = False
+                if not handles or (not reservation.pending_operations and not reservation.programmatic_parent_call_ids):
                     self._release(key, reservation)
 
     def acknowledge_tool_results(
@@ -263,7 +268,7 @@ class McpExecutionHandles:
                 provider_call_id = provider_tool_call_id(identity, item.tool_call_id)
                 if parent_call_ids is not None and provider_call_id in parent_call_ids:
                     parent_call_ids.remove(provider_call_id)
-                    if not reservation.pending_operations and not parent_call_ids:
+                    if not reservation.receiving and not reservation.pending_operations and not parent_call_ids:
                         self._release(key, reservation)
                     continue
                 operation_id = software_tool_operation_id(
@@ -271,7 +276,7 @@ class McpExecutionHandles:
                     provider_tool_call_id(identity, item.tool_call_id),
                 )
                 reservation.pending_operations.pop(operation_id, None)
-                if not reservation.pending_operations:
+                if not reservation.receiving and not reservation.pending_operations and not parent_call_ids:
                     self._release(key, reservation)
 
     @contextmanager
@@ -332,7 +337,7 @@ class McpExecutionHandles:
                         unresolved_lease_id=lease_id,
                     )
                 reservation.pending_operations.pop(use.operation_id, None)
-                if not reservation.pending_operations and not reservation.programmatic_parent_call_ids:
+                if not reservation.receiving and not reservation.pending_operations and not reservation.programmatic_parent_call_ids:
                     self._release(key, reservation)
 
     def close(self) -> None:

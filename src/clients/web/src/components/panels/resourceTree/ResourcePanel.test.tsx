@@ -1,6 +1,7 @@
+import { ChatItemMenuContext, type ChatItemMenuAction } from "../../chat/itemContextMenu";
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import React, { type ComponentProps } from "react";
-import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { SessionResource } from "../../../types/backend";
 import {
@@ -59,7 +60,7 @@ const DEFAULT_PANEL_PROPS: ResourcePanelProps = {
   error: null,
   loadedAt: null,
   sessionId: "ses_resource_tree",
-  workspaceKey: "workspace_test",
+  workspaceKey: JSON.stringify(["gw", "ws"]),
   currentThread: MAIN_THREAD,
   activePreviewPath: null,
   onRefresh: () => {},
@@ -70,13 +71,22 @@ const DEFAULT_PANEL_PROPS: ResourcePanelProps = {
   onCreateConnection: async () => {},
 };
 
+let displayed: readonly ChatItemMenuAction[] = [];
+function menuAction(row: ReactTestInstance, id: string) {
+  const button = row.findAllByType("button").find(node => node.props["aria-haspopup"] === "menu")!;
+  act(() => button.props.onClick({ currentTarget: {} }));
+  const action = displayed.find(item => item.id === id);
+  if (!action) throw new Error(`缺少菜单操作 ${id}`);
+  return action;
+}
+
 function renderPanel(props: Partial<ResourcePanelProps> = {}): ReactTestRenderer {
   let renderer!: ReactTestRenderer;
   act(() => {
     renderer = create(
-      <WarmConfirmProvider>
-        <ResourcePanel {...DEFAULT_PANEL_PROPS} {...props} />
-      </WarmConfirmProvider>,
+      <ChatItemMenuContext.Provider value={request => { displayed = request.actions; }}>
+        <WarmConfirmProvider><ResourcePanel {...DEFAULT_PANEL_PROPS} {...props} /></WarmConfirmProvider>
+      </ChatItemMenuContext.Provider>,
     );
   });
   return renderer;
@@ -85,9 +95,9 @@ function renderPanel(props: Partial<ResourcePanelProps> = {}): ReactTestRenderer
 function updatePanel(renderer: ReactTestRenderer, props: Partial<ResourcePanelProps>): void {
   act(() => {
     renderer.update(
-      <WarmConfirmProvider>
-        <ResourcePanel {...DEFAULT_PANEL_PROPS} {...props} />
-      </WarmConfirmProvider>,
+      <ChatItemMenuContext.Provider value={request => { displayed = request.actions; }}>
+        <WarmConfirmProvider><ResourcePanel {...DEFAULT_PANEL_PROPS} {...props} /></WarmConfirmProvider>
+      </ChatItemMenuContext.Provider>,
     );
   });
 }
@@ -164,7 +174,7 @@ function resource(
       retention_scope: "thread",
       owner_revision: 1,
       reconciliation_status: "verified",
-      thread_associations: [{ session_id: "ses_resource_tree", thread_id: "thr_resource_tree" }],
+      source_thread: MAIN_THREAD,
     },
     ...overrides,
   };
@@ -195,7 +205,7 @@ describe("后台连接目录", () => {
             resource(2, {
               kind: "terminal",
               name: "终端 / 主终端",
-              metadata: { cwd_relative: ".", retention_scope: "thread", reconciliation_status: "verified", thread_associations: [{ session_id: "ses_resource_tree", thread_id: "thr_actual_child" }] },
+              metadata: { cwd_relative: ".", retention_scope: "thread", reconciliation_status: "verified", source_thread: { session_id: "ses_resource_tree", thread_id: "thr_actual_child" } },
             }),
           ]}
           loading={false}
@@ -305,14 +315,14 @@ describe("后台连接目录", () => {
     expect(html).toContain("页面 12");
     expect(html).not.toContain("挂起页面 13");
     expect(html).not.toContain("历史页面 16");
-    expect(html).not.toContain("resource_01_full_identifier");
+    expect(html.replace(/data-resource-id="[^"]*"/g, "")).not.toContain("resource_01_full_identifier");
     expect(html).not.toContain("resource-card");
     expect(html).toContain("resource-tree-item is-selected");
     expect(html).toContain(">当前</span>");
     expect((html.match(/resource-tree-item/g) ?? []).length).toBe(12);
   });
 
-  test("复制 ID 失败时给出可见原因，而不是把失败静默吞成成功提示", async () => {
+  test("复制 URI 失败时给出可见原因，而不是把失败静默吞成成功提示", async () => {
     // Clipboard API 被拒绝 + 兼容复制也失败：这是非安全上下文下真实可达的组合。
     Object.defineProperty(navigator, "clipboard", {
       value: {
@@ -338,43 +348,16 @@ describe("后台连接目录", () => {
       },
     });
 
-    let renderer!: ReactTestRenderer;
-    act(() => {
-      renderer = create(
-        <WarmConfirmProvider>
-          <ResourcePanel
-            resources={[resource(1)]}
-            loading={false}
-            error={null}
-            loadedAt={null}
-            sessionId="ses_resource_tree"
-            workspaceKey="workspace_test"
-            currentThread={MAIN_THREAD}
-            activePreviewPath={null}
-            onRefresh={() => {}}
-            onControl={async () => {}}
-            onOpenTerminalPreview={() => {}}
-            onOpenBrowserPreview={() => {}}
-            onCloseResourcePreview={async () => {}}
-            onCreateConnection={async () => {}}
-          />
-        </WarmConfirmProvider>,
-      );
-    });
-
-    // 展开资源行后才能点到「复制 ID」。
-    act(() => {
-      renderer.root.findByProps({ className: "resource-tree-chevron" }).props.onClick();
-    });
-    const copyButton = renderer.root.findByProps({ children: "复制 ID" });
+    const renderer = renderPanel({ resources: [resource(1, { resource_id: "browser_" + "b".repeat(32) })] });
+    const copy = menuAction(rowForKind(renderer, "browser"), "copyUri");
     await act(async () => {
-      copyButton.props.onClick();
+      await copy.run();
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
     const text = noticeText(renderer);
     expect(text).toContain("复制失败");
-    expect(text).not.toContain("已复制 UUID");
+    expect(text).not.toContain("已复制到剪贴板");
     renderer.unmount();
   });
 
@@ -516,15 +499,12 @@ describe("后台连接目录", () => {
         : second.promise,
     });
     const rows = [rowForPage(renderer, 1), rowForPage(renderer, 2)];
-    for (const row of rows) {
-      act(() => row.findByProps({ className: "resource-tree-chevron" }).props.onClick());
-    }
-    const firstButton = rows[0]!.findByProps({ className: "resource-action-cancel" });
-    const secondButton = rows[1]!.findByProps({ className: "resource-action-cancel" });
+    const firstButton = menuAction(rows[0]!, "cancel");
+    const secondButton = menuAction(rows[1]!, "cancel");
     let firstRequest!: Promise<void>;
     let secondRequest!: Promise<void>;
-    act(() => { firstRequest = firstButton.props.onClick(); });
-    act(() => { secondRequest = secondButton.props.onClick(); });
+    act(() => { firstRequest = Promise.resolve(firstButton.run()); });
+    act(() => { secondRequest = Promise.resolve(secondButton.run()); });
     expect(rows[0]!.props["aria-busy"]).toBe(false);
     expect(rows[1]!.props["aria-busy"]).toBe(true);
 
@@ -552,14 +532,14 @@ describe("后台连接目录", () => {
       onControl: () => oldRequest.promise,
     });
     const originalRow = rowForKind(renderer, "browser");
-    act(() => originalRow.findByProps({ className: "resource-tree-chevron" }).props.onClick());
+    const stop = menuAction(originalRow, "cancel");
     let request!: Promise<void>;
     act(() => {
-      request = originalRow.findByProps({ className: "resource-action-cancel" }).props.onClick();
+      request = Promise.resolve(stop.run());
     });
 
     updatePanel(renderer, { sessionId: "ses_b", workspaceKey: "workspace_b", resources: [] });
-    updatePanel(renderer, { sessionId: "ses_resource_tree", workspaceKey: "workspace_test", resources: [originalResource], onControl: () => oldRequest.promise });
+    updatePanel(renderer, { sessionId: "ses_resource_tree", workspaceKey: JSON.stringify(["gw", "ws"]), resources: [originalResource], onControl: () => oldRequest.promise });
     const newArow = rowForKind(renderer, "browser");
     expect(newArow.props["aria-busy"]).toBe(false);
 
@@ -585,40 +565,20 @@ describe("后台连接目录", () => {
     updatePanel(renderer, { sessionId: "ses_b", workspaceKey: "workspace_b", resources: [] });
     updatePanel(renderer, {
       sessionId: "ses_resource_tree",
-      workspaceKey: "workspace_test",
+      workspaceKey: JSON.stringify(["gw", "ws"]),
       resources: [resource(1, { status: "closed" })],
     });
     expect(noticeText(renderer)).toBe("");
     renderer.unmount();
   });
 
-  test("删除确认等待期间切换 owner 后，确认不会再执行控制或关闭预览", async () => {
+  test("菜单打开后切换 owner，旧菜单不能提交删除", async () => {
     const controls: string[] = [];
-    const closePreview: string[] = [];
-    const target = resource(1);
-    const renderer = renderPanel({
-      resources: [target],
-      onControl: async (_kind, id) => { controls.push(id); },
-      onCloseResourcePreview: async (_kind, id) => { closePreview.push(id); },
-    });
-    const row = rowForKind(renderer, "browser");
-    act(() => row.findByProps({ className: "resource-tree-chevron" }).props.onClick());
-    let deleteRequest!: Promise<void>;
-    act(() => {
-      deleteRequest = row.findByProps({ className: "resource-action-delete" }).props.onClick();
-    });
-    expect(renderer.root.findByProps({ role: "dialog" })).toBeDefined();
-
+    const renderer = renderPanel({ resources: [resource(1)], onControl: async (_kind, id) => { controls.push(id); } });
+    const remove = menuAction(rowForKind(renderer, "browser"), "delete");
     updatePanel(renderer, { sessionId: "ses_b", workspaceKey: "workspace_b", resources: [] });
-    const dialog = renderer.root.findByProps({ role: "dialog" });
-    await act(async () => {
-      const confirmButton = dialog.findAllByType("button")
-        .find((button) => nodeText(button.props.children) === "删除")!;
-      await confirmButton.props.onClick();
-      await deleteRequest;
-    });
+    await act(async () => { await remove.run(); });
     expect(controls).toEqual([]);
-    expect(closePreview).toEqual([]);
     renderer.unmount();
   });
 
@@ -635,17 +595,9 @@ describe("后台连接目录", () => {
       onCloseResourcePreview: async (_kind, id) => { closePreview.push(id); },
     });
     const row = rowForKind(renderer, "browser");
-    act(() => row.findByProps({ className: "resource-tree-chevron" }).props.onClick());
+    const remove = menuAction(row, "delete");
     let deleteRequest!: Promise<void>;
-    act(() => {
-      deleteRequest = row.findByProps({ className: "resource-action-delete" }).props.onClick();
-    });
-    const confirmButton = renderer.root.findByProps({ role: "dialog" }).findAllByType("button")
-      .find((button) => nodeText(button.props.children) === "删除")!;
-    await act(async () => {
-      confirmButton.props.onClick();
-      await Promise.resolve();
-    });
+    act(() => { deleteRequest = Promise.resolve(remove.run()); });
     expect(controls).toEqual([resource(1).resource_id]);
 
     updatePanel(renderer, { sessionId: "ses_b", workspaceKey: "workspace_b", resources: [] });
@@ -669,7 +621,7 @@ describe("后台连接目录", () => {
     expect(nodeText(renderer.root.findByProps({ className: createButtonClass }).props.children)).toContain("创建中");
 
     updatePanel(renderer, { sessionId: "ses_b", workspaceKey: "workspace_b", resources: [] });
-    updatePanel(renderer, { sessionId: "ses_resource_tree", workspaceKey: "workspace_test", resources: [] });
+    updatePanel(renderer, { sessionId: "ses_resource_tree", workspaceKey: JSON.stringify(["gw", "ws"]), resources: [] });
     expect(nodeText(renderer.root.findByProps({ className: createButtonClass }).props.children)).toContain("新建连接");
 
     await act(async () => {

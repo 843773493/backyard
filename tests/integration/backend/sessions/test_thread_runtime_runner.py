@@ -150,9 +150,9 @@ from app.services.mapping.itemized.canonical_langchain import (
     validate_summary_source,
 )
 from app.services.orchestration.event_stream import processor as event_processor
-from app.services.orchestration.execution_step import retry as stream_retry
-from app.services.orchestration.execution_step import stream_bindings
-from app.services.orchestration.execution_step.model_call import StepModelCallAdapter
+from app.services.orchestration.execution import retry as stream_retry
+from app.services.orchestration.execution import stream_bindings
+from app.services.orchestration.execution.model_call import ExecutionModelCallAdapter
 from app.services.orchestration.message_stream.runtime import MessageStreamRuntime
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.test_navigation_worker_lifespan import (
@@ -853,7 +853,7 @@ async def _child(
 
 
 async def _lease(case: RuntimeCase, admission: ExecutionAdmission, **overrides):
-    return await case.runner.container.agent_execution_service._acquire_step_agent(
+    return await case.runner.container.agent_execution_service._acquire_execution_agent(
         admission=admission,
         agent_id="default",
         execution_overrides=overrides,
@@ -1229,7 +1229,7 @@ async def test_real_child_runtime_internal_and_user_same_plan_share_generation(
     plan_id = config.get_workspace_default_model_plan_id("default")
     generations = []
     for origin in ("internal", "user"):
-        lease = await service._acquire_step_agent(
+        lease = await service._acquire_execution_agent(
             admission=_admit(case.runner, session_id, child_id, origin),
             agent_id="default", execution_overrides={}, model_visibility_overrides={},
             model_plan=config.freeze_model_plan_binding("default", plan_id),
@@ -2682,7 +2682,7 @@ async def test_real_turn_close_failure_releases_lease_after_error_and_shutdown_e
     create = registry.create
     scopes = []
     settlements: list[asyncio.Event] = []
-    run_step = service.run_step
+    run_execution = service.run_execution
     cleanup_calls = 0
 
     async def held_cleanup():
@@ -2699,12 +2699,12 @@ async def test_real_turn_close_failure_releases_lease_after_error_and_shutdown_e
         scopes.append(scope)
         return scope
 
-    async def observe_step(*args, **kwargs):
+    async def observe_execution(*args, **kwargs):
         settlements.append(kwargs["protected_operations_settled"])
-        return await run_step(*args, **kwargs)
+        return await run_execution(*args, **kwargs)
 
     monkeypatch.setattr(registry, "create", create_scope)
-    monkeypatch.setattr(service, "run_step", observe_step)
+    monkeypatch.setattr(service, "run_execution", observe_execution)
     job = await _start_job(case.runner, "user", session_id, thread_id)
     shutdown_task = None
     try:
@@ -3286,7 +3286,7 @@ async def test_real_runner_skill_tool_consumes_frozen_provenance_after_live_refr
     resolutions: list[tuple[str, ResourceActivationSnapshotRef, str]] = []
     live_catalogs = []
     create_agent = agent_factory.create_model_call_agent
-    register_start = StepModelCallAdapter.register
+    register_start = ExecutionModelCallAdapter.register
     resolve_activation = case.runner.saver.load_tool_call_resource_activation
     wrap_tool = ToolInvocationContextMiddleware.awrap_tool_call
 
@@ -3373,7 +3373,7 @@ async def test_real_runner_skill_tool_consumes_frozen_provenance_after_live_refr
         ]
 
     monkeypatch.setattr(agent_factory, "create_model_call_agent", record_agent)
-    monkeypatch.setattr(StepModelCallAdapter, "register", record_model_start)
+    monkeypatch.setattr(ExecutionModelCallAdapter, "register", record_model_start)
     monkeypatch.setattr(case.runner.saver, "load_tool_call_resource_activation", record_resolution)
     monkeypatch.setattr(ToolInvocationContextMiddleware, "awrap_tool_call", audit_skill_tool)
     case.response_chunks = model_reply

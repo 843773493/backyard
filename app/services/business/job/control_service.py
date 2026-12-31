@@ -164,7 +164,10 @@ class JobControlService:
                     await observation.changed.wait()
                     continue
                 notification = asyncio.create_task(observation.changed.wait())
-                pause = asyncio.create_task(gate.wait_state_change(snapshot.state))
+                in_flight = None
+                if snapshot.tools_in_flight is not None:
+                    in_flight = snapshot.tools_in_flight + int(bool(snapshot.model_in_flight))
+                pause = asyncio.create_task(gate.wait_state_change(snapshot.state, in_flight=in_flight))
                 tasks = [notification, pause]
                 try:
                     await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -214,9 +217,15 @@ class JobControlService:
                 raise JobControlRuntimeError("Thread 暂停门与持久化暂停身份不一致")
         if job is not None and job.queue_record is None:
             raise JobControlRuntimeError(f"当前 Job 缺少权威 execution admission: {job.job_id}")
+        gate = job.execution_pause if job is not None else None
+        draining = gate is not None and gate.state == "pausing"
         return ThreadExecutionControlDTO(
             session_id=session_id, thread_id=thread_id,
             job_id=job.job_id if job else None,
+            model_in_flight=bool(gate.active_models) if draining else None,
+            tools_in_flight=gate.active_count - gate.active_models if draining else None,
+            paused_at=gate.paused_at if gate else None,
+            paused_duration_ms=gate.paused_duration_ms if gate else None,
             turn_id=job.queue_record.cursor.admission.turn_id if job else None,
             composer_operation_id=job.queue_record.composer_operation_id if job else None,
             execution_id=(job.queue_record.cursor.admission.execution_id if job else
@@ -237,7 +246,8 @@ class JobControlService:
         expected_execution_id: str | None, expected_pause_id: str | None, operation_id: str | None,
         admit: Callable[[], AbstractAsyncContextManager[None]],
         resume_execution: Callable[[ExecutionQueuePause], Awaitable[str]] | None = None,
-    ) -> ThreadExecutionControlDTO:
+    ) -> ThreadExecutionControlDTO | None:
+        """暂停返回提交快照，继续由调用方退出输入准入后调度并读取快照。"""
         async with admit(), self._dispatch_lock:
             job = self._current(session_id, thread_id)
             if action == "pause":
@@ -261,8 +271,7 @@ class JobControlService:
         async with admit(), self._dispatch_lock:
             await self._change_gate(session_id, thread_id, action="resume", job=job,
                                     pause_id=observed.pause_id, continuation_job_id=continuation_job_id)
-        await self._schedule_after_resume(session_id, thread_id)
-        return await self.snapshot(session_id, thread_id)
+        return None
 
     async def _change_gate(
         self, session_id: str, thread_id: str, *, action: Literal["pause", "resume"],
@@ -307,12 +316,21 @@ class JobControlService:
             if key[0] == session_id and (thread_id is None or key[1] == thread_id):
                 await self._change_gate(*key, action="resume", job=None)
 
-    async def pause_pending_thread(self, session_id: str, thread_id: str) -> None:
-        """停止已结算执行后仅保留队列暂停，取消旧的继续意图；调用方持调度锁。"""
+    async def pause_pending_thread(
+        self, session_id: str, thread_id: str, *, expected_head: str | None = None,
+        completed_execution_id: str | None = None,
+    ) -> None:
+        """调用方持调度锁。准备失败仅暂停原队首，停止后保留队列则解除旧执行绑定。"""
         async def commit() -> None:
-            pause = await self._pending_requests.execution_queue.pause(session_id, thread_id, execution_id=None)
+            pause = await self._pending_requests.execution_queue.pause(
+                session_id, thread_id, execution_id=None, expected_head=expected_head,
+                completed_execution_id=completed_execution_id,
+            )
             if pause is None:
+                if expected_head is not None:
+                    return
                 raise JobControlRuntimeError("停止后保留队列未取得暂停身份")
+            self._pending_requests.clear_head_wait(session_id, thread_id)
             self._bind_pause(pause, None)
             self.notify_changed(session_id, thread_id)
         await run_cleanup_shielded(commit)

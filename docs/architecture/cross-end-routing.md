@@ -83,6 +83,14 @@
 
 [资源搜索](../../app/agents/tools/resource_search.py)在已选范围内按名称或正文查询，结果地址可直接交给后续工具。分支续查传回冻结范围、分支和游标。普通文件目录的 URI 确定工作区，Gateway 挂载目录另需指定执行查询的工作区 URI。
 
+## 终端引用
+
+[终端菜单](../../src/clients/web/src/components/panels/bottomPanel/terminalActions.ts)复制 `backyard://<gateway_id>/workspace/<workspace_id>/resources/terminal/<terminal_id>`。地址定位终端实例，不冻结复制时的画面，也不包含连接或授权凭据。面板与编辑器共用该地址，Workbench 内部的编辑器定位 URI 仅供窗口管理。
+
+`read_file` 通过[只读导航](../../app/services/infrastructure/resource_platform/sources/resource_navigation.py)向[目标终端 owner](../../app/services/business/terminal_resources/owner.py)读取当前保留的纯文本输出。跨 Gateway 沿原授权路由，不推进任何 Thread 的续读位置或消费完成通知。已停止但保留的输出仍可读，删除后地址失效。[终端工具](../../app/agents/tools/terminal.py)的续读、输入和停止仍限当前工作区。
+
+[浏览器工具](../../app/agents/tools/browser.py)分别使用实例地址 `backyard://<gateway_id>/workspace/<workspace_id>/resources/browser/<browser_id>` 和追加 `/tabs/<page_id>` 的标签页地址。发现实例和新建标签使用实例地址，操作已有页面时使用标签页地址。页面重建后旧地址失效，不改投当前焦点页。网页 URL、截图及录制产物继续按各自合同处理。
+
 ## Thread 通信
 
 通用通信以同一 Session 的 Thread ID 或精确 Thread URI 寻址。Workspace 通信服务冻结发件方、收件方、操作身份和实际投递结果。跨 Gateway 时由联邦端点校验连接、原发件方及精确 Thread 归属，回执对账继续使用原收件事实。委派结果沿原发起 Thread 返回。[Workspace 通信服务](../../app/services/orchestration/communication/service.py) · [联邦 Workspace 端口](../../app/gateway/federation/workspace_port.py)

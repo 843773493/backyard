@@ -14,7 +14,7 @@
 
 # 不可修改内容
 
-- 不维护资源状态、Thread 关联或 operation lease 的第二事实源。
+- 不维护资源状态、创建来源或 operation lease 的第二事实源。
 - 不在此实现 Terminal、Browser 的工作区资源管理、外设操作或底层持久化。
 - 不将 DTO 的纯字段映射搬入此目录；它属于 `app/services/mapping/session_resource_mapper.py`。
 
@@ -24,4 +24,4 @@
 - 列表持有原 Session 读准入，资源状态与操作交给原 owner；统一停止编排先结算 Job，再由 registry 按策略和注册顺序清理 Provider，本目录不管理 Job。
 - 后台任务列表仅返回摘要，完整结果从单条详情读取；详情沿原 Session 读准入及资源归属，不缓存第二份正文。
 - 后台任务的整批停止/删除交给原任务 registry；Provider 不逐项重排任务，避免前项取消时误启动同批 pending。
-- 保持 Thread 关联、owner revision、历史筛选及错误行为；插件禁用时仅无历史资源的会话可返回空列表。
+- 按来源筛选，保持资源身份、owner revision、历史筛选及错误行为；插件禁用时仅无历史资源的会话可返回空列表。

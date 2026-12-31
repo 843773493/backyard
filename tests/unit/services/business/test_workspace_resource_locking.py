@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -63,7 +64,7 @@ async def test_pending_stop_does_not_block_another_resource_or_thread_cleanup(
         listed = await asyncio.wait_for(owner.list_resources(thread_id=CHILD_THREAD_A), 5)
         assert {item["resource_id"] for item in listed} == {other, third["resource_id"]}
         grant = await asyncio.wait_for(owner.transport_grant(
-            other, expected_revision=1, thread=ThreadRef(SESSION_A, CHILD_THREAD_A),
+            other, expected_revision=1,
             holder_id="request:independent-grant", operation_id="independent-grant",
         ), 5)
         assert grant["resource"]["resource_id"] == other
@@ -77,7 +78,7 @@ async def test_pending_stop_does_not_block_another_resource_or_thread_cleanup(
         assert set(bundle.transport.deleted) == {other, third["resource_id"]}
         assert calls == [rid] and not stopping.done() and not queued.done()
         assert owner._store.get(rid).status == "stopping"
-        assert owner._store.get(rid).thread_associations == [ThreadRef(SESSION_A, THREAD_A)]
+        assert owner._store.get(rid).source_thread == ThreadRef(SESSION_A, THREAD_A)
         assert len(bundle.leases.leases_for_resource(rid)) == 1
     finally:
         release.set()
@@ -87,7 +88,7 @@ async def test_pending_stop_does_not_block_another_resource_or_thread_cleanup(
     assert calls == [rid] and not bundle.leases.leases_for_resource(rid)
 
 
-async def test_filtered_list_rechecks_association_after_waiting_for_the_resource(
+async def test_filtered_list_rechecks_deletion_after_waiting_for_the_resource(
     bundle: TerminalOwnerFixture | BrowserOwnerFixture, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     owner = bundle.owner
@@ -103,8 +104,7 @@ async def test_filtered_list_rechecks_association_after_waiting_for_the_resource
         await original(resource_id, owner_revision, for_stop=for_stop, **revision_options)
 
     monkeypatch.setattr(bundle.transport, "sync_owner_revision", blocked_revision)
-    detach = asyncio.create_task(bundle.command(rid, action="detach", expected_revision=1,
-                                                thread=ThreadRef(SESSION_A, CHILD_THREAD_A)))
+    deleting = asyncio.create_task(bundle.command(rid, action="delete", expected_revision=1))
     listing = None
     try:
         await asyncio.wait_for(entered.wait(), 5)
@@ -113,8 +113,8 @@ async def test_filtered_list_rechecks_association_after_waiting_for_the_resource
         assert not listing.done()
     finally:
         release.set()
-        results = await asyncio.gather(detach, *([listing] if listing is not None else []))
-    assert results[0]["thread_associations"] == [] and results[1] == []
+        results = await asyncio.gather(deleting, *([listing] if listing is not None else []))
+    assert results[0]["status"] == "deleted" and results[1] == []
 
 
 async def test_operation_close_rejects_late_calls_while_its_lease_waits_for_a_lock(
@@ -282,7 +282,7 @@ async def test_cold_recovery_finishes_other_resources_without_rebinding_the_batc
     assert current["owner_revision"] == 2
     assert current["reconciliation_status"] == "verified"
     grant = await owner.transport_grant(
-        healthy, expected_revision=2, thread=ThreadRef(SESSION_A, THREAD_A),
+        healthy, expected_revision=2,
         holder_id="request:recovered-grant", operation_id="recovered-grant",
     )
     assert grant["resource"]["resource_id"] == healthy
@@ -314,7 +314,7 @@ async def test_cancelling_cold_recovery_does_not_report_the_remaining_resources_
     entered = asyncio.Event()
     calls: list[str] = []
 
-    async def blocked(resource_id: str, _revision: int, *, for_stop: bool) -> None:
+    async def blocked(resource_id: str, _revision: int, *, for_stop: bool, for_delete: bool = False) -> None:
         calls.append(resource_id)
         entered.set()
         await asyncio.Future()
@@ -367,7 +367,7 @@ async def test_pending_cold_recovery_does_not_block_healthy_resource_entrypoints
         listed = await asyncio.wait_for(owner.list_resources(thread_id=CHILD_THREAD_A), 2)
         assert {item["resource_id"] for item in listed} == {healthy, created["resource_id"]}
         grant = await asyncio.wait_for(owner.transport_grant(
-            healthy, expected_revision=2, thread=ThreadRef(SESSION_A, CHILD_THREAD_A),
+            healthy, expected_revision=2,
             holder_id="request:cold-grant", operation_id="cold-grant",
         ), 2)
         assert grant["resource"]["resource_id"] == healthy
@@ -382,7 +382,7 @@ async def test_pending_cold_recovery_does_not_block_healthy_resource_entrypoints
         await asyncio.wait_for(owner.cleanup_resources_for_thread_unload(SESSION_A, CHILD_THREAD_A, 1), 2)
         assert set(bundle.transport.deleted) == {healthy, created["resource_id"]}
         assert not recovering.done() and calls.count((rid, 2)) == calls.count((healthy, 2)) == 1
-        assert owner._store.get(rid).thread_associations == [ThreadRef(SESSION_A, THREAD_A)]
+        assert owner._store.get(rid).source_thread == ThreadRef(SESSION_A, THREAD_A)
     finally:
         release.set()
         if waiting is not None and not waiting.done():
@@ -561,32 +561,6 @@ async def test_failed_cold_freeze_retries_the_original_version_once(
     assert bundle.transport.records[rid]["transport_owner_revision"] == 2
 
 
-async def test_failed_fork_commit_never_publishes_target_or_committed_receipt(
-    bundle: TerminalOwnerFixture | BrowserOwnerFixture, fail_record_write,
-) -> None:
-    resource = await bundle.create(scope="workspace")
-    owner, rid = bundle.owner, str(resource["resource_id"])
-    target = ThreadRef(SESSION_A, CHILD_THREAD_A)
-    failures = fail_record_write(lambda payload: any(
-        receipt["state"] == "committed"
-        for record in payload["records"] for receipt in record["fork_attachments"].values()
-    ))
-    snapshot, receipt = await owner.attach_for_fork(
-        rid, creation_key="failed-commit", expected_revision=1, thread=target,
-    )
-    assert len(failures) == 1
-    assert receipt.state == "dispatching" and receipt.committed_revision is None
-    assert snapshot["reconciliation_status"] == "unknown"
-    assert target not in owner._store.get(rid).thread_associations
-    saved_receipt = owner.fork_attach_receipt(rid, creation_key="failed-commit", expected_revision=1, thread=target)
-    assert saved_receipt == receipt
-    lease, = bundle.leases.leases_for_resource(rid)
-    assert lease.lease_id == receipt.lease_id and lease.status == "reconcile_required"
-    again, repeated = await owner.attach_for_fork(rid, creation_key="failed-commit", expected_revision=1, thread=target)
-    assert repeated == receipt and again["thread_associations"] == snapshot["thread_associations"]
-    assert again["owner_revision"] == snapshot["owner_revision"] == 2
-
-
 async def test_failed_unknown_write_keeps_lease_and_last_published_record(
     bundle: TerminalOwnerFixture | BrowserOwnerFixture, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -621,21 +595,20 @@ async def test_failed_unknown_write_keeps_lease_and_last_published_record(
     assert bundle.leases.get_lease(lease.lease_id).status == "settled"
 
 
-async def test_record_snapshots_do_not_share_mutable_associations_or_receipts(
+async def test_record_snapshots_isolate_mutable_record_fields(
     bundle: TerminalOwnerFixture | BrowserOwnerFixture,
 ) -> None:
     resource = await bundle.create(scope="workspace")
     owner, rid = bundle.owner, str(resource["resource_id"])
-    await owner.attach_for_fork(rid, creation_key="snapshot", expected_revision=1, thread=ThreadRef(SESSION_A, CHILD_THREAD_A))
     record = owner._store.get(rid)
     await owner._store.save(record)
     expected = owner._store.path.read_bytes()
     for snapshot in (record, owner._store.get(rid), owner._store.all()[0]):
-        snapshot.thread_associations.clear()
-        snapshot.fork_attachments["snapshot"].state = "rejected"
+        snapshot.source_thread = None
+        snapshot.title = "未写入"
     current = owner._store.get(rid)
-    assert current.thread_associations == [ThreadRef(SESSION_A, THREAD_A), ThreadRef(SESSION_A, CHILD_THREAD_A)]
-    assert current.fork_attachments["snapshot"].state == "committed"
+    assert current.source_thread == ThreadRef(SESSION_A, THREAD_A)
+    assert current.title != "未写入"
     assert owner._store.path.read_bytes() == expected
 
 
@@ -688,3 +661,22 @@ async def test_unstored_unknown_cannot_be_cleared_by_a_live_snapshot(
                                   holder_id="request:unstored-reconcile", operation_id="unstored-reconcile")
     assert stopped["reconciliation_status"] == "verified"
     assert bundle.leases.get_lease(pending.lease_id).status == "settled"
+
+
+async def test_no_readers_do_not_expire_a_resource_and_stale_management_is_atomic(bundle):
+    resource = await bundle.create()
+    rid = resource["resource_id"]
+    bundle.now += timedelta(hours=1)
+    owner = bundle.restart()
+    recovered = await owner.get_resource(rid)
+    assert recovered["status"] == "running"
+    assert recovered["source_thread"] == resource["source_thread"]
+    assert not {"reclaim_at", "unattached_since", "thread_associations"}.intersection(recovered)
+    assert not {"attach", "detach"}.intersection(recovered["available_actions"])
+    assert "delete" in recovered["available_actions"]
+    with pytest.raises(ResourceConflict, match="版本冲突"):
+        await bundle.command(rid, action="delete", expected_revision=1)
+    assert bundle.transport.deleted == []
+    deleted = await bundle.command(rid, action="delete", expected_revision=recovered["owner_revision"])
+    assert deleted["status"] == "deleted"
+    assert bundle.transport.creates == 1 and bundle.transport.deleted == [rid]

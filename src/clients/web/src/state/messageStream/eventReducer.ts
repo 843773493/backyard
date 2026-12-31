@@ -19,6 +19,7 @@ import {
   boundedMessageStreamText,
   committedBlockSource,
   committedItemAnchor,
+  committedToolAnchor,
   defaultedTextValue,
   failureFromValue,
   findBlock,
@@ -28,6 +29,7 @@ import {
   numberValue,
   optionalTextValue,
   stringValue,
+  toolExecutionOutcomeValue,
   toolExecutionStatusValue,
 } from "./state";
 import {
@@ -91,6 +93,11 @@ export function applyMessageStreamEvent(
   }
   if (event.type === "stream.snapshot") {
     if (event.payload.snapshot_seq < current.lastEventSeq) return current;
+    const previous = current.historyHandoff;
+    const next = event.payload.history_handoff;
+    if (previous && event.payload.snapshot_seq === current.lastEventSeq && (!next
+      || next.view_revision < previous.view_revision || next.snapshot_seq < previous.snapshot_seq
+      || (next.view_revision === previous.view_revision && next.view_id !== previous.view_id))) return current;
     return drainPendingEvents(applySnapshotState(current, event.payload, event));
   }
   if (current.requiresSnapshot || event.event_seq <= current.lastEventSeq) return current;
@@ -241,7 +248,9 @@ export function applyMessageStreamEvent(
           completion_reason: defaultedTextValue(payload.completion_reason, "upstream_completed"),
           partial: booleanValue(payload.partial) ?? false };
         applyLifecycle(completed, event, true);
-        return completed;
+        if (!completed.pendingAnchor) return completed;
+        const { pendingAnchor, ...rest } = completed;
+        return { ...rest, text: "", items: [], historySource: pendingAnchor };
       });
       break;
     }
@@ -273,10 +282,12 @@ export function applyMessageStreamEvent(
       const anchors = new Map(payload.items.filter(isRecord).map(item => [item.block_id, item]));
       state.blocks = state.blocks.map(block => {
         const item = anchors.get(block.block_id);
-        if (block.status !== "completed" || block.partial || !item
+        if (!item
           || item.model_call_id !== block.model_call_id || item.block_index !== block.block_index) return block;
         const historySource = committedBlockSource(block, committedItemAnchor({ ...payload, item_id: item.item_id }));
-        return historySource ? { ...block, text: "", items: [], historySource } : block;
+        if (!historySource) return block;
+        return block.status === "running" ? { ...block, pendingAnchor: historySource }
+          : { ...block, text: "", items: [], historySource };
       });
       break;
     }
@@ -289,7 +300,7 @@ export function applyMessageStreamEvent(
       if (toolCallId) {
         const toolCallPayload = withToolIdentityFallback(payload, event);
         state.toolCalls = { ...state.toolCalls,
-          [toolCallId]: mergeToolCall(state.toolCalls[toolCallId], toolCallPayload) };
+          [toolCallId]: mergeToolCall(state.toolCalls[toolCallId], { ...toolCallPayload, completed_seq: event.event_seq }) };
         applyLifecycle(state.toolCalls[toolCallId], event, true);
         // 后端 tool_call.completed 用 phase "stopping"，缺省 status "incomplete"；
         // 归属身份同样只取 payload，不额外补信封身份。
@@ -343,6 +354,7 @@ export function applyMessageStreamEvent(
           tool_invocation_id: stringValue(toolPayload.tool_invocation_id) ?? undefined,
           tool_attempt_id: stringValue(toolPayload.tool_attempt_id) ?? undefined,
           status: toolExecutionStatusValue(payload.status),
+          outcome: toolExecutionOutcomeValue(payload.outcome),
         };
       }
       break;
@@ -429,7 +441,43 @@ export function applyMessageStreamEvent(
       );
       break;
   }
+  if (event.history_handoff) {
+    state.historyHandoff = event.history_handoff;
+    trimCommittedWindow(state);
+  }
+  if (event.history_handoff || event.type === "model.started") {
+    const owners = new Set([...state.blocks.map(block => block.model_call_id),
+      ...Object.values(state.toolCalls).map(call => call.model_call_id), state.currentModelCallId]);
+    state.modelCalls = Object.fromEntries(Object.entries(state.modelCalls).filter(([id, model]) =>
+      model.status === "running" || model.attempt === 1 || owners.has(id)));
+  }
   return drainPendingEvents(state);
+}
+
+/** 已交接的条目只保留两页定位。仍在运行或尚未核对的 attempt 不参与淘汰。 */
+function trimCommittedWindow(state: MessageStreamState): void {
+  const history: { seq: number; block?: string; call?: string }[] = [];
+  for (const block of state.blocks) {
+    if (block.historySource && block.completed_seq) history.push({ seq: block.completed_seq, block: block.block_id });
+  }
+  const running = new Set(state.activities.filter(a => a.kind === "program.call" && !a.completed_seq).map(a => a.scope_ref));
+  for (const tool of state.toolExecutions) {
+    const call = state.toolCalls[tool.tool_call_id];
+    const attempt = tool.tool_attempt_id ?? tool.tool_execution_id;
+    if (!tool.completed_seq || running.has(attempt) || !committedToolAnchor(call, "arguments_anchor")
+      || committedToolAnchor(call, "result_anchor", attempt)?.tool_attempt_id !== attempt) continue;
+    history.push({ seq: tool.completed_seq, call: tool.tool_call_id });
+  }
+  if (history.length <= 200) return;
+  const expired = history.sort((a, b) => b.seq - a.seq).slice(200);
+  const blocks = new Set(expired.flatMap(item => item.block ? [item.block] : []));
+  const calls = new Set(expired.flatMap(item => item.call ? [item.call] : []));
+  const attempts = new Set(state.toolExecutions.filter(tool => calls.has(tool.tool_call_id))
+    .map(tool => tool.tool_attempt_id ?? tool.tool_execution_id));
+  state.blocks = state.blocks.filter(block => !blocks.has(block.block_id));
+  state.toolCalls = Object.fromEntries(Object.entries(state.toolCalls).filter(([id]) => !calls.has(id)));
+  state.toolExecutions = state.toolExecutions.filter(tool => !calls.has(tool.tool_call_id));
+  state.activities = state.activities.filter(activity => activity.kind !== "program.call" || !attempts.has(activity.scope_ref));
 }
 
 export function drainPendingEvents(state: MessageStreamState): MessageStreamState {
@@ -473,7 +521,8 @@ function upsertBlock(
   const block: MessageStreamBlock = {
     block_id: blockId,
     model_call_id: stringValue(payload.model_call_id) ?? event.model_call_id ?? null,
-    block_index: numberValue(payload.block_index) ?? state.blocks.length,
+    // Protobuf 缺省值为 0。块序号归属单次模型请求，与其它请求仍在等待交接的块数无关。
+    block_index: numberValue(payload.block_index) ?? 0,
     carrier_type: defaultedTextValue(payload.carrier_type, "text"),
     status,
     text: "",

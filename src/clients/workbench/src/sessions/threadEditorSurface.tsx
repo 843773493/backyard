@@ -15,7 +15,6 @@ import { ComposerModelPicker } from './modelPicker.js';
 import { bindComposerTextMenu } from './composerTextMenu.js';
 import { ComposerDiagnosticsContext } from '../../../web/src/components/composer/ComposerDiagnosticsContext.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
-import { ILayoutService } from '../../upstream/src/vs/platform/layout/browser/layoutService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../upstream/src/vs/platform/storage/common/storage.js';
 import type { ComposerEditorController } from '../../../web/src/hooks/composer/useComposerInputHistory.js';
 import type { GatewayWorkspace, Session, TurnSummary } from '../../../web/src/types/backend.js';
@@ -104,8 +103,7 @@ export class ThreadEditorSurface {
     this.modelPicker = instantiation.createInstance(ComposerModelPicker);
     this.itemMenu = instantiation.createInstance(ChatItemMenu);
     this.itemActions = instantiation.createInstance(ChatItemActions);
-    const layout = instantiation.invokeFunction(accessor => accessor.get(ILayoutService));
-    this.surface = new ReactSurface(container, [...productStyles, viewStyle], message => this.log.error(message), layout);
+    this.surface = instantiation.createInstance(ReactSurface, container, [...productStyles, viewStyle], message => this.log.error(message));
     const document = container.ownerDocument;
     const visibilityChanged = () => this.render();
     document.addEventListener('visibilitychange', visibilityChanged);

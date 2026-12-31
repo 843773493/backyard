@@ -63,11 +63,8 @@ try {
     const main = await api(`/api/v1/sessions/${session.session_id}/main-thread`, owner);
     return { session_id: session.session_id, thread_id: main.thread_id };
   }));
-  const terminals = await Promise.all([a, b].map((owner, i) => api('/api/v1/resources/terminals', owner,
-    { ...sessions[i], title: 'Needle 终端', retention_scope: 'workspace' })));
-  const unopenedSession = await api('/api/v1/sessions', b, { title: '运行资源关联目标', agent_id: 'default' });
-  const unopened = { session_id: unopenedSession.session_id,
-    thread_id: (await api(`/api/v1/sessions/${unopenedSession.session_id}/main-thread`, b)).thread_id };
+  const terminals = await Promise.all([a, b].map(owner => api('/api/v1/resources/terminals', owner,
+    { title: 'Needle 终端', retention_scope: 'workspace' })));
   const browserResource = await api('/api/v1/resources/browsers', a, { ...sessions[0], title: 'Needle 浏览器', retention_scope: 'thread', url: 'about:blank', viewport: { width: 640, height: 480 } });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
@@ -90,16 +87,9 @@ try {
   const resourceActions = value => result.requests.filter(item => item.phase === value && item.method === 'POST'
     && /\/(promote|attach|detach|stop|delete)$/.test(item.path));
   const current = (owner, id) => api(`/api/v1/resources/${id}`, owner);
-  const revealResourceRow = async (rows, id) => {
-    for (const candidate of await rows.all()) {
-      const details = candidate.locator('.resource-tree-chevron');
-      if (await details.getAttribute('aria-expanded') !== 'true') await details.click();
-      const metadata = candidate.locator('details.resource-details');
-      if (await metadata.getAttribute('open') === null) await metadata.locator('summary').click();
-    }
-    const row = rows.filter({ has: page.locator(`[title="${id}"]`) });
-    await expect(row.locator(`[title="${id}"]`)).toBeVisible();
-    return row;
+  const rowAction = async (row, label) => {
+    await row.locator('.resource-tree-shortcut[aria-haspopup=menu]').first().click();
+    await page.getByRole('menuitem', { name: label, exact: true }).click({ delay: 150 });
   };
   const settle = async (id, action, trigger) => {
     const received = page.waitForResponse(response => response.request().method() === 'POST'
@@ -130,15 +120,16 @@ try {
   const terminalPanel = page.locator('.native-workspace-panel[data-panel-kind="terminal"]:visible');
   await expect(terminalPanel).toHaveAttribute('data-workspace-id', b.workspace_id);
   await expect(terminalPanel.locator(`iframe[src*="workspaceId=${b.workspace_id}"][src*="terminalId=${terminals[1].resource_id}"]`)).toBeVisible();
-  expect((await api('/api/gateway/workspaces?check_health=false')).active_workspace).toEqual({ gateway_id: b.gateway_id, workspace_id: b.workspace_id });
+  // 定位面板只切换查看目标，Gateway 的活动工作区不变。
+  expect((await api('/api/gateway/workspaces?check_health=false')).active_workspace).toEqual(registered.active_workspace);
   expect(resourceActions(result.phase)).toEqual([]);
-  expect((await current(b, terminals[1].resource_id)).thread_associations).toEqual([sessions[1]]);
+  expect((await current(b, terminals[1].resource_id)).source_thread).toBeNull();
   expect((await current(b, terminals[1].resource_id)).status).toBe('running'); result.focusOtherWorkspace = true;
   await phase('focus-A'); await focus(a, terminals[0].resource_id);
   await expect(terminalPanel).toHaveAttribute('data-workspace-id', a.workspace_id);
   await expect(terminalPanel.locator(`iframe[src*="workspaceId=${a.workspace_id}"][src*="terminalId=${terminals[0].resource_id}"]`)).toBeVisible();
   expect(resourceActions(result.phase)).toEqual([]);
-  expect((await current(a, terminals[0].resource_id)).thread_associations).toEqual([sessions[0]]);
+  expect((await current(a, terminals[0].resource_id)).source_thread).toBeNull();
   expect((await current(a, terminals[0].resource_id)).status).toBe('running'); result.focusExactTerminal = true;
   await phase('terminal-appearance');
   const terminalId = terminals[0].resource_id;
@@ -168,9 +159,10 @@ try {
     return payload.data;
   };
   await openTerminalAppearance('重命名终端');
-  await expect(input).toHaveValue('Needle 终端');
-  await input.fill('编译终端');
-  expect((await updateAppearance({ title: '编译终端' }, () => input.press('Enter'))).metadata.title).toBe('编译终端');
+  const nameEditor = terminalRow.locator('.terminal-panel-name-input input');
+  await expect(nameEditor).toHaveValue('Needle 终端');
+  await nameEditor.fill('编译终端');
+  expect((await updateAppearance({ title: '编译终端' }, () => nameEditor.press('Enter'))).metadata.title).toBe('编译终端');
   await expect(terminalLabel).toHaveText('编译终端');
   await openTerminalAppearance('更改图标');
   const iconGrid = quick.locator('.icon-select-box-container');
@@ -193,59 +185,29 @@ try {
   const persisted = await current(a, terminalId);
   expect(persisted.metadata).toMatchObject({ title: '编译终端', icon: 'rocket', os_pid: terminals[0].metadata.os_pid });
   await openTerminalAppearance('更改图标');
-  const reset = quick.locator('.quick-input-list .monaco-list-row').filter({ hasText: /Reset to default|恢复默认|重置为默认/i });
+  const reset = iconGrid.locator('.icon-select-actions .codicon-discard');
+  await expect(reset).toBeVisible();
   expect((await updateAppearance({ icon: '' }, () => reset.click())).metadata.icon).toBeUndefined();
   await expect(terminalGlyph).toHaveAttribute('data-terminal-icon', 'terminal');
   result.terminalAppearance = true;
   await phase('focus-browser'); await focus(a, browserResource.resource_id);
   const selectedBrowser = page.locator('.native-workspace-panel[data-panel-kind="browser"]:visible .resource-tree-item.is-selected');
   await expect(selectedBrowser).toHaveCount(1);
-  const browserDetails = selectedBrowser.locator('.resource-tree-chevron');
-  if (await browserDetails.getAttribute('aria-expanded') !== 'true') await browserDetails.click();
-  const browserMetadata = selectedBrowser.locator('details.resource-details');
-  if (await browserMetadata.getAttribute('open') === null) await browserMetadata.locator('summary').click();
-  await expect(selectedBrowser.locator(`[title="${browserResource.resource_id}"]`)).toBeVisible();
-  await expect(page.locator('.native-workspace-panel[data-panel-kind="browser"]:visible iframe')).toHaveCount(0);
-  expect((await current(a, browserResource.resource_id)).thread_associations).toEqual([sessions[0]]);
-  expect(resourceActions(result.phase)).toEqual([]); result.focusBrowserWithoutAttach = true;
-  await phase('attach-cancel'); await show(b, terminals[1].resource_id);
-  await quick.getByText('关联 Thread', { exact: true }).click();
-  await expect(input).toHaveValue('thread '); await page.keyboard.press('Escape');
-  await expect(quick).not.toBeVisible(); expect(resourceActions(result.phase)).toEqual([]);
-  await expect(page.locator('.tabs-container .tab')).toHaveCount(0); result.attachSelectionCancelled = true;
-
-  await phase('attach-unopened'); await show(b, terminals[1].resource_id);
-  await quick.getByText('关联 Thread', { exact: true }).click();
-  await expect(input).toHaveValue('thread '); await input.fill(`thread ${unopened.thread_id}`);
-  const targetThread = quick.locator('.monaco-list-row').filter({ hasText: unopened.thread_id });
-  await expect(targetThread).toHaveCount(1); await targetThread.hover();
-  await expect(targetThread.locator('.quick-input-list-entry-action-bar .action-label')).toHaveCount(0);
-  const associated = await settle(terminals[1].resource_id, 'attach', () => targetThread.click());
-  expect(associated.thread_associations).toEqual([sessions[1], unopened]);
-  expect(resourceActions(result.phase)).toHaveLength(1);
-  expect(resourceActions(result.phase)[0]).toMatchObject({ owner: { gateway_id: b.gateway_id, workspace_id: b.workspace_id },
-    body: { expected_revision: terminals[1].owner_revision, thread: unopened } });
-  await expect(page.locator('.tabs-container .tab')).toHaveCount(0); result.attachUnopenedThread = true;
-
-  await phase('detach-unopened'); await show(b, terminals[1].resource_id);
-  await quick.getByText('解除关联', { exact: true }).click();
-  const restored = await settle(terminals[1].resource_id, 'detach', () => quick.getByText(unopened.thread_id, { exact: true }).click());
-  expect(restored.thread_associations).toEqual([sessions[1]]); expect(restored.status).toBe('running');
-  expect(resourceActions(result.phase)).toHaveLength(1); result.detachSelectedThreadOnly = true;
+  await expect(selectedBrowser).toHaveAttribute('data-resource-id', browserResource.resource_id);
+  const browserViewer = page.locator('.native-workspace-panel[data-panel-kind="browser"]:visible iframe');
+  await expect(browserViewer).toHaveCount(1);
+  await expect(browserViewer).toHaveAttribute('src', new RegExp(`browserId=${browserResource.resource_id}`));
+  expect((await current(a, browserResource.resource_id)).source_thread).toEqual(sessions[0]);
+  expect(resourceActions(result.phase)).toEqual([]); result.focusBrowserWithoutMutation = true;
   await phase('cancel'); await show(a, terminals[0].resource_id); await page.keyboard.press('Escape');
   await expect(input).toHaveValue(`resource ${terminals[0].resource_id}`); await page.keyboard.press('Escape'); expect(resourceActions(result.phase)).toEqual([]); result.cancelOnly = true;
   await phase('stop'); await show(a, terminals[0].resource_id);
+  await expect(quick.getByText(/关联 Thread|解除关联/)).toHaveCount(0);
   expect((await settle(terminals[0].resource_id, 'stop', () => quick.getByText('停止资源', { exact: true }).click())).status).toBe('terminated');
   expect((await current(a, terminals[0].resource_id)).status).toBe('terminated');
   expect(resourceActions(result.phase)).toHaveLength(1); expect(resourceActions(result.phase)[0].body).toEqual({ expected_revision: terminals[0].owner_revision });
-  expect((await current(a, terminals[0].resource_id)).thread_associations).toEqual([sessions[0]]);
+  expect((await current(a, terminals[0].resource_id)).source_thread).toBeNull();
   expect((await current(b, terminals[1].resource_id)).status).toBe('running'); result.directStop = true;
-  await phase('detach'); await show(a, terminals[0].resource_id); await quick.getByText('解除关联', { exact: true }).click();
-  await expect(quick).toContainText('选择要解除的 Thread 关联');
-  expect((await settle(terminals[0].resource_id, 'detach', () => quick.getByText(sessions[0].thread_id, { exact: true }).click())).thread_associations).toEqual([]);
-  expect((await current(a, terminals[0].resource_id)).thread_associations).toEqual([]);
-  expect((await current(a, terminals[0].resource_id)).status).toBe('terminated');
-  expect(resourceActions(result.phase)).toHaveLength(1); expect(resourceActions(result.phase)[0].body.thread).toEqual(sessions[0]); result.detachedWithoutDelete = true;
   await phase('delete'); await show(a, terminals[0].resource_id); await quick.getByText('删除资源', { exact: true }).click();
   const dialog = page.locator('.monaco-dialog-box'); await expect(dialog).toBeVisible();
   expect((await settle(terminals[0].resource_id, 'delete', () => dialog.getByRole('button', { name: '删除资源', exact: true }).click())).status).toBe('deleted');
@@ -255,9 +217,9 @@ try {
   const panel = page.locator('.native-workspace-panel[data-panel-kind="browser"]:visible');
   const browserRows = panel.locator('.resource-tree-item[data-resource-kind="browser"]');
   await expect(browserRows).toHaveCount(1);
-  // 原资源ID位于展开详情，先只展开展示，再核精确ID后执行管理动作。
-  const row = await revealResourceRow(browserRows, browserResource.resource_id);
-  expect((await settle(browserResource.resource_id, 'promote', () => row.getByRole('button', { name: '保留到工作区', exact: true }).click())).retention_scope).toBe('workspace');
+  const row = browserRows;
+  await expect(row).toHaveAttribute("data-resource-id", browserResource.resource_id);
+  expect((await settle(browserResource.resource_id, 'promote', () => rowAction(row, '保留到工作区'))).retention_scope).toBe('workspace');
   expect((await current(a, browserResource.resource_id)).retention_scope).toBe('workspace');
   expect(resourceActions(result.phase)).toHaveLength(1); expect(resourceActions(result.phase)[0].path).toBe(`/api/v1/resources/${browserResource.resource_id}/promote`); result.originalReact = true;
 
@@ -274,9 +236,52 @@ try {
   await sessionPanel.getByRole('tab', { name: '运行与连接', exact: true }).click();
   const sessionRow = sessionPanel.locator('.resource-tree-item[data-resource-kind="terminal"]');
   await expect(sessionRow).toHaveCount(1);
-  await sessionRow.locator('.resource-tree-chevron').click();
-  await sessionRow.locator('details.resource-details > summary').click();
-  await expect(sessionRow.locator(`[title="${sessionTerminal.resource_id}"]`)).toBeVisible();
+  await expect(sessionRow).toHaveAttribute('data-resource-id', sessionTerminal.resource_id);
+  await expect(sessionRow).not.toContainText(sessionTerminal.resource_id);
+  await phase('session-copy');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(page.url()).origin });
+  const copied = () => page.evaluate(() => navigator.clipboard.readText());
+  const runtimeBase = `backyard://${a.gateway_id}/workspace/${a.workspace_id}/resources/`;
+  const terminalCopy = sessionRow.getByRole('button', { name: '复制 URI', exact: true });
+  await terminalCopy.focus();
+  await terminalCopy.press('Enter');
+  await expect.poll(copied).toBe(runtimeBase + 'terminal/' + sessionTerminal.resource_id);
+  const browserItem = sessionPanel.locator(`[data-resource-id="${browserResource.resource_id}"]`);
+  await expect(browserItem).not.toContainText(browserResource.resource_id);
+  const chevron = browserItem.locator('button.resource-tree-chevron');
+  await chevron.click();
+  const tabRow = browserItem.locator('.resource-tree-tab');
+  await expect(tabRow).toHaveCount(1);
+  const tabCopy = tabRow.locator('.resource-tree-shortcut:not([aria-haspopup])');
+  await tabRow.hover();
+  await tabCopy.click();
+  const browserUri = runtimeBase + 'browser/' + browserResource.resource_id;
+  const pageUri = browserUri + '/tabs/' + browserResource.metadata.active_page_id;
+  await expect.poll(copied).toBe(pageUri);
+  await rowAction(browserItem, '复制浏览器 URI');
+  await expect.poll(copied).toBe(browserUri);
+  await rowAction(tabRow, '复制标签页 URI');
+  await expect.poll(copied).toBe(pageUri);
+  await page.screenshot({ path: join(dirname(output), 'thread-resources.png') });
+  await chevron.click();
+  await expect(tabRow).toHaveCount(0);
+  expect(result.requests.filter(item => item.phase === result.phase)).toEqual([]);
+  // 仅让两条剪贴板写入路径失败，产品菜单、提示和原剪贴板均保持真实。
+  await page.evaluate(() => {
+    Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async () => { throw Error('clipboard-denied'); } });
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: () => false });
+  });
+  try {
+    await sessionRow.hover();
+    await terminalCopy.click();
+    await sessionPanel.getByRole('button', { name: /复制失败/ }).click();
+    await expect(page.locator('.panel-feedback-details')).toContainText('clipboard-denied');
+    await page.keyboard.press('Escape');
+    await expect.poll(copied).toBe(pageUri);
+  } finally {
+    await page.evaluate(() => { delete navigator.clipboard.writeText; delete document.execCommand; });
+  }
+  result.verifiedClipboard = { browserUri, pageUri, failedCopyPreserved: true };
   await phase('session-stale');
   // 在原 Command 读取详细 owner 前并发发布新版；不替换任何产品响应。
   await page.route(`**/api/v1/resources/${sessionTerminal.resource_id}`, async route => {
@@ -284,45 +289,32 @@ try {
     await api(`/api/v1/resources/${sessionTerminal.resource_id}/promote`, a, { expected_revision: sessionTerminal.owner_revision });
     await route.continue();
   }, { times: 1 });
-  await sessionRow.locator('.resource-action-cancel').click();
+  await rowAction(sessionRow, '终止');
   await sessionPanel.getByRole('button', { name: /未能终止/ }).click();
   await expect(page.locator('.panel-feedback-details')).toContainText('资源版本已变化');
   await page.keyboard.press('Escape');
-  // 原 loader 在强制重读时卸载资源行，刷新后重新展开权威版本。
   await expect(sessionRow).toHaveCount(1);
-  await sessionRow.locator('.resource-tree-chevron').click();
-  await expect(sessionRow.getByText('保留到工作区', { exact: true })).toBeVisible();
   expect(resourceActions(result.phase).map(item => item.path)).toEqual([`/api/v1/resources/${sessionTerminal.resource_id}/promote`]);
   const retained = await current(a, sessionTerminal.resource_id);
-  expect(retained.thread_associations).toEqual([sessions[0]]); result.sessionOwnerConflict = true; result.sessionStopConflict = true;
-  await phase('session-detach');
-  const detachedSessionResource = await settle(sessionTerminal.resource_id, 'detach', () => sessionRow.getByRole('button', { name: '解除关联', exact: true }).click());
-  expect(detachedSessionResource.thread_associations).toEqual([]);
-  expect(detachedSessionResource.status).toBe('running');
-  expect(resourceActions(result.phase)).toHaveLength(1);
-  expect(resourceActions(result.phase)[0]).toMatchObject({ owner: { gateway_id: a.gateway_id, workspace_id: a.workspace_id },
-    body: { expected_revision: retained.owner_revision, thread: sessions[0] } });
-  await expect(sessionRow).toHaveCount(0); result.sessionDetach = true;
+  expect(retained.source_thread).toEqual(sessions[0]); result.sessionOwnerConflict = true; result.sessionStopConflict = true;
   await phase('session-stop-prepare');
   const stopTerminal = await api('/api/v1/resources/terminals', a, { ...sessions[0], title: 'Session 停止终端', retention_scope: 'thread' });
   const stopBrowser = await api('/api/v1/resources/browsers', a, { ...sessions[0], title: 'Session 停止浏览器', retention_scope: 'thread',
     url: 'about:blank', viewport: { width: 640, height: 480 } });
   await sessionPanel.getByRole('button', { name: '刷新后台连接', exact: true }).click();
-  const terminalStopRows = sessionPanel.locator('.resource-tree-item[data-resource-kind="terminal"]');
-  await expect(terminalStopRows).toHaveCount(1);
-  const terminalStopRow = await revealResourceRow(terminalStopRows, stopTerminal.resource_id);
+  const terminalStopRow = sessionPanel.locator(`[data-resource-id="${stopTerminal.resource_id}"]`);
+  await expect(terminalStopRow).toBeVisible();
   await phase('session-stop-terminal');
-  const stoppedTerminal = await settle(stopTerminal.resource_id, 'stop', () => terminalStopRow.locator('.resource-action-cancel').click());
-  expect(stoppedTerminal.status).toBe('terminated'); expect(stoppedTerminal.thread_associations).toEqual([sessions[0]]);
+  const stoppedTerminal = await settle(stopTerminal.resource_id, 'stop', () => rowAction(terminalStopRow, '终止'));
+  expect(stoppedTerminal.status).toBe('terminated'); expect(stoppedTerminal.source_thread).toEqual(sessions[0]);
   expect(resourceActions(result.phase)).toHaveLength(1);
   expect(resourceActions(result.phase)[0].body).toEqual({ expected_revision: stopTerminal.owner_revision });
   await expect.poll(() => result.requests.some(item => item.phase === 'session-stop-terminal' && item.method === 'GET'
     && item.path === `/api/v1/sessions/${sessions[0].session_id}/resources`)).toBe(true);
   expect((await current(a, stopTerminal.resource_id)).status).toBe('terminated'); result.sessionStopTerminal = true;
   await phase('session-stop-browser-unknown');
-  const browserStopRows = sessionPanel.locator('.resource-tree-item[data-resource-kind="browser"]');
-  await expect(browserStopRows).toHaveCount(2);
-  const browserStopRow = await revealResourceRow(browserStopRows, stopBrowser.resource_id);
+  const browserStopRow = sessionPanel.locator(`[data-resource-id="${stopBrowser.resource_id}"]`);
+  await expect(browserStopRow).toBeVisible();
   // 只丢弃这次真实写入的HTTP回执；后端确已停止，原Command与Session loader必须对账且不能重放。
   await page.route(`**/api/v1/resources/${stopBrowser.resource_id}/stop`, async route => {
     expect(route.request().postDataJSON()).toEqual({ expected_revision: stopBrowser.owner_revision });
@@ -332,42 +324,40 @@ try {
     result.sessionStopUnknownReceipt = { status: response.status(), request_id: payload.request_id, header: response.headers()['x-request-id'], data: payload.data };
     await route.abort('failed');
   }, { times: 1 });
-  await browserStopRow.locator('.resource-action-cancel').click();
-  await sessionPanel.getByRole('button', { name: /未能关闭/ }).click();
+  await rowAction(browserStopRow, '停止浏览器');
+  await sessionPanel.getByRole('button', { name: /未能停止浏览器/ }).click();
   await expect(page.locator('.panel-feedback-details')).toContainText('fetch');
   await page.keyboard.press('Escape');
   await expect.poll(() => result.requests.some(item => item.phase === 'session-stop-browser-unknown' && item.method === 'GET'
     && item.path === `/api/v1/sessions/${sessions[0].session_id}/resources`)).toBe(true);
   const stoppedBrowser = await current(a, stopBrowser.resource_id);
-  expect(stoppedBrowser.status).toBe('closed'); expect(stoppedBrowser.thread_associations).toEqual([sessions[0]]);
+  expect(stoppedBrowser.status).toBe('closed'); expect(stoppedBrowser.source_thread).toEqual(sessions[0]);
   expect(resourceActions(result.phase)).toHaveLength(1);
   expect(result.requests.filter(item => item.phase.startsWith('session-stop-') && item.method === 'POST' && item.path.includes('/control'))).toEqual([]);
   result.sessionStopBrowser = true; result.sessionStopUnknown = true;
-  await command('backyard.browser.focus');
-  // 恢复的 Browser attach 会聚焦地址栏；先正常结束预览，再进入独立资源管理场景。
-  await page.locator('.workspace-browser-panel').getByRole('button', { name: '关闭运行时预览', exact: true }).click();
-  await expect(page.locator('.workspace-browser-panel iframe')).toHaveCount(0);
-  await phase('conflict'); const before = await current(a, browserResource.resource_id);
-  await show(a, browserResource.resource_id);
-  const stopPath = `/api/v1/resources/${browserResource.resource_id}/stop`;
+  const conflictBrowser = await api('/api/v1/resources/browsers', a, { ...sessions[0], title: '并发保留', retention_scope: 'thread', url: 'about:blank' });
+  await phase('conflict'); const before = await current(a, conflictBrowser.resource_id);
+  await show(a, conflictBrowser.resource_id);
+  const stopPath = `/api/v1/resources/${conflictBrowser.resource_id}/stop`;
   await page.route(`**${stopPath}`, async route => {
     expect(route.request().postDataJSON()).toEqual({ expected_revision: before.owner_revision });
-    await api(`/api/v1/resources/${browserResource.resource_id}/detach`, a,
-      { expected_revision: before.owner_revision, thread: sessions[0] });
-    const detached = await current(a, browserResource.resource_id);
-    expect(detached.status).toBe('running'); expect(detached.thread_associations).toEqual([]);
-    expect(detached.owner_revision).toBeGreaterThan(before.owner_revision);
+    await api(`/api/v1/resources/${conflictBrowser.resource_id}/promote`, a,
+      { expected_revision: before.owner_revision });
+    const promoted = await current(a, conflictBrowser.resource_id);
+    expect(promoted.status).toBe('running'); expect(promoted.source_thread).toEqual(sessions[0]);
+    expect(promoted.owner_revision).toBeGreaterThan(before.owner_revision);
     await route.continue();
   });
   await quick.getByText('停止资源', { exact: true }).click();
   await expect.poll(() => result.receipts.some(item => item.phase === 'conflict' && item.status === 409)).toBe(true);
   expect(resourceActions(result.phase)).toHaveLength(2); expect(resourceActions(result.phase)[1].body.expected_revision).toBe(before.owner_revision);
   await expect(page.locator('.notification-list-item-message').filter({ hasText: /版本|revision/ }).first()).toBeVisible(); result.revisionConflict = true;
+  const activeBeforeStop = (await api('/api/gateway/workspaces?check_health=false')).active_workspace;
   await phase('owner-B'); await show(b, terminals[1].resource_id);
   expect((await settle(terminals[1].resource_id, 'stop', () => quick.getByText('停止资源', { exact: true }).click())).status).toBe('terminated');
   expect((await current(b, terminals[1].resource_id)).status).toBe('terminated');
   expect(resourceActions(result.phase)).toHaveLength(1); expect(resourceActions(result.phase)[0].owner).toEqual({ gateway_id: b.gateway_id, workspace_id: b.workspace_id });
-  expect((await api('/api/gateway/workspaces?check_health=false')).active_workspace).toEqual({ gateway_id: a.gateway_id, workspace_id: a.workspace_id }); result.ownerB = true;
+  expect((await api('/api/gateway/workspaces?check_health=false')).active_workspace).toEqual(activeBeforeStop); result.ownerB = true;
   await Promise.all(pending); expect(collectionErrors).toEqual([]); expect(result.pageErrors).toEqual([]); expect(result.forbiddenWrites).toEqual([]);
   expect(result.receipts.every(item => item.request_id && item.header === item.request_id)).toBe(true);
   await phase('complete');

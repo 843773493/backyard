@@ -46,7 +46,7 @@ try {
   const source = { session_id: session.session_id, thread_id: main.thread_id };
   const tickerUrl = 'data:text/html,' + encodeURIComponent("<title>tick:0</title><script>let counter=0;setInterval(()=>document.title='tick:'+ ++counter,100);</script>");
   const primary = await api('/api/v1/resources/browsers', { ...source, title: '保活验证对象', url: tickerUrl });
-  const other = await api('/api/v1/resources/browsers', { ...source, title: '无关浏览器', url: 'about:blank', retention_scope: 'workspace' });
+  const other = await api('/api/v1/resources/browsers', { title: '无关浏览器', url: 'about:blank', retention_scope: 'workspace' });
   const resource = `/api/v1/resources/${primary.resource_id}`;
   const browserOperation = `${resource}/browser-operation`;
   const promotedButton = '保留到工作区';
@@ -72,7 +72,7 @@ try {
   await expect(right.toggle).toHaveAttribute('aria-pressed', 'false');
   const promoted = await api(resource);
   expect(promoted.retention_scope).toBe('workspace');
-  expect(promoted.thread_associations).toEqual([source]);
+  expect(promoted.source_thread).toEqual(source);
 
   result.phase = 'policy';
   await api(browserOperation, { expected_revision: primary.owner_revision, action: 'resource-policy',
@@ -126,7 +126,7 @@ try {
   await expect.poll(async () => {
     const detail = await read();
     expect(detail.browser.metadata.active_page_id).toBe(first.browser.metadata.active_page_id);
-    expect(detail.browser.thread_associations).toEqual([source]);
+    expect(detail.browser.source_thread).toEqual(source);
     expect(detail.browser.metadata.resource_policy).toBe('keep_alive');
     expect(detail.browser.metadata.client_count).toBe(0);
     return Number(detail.browser.metadata.title.match(/tick:(\d+)/)?.[1] ?? 0);

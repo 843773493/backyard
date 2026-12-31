@@ -3,17 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
 
 import pytest
 
 from app.services.business.workspace_resources import owner as owner_module
-from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
 )
 from tests.support.resource_owners.browser import BrowserOwnerFixture
-from tests.support.resource_owners.sessions import SESSION_A, THREAD_A
 from tests.support.resource_owners.terminal import TerminalOwnerFixture
 from tests.unit.services.business.test_workspace_resource_locking import (
     bundle as bundle,  # noqa: PLC0414
@@ -39,13 +36,13 @@ def deadlines(monkeypatch: pytest.MonkeyPatch) -> list[asyncio.Timeout]:
 def grant(bundle: TerminalOwnerFixture | BrowserOwnerFixture):
     async def call(resource_id: str, revision: int = 1):
         return await bundle.owner.transport_grant(
-            resource_id, expected_revision=revision, thread=ThreadRef(SESSION_A, THREAD_A),
+            resource_id, expected_revision=revision,
             holder_id="request:grant-under-test", operation_id="grant-under-test",
         )
     return call
 
 
-@pytest.mark.parametrize("stage", ["initial-lock", "recovery", "admission", "issue-lock"])
+@pytest.mark.parametrize("stage", ["initial-lock", "recovery", "issue-lock"])
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_predispatch_wait_keeps_original_facts_and_drains_only_its_waiter(
     bundle: TerminalOwnerFixture | BrowserOwnerFixture, grant, monkeypatch: pytest.MonkeyPatch,
@@ -54,7 +51,7 @@ async def test_predispatch_wait_keeps_original_facts_and_drains_only_its_waiter(
     rid, peer = str((await bundle.create())["resource_id"]), str((await bundle.create())["resource_id"])
     owner = bundle.owner
     entered, release, drained = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    recover, admission = owner.recover, owner.admit_thread
+    recover = owner.recover
     lock = owner._resource_lock(rid)
     issued: list[str] = []
     issuing = bundle.transport.issue_transport_grant
@@ -75,20 +72,12 @@ async def test_predispatch_wait_keeps_original_facts_and_drains_only_its_waiter(
             await lock.acquire()
             entered.set()
 
-    @asynccontextmanager
-    async def admitting(*args):
-        if asyncio.current_task().get_name() == "grant-under-test" and stage == "admission":
-            await wait()
-        async with admission(*args) as ref:
-            yield ref
-
     async def issue(resource_id: str, **kwargs):
         issued.append(resource_id)
         return await issuing(resource_id, **kwargs)
 
     with monkeypatch.context() as patch:
         patch.setattr(owner, "recover", recovering)
-        patch.setattr(owner, "admit_thread", admitting)
         patch.setattr(bundle.transport, "issue_transport_grant", issue)
         if stage == "initial-lock":
             await lock.acquire()

@@ -34,10 +34,9 @@ async function pageCloseSession(stage) {
   const makePage = () => Object.assign(new EventEmitter(), {
     url: () => "about:blank", title: async () => "page", isClosed: () => false,
   });
-  if (stage !== "last_persist") await browser.registerPage(makePage(), { pageId: "replacement", activate: false });
+  const replacement = stage === "last_persist" ? null : await browser.registerPage(makePage(), { activate: false });
   const closing = makePage();
-  await browser.registerPage(closing, { pageId: "closing", activate: false });
-  browser.activePageId = "closing";
+  browser.activePageId = (await browser.registerPage(closing, { activate: false })).pageId;
   let firstReset = true;
   browser.pointerController.reset = async () => {
     if (!firstReset) return;
@@ -45,7 +44,7 @@ async function pageCloseSession(stage) {
     if (stage === "replacement") { entered.resolve(); await resume.promise; }
     if (stage === "failure_persist") throw new Error("受控替代页激活失败");
   };
-  return { browser, closing, entered, resume, records };
+  return { browser, closing, replacement, entered, resume, records };
 }
 
 test.each(["replacement", "failure_persist", "last_persist"])("关闭须等原页面close事件%s结算", async stage => {
@@ -76,7 +75,7 @@ test.each(["replacement", "failure_persist", "last_persist"])("关闭须等原�
 });
 
 test("Manager须等原close事件完成替代页激活后才采集检查点", async () => {
-  const { browser, closing, entered, resume } = await pageCloseSession("replacement");
+  const { browser, closing, replacement, entered, resume } = await pageCloseSession("replacement");
   const captures = [];
   browser.freeze = async () => { captures.push(browser.activePageId); };
   browser.discard = async () => undefined;
@@ -89,7 +88,7 @@ test("Manager须等原close事件完成替代页激活后才采集检查点", as
     resume.resolve();
     expect(await browser.operationQueue.drain(100)).toBe(true);
     await browser.checkpointForManagerShutdown("test");
-    expect(captures).toEqual(["replacement"]);
+    expect(captures).toEqual([replacement.pageId]);
   } finally {
     resume.resolve();
     await browser.operationQueue.drain(100);
@@ -98,15 +97,15 @@ test("Manager须等原close事件完成替代页激活后才采集检查点", as
 });
 
 test("普通页面关闭仍激活原替代页，旧页面事件不删除新身份", async () => {
-  const { browser, closing } = await pageCloseSession("normal");
+  const { browser, closing, replacement } = await pageCloseSession("normal");
   try {
     closing.emit("close");
     expect(await browser.operationQueue.drain(100)).toBe(true);
-    expect(browser.activePageId).toBe("replacement");
+    expect(browser.activePageId).toBe(replacement.pageId);
     expect(browser.record.status).toBe("running");
-    const entry = browser.pageEntries.get("replacement");
-    await browser.handlePageClosed("replacement", closing);
-    expect(browser.pageEntries.get("replacement")).toBe(entry);
+    const entry = browser.pageEntries.get(replacement.pageId);
+    await browser.handlePageClosed(replacement.pageId, closing);
+    expect(browser.pageEntries.get(replacement.pageId)).toBe(entry);
   } finally {
     await browser.close({ status: "deleted" });
   }

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from contextvars import Context
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
@@ -14,6 +16,15 @@ from app.domain.itemized.execution_queue import (
 from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.message import AttachmentRef, MessageDTO
 from app.schemas.internal_v2.pending_request import PendingRequestControl
+
+
+@dataclass(frozen=True, slots=True)
+class JobPreparation:
+    """只交给当前队首的独立执行根。领取失败或执行结束均由调度方释放。"""
+
+    context: Context
+    release: Callable[[], None]
+    is_current: Callable[[], bool]
 
 
 class JobRuntimeStateProtocol(Protocol):

@@ -38,7 +38,6 @@ from app.domain.itemized.identity.refs import selection_ref_identity
 from app.domain.itemized.plans.contributions import (
     ContextContribution,
     ContributionResolver,
-    SourceBinding,
 )
 from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
@@ -84,8 +83,8 @@ def source_contributions(
 ) -> tuple[ContextContribution, ...]:
     """先登记完整来源，registry 分配唯一 source ordinal；delta 使用独立不可变身份。"""
     # 冻结批次已校验来源唯一且 delta 必有所属；仅有增量时建一次索引，避免逐条重扫。
-    root_placements = {
-        source.descriptor.source_id: source.descriptor.root_placement for source in batch.sources
+    updates = {
+        source.descriptor.source_id: source for source in batch.sources
     } if batch.deltas else {}
     # ContextContribution 校验摘要时已同时计算正文长度，producer 不再单独编码求长。
     contributions = []
@@ -100,7 +99,7 @@ def source_contributions(
         existing = registered.get(identity) if registered else None
         if (existing is not None and existing.source_kind == source.descriptor.source_kind
                 and existing.root_placement == source.descriptor.root_placement
-                and existing.source_binding == SourceBinding(source_ref=source.descriptor.source_id)
+                and existing.source_binding is not None and existing.source_binding.source_ref == source.descriptor.source_id
                 and existing.source_revision == source.revision and existing.body == source.content):
             contributions.append(existing)
             continue
@@ -110,7 +109,7 @@ def source_contributions(
             source_revision=source.revision,
             body=source.content,
             content_hash=contribution_content_hash("prompt", source.content),
-            source_binding=SourceBinding(source_ref=source.descriptor.source_id),
+            source_binding=source.descriptor.binding(source.content),
             root_placement=source.descriptor.root_placement,
         ))
     for delta in batch.deltas:
@@ -122,8 +121,8 @@ def source_contributions(
             contribution_kind=kind,
             body=delta.content,
             content_hash=contribution_content_hash(kind, delta.content),
-            source_binding=SourceBinding(source_ref=delta.source_id),
-            root_placement=root_placements[delta.source_id],
+            source_binding=updates[delta.source_id].descriptor.binding(updates[delta.source_id].content),
+            root_placement=updates[delta.source_id].descriptor.root_placement,
         ))
     return tuple(contributions)
 
@@ -630,10 +629,12 @@ def compile_prefix_context(
     restored = False
     if rebuilding and any(source.history for source in batch.sources):
         # 实际采用晚于首轮的来源仍是独立更新，按原序归位，缺失或倒序的锚点都不能复用。
-        updates = iter(
-            (source, old) for source in batch.sources for old in source.history
-            if old.contribution.contribution_kind == "notice"
-        )
+        # 不同来源在同一前缀交错出现，依照原请求选集顺序归位。
+        updates = iter(sorted(
+            ((source, old) for source in batch.sources for old in source.history
+             if old.contribution.contribution_kind == "notice"),
+            key=lambda entry: entry[1].ordinal,
+        ))
         pending_update = next(updates, None)
         if pending_update is not None:
             original_frames, frames = frames, []

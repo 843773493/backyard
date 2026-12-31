@@ -588,8 +588,7 @@ try {
   assert.notEqual(fork.thread_id, fork.session.thread_id);
   assert.equal(fork.thread_uri, `${canonicalSessionUri}/threads/${fork.thread_id}`);
   assert.equal(Array.isArray(fork.resources), true);
-  assert.deepEqual(fork.resources.filter((resource) => resource.owner_reference), [],
-    "请求未选择 live owner 时终态响应不能附带额外 owner receipt");
+  assert.deepEqual(fork.resources, [], "没有附件的分支不应隐式复制运行资源");
   forkThreadId = fork.thread_id;
   forkThreadUri = fork.thread_uri;
   await forkDeadline.complete();

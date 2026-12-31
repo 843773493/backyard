@@ -1049,6 +1049,11 @@ message ThreadExecutionControlDTO {
   optional string composer_operation_id = 13;
   optional ThreadInterruptReceiptDTO interrupt_receipt = 14;
   optional string pause_id = 15;
+  // 仅由本次执行的暂停门提供。缺失表示当前观察无法确认。
+  optional bool model_in_flight = 16;
+  optional int32 tools_in_flight = 17;
+  optional int64 paused_duration_ms = 18;
+  optional string paused_at = 19;
 }
 
 message JobDTO {
@@ -2822,31 +2827,20 @@ message SessionForkGoalSelection {
 }
 
 message SessionForkResourceChoice {
-  optional string resource_uri = 1;
+  string resource_uri = 1;
   string action = 2;
-  optional SessionForkOwnerReference owner_reference = 3;
-}
-
-message SessionForkOwnerReference {
-  string kind = 1;
-  string resource_id = 2;
-  string workspace_id = 3;
-  // attach 的 CAS 预期版本，必须为正数并与当前 owner revision 匹配。
-  int64 expected_revision = 4;
+  reserved 3;
+  reserved "owner_reference";
 }
 
 message SessionForkResourceResult {
-  optional string resource_uri = 1;
+  string resource_uri = 1;
   string action = 2;
   string availability = 3;
   optional string target_uri = 4;
   optional string reason = 5;
-  optional SessionForkOwnerReference owner_reference = 6;
-  optional WorkspaceResourceDTO owner_resource = 7;
-  // 本次 attach 的历史提交事实；当前可用性仍由 owner_resource 核实。
-  optional string operation_state = 8;
-  // 本次 attach 的历史提交 revision；尚未提交时省略，当前 owner 版本见 owner_resource.owner_revision。
-  optional int64 committed_revision = 9;
+  reserved 6 to 9;
+  reserved "owner_reference", "owner_resource", "operation_state", "committed_revision";
 }
 
 message SessionForkExportReleaseDTO {
@@ -2897,8 +2891,8 @@ message SessionForkSourcePointDTO {
   repeated SessionForkResourceSourceDTO resources = 9;
   string resource_mode = 10;
   string resource_anchor_mode = 11;
-  // 当前工作区领域 owner 的实时投影，不属于冻结历史快照。
-  repeated WorkspaceResourceDTO live_resources = 12;
+  reserved 12;
+  reserved "live_resources";
   string source_agent_id = 13;
   optional string anchor_kind = 14;
   optional string anchor_preview = 15;
@@ -3355,7 +3349,8 @@ message ResourceNavigationRequest {
   repeated ResourceNavigationReadRule read_rules = 17;
   uint32 response_envelope_bytes = 18;
   uint32 response_uri_prefix_bytes = 19;
-  // 来源端读取规则的 URI 基准；只保留匹配身份，不改变目标或授予能力。
+  // 来源 owner 签出的确切版本，仅限支持版本绑定的资源。
+  optional string binding_revision = 20;
 }
 
 message ResourceNavigationReadRule {
@@ -3427,6 +3422,7 @@ message ResourceNavigationResultDTO {
   map<string, uint32> skip_counts = 17;
   repeated string skip_examples = 18;
   optional uint32 effective_depth = 19;
+  optional string binding_revision = 20;
 }
 
 message ResourceNavigationCountDTO {
@@ -3458,18 +3454,17 @@ message ResourceNavigationMatchDTO {
 }
 
 message WorkspaceResourceDTO {
+  reserved 6, 10, 11;
+  reserved "thread_associations", "unattached_since", "reclaim_at";
   string resource_id = 1;
   string workspace_id = 2;
   string kind = 3;
   string retention_scope = 4;
   ResourceThreadRef source_thread = 5;
-  repeated ResourceThreadRef thread_associations = 6;
   // owner 持久化的传输授权版本，用于版本校验，并与外部 transport_owner_revision 对账。
   uint64 owner_revision = 7;
   string status = 8;
   string reconciliation_status = 9;
-  optional string unattached_since = 10;
-  optional string reclaim_at = 11;
   repeated string available_actions = 12;
   google.protobuf.Struct metadata = 13;
   string created_at = 14;
@@ -3483,11 +3478,11 @@ message WorkspaceResourceListDTO {
 }
 
 message TerminalResourceCreateRequest {
-  // 工作区级创建可省略来源；临时资源须提供 Session。
+  // 工作区级创建省略来源；临时资源须提供 Session。
   optional string session_id = 1;
   optional string thread_id = 2;
   string retention_scope = 3;
-  string title = 4;
+  optional string title = 4;
   optional string cwd_relative = 5;
   optional uint32 cols = 6;
   optional uint32 rows = 7;
@@ -3502,7 +3497,8 @@ message TerminalAppearanceRequest {
 
 message WorkspaceResourceCommandRequest {
   uint64 expected_revision = 1;
-  optional ResourceThreadRef thread = 2;
+  reserved 2;
+  reserved "thread";
 }
 
 message ResourceTransportGrantDTO {
@@ -3529,7 +3525,8 @@ message BrowserResourceCreateRequest {
 
 message BrowserResourceOperationRequest {
   uint64 expected_revision = 1;
-  optional ResourceThreadRef thread = 2;
+  reserved 2;
+  reserved "thread";
   string action = 3;
   google.protobuf.Struct payload = 4;
 }
@@ -3859,6 +3856,12 @@ message TraceEventDTO {
   string thread_id = 15;
 }
 
+message TurnActivityCountsDTO {
+  int64 tool_count = 1;
+  int64 reasoning_count = 2;
+  int64 subcall_count = 3;
+}
+
 message TurnActivityStatsDTO {
   // 由历史 owner 按 Turn acceptance 到 terminal 计算整数毫秒；进行中或无统计投影时为空。不使用消息投影时间或累计工具耗时，生命周期时刻必须合法、带时区且不倒退。
   optional int64 duration_ms = 1;
@@ -3867,6 +3870,9 @@ message TurnActivityStatsDTO {
   optional int64 first_item_sequence = 3;
   // 所属 rollout 中已选 activity 成员的物理 item_sequence 最大值；空 activity 为空，不表示连续成员区间或跨副本稳定身份。
   optional int64 last_item_sequence = 4;
+  // 同一历史读快照中的逻辑计数，未请求活动时可以缺省。分组仅返回本窗口涉及的组首。
+  optional TurnActivityCountsDTO counts = 5;
+  map<string, TurnActivityCountsDTO> groups = 6;
 }
 
 message TurnAttachmentDTO {
@@ -4157,6 +4163,7 @@ message TurnHistoryPageDTO {
 }
 
 message InternalExecutionHistoryDTO {
+  map<string, TurnActivityCountsDTO> groups = 16;
   repeated TurnHistoryGapDTO history_gaps = 15;
   string execution_id = 1;
   string job_id = 2;

@@ -26,7 +26,6 @@ import { createManagementTargetLifecycle } from '../workspace/managementTarget.j
 import { WorkspacePanelSurface } from './workspacePanelView.js';
 import type { WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
-import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 
 export class WorkspacePanel extends ViewPane {
   private surface?: WorkspacePanelSurface;
@@ -45,7 +44,6 @@ export class WorkspacePanel extends ViewPane {
     @INotificationService private readonly notifications: INotificationService,
     @ICommandService private readonly commands: ICommandService,
     @ILogService private readonly log: ILogService,
-    @IQuickInputService private readonly quickInput: IQuickInputService,
   ) {
     super(options, keybindings, menus, configuration, contexts, views, instantiation, opener, themes, hover);
     this._register(this.onDidChangeBodyVisibility(visible => this.surface?.setVisible(visible)));
@@ -55,7 +53,7 @@ export class WorkspacePanel extends ViewPane {
     super.renderBody(container);
     container.style.height = '100%';
     this.surface = new WorkspacePanelSurface(container, this.editors, this.id, this.isBodyVisible(), this.notifications, this.commands,
-      { menus: this.menus, instantiation: this.instantiation, quickInput: this.quickInput },
+      { menus: this.menus, instantiation: this.instantiation },
       this.hoverService, this.themes.getColorTheme(), message => this.log.error(message));
     if (this.id === workspaceTerminalViewId) this.registerTerminalDrop();
   }

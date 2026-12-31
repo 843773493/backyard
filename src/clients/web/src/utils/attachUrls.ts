@@ -1,4 +1,3 @@
-import type { ResourceThreadRef } from "../api/workspaceResources";
 import { workspaceRequestTargetFromKey, type WorkspaceRequestSelection } from "../api/workspaceIdentity";
 
 export type AttachResourceKind = "terminal" | "browser";
@@ -8,7 +7,6 @@ export function buildGatewayAttachUrl(
   workspaceId: WorkspaceRequestSelection,
   resourceId: string,
   embedded = false,
-  thread?: ResourceThreadRef,
 ): string {
   if (!workspaceId) {
     throw new Error("打开后台连接需要 workspace_id");
@@ -24,10 +22,6 @@ export function buildGatewayAttachUrl(
     url.searchParams.set("gateway_connection_id", target.gateway_connection_id);
   }
   url.searchParams.set(kind === "terminal" ? "terminalId" : "browserId", resourceId);
-  if (thread) {
-    url.searchParams.set("sessionId", thread.session_id);
-    url.searchParams.set("threadId", thread.thread_id);
-  }
   if (embedded) {
     url.searchParams.set("embedded", "1");
   }

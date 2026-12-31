@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 
 from app.agents.instruction_producers import (
+    instruction_producer_descriptor,
     register_instruction_producer,
     runtime_instruction_producers,
 )
@@ -20,8 +21,12 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from app.services.infrastructure.rollout_context.runtime import prefix_compiler
+from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
+    ContextSourceOwnerKey,
+)
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceDescriptor,
+    ContextSourceManager,
 )
 from tests.integration.backend.sessions.rollout_context.test_context_production_prefix import (
     production_context as production_context,  # noqa: PLC0414 - 经过真实准入与 seal
@@ -147,10 +152,7 @@ def test_v3_prefix_receives_guide_before_first_v4_update(production_context, mon
         agent_id="default", content="Agent 说明", config_revision="config:1",
         provider_candidates=(("primary", "model"),), runtime_identity_description="",
     )
-    manager.register(ContextSourceDescriptor(
-        source_id=guide.source_id, source_kind=guide.source_kind, name=guide.name, description=guide.name,
-        internal_locator="instruction-producer://R10", root_placement="root_eligible",
-    ), tracking_status="tracked")
+    manager.register(instruction_producer_descriptor(guide), tracking_status="tracked")
     manager.observe(guide.source_id, "旧来源说明继续解释 V3", revision="guide:3").require_tracked()
     compile_root = prefix_compiler.compile_root_item
 
@@ -178,3 +180,87 @@ def test_v3_prefix_receives_guide_before_first_v4_update(production_context, mon
         snapshot = cold.get_context_assembly(session, thread, assembly_id=updated["assembly_id"])
         projected = cold.project_context_plan_for_dispatch(session, thread, snapshot.as_sealed_plan(), target_format="chat_completions")
         assert projected.messages == updated["messages"]
+
+
+@pytest.mark.parametrize("production_context", [False], indirect=True)
+@pytest.mark.parametrize("target_format", ["chat_completions", "responses"])
+def test_ordinary_sources_recover_only_changed_positions(production_context, target_format, monkeypatch):
+    saver, session, thread, _connection, manager, prepare = production_context
+    owner = ContextSourceOwnerKey(session, thread)
+    kinds = ("agent_instructions", "runtime_identity", "channel_rules", "channel_bindings", "todo-list",
+             "filesystem-rules", "compact-tool-usage", "persistent_task_policy", "unknown_fixture")
+    descriptors = tuple(ContextSourceDescriptor(
+        source_id=f"fixture:{kind}", source_kind=kind, name=kind, description=kind, internal_locator=kind,
+        root_placement="tail_only" if kind.startswith("channel") else "root_eligible",
+    ) for kind in kinds)
+    with pytest.raises(ValueError, match="unknown_fixture.*冻结版本"):
+        replace(descriptors[-1], read_frozen=None)
+
+    def publish(current, descriptor, revision, value):
+        current.register(descriptor, tracking_status="tracked")
+        current.observe(descriptor.source_id, f"{descriptor.name}\n{value}\n", revision=revision).require_tracked()
+
+    for descriptor in descriptors:
+        publish(manager, descriptor, "version-a", "A")
+    original = prepare("common-1", target_format=target_format)["snapshot"]
+    original_bytes = canonical_json_bytes(original.to_dict())
+    calls = []
+    read = saver.read_applied_resource_sources
+
+    def capture(*args, **kwargs):
+        calls.append(kwargs["source_id"])
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(saver, "read_applied_resource_sources", capture)
+    cold = ContextSourceManager(owner=owner, control_state_port=saver)
+    for descriptor in descriptors:
+        publish(cold, descriptor, "version-a", "A")
+    unchanged = prepare("common-2", source_manager=cold, target_format=target_format)["snapshot"]
+    assert not calls
+    assert unchanged.seal_binding.prefix.state.frames == original.seal_binding.prefix.state.frames
+    cold = ContextSourceManager(owner=owner, control_state_port=saver)
+    for descriptor in descriptors:
+        publish(cold, descriptor, "internal-b", "A")
+    same = prepare("common-3", source_manager=cold, target_format=target_format)["snapshot"]
+    assert sorted(calls) == sorted(d.source_id for d in descriptors)
+    assert same.seal_binding.prefix.state.frames == original.seal_binding.prefix.state.frames
+    saver.register_model_call(session, thread_id=thread, execution_id=same.execution_id,
+                              model_call_id=same.model_call_id, attempt=1, provider="production-provider",
+                              assembly_id=same.assembly_id, dispatch_state="dispatched")
+    saver.update_model_call_outcome(session, thread_id=thread, model_call_id=same.model_call_id,
+                                    outcome="completed", dispatch_state="completed", provider_received=True)
+    calls.clear()
+    cold = ContextSourceManager(owner=owner, control_state_port=saver)
+    for descriptor in descriptors:
+        publish(cold, descriptor, "observed-only", "B")
+        publish(cold, descriptor, "applied-c", "C")
+    for _ in range(2):
+        prepare("common-4", source_manager=cold, target_format=target_format, freeze_only=True)
+    result = prepare("common-4", source_manager=cold, target_format=target_format)
+    assert sorted(calls) == sorted(d.source_id for d in descriptors)
+    frames = result["snapshot"].seal_binding.prefix.state.frames
+    before = len(original.seal_binding.prefix.state.frames)
+    assert frames[:before] == original.seal_binding.prefix.state.frames
+    blocks = [block for frame in frames[before:] for block in parse_source_blocks(frame.content)]
+    assert len(blocks) == len(descriptors)
+    for descriptor in descriptors:
+        block, = (item for item in blocks if item.source_identity == descriptor.source_id)
+        assert (block.operation, block.representation) == ("update", "unified_diff")
+        assert apply_source_unified_diff(f"{descriptor.name}\nA\n", block.body) == f"{descriptor.name}\nC\n"
+    assert canonical_json_bytes(original.to_dict()) == original_bytes
+
+    # 同批包含已在内存复用、同版本冷装和必须定向回取的未具名来源。
+    calls.clear()
+    mixed = ContextSourceManager(owner=owner, control_state_port=saver)
+    for descriptor in descriptors[:-1]:
+        publish(mixed, descriptor, "applied-c", "C")
+    publish(mixed, descriptors[0], "observed-d", "D")
+    publish(mixed, descriptors[-1], "observed-d", "D")
+    last = prepare("common-5", source_manager=mixed, target_format=target_format)["snapshot"]
+    assert calls == [descriptors[-1].source_id]
+    updates = [block for frame in last.seal_binding.prefix.state.frames[len(frames):]
+               for block in parse_source_blocks(frame.content)]
+    assert {block.source_identity for block in updates} == {descriptors[0].source_id, descriptors[-1].source_id}
+    for block in updates:
+        name = block.source_identity.removeprefix("fixture:")
+        assert apply_source_unified_diff(f"{name}\nC\n", block.body) == f"{name}\nD\n"

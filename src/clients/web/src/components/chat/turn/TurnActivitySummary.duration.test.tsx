@@ -1,33 +1,64 @@
 import { expect, test } from "bun:test";
-import { formatActivityDuration } from "./TurnActivitySummary";
+import React from "react";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { TranscriptTestView } from "../../../tests/fixtures/transcriptView";
+import { formatActivityDuration, ProcessActivity } from "./TurnActivitySummary";
 
-test("耗时按 3 位有效数字逐档进位，单位切换和跳字不改变数值字符数", () => {
-  expect(formatActivityDuration(null)).toBe("耗时 —");
-  expect(formatActivityDuration(undefined)).toBe("耗时 —");
-  // 毫秒整数保 3 位以内的有效数字，从 1 秒起补足 3 位。
-  expect(formatActivityDuration(600)).toBe("耗时 600ms");
-  expect(formatActivityDuration(1_000)).toBe("耗时 1.00s");
-  expect(formatActivityDuration(3_450)).toBe("耗时 3.45s");
-  expect(formatActivityDuration(7_100)).toBe("耗时 7.10s");
-  expect(formatActivityDuration(9_900)).toBe("耗时 9.90s");
-  expect(formatActivityDuration(10_000)).toBe("耗时 10.0s");
-  expect(formatActivityDuration(16_000)).toBe("耗时 16.0s");
-  expect(formatActivityDuration(59_900)).toBe("耗时 59.9s");
-  // 60 秒起换成分，60 分起换成时，24 时起换成天。
-  expect(formatActivityDuration(60_000)).toBe("耗时 1.00m");
-  expect(formatActivityDuration(90_000)).toBe("耗时 1.50m");
-  expect(formatActivityDuration(599_400)).toBe("耗时 9.99m");
-  expect(formatActivityDuration(3_600_000)).toBe("耗时 1.00h");
-  expect(formatActivityDuration(3_660_000)).toBe("耗时 1.02h");
-  expect(formatActivityDuration(86_400_000)).toBe("耗时 1.00d");
-  expect(formatActivityDuration(172_800_000)).toBe("耗时 2.00d");
-  // 取整后越界直接进下一档，不出现 60.0s、60.0m、24.0h。
-  expect(formatActivityDuration(59_960)).toBe("耗时 1.00m");
-  expect(formatActivityDuration(3_599_600)).toBe("耗时 1.00h");
-  expect(formatActivityDuration(86_399_600)).toBe("耗时 1.00d");
-  // 进位改变有效数字档位时按新档位取整，不出现 10.00s。
-  expect(formatActivityDuration(9_999)).toBe("耗时 10.0s");
-  expect(formatActivityDuration(599_960)).toBe("耗时 10.0m");
-  // 小数毫秒取整后再分档，避免出现 0.5ms 这类小数毫秒。
-  expect(formatActivityDuration(999.6)).toBe("耗时 1.00s");
+test("摘要只展示两个相邻时间单位，次级单位补零，不提前跨档", () => {
+  for (const [ms, text] of [
+    [350, "350ms"], [1_000, "1.0s"], [1_234, "1.2s"], [26_397, "26.3s"],
+    [59_999, "59.9s"], [60_000, "1m00s"], [74_000, "1m14s"], [755_000, "12m35s"],
+    [3_599_999, "59m59s"], [3_600_000, "1h00m"], [4_980_000, "1h23m"],
+    [86_399_999, "23h59m"], [86_400_000, "1d00h"], [219_600_000, "2d13h"],
+  ] as const) expect(formatActivityDuration(ms)).toBe(`耗时 ${text}`);
+});
+
+test("执行中按起点对齐下一次刷新，恢复可见时追上，结束后使用后端耗时并释放时钟", () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const original = { setTimeout, clearTimeout, now: Date.now };
+  const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  let now = 323;
+  let tick: (() => void) | undefined;
+  let delay = 0;
+  let renderer: ReactTestRenderer | undefined;
+  const view = (settled: boolean) => <TranscriptTestView>
+    <ProcessActivity process={{kind:"turn", id:"duration"}} groups={[]} settled={settled}
+      startedAt={new Date(0).toISOString()} stats={{duration_ms: settled ? 74_000 : null}} showRawDetails={false} />
+  </TranscriptTestView>;
+  const check = (text: string, next: number) => {
+    expect(JSON.stringify(renderer!.toJSON())).toContain(`耗时 ${text}`);
+    expect(delay).toBe(next);
+  };
+  try {
+    Object.defineProperty(globalThis, "document", { configurable: true, value: page });
+    Date.now = () => now;
+    Object.defineProperty(globalThis, "setTimeout", { value: (callback: () => void, ms: number) => {
+      tick = callback; delay = ms; return 1;
+    } });
+    Object.defineProperty(globalThis, "clearTimeout", { value: () => { tick = undefined; } });
+    act(() => { renderer = create(view(false)); });
+    check("323ms", 27);
+    now = 1_339;
+    act(() => tick!());
+    check("1.3s", 61);
+    now = 1_400;
+    act(() => tick!());
+    check("1.4s", 100);
+    page.visibilityState = "hidden";
+    act(() => { page.dispatchEvent(new Event("visibilitychange")); });
+    expect(tick).toBeUndefined();
+    now = 75_234;
+    page.visibilityState = "visible";
+    act(() => { page.dispatchEvent(new Event("visibilitychange")); });
+    check("1m15s", 766);
+    act(() => { renderer!.update(view(true)); });
+    expect(tick).toBeUndefined();
+    expect(JSON.stringify(renderer!.toJSON())).toContain("耗时 1m14s");
+  } finally {
+    act(() => renderer?.unmount());
+    Date.now = original.now;
+    Object.assign(globalThis, { setTimeout: original.setTimeout, clearTimeout: original.clearTimeout });
+    if (previous) Object.defineProperty(globalThis, "document", previous);
+    else Reflect.deleteProperty(globalThis, "document");
+  }
 });

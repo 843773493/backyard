@@ -4,7 +4,7 @@ import asyncio
 import inspect
 import json
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, nullcontext
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
@@ -16,6 +16,11 @@ from backyard_plugin_sdk.lifecycle import LifetimeHandle, LifetimeScope
 from app.core.failures import failure_detail
 from app.core.filesystem import atomic_write
 from app.core.shielded_cleanup import run_sync_shielded
+from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
+from app.domain.itemized.identity.tool_call_identity import (
+    provider_tool_call_id,
+    scoped_tool_call_id,
+)
 
 if TYPE_CHECKING:
     from app.domain.itemized.execution_admission import ExecutionAdmission
@@ -164,14 +169,34 @@ MODEL_CALL_REPLACED_EVENT = "backyard_model_call_replaced"
 
 @dataclass(slots=True)
 class ModelResponseBoundary:
-    """本次模型响应结算与整批准入的短期交接，不保存输入或恢复状态。"""
+    """协调本次模型响应的逐项采用、引导替换和最终结算，不保存输入或恢复状态。"""
 
     model_call_id: str
     started: bool = False
+    receiving: bool = True
+    adoption: asyncio.Lock = field(default_factory=asyncio.Lock)
     decision: asyncio.Future[tuple[CanonicalItemRecord, ...] | None] = field(
         default_factory=lambda: asyncio.get_running_loop().create_future(),
     )
     settled: asyncio.Future[None] = field(default_factory=lambda: asyncio.get_running_loop().create_future())
+
+
+@dataclass(slots=True)
+class AgentLoopStep:
+    """仅持有当前推理的输入引用、在途请求和已采用的调用。"""
+
+    loop_step_index: int = 1
+    assembly_id: str | None = None
+    boundary: ModelResponseBoundary | None = None
+    tool_call_ids: set[str] = field(default_factory=set)
+    # 工具在模型节点内已按原调用启动，图的 tools 节点只接续同一次执行。
+    tool_tasks: dict[str, asyncio.Future[object]] = field(default_factory=dict)
+
+    def accept_tool(self, model_call_id: str, call_id: str) -> str:
+        identity = ItemProjectionIdentity(model_call_id=model_call_id)
+        key = scoped_tool_call_id(model_call_id, provider_tool_call_id(identity, call_id))
+        self.tool_call_ids.add(key)
+        return key
 
 
 @dataclass(slots=True, eq=False)
@@ -185,11 +210,21 @@ class TurnExecutionScope:
     control_inbox: AgentControlInbox | None = field(default=None, init=False)
     # 唤醒提示。候选及替换资格由 Thread 持久输入 owner 决定。
     steering_input_available: asyncio.Event = field(default_factory=asyncio.Event, init=False)
-    model_response_boundary: ModelResponseBoundary | None = field(default=None, init=False)
+    loop_step: AgentLoopStep = field(default_factory=AgentLoopStep, init=False)
     cancellation_signal: CancellationSignal = field(init=False)
     _lifetime_scope: LifetimeScope = field(init=False)
     _active_operation: TurnExecutionScope | None = field(default=None, init=False)
     _deadline_handle: asyncio.TimerHandle | None = field(default=None, init=False)
+
+    def prepare_inference(self, tool_results: Iterable[str]) -> None:
+        """仅在原循环已核验整组工具结果、将继续推理时前进。重试共用当前步骤。"""
+        step = self.loop_step
+        if step.boundary is not None:
+            raise RuntimeError("AgentLoop 当前模型尚未结束声明，不能进入下一次推理")
+        if step.tool_call_ids:
+            if not step.tool_call_ids.issubset(tool_results):
+                raise RuntimeError("AgentLoop 当前工具批次未结清，不能进入下一次推理")
+            self.loop_step = AgentLoopStep(step.loop_step_index + 1)
 
     def __post_init__(self) -> None:
         self._lifetime_scope = LifetimeScope(
@@ -306,6 +341,7 @@ class TurnExecutionScope:
     def _release_process_state(self) -> None:
         """父 scope 直接关闭子 lifetime 时也走同一释放登记。"""
         self.cancellation_signal.close()
+        self.loop_step = AgentLoopStep(self.loop_step.loop_step_index)
         if self._deadline_handle is not None:
             self._deadline_handle.cancel()
             self._deadline_handle = None

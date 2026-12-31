@@ -35,7 +35,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceOwnerKey,
 )
 from app.services.infrastructure.rollout_history.reader import RolloutHistoryReader
-from app.services.orchestration.execution_step.stream_bindings import CanonicalItemSink
+from app.services.orchestration.execution.stream_bindings import CanonicalItemSink
 from configs.runtime import read_jsonc_object
 from tests.integration.backend.sessions.test_rollout_fork_modes import (
     _fork_request,

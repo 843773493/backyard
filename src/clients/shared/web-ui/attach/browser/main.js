@@ -1,3 +1,4 @@
+import { runtimeResourceUri } from "./resourceUri.js";
 import { attachServiceUrl, bindAttachRun, createAttachGateway } from "./serviceAddress.js";
 import { bindBrowserInputEvents } from "./browserInputEvents.js";
 import { receiveResourceAppearance } from "./shared/resourceAppearance.js";
@@ -43,6 +44,14 @@ document.documentElement.classList.toggle("embedded-browser", params.get("embedd
 const browserShell = document.querySelector(".browser-shell");
 const statusLine = document.querySelector("#status-line");
 const browserTools = document.querySelector("#browser-tools");
+const copyTabButton = document.querySelector("#copy-tab-uri");
+const copyCurrentTab = document.querySelector("#copy-current-tab-uri");
+const copyCurrentUrl = document.querySelector("#copy-current-url");
+const copyInstance = document.querySelector("#copy-browser-uri");
+const resourceOwner = { gatewayId: targetGatewayId, workspaceId };
+let requestedPageId = params.get("pageId");
+let livePages = new Set();
+let committedUrl = null;
 const browserToolsSummary = browserTools.querySelector("summary");
 const browserPages = document.querySelector("#browser-pages");
 const elementSelection = document.querySelector("#element-selection");
@@ -51,8 +60,6 @@ const attachToggle = document.querySelector("#attach-toggle");
 const attachToggleLabel = attachToggle.querySelector(".sr-only");
 const refreshStateButton = document.querySelector("#refresh-state");
 const debugToggle = document.querySelector("#debug-toggle");
-const closeBrowserButton = document.querySelector("#close-browser");
-const deleteBrowserButton = document.querySelector("#delete-browser");
 const agentLockToggle = document.querySelector("#agent-lock-toggle");
 const agentLockToggleLabel = agentLockToggle.querySelector(".sr-only");
 const elementPickerToggle = document.querySelector("#element-picker-toggle");
@@ -335,9 +342,11 @@ function updateControls() {
     && !deleted
     && !["closed", "failed", "lost", "deleted", "invalid"].includes(currentStatus);
   attachToggle.disabled = !hasBrowserId || deleted;
+  copyInstance.disabled = !ownerResource || deleted;
+  copyTabButton.disabled = copyCurrentTab.disabled = !attached || !running || !selectedTabAvailable || !livePages.has(currentActivePageId);
+  copyCurrentUrl.disabled = copyTabButton.disabled || !committedUrl;
+  document.documentElement.dataset.activePageId = copyTabButton.disabled ? "" : currentActivePageId;
   refreshStateButton.disabled = !hasBrowserId || deleted;
-  closeBrowserButton.disabled = !hasBrowserId || deleted || !running;
-  deleteBrowserButton.disabled = !hasBrowserId || deleted;
   backButton.disabled = forwardButton.disabled = reloadButton.disabled = !attached || !addressAvailable || !running;
   addressInput.disabled = !addressAvailable;
   goButton.disabled = !addressAvailable || !addressInput.value.trim();
@@ -705,6 +714,12 @@ function applyState(snapshot) {
   currentDocumentRevision = snapshot.document_revision ?? null;
   currentPreviewFile = snapshot.preview_file || null;
   setAgentAccessLocked(snapshot.agent_access_locked, snapshot.agent_lock_owner_id, snapshot.agent_lock_expires_at);
+  livePages = new Set((snapshot.pages ?? []).map(page => page.page_id));
+  committedUrl = null;
+  if (!currentPreviewFile && !snapshot.preview_reopen && URL.canParse(snapshot.url)) {
+    const url = new URL(snapshot.url);
+    if (["https:", "http:"].includes(url.protocol) && !url.username && !url.password) committedUrl = snapshot.url;
+  }
   renderBrowserTabs(snapshot);
   renderDownloads(snapshot);
   if (attached) renderRecording(snapshot.recording ?? null);
@@ -774,12 +789,44 @@ async function saveDownloadToDevice(download) {
   window.setTimeout(() => URL.revokeObjectURL(blobUrl), 30_000);
 }
 
+let menuPageId = null;
+let menuUrl = null;
+browserTools.addEventListener("toggle", () => {
+  menuPageId = browserTools.open ? currentActivePageId : null;
+  menuUrl = browserTools.open ? committedUrl : null;
+});
+
+async function copyBrowserTarget(target, pageId = currentActivePageId) {
+  try {
+    if (copyInstance.disabled || target !== "browser" && (!attached || !livePages.has(pageId))) throw new Error("该浏览器或标签页已失效");
+    if (target === "url" && (pageId !== currentActivePageId || menuUrl !== committedUrl)) throw new Error("网页地址已变化，请重新打开菜单");
+    const text = target === "url" ? menuUrl : runtimeResourceUri(resourceOwner, "browser", browserId, target === "tab" ? pageId : undefined);
+    if (!text) throw new Error("当前页面没有可复制的网页地址");
+    await collaborationUi.copyText(text);
+    if (browserTools.open) {
+      browserTools.open = false;
+      browserToolsSummary.focus();
+    }
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : String(error), true);
+  }
+}
+
+copyTabButton.addEventListener("click", () => void copyBrowserTarget("tab"));
+copyCurrentTab.addEventListener("click", () => void copyBrowserTarget("tab", menuPageId));
+copyInstance.addEventListener("click", () => void copyBrowserTarget("browser"));
+copyCurrentUrl.addEventListener("click", () => void copyBrowserTarget("url", menuPageId));
+
 function renderBrowserTabs(snapshot) {
   browserTabList.replaceChildren();
   for (const page of snapshot.pages || []) {
     const tab = document.createElement("div");
     tab.className = `browser-tab${page.active ? " is-active" : ""}`;
     tab.title = page.url || "about:blank";
+    tab.addEventListener("contextmenu", event => {
+      event.preventDefault();
+      void copyBrowserTarget("tab", page.page_id);
+    });
 
     const activate = document.createElement("button");
     activate.type = "button";
@@ -794,7 +841,8 @@ function renderBrowserTabs(snapshot) {
     const close = document.createElement("button");
     close.type = "button";
     close.className = "browser-tab-close";
-    close.title = "关闭标签页";
+    close.disabled = !persistentBrowser && livePages.size <= 1;
+    close.title = close.disabled ? "请使用实例菜单停止最后一页" : "关闭标签页";
     close.setAttribute("aria-label", `关闭 ${page.title || "标签页"}`);
     close.innerHTML = '<span class="codicon codicon-close" aria-hidden="true"></span>';
     close.addEventListener("click", () => {
@@ -905,30 +953,12 @@ function acceptOwnerResource(resource) {
   return snapshot;
 }
 
-function transportThread() {
-  const sessionId = params.get("sessionId");
-  const threadId = params.get("threadId");
-  if (Boolean(sessionId) !== Boolean(threadId)) throw new Error("Browser 传输 Thread 参数不完整");
-  if (ownerResource.retention_scope === "thread" && !threadId) {
-    throw new Error("临时浏览器连接缺少明确的 Thread；请从关联资源入口打开");
-  }
-  return sessionId ? { session_id: sessionId, thread_id: threadId } : undefined;
-}
 
 async function refreshAfterFailure(error) {
   let message = error instanceof Error ? error.message : String(error);
   try { await loadSnapshot(); }
   catch (refreshError) { message += `；刷新失败: ${refreshError.message}`; }
   setStatus(message, true);
-}
-
-async function ownerCommand(action) {
-  try {
-    await loadSnapshot();
-    acceptOwnerResource(await ownerRequest(`/${action}`, { expected_revision: ownerResource.owner_revision }));
-  } catch (error) {
-    await refreshAfterFailure(error);
-  }
 }
 
 async function loadSnapshot() {
@@ -1107,7 +1137,7 @@ async function attach() {
       return;
     }
     grant = await ownerRequest("/transport-grant", {
-      expected_revision: resource.owner_revision, thread: transportThread(),
+      expected_revision: resource.owner_revision,
     }, controller.signal);
     if (attachRequest !== controller) return;
     url = new URL(backendWsUrl(grant.service));
@@ -1163,17 +1193,25 @@ async function attach() {
       attached = true;
       setAttachButtonMode("attached");
       applyState(message.state);
+      if (requestedPageId) {
+        const pageId = requestedPageId;
+        requestedPageId = null;
+        if (!livePages.has(pageId)) setStatus("目标标签页已失效，请重新选择", true);
+        else if (pageId !== currentActivePageId) command("activatePage", { pageId });
+      }
+      // 连接完成前用户可能已经转去搜索、菜单或另一编辑器，迟到回执不能抢焦点。
+      const focusOnAttach = document.hasFocus() && document.activeElement === document.body;
       if (pendingNavigationUrl) {
         const targetUrl = pendingNavigationUrl;
         pendingNavigationUrl = null;
         addressInput.value = targetUrl;
         command("goto", { url: targetUrl });
         setStatus(`正在打开 ${shortUrlLabel(targetUrl)}`);
-        addressInput.focus({ preventScroll: true });
-      } else if (message.state.url === "about:blank") {
+        if (focusOnAttach) addressInput.focus({ preventScroll: true });
+      } else if (focusOnAttach && message.state.url === "about:blank") {
         addressInput.focus({ preventScroll: true });
         addressInput.select();
-      } else {
+      } else if (focusOnAttach) {
         keyboardTarget.focus({ preventScroll: true });
       }
       return;
@@ -1392,7 +1430,7 @@ async function requestRecording(button) {
   updateControls();
   try {
     const result = await ownerRequest("/browser-operation", {
-      expected_revision: ownerResource.owner_revision, thread: transportThread(),
+      expected_revision: ownerResource.owner_revision,
       action: "recording", payload: {
         command: button.dataset.recordingAction,
         ...browserTabTarget(),
@@ -1464,8 +1502,6 @@ handleBrowserShortcut = createBrowserShortcuts({
 });
 
 bindBrowserToolbarEvents({
-  browserId,
-  ownerCommand,
   attachToggle,
   refreshStateButton,
   backButton,
@@ -1473,11 +1509,6 @@ bindBrowserToolbarEvents({
   reloadButton,
   addressInput,
   urlForm,
-  closeBrowserButton,
-  deleteBrowserButton,
-  confirmDelete: () => window.confirm(persistentBrowser
-    ? "确认删除此工作区的 Chromium 资料？已保存的登录状态、密码和扩展将被删除。"
-    : `确认删除浏览器页面 ${browserId}？删除后不可再连接。`),
   isAttached: () => attached,
   attach,
   detach,
@@ -1735,7 +1766,7 @@ window.addEventListener("message", (event) => {
     else if (typeof presentation.uri === "string" && attached && ownerResource) {
       void ownerRequest("/browser-operation", {
         expected_revision: ownerResource.owner_revision,
-        thread: transportThread(), action: "open-html", payload: { uri: presentation.uri, ...pendingHtmlTarget },
+        action: "open-html", payload: { uri: presentation.uri, ...pendingHtmlTarget },
       }).catch(refreshAfterFailure);
     }
     return;
@@ -1863,7 +1894,7 @@ async function requestAgentLock(locked) {
   try {
     await loadSnapshot();
     const result = await ownerRequest("/browser-operation", {
-      expected_revision: ownerResource.owner_revision, thread: transportThread(),
+      expected_revision: ownerResource.owner_revision,
       action: "agent-lock", payload: { locked, owner_id: participantId },
     });
     acceptOwnerResource(result.browser);
@@ -1922,7 +1953,7 @@ async function connectNativeWindow() {
       throw new Error("持久 Chromium 已停止。请从工作区 Browser 面板显式打开。");
     }
     const grant = await ownerRequest("/transport-grant", {
-      expected_revision: resource.owner_revision, thread: transportThread(),
+      expected_revision: resource.owner_revision,
     }, controller.signal);
     const url = new URL(backendWsUrl(grant.service));
     url.searchParams.set("presentation", "native");

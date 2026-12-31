@@ -100,7 +100,7 @@ def test_retry_chain_rejects_changed_dispatch_evidence(production_context, damag
         saver.register_model_call(
             session, thread_id=thread, execution_id=snapshot.execution_id, model_call_id=call_id,
             attempt=attempt, provider="marker-provider", assembly_id=assembly_id,
-            retry_of_model_call_id=previous, dispatch_state="dispatched",
+            previous_model_call_id=previous, dispatch_state="dispatched",
         )
         if attempt < 3:
             saver.update_model_call_outcome(
@@ -148,7 +148,7 @@ def test_context_markers_follow_dispatched_versions_without_loading_bodies(produ
     saver.update_model_call_outcome(session, thread_id=thread, model_call_id=snapshot.model_call_id,
         outcome="failed", dispatch_state="failed")
     saver.register_model_call(session, thread_id=thread, execution_id=snapshot.execution_id,
-        model_call_id="marker-version-retry", retry_of_model_call_id=snapshot.model_call_id,
+        model_call_id="marker-version-retry", previous_model_call_id=snapshot.model_call_id,
         attempt=5, provider="marker-provider", assembly_id=snapshot.assembly_id, dispatch_state="dispatched")
 
     def forbidden(*args, **kwargs):

@@ -50,11 +50,11 @@ type ResourcePanelProps = {
     kind: SessionResourceKind,
     resourceId: string,
     action: SessionResourceAction,
-  ) => Promise<void>;
-  onOwnerControl?: (resourceId: string, action: "promote" | "detach" | "attach", thread?: ResourceThreadRef) => Promise<void>;
+  ) => Promise<void | false>;
+  onOwnerControl?: (resourceId: string, action: "promote") => Promise<void>;
   onOpenTerminalPreview: (terminalId: string) => void;
   onOpenTerminalExtension?: (terminalId: string) => void;
-  onOpenBrowserPreview: (browserId: string) => void;
+  onOpenBrowserPreview: (browserId: string, pageId?: string) => void;
   onCloseResourcePreview: (
     kind: Extract<SessionResourceKind, "terminal" | "browser">,
     resourceId: string,
@@ -193,19 +193,11 @@ function ResourcePanelForOwner({
   ) => {
     if (!mountedRef.current) return;
     const requestId = beginRequest();
-    if (action === "delete") {
-      const targetLabel = kind === "terminal"
-        ? t("resources.kind.terminal")
-        : kind === "browser"
-          ? t("resources.kind.browser")
-          : t("resources.kind.background_task");
+    if (action === "delete" && kind === "background_task") {
+      const targetLabel = t("resources.kind.background_task");
       const confirmed = await confirm({
         title: t("resources.panel.delete", targetLabel),
-        message: kind === "terminal"
-          ? t("resources.panel.deleteTerminal", resourceId)
-          : kind === "browser"
-            ? t("resources.panel.deleteBrowser", resourceId)
-            : t("resources.panel.deleteTask", resourceId),
+        message: t("resources.panel.deleteTask", resourceId),
         confirmText: t("resources.action.delete"),
         danger: true,
       });
@@ -216,10 +208,8 @@ function ResourcePanelForOwner({
     setBusyOperation({ requestId, resourceId });
     setNotice(undefined);
     setProblem("");
-    setOpenedTerminal(null);
-    setOpenedBrowser(null);
     try {
-      await onControl(kind, resourceId, action);
+      if (await onControl(kind, resourceId, action) === false) return;
       if (!isCurrentRequest(requestId)) return;
       if (action === "delete" && (kind === "terminal" || kind === "browser")) {
         await onCloseResourcePreview(kind, resourceId);
@@ -245,29 +235,29 @@ function ResourcePanelForOwner({
     }
   };
 
-  const handleCopy = (resourceId: string) => {
+  const handleCopy = (value: string) => {
     if (!mountedRef.current) return;
     const requestId = beginRequest();
     // 复制统一走 utils/clipboard 的唯一实现：Clipboard API 被拒绝、非安全上下文
     // 下兼容复制也失败时，必须在同一处给出可见原因，不能把失败静默吞掉。
-    void copyTextToClipboard(resourceId)
+    void copyTextToClipboard(value)
       .then(() => {
-        presentNotice(requestId, t("resources.panel.copied", resourceId));
+        presentNotice(requestId, t("resources.panel.copied"));
       })
       .catch((copyError: unknown) => {
         presentNotice(requestId, t("resources.panel.copyFailed"), errorMessage(copyError));
       });
   };
 
-  const handleOwnerControl = async (resourceId: string, action: "promote" | "detach" | "attach", thread?: ResourceThreadRef) => {
+  const handleOwnerControl = async (resourceId: string, action: "promote") => {
     if (!mountedRef.current || !onOwnerControl) return;
     const requestId = beginRequest();
     setBusyOperation({ requestId, resourceId });
     setNotice(undefined);
     setProblem("");
     try {
-      await onOwnerControl(resourceId, action, thread);
-      presentNotice(requestId, action === "promote" ? t("resources.panel.promoted") : t("resources.panel.associationsUpdated"));
+      await onOwnerControl(resourceId, action);
+      presentNotice(requestId, t("resources.panel.promoted"));
     } catch (cause) {
       presentNotice(requestId, t("resources.panel.manageFailed"), errorMessage(cause));
     } finally {
@@ -288,7 +278,7 @@ function ResourcePanelForOwner({
     onOpenTerminalPreview(resourceId);
     presentNotice(requestId, inlinePreview ? t("resources.panel.terminalInline") : t("resources.panel.terminalBottom"));
   };
-  const handleOpenBrowser = (resourceId: string, existingRequestId?: number) => {
+  const handleOpenBrowser = (resourceId: string, existingRequestId?: number, pageId?: string) => {
     if (!mountedRef.current) return;
     const requestId = existingRequestId ?? beginRequest();
     if (!workspaceKey) {
@@ -296,7 +286,7 @@ function ResourcePanelForOwner({
       return;
     }
     setOpenedBrowser({ requestId, resourceId });
-    onOpenBrowserPreview(resourceId);
+    onOpenBrowserPreview(resourceId, pageId);
     presentNotice(requestId, inlinePreview ? t("resources.panel.browserInline") : t("resources.panel.browserExtension"));
   };
   const createThread = currentThread?.session_id === sessionId && currentThread.thread_id
@@ -479,7 +469,7 @@ function ResourcePanelForOwner({
                               onCopy={handleCopy}
                               onOpenTerminal={handleOpenTerminal}
                               onOpenTerminalExtension={onOpenTerminalExtension}
-                              onOpenBrowser={handleOpenBrowser}
+                              workspace={workspaceKey} onOpenBrowser={(id, pageId) => handleOpenBrowser(id, undefined, pageId)}
                               onReplaceBrowser={() => handleCreateConnection("browser")}
                               extensionWindow={extensionWindow}
                             />

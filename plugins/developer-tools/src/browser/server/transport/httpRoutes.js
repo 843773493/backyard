@@ -98,12 +98,16 @@ async function runHttpOperation(request, browser, action, callback, { visible = 
       browser.assertReconciled();
     }
     assertAgentAccessAllowed(request, browser);
-    // 普通浏览器允许省略目标；一旦明确指定，入队和实际执行都须核对同一标签和代次。
-    const targeted = target && (browser.persistent || target.tab_id !== undefined || target.runtime_generation !== undefined);
-    const generation = browser.persistent ? target?.runtime_generation : target?.runtime_generation ?? browser.chromiumInstanceGeneration;
+    // 模型按不可复用的 Page 身份定位。在同一次准入中冻结代次与对象，不按焦点补页。
+    const targeted = target && (isAgentRequest(request) || browser.persistent || target.tab_id !== undefined || target.runtime_generation !== undefined);
+    const generation = isAgentRequest(request) || !browser.persistent
+      ? target?.runtime_generation ?? browser.chromiumInstanceGeneration : target?.runtime_generation;
     const entry = targeted ? browser.requireTab(target.tab_id, generation) : undefined;
     const execute = () => {
-      if (entry) browser.requireTab(entry.pageId, generation);
+      assertAgentAccessAllowed(request, browser);
+      if (entry && browser.requireTab(entry.pageId, generation) !== entry) {
+        throw Object.assign(new Error("原标签页已被替换，请重新选择"), { code: "browser_tab_stale", statusCode: 409 });
+      }
       return callback(entry);
     };
     const actor = requestActor(request);
@@ -127,9 +131,13 @@ async function runHttpOperation(request, browser, action, callback, { visible = 
     }
     const snapshot = browser.snapshot();
     const observedPageId = entry?.pageId ?? result?.created_page_id;
-    if (isAgentRequest(request) && browser.persistent && observedPageId && action !== "navigate:close_tab") {
+    if (isAgentRequest(request) && observedPageId && action !== "navigate:close_tab") {
       // 全局快照仍归资源 owner；模型另取本次目标标签的观察，不能用其他标签的弹窗代替。
-      const { page_id, title, url, pending_dialog, pending_file_chooser } = browser.viewSnapshot(snapshot, observedPageId);
+      const observed = entry ?? browser.pageEntries.get(observedPageId);
+      if (!observed) return { ...result, browser: snapshot };
+      const { pageId: page_id, title, url, pendingDialog: dialog, pendingFileChooser } = observed;
+      const pending_dialog = dialog ? { type: dialog.type, message: dialog.message, defaultValue: dialog.defaultValue } : null;
+      const pending_file_chooser = Boolean(pendingFileChooser);
       return { ...result, browser: snapshot, page_observation: { page_id, title, url, pending_dialog, pending_file_chooser } };
     }
     return { ...result, browser: snapshot };
@@ -272,15 +280,8 @@ export function createBrowserHttpServer({ plugin, manager, workspaceId, workspac
             error.statusCode = 400;
             throw error;
           }
-          const retained = payload.retained_associations;
-          if (retained != null && (!Array.isArray(retained)
-            || retained.some(value => value !== null && typeof value !== "string") || (payload.for_stop && retained.length))) {
-            const error = new Error("Browser 保留连接必须是 owner 确认的关联，停止时不得保留连接");
-            error.statusCode = 400;
-            throw error;
-          }
           await manager.syncOwnerRevision(browserId, payload.owner_revision, {
-            forStop: payload.for_stop, retainedAssociations: retained,
+            forStop: payload.for_stop, forDelete: payload.for_delete === true,
           });
           sendJson(response, 200, { data: manager.get(browserId).snapshot() });
           return;
@@ -293,7 +294,7 @@ export function createBrowserHttpServer({ plugin, manager, workspaceId, workspac
         if (request.method === "POST" && action === "transport-grant") {
           const payload = await readJson(request);
           sendJson(response, 200, { data: manager.issueTransportGrant(browserId, {
-            ownerRevision: payload.owner_revision, association: payload.association,
+            ownerRevision: payload.owner_revision,
           }) });
           return;
         }
@@ -408,7 +409,7 @@ export function createBrowserHttpServer({ plugin, manager, workspaceId, workspac
                     ? browser.viewSnapshot(browser.snapshot(), entry.pageId) : browser.activatePage(payload.tab_id);
                 }
                 if (type === "close_tab") {
-                  return browser.closePage(payload.tab_id, { agent: isAgentRequest(request) });
+                  return browser.closePage(payload.tab_id);
                 }
                 return browser.navigate(type, payload.url, entry);
               },

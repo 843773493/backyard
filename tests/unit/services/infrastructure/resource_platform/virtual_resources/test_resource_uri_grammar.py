@@ -137,7 +137,7 @@ def test_user_scope_is_in_closed_set() -> None:
 def test_resource_display_uri_rejects_unregistered_kind_and_scope() -> None:
     with pytest.raises(ResourceUriGrammarError) as excinfo:
         resource_display_uri(
-            scope="workspace", scope_id="ws-1", kind="plugins", tail_segments=("x",)
+            scope="workspace", scope_id="ws-1", kind="unknown", tail_segments=("x",)
         )
     assert excinfo.value.reason_code == "unknown_resource_kind"
     with pytest.raises(ResourceUriGrammarError) as excinfo:
@@ -276,7 +276,7 @@ def test_memory_scope_is_rejected_fail_closed() -> None:
         ("backyard://gateway2/gw-1/resources/skills/s/SKILL.md", "unknown_scope"),
         (
             "backyard://workspace/ws-1/resources/plugins/x",
-            "unknown_resource_kind",
+            "invalid_character",
         ),
         ("backyard://workspace/ws-1/resources/skills", "malformed_path"),
     ],

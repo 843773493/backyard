@@ -30,9 +30,11 @@ function liveProjection(stream: MessageStreamState) {
 }
 
 function blockCoordinate(part: TurnResponseItem): string | undefined {
-  const { model_call_id, content_block_index } = part.source;
-  if (!model_call_id || content_block_index == null || part.kind === "tool_call" || part.kind === "tool_result") return;
-  return JSON.stringify([model_call_id, content_block_index, part.kind === "final_text" ? "text" : part.kind]);
+  const { model_call_id, content_block_index, message_group } = part.source;
+  // 整条 AIMessage 先按 content 顺序拆分，再追加工具声明，正文的组内序号即原块位置。
+  const index = content_block_index ?? message_group?.ordinal;
+  if (!model_call_id || index == null || part.kind === "tool_call" || part.kind === "tool_result") return;
+  return JSON.stringify([model_call_id, index, part.kind === "final_text" ? "text" : part.kind]);
 }
 
 function historyAlias(part: TurnResponseItem): string | undefined {
@@ -122,6 +124,12 @@ function joinResponses(conversation: ConversationView, live: TurnResponseItem[],
     };
     if (part.kind !== "tool_call" && part.kind !== "tool_result") return combined;
     const tool = mergeCanonicalItem(part, combined);
+    // 交接的是声明正文。即使历史声明已完整，是否在等待执行仍由活动流的采用事件决定。
+    if (part.kind === "tool_call" && !tool.tool_execution && !tool.tool_outcome
+      && !isTerminalStatus(stream.streamStatus) && tool.status !== "failed" && tool.status !== "cancelled") {
+      tool.status = part.status;
+    }
+    if (!tool.activity_timing && part.tool_execution?.execution_completed_at) tool.activity_timing = part.activity_timing;
     // 补读正文不改变同一 Item 已提交的分支位置。按调用配对的不同载体不能沿用该位置。
     const point = part.source.fork_point;
     return point && !tool.source.fork_point && part.source.item_id === tool.source.item_id
@@ -133,17 +141,52 @@ function joinResponses(conversation: ConversationView, live: TurnResponseItem[],
   return [...previous, ...merged, ...notices, ...(stream.contextNotices?.filter(part => !knownNotices.has(part.id)) ?? [])];
 }
 
+/** 整轮与分组的统计各有自己的覆盖范围。历史与流不能靠快照序号比大小。 */
 function messageStreamActivityStats(
-  parts: TurnResponseItem[],
+  conversation: ConversationView, stream: MessageStreamState, parts: TurnResponseItem[],
 ): NonNullable<ConversationView["activityStats"]> {
-  let itemCount = 0;
-  for (const part of parts) {
-    if (ACTIVITY_PART_KINDS.has(part.kind)) itemCount += 1;
+  const history = conversation.activityStats;
+  const transferred = stream.historyHandoff;
+  const historyCurrent = history?.counts && (!transferred || (conversation.sourceViewRevision ?? -1) > transferred.view_revision
+    || conversation.sourceViewRevision === transferred.view_revision && conversation.sourceViewId === transferred.view_id);
+  if (!historyCurrent && !transferred) {
+    const visible = parts.filter(part => ACTIVITY_PART_KINDS.has(part.kind)).length;
+    return { duration_ms: null, ...history, item_count: Math.max(history?.item_count ?? 0, visible) };
   }
-  return {
-    duration_ms: null,
-    item_count: itemCount,
-  };
+
+  const baseline = historyCurrent ? history!.counts! : transferred!;
+  const counts = { tool_count: baseline.tool_count, reasoning_count: baseline.reasoning_count, subcall_count: baseline.subcall_count };
+  let itemCount = historyCurrent ? history!.item_count : transferred!.item_count;
+  // 声明先移交时，活跃结果仍与它属于同一行。只有整对释放后才进入流的累计数。
+  const closed = new Set<string>();
+  if (!historyCurrent) {
+    for (const part of parts) {
+      if (part.kind === "tool_result" && part.tool_call_id && part.source.item_id && part.status !== "running"
+          && part.source.fork_point && part.source.fork_point.view_revision <= transferred!.view_revision) {
+        closed.add(modelToolAssociationKey(part) ?? part.tool_call_id);
+      }
+    }
+  }
+  const pending = new Set<string>();
+  const represented = new Set<string>();
+  for (const part of parts) {
+    if (!ACTIVITY_PART_KINDS.has(part.kind) || part.kind === "reasoning_encrypted") continue;
+    const key = part.tool_call_id && (modelToolAssociationKey(part) ?? part.tool_call_id);
+    const point = part.source.fork_point;
+    const covered = historyCurrent
+      ? part.source.activity_group_item_id || point && point.view_revision <= (conversation.sourceViewRevision ?? -1)
+      : part.source.item_id && (!key || closed.has(key));
+    if (covered) {
+      if (key) represented.add(key);
+      continue;
+    }
+    itemCount++;
+    if (key) pending.add(key);
+    else if (part.kind === "tool_call" || part.kind === "tool_result") counts.tool_count++;
+    else counts.reasoning_count++;
+  }
+  for (const key of pending) if (!represented.has(key)) counts.tool_count++;
+  return { duration_ms: null, ...history, item_count: itemCount, counts };
 }
 
 function streamsForSession(
@@ -194,11 +237,12 @@ export function applyMessageStreamProjection(
       && TERMINAL_TURN_STATUSES.has(conversation.turnStatus);
     const startedAt = stream.startedAt ?? conversation.turnStartedAt;
     const responseItems = joinResponses(conversation, liveProjection(stream), stream);
-    const streamedStats = messageStreamActivityStats(responseItems);
-    const activityStats = conversation.activityStats
-      ? { ...conversation.activityStats, item_count: Math.max(conversation.activityStats.item_count, streamedStats.item_count) }
-      : streamedStats;
+    const activityStats = messageStreamActivityStats(conversation, stream, responseItems);
+    const started = new Set(stream.toolExecutions.map(tool => tool.tool_call_id));
     const messageStream = {
+      waitingToolCount: stream.requiresSnapshot || stream.pendingEvents.length ? undefined
+        : Object.entries(stream.toolCalls).filter(([id, call]) =>
+          call.adopted === true && call.completed_seq == null && !started.has(id)).length,
       turnStreamId: stream.turnStreamId,
       connectionStatus: stream.connectionStatus,
       streamStatus: stream.streamStatus,

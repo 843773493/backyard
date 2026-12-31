@@ -23,7 +23,6 @@ from app.core.workspace_identity import read_workspace_id
 from app.domain.itemized.execution_admission import InternalExecutionIntent
 from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
-    ItemProjectionManifest,
 )
 from app.domain.itemized.records import CanonicalItemRecord, user_input_payload
 from app.prompting import PromptSection, internal_message_factory
@@ -811,7 +810,6 @@ async def test_history_tool_selector_accepts_model_call_scoped_tool_call_id(
 async def test_history_deduplicates_final_checkpoint_reasoning_by_part_ref(
     integration_client: httpx.AsyncClient,
     integration_workspace_root_path: str,
-    history_catalog_copy: sqlite3.Connection,
     frozen_provider_prepare,
 ) -> None:
     session_id = await create_session(
@@ -845,7 +843,7 @@ async def test_history_deduplicates_final_checkpoint_reasoning_by_part_ref(
         ),
         AIMessage(
             id="assistant-tool-shared-reasoning",
-            content=[reasoning_block],
+            content="",
             response_metadata={"model_call_id": model_call_id},
             tool_calls=[
                 {
@@ -895,6 +893,16 @@ async def test_history_deduplicates_final_checkpoint_reasoning_by_part_ref(
     saver = RolloutCheckpointSaver(sessions_dir)
     thread_id = saver.forks.source.resolve_main_thread_owner(session_id).thread_id
     with _history_user_execution(frozen_provider_prepare, saver, session_id, messages[0], turn_id):
+        # 流式原件与 final 引用分别通过写入入口提交，索引身份和 JSONL 必须一致。
+        saver.append_items(session_id, (CanonicalItemRecord.create(
+            item_sequence=1, item_id="stream-shared-reasoning", semantic_kind="reasoning",
+            payload_kind="text", status="completed", payload="同一条持久 reasoning",
+            producer_ref={"producer_kind": "provider", "producer_id": model_call_id},
+            turn_id=turn_id, turn_scope="turn_member",
+            projection_identity=ItemProjectionIdentity(
+                model_call_id=model_call_id, block_id=f"{model_call_id}:block:part-shared-reasoning", block_index=0,
+            ),
+        ),), thread_id=thread_id)
         commit_fixture_output(saver, messages=messages)
         checkpoint = checkpoint_fixture("checkpoint-shared-reasoning", messages, channel_version=1)
         config = saver.put(
@@ -907,42 +915,9 @@ async def test_history_deduplicates_final_checkpoint_reasoning_by_part_ref(
 
     storage = RolloutContextStore(sessions_dir, message_codec=LangChainMessageCodec())
     with storage.storage.open_read_snapshot(session_id, thread_id) as snapshot:
-        snapshot.connection.backup(history_catalog_copy)
-        canonical_reasoning = history_catalog_copy.execute(
-            "SELECT item_sequence, projection_manifest_json FROM item_catalog "
-            "WHERE turn_id = ? AND semantic_kind = 'reasoning' "
-            "ORDER BY item_sequence LIMIT 1",
-            (turn_id,),
-        ).fetchone()
-        assert canonical_reasoning is not None
-        reasoning_sequence = int(canonical_reasoning[0])
-        reasoning_manifest = ItemProjectionManifest.from_dict(
-            json.loads(str(canonical_reasoning[1]))
-        )
-        assert reasoning_manifest.projection_identity is not None
-        reasoning_manifest = replace(reasoning_manifest, projection_identity=replace(
-            reasoning_manifest.projection_identity,
-            model_call_id=model_call_id,
-            block_id=f"{model_call_id}:block:part-shared-reasoning",
-            block_index=0,
-        ))
-        history_catalog_copy.execute(
-            "UPDATE item_catalog SET payload_kind = 'text', projection_manifest_json = ? "
-            "WHERE item_sequence = ?",
-            (
-                json.dumps(reasoning_manifest.to_dict(), ensure_ascii=False),
-                reasoning_sequence,
-            ),
-        )
-        history_catalog_copy.execute(
-            "UPDATE item_projections SET content = ? "
-            "WHERE item_sequence = ?",
-            ("同一条持久 reasoning", reasoning_sequence),
-        )
-        copied = replace(snapshot, connection=history_catalog_copy)
-        view_id = storage.storage._active_context_view_id(copied.connection, copied.checkpoint_ns)
+        view_id = storage.storage._active_context_view_id(snapshot.connection, snapshot.checkpoint_ns)
         assert view_id is not None
-        projection = storage.storage.read_turn_projections(copied, view_id, [turn_id])[turn_id]
+        projection = storage.storage.read_turn_projections(snapshot, view_id, [turn_id])[turn_id]
 
     assert [item["kind"] for item in projection["activity_items"]] == [
         "reasoning",
@@ -955,6 +930,7 @@ async def test_history_deduplicates_final_checkpoint_reasoning_by_part_ref(
         if item["kind"] == "reasoning"
     ] == ["同一条持久 reasoning"]
     assert projection["activity_stats"]["item_count"] == 3
+    assert projection["activity_stats"]["counts"] == {"tool_count": 1, "reasoning_count": 1, "subcall_count": 0}
 
 
 @pytest.mark.asyncio
@@ -1098,12 +1074,9 @@ async def test_rollout_history_around_anchor_returns_bidirectional_cursors(
     # 再加一次工具声明、一次回执，共五个语义 Item。
     assert activity_stats["item_count"] == 5
     assert activity_stats["first_item_sequence"] <= activity_stats["last_item_sequence"]
-    assert set(activity_stats) == {
-        "duration_ms",
-        "item_count",
-        "first_item_sequence",
-        "last_item_sequence",
-    }
+    assert activity_stats["counts"] == {"tool_count": 1, "reasoning_count": 2, "subcall_count": 0}
+    assert sum(group["tool_count"] for group in activity_stats["groups"].values()) == 1
+    assert sum(group["reasoning_count"] for group in activity_stats["groups"].values()) == 2
     assert all(item["items"] == [] for item in around["items"])
 
     details = await _load_history(integration_client, session_id, {
@@ -1477,6 +1450,9 @@ async def test_internal_leading_messages_do_not_create_empty_indexed_turn(
         "execution_id":admission.execution_id, "include":["internal", "activity_outline", "assistant_text"], **binding,
     })
     assert internal_outline["before_cursor"]
+    internal_entry, = internal_outline["internal_executions"]
+    group_id = internal_entry["response_items"][-1]["source"]["activity_group_item_id"]
+    assert internal_entry["groups"][group_id] == {"tool_count": 0, "reasoning_count": 300, "subcall_count": 0}
     tail_ids = {part["source"]["item_id"] for entry in internal_outline["internal_executions"] for part in entry["response_items"]}
     assert internal_items[0].item_id not in tail_ids
     assert len(tail_ids) <= 100
@@ -1793,7 +1769,7 @@ async def test_history_turn_visibility_uses_canonical_root_membership(
     ) as snapshot:
         snapshot.connection.backup(history_catalog_copy)
         mutate_view_members(history_catalog_copy, mutation)
-        copied = replace(snapshot, connection=history_catalog_copy)
+        copied = replace(snapshot, _connection=history_catalog_copy)
         view_id = history_catalog_copy.execute(
             "SELECT head_view_id FROM branches WHERE status = 'active'"
         ).fetchone()[0]
@@ -1830,7 +1806,7 @@ async def test_history_bounded_final_rejects_mismatched_canonical_pointer(
     jsonl_bytes = storage.storage.jsonl_path(session_id, thread_id=thread_id).read_bytes()
     with storage.storage.open_read_snapshot(session_id, thread_id) as snapshot:
         snapshot.connection.backup(history_catalog_copy)
-        copied = replace(snapshot, connection=history_catalog_copy)
+        copied = replace(snapshot, _connection=history_catalog_copy)
         view_id = storage.storage._active_context_view_id(copied.connection, copied.checkpoint_ns)
         assert view_id is not None
         if defect == "pointer":
@@ -1881,13 +1857,20 @@ async def test_history_job_identity_requires_canonical_last_execution(
     jsonl_bytes = jsonl_path.read_bytes()
     with storage.storage.open_read_snapshot(session_id, thread_id) as snapshot:
         snapshot.connection.backup(history_catalog_copy)
-        copied = replace(snapshot, connection=history_catalog_copy)
+        copied = replace(snapshot, _connection=history_catalog_copy)
         view_id = storage.storage._active_context_view_id(copied.connection, copied.checkpoint_ns)
         assert view_id is not None
         assert storage.storage.read_turn_projections(copied, view_id, ["job-0001"])["job-0001"]["job_id"] == "history-job:job-0001"
         mutate_view_members(history_catalog_copy, mutation)
+        # 验证纯坐标读取的归属校验；完整正文另受更早的 canonical 读取边界约束。
         with pytest.raises(RuntimeError, match=error):
-            storage.storage.read_turn_projections(copied, view_id, ["job-0001"])
+            storage.storage.read_turn_projections(copied, view_id, ["job-0001"], include=frozenset({"metadata"}), outline=True)
+        if "SET session_id=" in mutation or "SET thread_id=" in mutation:
+            with pytest.raises(ValueError, match="canonical item 的 Turn/execution 历史 owner 不一致"):
+                storage.storage.read_turn_projections(copied, view_id, ["job-0001"])
+        else:
+            with pytest.raises(RuntimeError, match=error):
+                storage.storage.read_turn_projections(copied, view_id, ["job-0001"])
     assert jsonl_path.read_bytes() == jsonl_bytes
 
 

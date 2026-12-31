@@ -45,9 +45,12 @@ class ExtensionDispatchBatch:
         dispatch = frozen.dispatch
         if (dispatch.owner_session_id, dispatch.owner_thread_id) != self._owner or dispatch.model_call_id is None:
             raise ExtensionCatalogUnavailableError("扩展目录与本次工具批次归属不一致")
-        self._model_call_id = dispatch.model_call_id
-        self._pending = pending
-        self._result = frozen if pending else None
+        if self._model_call_id == dispatch.model_call_id:
+            self._pending.update(pending)
+        else:
+            self._model_call_id = dispatch.model_call_id
+            self._pending = pending
+        self._result = frozen if self._pending else None
 
     async def prepare(
         self, *, model_call_id: str, tool_call_id: str,

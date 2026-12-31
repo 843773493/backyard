@@ -251,16 +251,18 @@ async def process_goal_work(runtime: PersistentTaskRuntime, work: GoalWork) -> N
         goal = await goals.get(work.session_id)
         if goal is None:
             return
-        recovered_job = None
-        if work.recovering:
-            running, recovered_job = await _recover_execution(runtime, goal)
-            goal = await goals.get(work.session_id)
-            if running or goal is None:
-                return
-        if work.continuation_thread(goal) is None:
+        if not work.recovering and work.continuation_thread(goal) is None:
             return
-        async with jobs.thread_input_admission(work.session_id, goal.thread_id):
-            if not await jobs.permits_idle_input(work.session_id, goal.thread_id):
+        thread_id = goal.thread_id
+        async with jobs.thread_input_admission(work.session_id, thread_id):
+            recovered_job = None
+            if work.recovering:
+                # 首次准入等待该 Thread 接管，再区分存活中的执行和已经丢失的执行。
+                running, recovered_job = await _recover_execution(runtime, goal)
+                goal = await goals.get(work.session_id)
+                if running or goal is None or work.continuation_thread(goal) != (work.session_id, thread_id):
+                    return
+            if not await jobs.permits_idle_input(work.session_id, thread_id):
                 return
             staged = goal.dispatch
             resume_dispatch = work.recovering and staged is not None and _can_recover_dispatch(staged, goal)

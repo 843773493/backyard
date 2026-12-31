@@ -110,25 +110,30 @@ def test_only_bound_host_receipts_can_offer_resource_actions():
     assert retained_ui(result_ui(mcp, None, result={**body, "preview": registration})) is None
 
 
+_TERMINAL_URI = "backyard://gateway_019b94653e71714b8d406f83ab3d2b3b/workspace/00000000-0000-4000-8000-000000000001/resources/terminal/term_0123456789abcdef0123456789abcdef"
+_TERMINAL_ID = _TERMINAL_URI.rsplit("/", 1)[1]
+
+
 @pytest.mark.parametrize(("kind", "status", "single"), [
     ("input", "interactive", False), ("input", "running", True), ("command", "success", True),
 ])
 def test_terminal_action_comes_from_bound_result_not_command_arguments(kind, status, single):
-    binding = project_tool_ui({"backyard_receipt": kind, "ui": {"presentation": "terminal"}}, {"session_id": "term_other"})
+    binding = project_tool_ui({"backyard_receipt": kind, "ui": {"presentation": "terminal"}}, {"uri": "term_other"})
     assert retained_ui(binding) == {"presentation": "terminal"}
-    result = {"terminal_id": "term_123", "status": status, "output": "不进入轻投影"}
+    result = {"uri": _TERMINAL_URI, "status": status, "output": "不进入轻投影"}
     assert retained_ui(result_ui(binding, None, result=result)) == {
-        "presentation": "terminal", "terminal": {"resource_id": "term_123", "single_command": single},
+        "presentation": "terminal", "terminal": {"resource_id": _TERMINAL_ID, "single_command": single},
     }
-    assert result_ui(binding, None, result={"terminal_id": "not-an-id"}).terminal is None
+    for invalid in ({"terminal_id": _TERMINAL_ID}, {"uri": _TERMINAL_ID}, {}, {"uri": _TERMINAL_URI.replace("terminal", "files")}):
+        assert result_ui(binding, None, result=invalid).terminal is None
 
 
 def test_failed_command_keeps_only_confirmed_terminal_exit():
     binding = project_tool_ui({"backyard_receipt": "command"}, {})
-    result = {"terminal_id": "term_123", "status": "error", "exit_code": 7}
+    result = {"uri": _TERMINAL_URI, "status": "error", "exit_code": 7}
     failure = {"status": "error", "error": {"code": "command_failed"}, "result": result}
     for value in (result, failure):
-        assert result_ui(binding, None, result=value, failed=True).terminal.resource_id == "term_123"
+        assert result_ui(binding, None, result=value, failed=True).terminal.resource_id == _TERMINAL_ID
     for code in ("tool_outcome_unknown", "permission_denied", "aborted"):
         assert result_ui(binding, None, result={**failure, "error": {"code": code}}, failed=True).terminal is None
-    assert result_ui(binding, None, result={"terminal_id": "term_123"}, failed=True).terminal is None
+    assert result_ui(binding, None, result={"uri": _TERMINAL_URI}, failed=True).terminal is None

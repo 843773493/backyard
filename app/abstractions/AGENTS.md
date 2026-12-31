@@ -21,7 +21,7 @@ app/abstractions/
 │   ├── job_event_bus.py            Job 事件发布与订阅
 │   ├── job_executor.py             Job 输入 owner 与执行状态
 │   ├── job_service.py              Job 服务调用端口
-│   ├── job_step_executor.py        Job 执行步骤端口
+│   ├── job_agent_execution_port.py        Job 调用 Agent 执行的端口
 │   ├── trace_event_sink.py         Trace 事件持久化写入端口
 │   └── turn_terminal_status.py     Turn 与工具结果终态
 ├── Agent 与协作边界

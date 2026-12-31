@@ -36,15 +36,21 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.state i
     SourceState,
 )
 
+SKILL_CATALOG = ContextSourceDescriptor(
+    source_id="instruction:skill-catalog", source_kind="skill_catalog_metadata", name="Skill catalog",
+    description="Skill catalog", internal_locator="instruction-producer://R05",
+    root_placement="root_eligible", policy_key="skill_catalog",
+)
+
 
 def skill_catalog_from_activation(
     activation: ResourceActivationSnapshotRef,
     read_payload: Callable[[ResourceActivationSnapshotRef, ResourceProvenanceRef], object],
-    *, skill_name: str | None = None, pending_source_ids: tuple[str, ...] | None = None,
+    *, skill_name: str | None = None, skill_uri: str | None = None, pending_source_ids: tuple[str, ...] | None = None,
 ) -> SkillCatalogActivationSnapshot | None:
     """新加载按生效名称选择，待封存正文按原来源选择，目录登记读取全部来源。"""
-    if skill_name is not None and pending_source_ids is not None:
-        raise ValueError("Skill 名称与待封存来源不能同时选择")
+    if sum(value is not None for value in (skill_name, skill_uri, pending_source_ids)) > 1:
+        raise ValueError("Skill 名称、资源地址与待封存来源不能同时选择")
     by_id = {binding.resource_id: binding for binding in activation.bindings if binding.resource_kind == "skill"}
     catalogs = tuple(binding for binding in by_id.values() if binding.facet == "catalog")
     if not catalogs:
@@ -89,7 +95,9 @@ def skill_catalog_from_activation(
                 raise SkillCatalogSnapshotConflict("skill-catalog-snapshot-conflict: 同来源 activation 重复")
             activation_by_uri[ref.display_uri] = ref
     selected_uris = None
-    if selected_name is not None:
+    if skill_uri is not None:
+        selected_uris = {skill_uri}
+    elif selected_name is not None:
         selected_uris = {catalog_entries[selected_name]["display_uri"]} if selected_name in catalog_entries else set()
     elif pending_source_ids is not None:
         # 同名 Skill 可能已被覆盖，只能沿原 activation 身份取回正文。
@@ -119,13 +127,13 @@ def skill_catalog_from_activation(
         } or not isinstance(metadata["name"], str) or not metadata["name"] or not isinstance(metadata["description"], str):
             raise SkillCatalogSnapshotConflict("skill-catalog-snapshot-conflict: Skill metadata 正文非法")
         body = read_payload(activation, activation_ref)
-        if not isinstance(body, Mapping) or set(body) not in ({"body"}, {"body", "plugin"}) or not isinstance(body["body"], str):
+        if not isinstance(body, Mapping) or set(body) not in ({"body"}, {"body", "plugin"}, {"body", "distribution_id"}) or not isinstance(body["body"], str):
             raise SkillCatalogSnapshotConflict("skill-catalog-snapshot-conflict: Skill activation 正文非法")
         sources[uri] = SkillCatalogBinding(
             name=metadata["name"], resource_id=activation_ref.resource_id,
             entry_identity=entry_identity, display_uri=uri,
             activation_revision=activation_ref.revision, body=body["body"],
-            description=metadata["description"],
+            description=metadata["description"], distribution_id=body.get("distribution_id"),
             plugin=PluginSkillSourceDTO.model_validate(body["plugin"]) if "plugin" in body else None,
         )
     if set(sources) != (set(activation_by_uri) if selected_uris is None else selected_uris):
@@ -142,11 +150,17 @@ def skill_catalog_from_activation(
                                           plugin_refs=frozenset(payload.get("plugin_refs", [])))
 
 
+def _skill_body(payload: object) -> str:
+    if not isinstance(payload, Mapping) or not isinstance(body := payload.get("body"), str):
+        raise SkillCatalogSnapshotConflict("Skill 可见来源正文无效")
+    return body
+
+
 def _skill_descriptor(binding: SkillCatalogBinding) -> ContextSourceDescriptor:
     return ContextSourceDescriptor(
         source_id=f"skill:{binding.entry_identity}", source_kind="skill",
         name=binding.name, description=binding.description, internal_locator=binding.display_uri,
-        resource_uri=binding.display_uri,
+        resource_uri=binding.display_uri, read_frozen=_skill_body,
     )
 
 

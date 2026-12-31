@@ -115,6 +115,7 @@ function createChild({ exitOnSignal = false } = {}) {
 function makeBaseContext(platform, timers, child) {
   const processSignals = [];
   const requestCalls = [];
+  const gatewayUrl = "http://127.0.0.1:8014";
   const context = {
     once,
     process: {
@@ -127,6 +128,9 @@ function makeBaseContext(platform, timers, child) {
     clearTimeout: timers.clearTimeout,
     queueMicrotask,
     waitForGatewayStopped: async () => {},
+    verifyInstalledWorkspace: async (url) => {
+      expect(url).toBe(gatewayUrl);
+    },
     verifyFileTransferProduct: async (_requestJson, { workspaceId }) => {
       expect(workspaceId).toBe("workspace-fixture");
     },
@@ -134,13 +138,10 @@ function makeBaseContext(platform, timers, child) {
       expect(options.workspaceId).toBe("workspace-fixture");
       return { resource_id: "browser-fixture", page_id: "page-fixture" };
     },
-    gatewayUrl: "http://127.0.0.1:8014",
+    gatewayUrl,
     headers: {},
     fetch: async (input) => {
-      if (String(input) === "http://127.0.0.1:8014/") {
-        return { ok: true, text: async () => '<div id="workbench"></div>' };
-      }
-      if (String(input).endsWith("/api/gateway/auth/local-credential")) {
+      if (String(input) === `${gatewayUrl}/api/gateway/auth/local-credential`) {
         return { ok: true, json: async () => ({ data: { token: "fixture-token" } }) };
       }
       throw new Error(`未预期的 Gateway 请求: ${String(input)}`);

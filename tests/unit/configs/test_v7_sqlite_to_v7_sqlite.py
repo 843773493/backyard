@@ -139,18 +139,45 @@ def test_insiders_134_retires_frozen_toolbar_defaults_without_granting_ui(tmp_pa
         service.validate_workspace_config()
         active = store.get_active_config_snapshot("workspace")
         assert "workbench_settings" in {tool.get("tool_id") for tool in active.payload["agents"]["default"]["tools"]["custom"]}
+        # 1.0.34 的活动快照和未应用的重启候选可以分别冻结不同发行的内置层。
+        source = "5caafe2f8cf716886b95b9aa04d5cf0d68b2aaa0:configs/workspace_inline.jsonc"
+        inline.write_bytes(subprocess.check_output(["git", "cat-file", "blob", source], timeout=10))
+        candidate = service._build_candidate_snapshot(import_sources=False)
+        baseline, generation, _, _ = service._source_baseline(candidate)
+        pending = store.create_pending_config_candidate(
+            config_domain="workspace", candidate_id="earlier-restart", idempotency_key="earlier-restart",
+            payload=candidate.to_dict(), source_baseline=baseline, candidate_digest=candidate.revision,
+            effective_digest=candidate.revision, target_generation=None, fencing_token=None, state="candidate_validated",
+            base_active_revision=active.active_revision, source_generation=generation,
+        )
+        store.update_pending_config_candidate_state(
+            config_domain="workspace", candidate_id=pending.candidate_id, expected_state="candidate_validated",
+            state="pending_restart", candidate_ref="original-restart-ref",
+        )
+        pending = store.get_pending_config_candidate(config_domain="workspace")
     schema.write_bytes(current_schema)
     options = {"backyard_home": home, "gateway_root": home / "state/gateway", "workspaces": (root,), "project_root": Path.cwd()}
     assert prepare_startup_migrations(preview=True, **options)["configuration"]["state"] == "migration_required"
     with WorkspaceStateStore(workspace_root=root) as store:
         assert store.get_active_config_snapshot("workspace") == active
+        assert store.get_pending_config_candidate(config_domain="workspace") == pending
     assert Path(prepare_startup_migrations(**options)["configuration"]["backup_root"]).is_dir()
     with WorkspaceStateStore(workspace_root=root) as store:
-        tools = store.get_active_config_snapshot("workspace").payload["agents"]["default"]["tools"]
-        assert {"workbench_settings", "workspace_management", "workbench_ui"}.isdisjoint(
-            tool.get("tool_id") for tool in tools["custom"]
-        )
-        assert tools["denylist"] == ["search_settings"]
+        migrated_active = store.get_active_config_snapshot("workspace")
+        migrated_pending = store.get_pending_config_candidate(config_domain="workspace")
+        assert migrated_pending.candidate_id == pending.candidate_id
+        assert migrated_pending.candidate_ref == pending.candidate_ref
+        assert migrated_pending.state == "pending_restart"
+        assert migrated_pending.base_active_revision == migrated_active.active_revision
+        for before, after in ((active, migrated_active), (pending, migrated_pending)):
+            expected = before.payload["agents"]["default"]["tools"]
+            tools = after.payload["agents"]["default"]["tools"]
+            retired = {"workbench_settings", "workspace_management"}
+            assert tools == {
+                **expected, "custom": [tool for tool in expected["custom"] if tool.get("tool_id") not in retired],
+            }
+            assert all(tool.get("tool_id") != "workbench_ui" for tool in tools["custom"])
+            assert after.payload["tooling"] == before.payload["tooling"]
     assert entry.read_bytes() == original
     assert "configuration" not in prepare_startup_migrations(**options)
 

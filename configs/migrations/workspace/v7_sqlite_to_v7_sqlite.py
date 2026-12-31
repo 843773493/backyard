@@ -31,11 +31,20 @@ from configs.runtime import (
 if TYPE_CHECKING:
     from app.services.infrastructure.config_service import ConfigService
 
-_INSIDERS_134_INLINE_DIGESTS = {
-    "e03390bad3862e6249f7dec08327e5419826907283569e867e11c4cd0d9afe91",
-    "e7b082e89c22ef907357856aaebcb7f9bdeed435f230e3fd524d18011725557e",
+# TODO(1.0.34-insiders): 该来源退出支持后移除旧内置工具转换。
+# 待重启候选可冻结更早的发行内置层。每组同时匹配文件字节（LF/CRLF）及持久化正文。
+_INSIDERS_134_INLINE_DOCUMENTS = {
+    # 40433e39f 的活动快照。
+    "6500bf73b30f55e0c465dff5c4c95f85ba4b04e2da8a1837489c0982e528c1c2": {
+        "e03390bad3862e6249f7dec08327e5419826907283569e867e11c4cd0d9afe91",
+        "e7b082e89c22ef907357856aaebcb7f9bdeed435f230e3fd524d18011725557e",
+    },
+    # Insiders 1.0.26（5caafe2f8）的内置配置，由 1.0.34 Home 的待重启候选保留。
+    "28c20debfe0719e6d86551824b835ce07e7ecf15ed553b4f7d852ad30f044d5d": {
+        "1a5eb42f3bffd4d5d351149db95093938ccbc4db3754d8218608bf3e4e19fee8",
+        "c0412765faf3531ea4154a656de7a264e91a7eea318f33e34d74927458eb4dbb",
+    },
 }
-_INSIDERS_134_INLINE_DOCUMENT = "6500bf73b30f55e0c465dff5c4c95f85ba4b04e2da8a1837489c0982e528c1c2"
 _RETIRED_INLINE_TOOLS = {"workbench_settings", "workspace_management"}
 
 DEV_CONFIG_SOURCE = "acd717d86b0882b348cf3653ec3399c027472726"
@@ -59,9 +68,13 @@ def has_insiders_memory_default(baseline: dict[str, object]) -> bool:
 
 def has_insiders_134_tool_defaults(baseline: dict[str, object]) -> bool:
     source = baseline.get("inline")
-    if not isinstance(source, dict) or source.get("layer") != "inline" or source.get("layer_digest") not in _INSIDERS_134_INLINE_DIGESTS:
+    if not isinstance(source, dict) or source.get("layer") != "inline":
         return False
-    if not isinstance(document := source.get("document"), dict) or config_revision(document) != _INSIDERS_134_INLINE_DOCUMENT:
+    digest = source.get("layer_digest")
+    expected = next((document for document, digests in _INSIDERS_134_INLINE_DOCUMENTS.items() if digest in digests), None)
+    if expected is None:
+        return False
+    if not isinstance(document := source.get("document"), dict) or config_revision(document) != expected:
         raise ValueError("Workspace 1.0.34 内置来源与冻结文档不一致，保留原件")
     return True
 

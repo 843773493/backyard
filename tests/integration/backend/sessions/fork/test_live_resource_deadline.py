@@ -10,8 +10,8 @@ import pytest
 from app import main
 from app.abstractions.workspace_resources import ResourceKind
 from app.container import AppContainer
-from app.schemas.internal_v2.session import SessionCreateRequest
 from app.core.resource_uri import resource_display_uri
+from app.schemas.internal_v2.session import SessionCreateRequest
 from tests.integration.backend.sessions.fork_execution_source import (
     fork_execution_message as fork_execution_message,  # noqa: PLC0414
 )

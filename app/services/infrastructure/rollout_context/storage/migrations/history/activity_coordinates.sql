@@ -1,5 +1,8 @@
 , surviving_items AS MATERIALIZED (
-    SELECT item.*, membership.logical_item_ordinal, membership.part_scope
+    SELECT item.item_id, item.turn_id, item.execution_id, item.semantic_kind, item.tool_call_id,
+        CASE WHEN item.semantic_kind='tool_result' THEN
+            json_extract(item.projection_manifest_json,'$.tool_ui.program.states') END AS subcall_states,
+        membership.logical_item_ordinal, membership.part_scope
     FROM carriers AS membership
     JOIN item_catalog AS item ON item.item_sequence=membership.item_sequence
     WHERE {survivor}
@@ -25,8 +28,7 @@
             CASE WHEN substr(item.tool_call_id,1,length(item.part_scope)+11)=item.part_scope||':tool-call:'
                 THEN substr(item.tool_call_id,length(item.part_scope)+12) ELSE item.tool_call_id END
             ELSE item.item_id END AS member_key,
-        CASE WHEN item.semantic_kind='tool_result' THEN
-            json_extract(item.projection_manifest_json,'$.tool_ui.program.states') END AS subcall_states,
+        item.subcall_states,
         CASE WHEN item.semantic_kind='assistant_output' THEN 'text'
             WHEN item.semantic_kind='reasoning' THEN reasoning.kind
             ELSE item.semantic_kind END AS kind,segmented.segment

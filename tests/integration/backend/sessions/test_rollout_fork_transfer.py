@@ -864,14 +864,14 @@ async def test_exact_tool_prefix_survives_remote_source_completion_and_target_re
                 asyncio.to_thread(target.restart_backend, "start"), "重启接收端恢复原操作",
             )
             # HTTP 就绪只表示后端可用。只读等待本项原操作，不能用重发请求驱动恢复。
-            async def wait_for_capture():
+            async def wait_for_capture(capture_key: str):
                 while True:
-                    current = _capture_record(target, copy_key)
+                    current = _capture_record(target, capture_key)
                     if current["state"] not in {"preparing", "source_captured"}:
                         return current
                     await asyncio.sleep(0.05)
 
-            recovered = await deadline.wait(wait_for_capture(), "等待接收端原切点完成恢复")
+            recovered = await deadline.wait(wait_for_capture(copy_key), "等待接收端原切点完成恢复")
             assert recovered["state"] == "materialized"
             assert recovered["snapshot_sha256"] == exported["snapshot_sha256"]
             for field in ("target_session_id", "target_thread_id", "snapshot_id", "preimage_hash"):

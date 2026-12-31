@@ -146,7 +146,6 @@ def browser_to_session_resource(
         "frozen_at": browser.get("frozen_at"),
         "discarded_at": browser.get("discarded_at"),
         "last_wake_at": browser.get("last_wake_at"),
-        "runtime_generation": browser.get("runtime_generation"),
         "stream_metrics": browser.get("stream_metrics"),
         # 只投影不含路径的显式布尔；检查点真实文件路径 MUST NOT 上浮（裁定 D-A5）。
         "checkpoint_available": bool(browser.get("checkpoint")),

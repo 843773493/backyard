@@ -15,7 +15,11 @@ from app.agents.tool_invocation_context import (
 )
 from app.container import AppContainer, WorkspaceContainerRegistry
 from app.core.execution_admission_context import execution_admission_scope
-from app.core.execution_identity import get_current_gateway_id, reset_current_gateway_id, set_current_gateway_id
+from app.core.execution_identity import (
+    get_current_gateway_id,
+    reset_current_gateway_id,
+    set_current_gateway_id,
+)
 from app.core.identifier import create_prefixed_id
 from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
 from app.core.path_utils import catalog_provider_scope

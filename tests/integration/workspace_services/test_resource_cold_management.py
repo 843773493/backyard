@@ -35,7 +35,7 @@ async def test_cold_peer_recovers_while_first_real_listing_receipt_is_pending(
 ) -> None:
     _client, root, run = resource_client
     async with (
-        workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context),
+        workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, _sid, _context),
         resource_api(container, kind) as api,
     ):
         created = []
@@ -138,7 +138,7 @@ async def test_cold_management_can_close_context_after_cancelled_recovery(
         return "\n".join(path.read_text() for path in run.artifacts_dir.glob("browser-backend-*.stderr.log"))
 
     async with (
-        workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, sid, _context),
+        workspace_tool_runtime(root, startup_mount=resource_owner_mount) as (container, _sid, _context),
         resource_api(container, "browser") as api,
     ):
         resources = []

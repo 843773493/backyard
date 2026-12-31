@@ -103,11 +103,12 @@ def test_recovery_only_opens_unsettled_thread_and_keeps_failures(directory, monk
     assert activity.pending_threads(control) == [child]
     monkeypatch.setattr(storage, "_connect", observe)
     with pytest.raises(RuntimeError, match="控制库不可写"):
-        recover_directory(storage, control, session)
+        recover_directory(storage, control, session, child)
     assert activity.pending_threads(control) == [child]
     control.connection.execute("DROP TRIGGER reject_settlement")
-    recover_directory(storage, control, session)
-    recover_directory(storage, control, session)
+    recover_directory(storage, control, session, child)
+    recover_directory(storage, control, session, child)
+    recover_directory(storage, control, session, main)
     assert opened == [child, child]
     assert activity.pending_threads(control) == []
     assert activity.current_activity(control, child)[2].turn_id == "turn-problem"
@@ -127,7 +128,7 @@ def test_directory_recovery_never_truncates_a_tail_above_a_broken_commit_chain(d
     with sqlite3.connect(storage.index_path(session, thread_id=child)) as connection:
         connection.execute("UPDATE storage_commits SET jsonl_start_offset=1 WHERE commit_id=1")
     with pytest.raises(RuntimeError, match="链断裂"):
-        recover_directory(storage, control, session)
+        recover_directory(storage, control, session, child)
     assert path.read_bytes() == original
     assert activity.pending_threads(control) == [child]
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
@@ -56,7 +57,10 @@ class SecretVault:
         if stream is None:
             return _Vault(version=VAULT_FORMAT_VERSION, items=[])
         with stream:
-            raw = stream.read()
+            return self._parse(stream.read())
+
+    @staticmethod
+    def _parse(raw: bytes) -> _Vault:
         try:
             vault = _Vault.model_validate_json(raw)
         except ValidationError:
@@ -178,6 +182,29 @@ class SecretVault:
             cipher = self._cipher()
             return {key: ResolvedSecret(revision=item.revision, value=self._open(item, cipher))
                     for key, item in selected.items()}
+
+    def project_plugin_successors(self, replacements: Mapping[SecretUse, SecretUse]) -> tuple[bytes, bytes]:
+        """离线换版生成完整密文候选。旧版本仍供原配置历史精确引用。"""
+        with self._lock, open_private_file(self.directory / "vault.json") as stream:
+            before = stream.read()
+            vault = self._parse(before)
+            cipher = self._cipher()
+            now = datetime.now(UTC).isoformat()
+            for old, new in replacements.items():
+                item = self._find(vault, old.id, old.expected_revision)
+                if (old.binding.purpose != "plugin" or old.binding.target != self.gateway_id
+                        or old.id == new.id or old.binding.package_version == new.binding.package_version
+                        or item.bindings != (old.binding,)
+                        or new.binding != old.binding.model_copy(update={
+                            "package_version": new.binding.package_version, "version": new.binding.version,
+                        })):
+                    raise PermissionError("插件凭据换版改变了原有的精确授权")
+                if any(entry.id == new.id for entry in vault.items):
+                    raise SecretConflictError("迁移目标凭据已存在，保留原件")
+                metadata = SecretMetadataDTO(id=new.id, name=item.name, purpose="plugin", bindings=(new.binding,),
+                                             revision=1, created_at=now, updated_at=now)
+                vault.items.append(self._seal(metadata, self._open(item, cipher), cipher))
+            return before, vault.model_dump_json(indent=2).encode()
 
     def release_plugin_versions(self, uses: list[SecretUse]) -> list[str]:
         """仅接受原配置 owner 已结清的精确插件版本，重复释放不影响其它记录。"""

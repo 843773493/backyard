@@ -65,7 +65,8 @@ def check_private_input_source(document: object, source_key: str) -> None:
         raise ValueError("插件凭据引用不属于当前配置来源")
 
 
-def _use(reference: PluginPrivateInputReference) -> SecretUse:
+def plugin_secret_use(reference: PluginPrivateInputReference) -> SecretUse:
+    """将配置引用转换为密钥库核验的精确用途。"""
     return SecretUse(id="sec_" + reference.version, binding=SecretBinding(
         purpose="plugin", target=reference.gateway_id, workspace_id=reference.workspace_id,
         layer=reference.source_key, package_id=reference.package_id, plugin_id=reference.plugin_id,
@@ -225,7 +226,7 @@ class PluginPrivateInputStore:
         reference = PluginPrivateInputReference(gateway_id=self.gateway_id, workspace_id=self.workspace_id,
             package_id=package_id, plugin_id=plugin_id, parameter_pointer=parameter_pointer, version=create_uuid_hex(),
             source_key=source_key, package_version=package_version)
-        use = _use(reference)
+        use = plugin_secret_use(reference)
         self.vault.create(CreateSecretRequest(id=use.id, purpose="plugin", bindings=(use.binding,),
             name=f"Plugin {plugin_id[:80]} {reference.version[:12]}",
             value=json.dumps(value.get_secret_value(), ensure_ascii=False, allow_nan=False)))
@@ -236,7 +237,7 @@ class PluginPrivateInputStore:
         """只回收当前 owner 明确释放且不被来源、活动或待应用快照引用的版本。"""
         owner = self.gateway_id, self.workspace_id
         keep = {ref.version for ref in retained if (ref.gateway_id, ref.workspace_id) == owner}
-        uses = [_use(ref) for ref in candidates
+        uses = [plugin_secret_use(ref) for ref in candidates
                 if (ref.gateway_id, ref.workspace_id) == owner and ref.version not in keep]
         return tuple(key.removeprefix("sec_") for key in self.vault.release_plugin_versions(uses)) if uses else ()
 
@@ -260,7 +261,7 @@ class PluginPrivateInputStore:
                     reference.plugin_id, reference.parameter_pointer, reference.package_version) != (
                         self.gateway_id, self.workspace_id, package_id, plugin_id, pointer, package_version):
                     raise ValueError("插件私有引用不属于当前目标、插件或参数位置")
-                use = _use(reference)
+                use = plugin_secret_use(reference)
                 try:
                     resolved = self.vault.resolve([use])[use.id]
                 except KeyError:

@@ -159,14 +159,14 @@ def retire_default_values(
     return result
 
 
-def plugin_file_references(value: object, pointer: str = "") -> Iterator[tuple[str, dict]]:
-    """1.0.23 的 Gateway 与 Workspace 插件共用同一参数引用格式。"""
+def plugin_reference_locations(value: object, kind: str, pointer: str = "") -> Iterator[tuple[str, dict]]:
+    """按参数树的实际 JSON Pointer 定位指定类型的私有引用。"""
     if isinstance(value, dict):
-        if value.get("kind") == "plugin_private_file":
+        if value.get("kind") == kind:
             yield pointer, value
         else:
             for key, child in value.items():
-                yield from plugin_file_references(child, pointer + "/" + key.replace("~", "~0").replace("/", "~1"))
+                yield from plugin_reference_locations(child, kind, pointer + "/" + key.replace("~", "~0").replace("/", "~1"))
     elif isinstance(value, list):
         for index, child in enumerate(value):
-            yield from plugin_file_references(child, f"{pointer}/{index}")
+            yield from plugin_reference_locations(child, kind, f"{pointer}/{index}")

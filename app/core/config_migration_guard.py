@@ -63,6 +63,8 @@ def require_settled_migration_journal(journal_path: Path) -> None:
                 f"--workspace {journal['workspaces'][0]!r}{option} 续跑，或加 --restore 恢复原件。"
             )
         action = journal.get("action", "migrate-runtime-config")
+        if action == "migrate":
+            raise RuntimeError("配置迁移尚未完成；停止相关服务后执行 uv run python -m configs.backyard migrate 继续。")
         raise RuntimeError(
             "控制面迁移尚未完成，禁止读取部分迁移状态；停止相关服务后执行 "
             f"uv run python -m configs.backyard {action} 继续，"

@@ -446,7 +446,8 @@ def prepare_startup_migrations(
                     f"自动升级需要用户决定配置取舍或结算未完成操作，原件未改写。\n{excerpt}\n"
                     "可用 configs.backyard migrate-runtime-config --preview 查看全部来源"
                 )
-            validate_runtime_logging_plan(plan, project_root=project_root)
+            if credentials is None or not preview:
+                validate_runtime_logging_plan(plan, project_root=project_root)
             configuration = {"state": "migration_required"} if preview else commit_runtime_logging_migration(
                 backyard_home=backyard_home, project_root=project_root, workspaces=tuple(roots),
                 gateway_sqlite_path=gateway_root / "gateway.sqlite",

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import cast
 
 from app.core.config_sources import config_revision
+from app.core.distribution_identity import load_bundled_plugin_versions
 from app.core.workspace_identity import read_workspace_id
 from app.gateway.credentials import load_or_create_gateway_id
 from app.gateway.registry import REGISTRY_SCHEMA_VERSION
@@ -28,7 +29,9 @@ from configs.maintenance.browser_checkpoints import (
     migrate_browser_checkpoints,
 )
 from configs.maintenance.private_inputs import (
+    _CHANNEL_JOURNAL,
     has_private_inputs,
+    migrate_channel_bundle_inputs,
     migrate_private_inputs,
 )
 from configs.maintenance.runtime_logging_commit import (
@@ -39,6 +42,10 @@ from configs.maintenance.runtime_logging_migration import (
     LoggingMigrationInput,
     RuntimeLoggingMigrationPlan,
     preview_runtime_logging_migration,
+)
+from configs.migrations.gateway.v6_sqlite_to_v6_sqlite import (
+    _CHANNELS_PACKAGE,
+    _channel_inputs,
 )
 from configs.runtime import read_jsonc_object
 
@@ -76,7 +83,7 @@ def _vault_evidence(
     return VaultEvidence(gateway_id, tuple(ConfigService.llm_credential_uses(consumers)))
 
 
-def migrate_credentials(
+def _migrate_legacy_credentials(
     plan: RuntimeLoggingMigrationPlan, *, backyard_home: Path, gateway_root: Path, project_root: Path,
     workspaces: tuple[Path, ...], preview: bool,
     registry: Callable[[Path], dict[str, object] | None],
@@ -157,3 +164,44 @@ def migrate_credentials(
             report["browser_checkpoints"] = checkpoints(preview=False)
     report["state"] = "completed"
     return read_plan(), report
+
+
+def migrate_credentials(
+    plan: RuntimeLoggingMigrationPlan, *, backyard_home: Path, gateway_root: Path, project_root: Path,
+    workspaces: tuple[Path, ...], preview: bool,
+    registry: Callable[[Path], dict[str, object] | None],
+) -> tuple[RuntimeLoggingMigrationPlan, dict[str, object] | None]:
+    plan, report = _migrate_legacy_credentials(
+        plan, backyard_home=backyard_home, gateway_root=gateway_root, project_root=project_root,
+        workspaces=workspaces, preview=preview, registry=registry,
+    )
+    target_version = load_bundled_plugin_versions().get(_CHANNELS_PACKAGE)
+    journal = backyard_home / "config/private-inputs-migrations" / _CHANNEL_JOURNAL
+    if not journal.exists() and (not target_version or not any(
+        next(_channel_inputs(item.payload), None) is not None for item in plan.inputs
+        if item.domain == "gateway" and item.kind in {"active", "pending"} and item.payload is not None
+    )):
+        return plan, report
+    if not target_version:
+        from app.core.config_migration_guard import require_settled_migration_journal
+
+        require_settled_migration_journal(journal)
+        return plan, report
+    gateway_id = load_or_create_gateway_id(gateway_root / "identity.json", read_only=True)
+    record = registry(gateway_root)
+    if record is None or record.get("gateway_id") != gateway_id:
+        raise ValueError("通道凭据迁移的原 Gateway 注册身份缺失或不一致，保留原件")
+
+    def read_plan() -> RuntimeLoggingMigrationPlan:
+        return preview_runtime_logging_migration(
+            backyard_home=backyard_home, project_root=project_root, workspaces=workspaces,
+            gateway_sqlite_path=gateway_root / "gateway.sqlite",
+        )
+
+    plan, result = migrate_channel_bundle_inputs(
+        plan, home=backyard_home, gateway_root=gateway_root, gateway_id=gateway_id,
+        project_root=project_root, package_version=target_version, preview=preview, read_plan=read_plan,
+    )
+    if result is not None:
+        report = {**(report or {"state": result["state"]}), "channel_bundle": result}
+    return plan, report

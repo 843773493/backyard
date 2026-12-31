@@ -5,8 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Iterator
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, closing
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -29,9 +29,7 @@ from app.gateway.secrets.vault import SecretVault
 from app.schemas.gateway.secrets import CreateSecretRequest, SecretUse
 from app.schemas.internal_v2.mcp import McpPrivateHeaderRefDTO, McpPrivateHeaderValue
 from app.services.infrastructure.config.plugin_private_inputs import (
-    _use as plugin_use,
-)
-from app.services.infrastructure.config.plugin_private_inputs import (
+    plugin_secret_use,
     validate_private_input,
 )
 from app.services.infrastructure.config.state import (
@@ -45,14 +43,19 @@ from configs.maintenance.runtime_logging_commit import (
     _database_digest,
     _digest,
     _json_bytes,
+    _lock_databases,
     _publish,
+    validate_runtime_logging_plan,
 )
 from configs.maintenance.runtime_logging_migration import (
     LoggingMigrationInput,
     RuntimeLoggingMigrationPlan,
 )
 from configs.maintenance.runtime_logging_storage import migrate_database
-from configs.migrations.gateway.v6_jsonc_to_v6_jsonc import plugin_file_references
+from configs.migrations.gateway.v6_jsonc_to_v6_jsonc import plugin_reference_locations
+from configs.migrations.gateway.v6_sqlite_to_v6_sqlite import (
+    project_channel_bundle_credentials,
+)
 from configs.migrations.workspace.v7_jsonc_to_v7_jsonc import bind_private_headers
 from configs.migrations.workspace.v7_sqlite_to_v7_sqlite import (
     verified_snapshot_revision,
@@ -61,6 +64,7 @@ from configs.plugin_parameters import PluginPrivateInputReference, plugin_parame
 from configs.plugin_versions import resolve_plugin_version
 
 _JOURNAL = ".private-inputs-migration.json"
+_CHANNEL_JOURNAL = ".channel-bundle-credentials-migration.json"
 _SOURCE_KEYS = {f"{name}.jsonc": f"{name}_mutable_override"
                 for name in ("gateway", "gateway_local", "workspace", "workspace_local")}
 
@@ -180,7 +184,7 @@ def _project(home: Path, roots: tuple[Path, ...], gateway_id: str, plan: Runtime
                         raise ValueError("MCP 私有输入版本冲突")
             for package_id, plugins in plugin_parameters(node).items():
                 for plugin_id, parameters in plugins.items():
-                    for pointer, value in plugin_file_references(parameters):
+                    for pointer, value in plugin_reference_locations(parameters, "plugin_private_file"):
                         version = value.get("version")
                         if not isinstance(version, str) or (
                             value.get("package_id"), value.get("plugin_id"), value.get("parameter_pointer"),
@@ -209,12 +213,22 @@ def _project(home: Path, roots: tuple[Path, ...], gateway_id: str, plan: Runtime
         declaration = next((entry for entry in package.manifest.plugins if entry.id == plugin.plugin_id), None)
         if declaration is None or (declaration.instance_scope == "workspace") != (plugin.workspace_id is not None):
             raise ValueError("旧插件私有输入与已安装插件声明不一致")
-        original = _original(directory / "plugins" / f"{version}.json", previous, plugin_use(plugin),
+        original = _original(directory / "plugins" / f"{version}.json", previous, plugin_secret_use(plugin),
                              schema=declaration.contributes.configuration, parameters=parameters)
         if originals.setdefault(version, original) != original:
             raise ValueError("插件私有输入版本冲突")
     if paths != {original.path for original in originals.values()}:
         raise ValueError("私有输入存在无正式配置引用的版本，请在原版核实用途，保留原件")
+    inputs = _with_projected_digests(plan, inputs, project_root=project_root, workspace_roots=by_path, home=home)
+    if any(_legacy(item.payload) or _legacy(item.source_baseline) for item in inputs):
+        raise ValueError("未知位置的旧私有输入引用，保留原件")
+    return inputs, originals
+
+
+def _with_projected_digests(
+    plan: RuntimeLoggingMigrationPlan, inputs: list[LoggingMigrationInput], *,
+    project_root: Path | None, workspace_roots: dict[Path, Path], home: Path,
+) -> list[LoggingMigrationInput]:
     digests = {}
     for index, (old, item) in enumerate(zip(plan.inputs, inputs, strict=True)):
         if item == old or item.kind != "file":
@@ -235,16 +249,14 @@ def _project(home: Path, roots: tuple[Path, ...], gateway_id: str, plan: Runtime
                 detail["layer_digest"] = digests.get(detail["layer_digest"], config_revision(detail["document"]))
         assert old.payload is not None
         if item.domain == "workspace":
-            digest = verified_snapshot_revision(item.payload, baseline, workspace_root=by_path[item.path],
+            digest = verified_snapshot_revision(item.payload, baseline, workspace_root=workspace_roots[item.path],
                 user=home / "config/workspace.jsonc", project_root=project_root, previous=(old.payload, old.digest))
         else:
             if config_revision(cast(dict, restore_environment_secret_references(old.payload))) != old.digest:
                 raise ValueError("Gateway 私有输入原快照摘要不一致，保留原件")
             digest = config_revision(cast(dict, restore_environment_secret_references(item.payload)))
         inputs[index] = replace(item, digest=digest)
-    if any(_legacy(item.payload) or _legacy(item.source_baseline) for item in inputs):
-        raise ValueError("未知位置的旧私有输入引用，保留原件")
-    return inputs, originals
+    return inputs
 
 
 def _prepare(directory: Path, plan: RuntimeLoggingMigrationPlan, inputs: list[LoggingMigrationInput],
@@ -288,7 +300,7 @@ def _prepare(directory: Path, plan: RuntimeLoggingMigrationPlan, inputs: list[Lo
 def _recover_projection(journal: MigrationJournal, plan: RuntimeLoggingMigrationPlan) -> list[LoggingMigrationInput]:
     from configs.maintenance.runtime_logging_migration import _read_database
 
-    assets = {Path(asset["path"]): asset for asset in journal["assets"]}
+    assets = {Path(asset["path"]): asset for asset in journal["assets"] if asset["kind"] != "private_file"}
     inputs = [item for item in plan.inputs if item.path not in assets]
     for path, asset in assets.items():
         after = Path(asset["after"])
@@ -433,3 +445,60 @@ def migrate_private_inputs(
         path.unlink()
         fsync_directory(path.parent)
     return {**report, "state": "completed", "backup_root": str(directory)}
+
+
+def migrate_channel_bundle_inputs(
+    plan: RuntimeLoggingMigrationPlan, *, home: Path, gateway_root: Path, gateway_id: str,
+    project_root: Path, package_version: str, preview: bool,
+    read_plan: Callable[[], RuntimeLoggingMigrationPlan],
+) -> tuple[RuntimeLoggingMigrationPlan, dict[str, object] | None]:
+    vault = SecretVault(gateway_root / "credentials/secrets", gateway_id=gateway_id)
+    vault_path = vault.directory / "vault.json"
+    journal_path = home / "config/private-inputs-migrations" / _CHANNEL_JOURNAL
+    journal = cast(MigrationJournal, json.loads(_read(journal_path))) if journal_path.exists() else None
+    if journal and journal["state"] == "completed":
+        journal = None
+    if journal:
+        if (journal["state"] not in {"prepared", "applying"}
+                or journal.get("plugin_package_version") != package_version):
+            raise ValueError("通道插件凭据存在未结算的其他制品迁移，保留原件")
+        vault_asset, = [asset for asset in journal["assets"] if asset["kind"] == "private_file"]
+        if (Path(vault_asset["path"]) != vault_path
+                or _digest(vault_path) not in (vault_asset["before_digest"], vault_asset["after_digest"])
+                or _digest(Path(vault_asset["after"])) != vault_asset["after_digest"]):
+            raise ValueError("通道凭据迁移的密文或备份已变化，保留原件")
+        inputs = _recover_projection(journal, plan)
+    else:
+        inputs, replacements = project_channel_bundle_credentials(plan.inputs, home=home, vault=vault)
+        if not replacements:
+            return plan, None
+        inputs = _with_projected_digests(plan, inputs, project_root=project_root, workspace_roots={}, home=home)
+        validate_runtime_logging_plan(replace(plan, inputs=tuple(inputs)), project_root=project_root)
+        before, after = vault.project_plugin_successors(replacements)
+    if plan.conflicts or any(not (preview and item["kind"] == "runtime") for item in plan.blockers):
+        raise ValueError("通道插件凭据迁移存在未结算配置操作或运行中的服务，保留原件")
+    candidate = replace(plan, inputs=tuple(inputs))
+    report: dict[str, object] = {"state": "migration_required", "package_version": package_version}
+    if preview:
+        return candidate, report
+    with ExitStack() as stack:
+        connections = _lock_databases([gateway_root / "gateway.sqlite"], stack)
+        if read_plan() != plan:
+            raise RuntimeError("通道插件凭据迁移期间原配置已变化，请重新预检")
+        if journal is None:
+            directory = journal_path.parent / uuid4().hex
+            directory.mkdir(parents=True, mode=0o700)
+            restrict_private_path_access(journal_path.parent, is_directory=True)
+            restrict_private_path_access(directory, is_directory=True)
+            journal = _prepare(directory, plan, inputs, connections, ())
+            journal["plugin_package_version"] = package_version
+            for name, content in (("vault.before", before), ("vault.after", after)):
+                atomic_write_private(directory / name, content)
+            journal["assets"].insert(0, {
+                "kind": "private_file", "path": str(vault_path),
+                "before": str(directory / "vault.before"), "after": str(directory / "vault.after"),
+                "before_digest": hashlib.sha256(before).hexdigest(), "after_digest": hashlib.sha256(after).hexdigest(),
+            })
+            atomic_write_private(journal_path, _json_bytes(journal))
+        _publish(journal_path, journal, connections, restore=False)
+    return read_plan(), {**report, "state": "completed", "backup_root": journal["backup_root"]}

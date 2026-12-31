@@ -27,7 +27,12 @@ from app.core.config_sources import (
     config_revision,
     read_stable_config_file,
 )
-from app.core.filesystem import fsync_directory, native_io_path, rename_entry_exclusive
+from app.core.filesystem import (
+    atomic_write_private,
+    fsync_directory,
+    native_io_path,
+    rename_entry_exclusive,
+)
 from app.core.sqlite_state import SQLiteProcessOwnership, sqlite_file_uri
 from app.core.workspace_identity import read_workspace_id
 from app.services.infrastructure.config.recovery import live_gateway_generations
@@ -75,6 +80,7 @@ class MigrationAsset(TypedDict):
 
 class MigrationJournal(TypedDict):
     action: NotRequired[str]
+    plugin_package_version: NotRequired[str]
     state: str
     workspaces: list[str]
     assets: list[MigrationAsset]
@@ -446,6 +452,8 @@ def _publish(
             if expected_digest is None:
                 path.unlink()
                 fsync_directory(path.parent)
+            elif asset["kind"] == "private_file":
+                atomic_write_private(path, content_path.read_bytes())
             else:
                 atomic_write(path, content_path.read_bytes(), 0o600)
             if _digest(path) != expected_digest:

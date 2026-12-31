@@ -181,6 +181,64 @@ try {
     }
     await expect(thread.getByText("目录已核对。", {exact:true})).toBeVisible({timeout:30000});
     await page.screenshot({path:artifact("naming-resumed.png")});
+  } else if (scenario === "actions") {
+    const target = `backyard://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/files/root/action-proof.txt`;
+    const session = await openSession("检查工作目录并提供文件下载。");
+    const { thread, sessionId } = session;
+    await send("检查工作目录并提供文件下载。", [
+      { label: "command", calls: [{ id: "run-one", name: "exec_command", arguments: {cmd: "pwd"} }] },
+      { label: "failure", calls: [{ id: "run-failed", name: "exec_command", arguments: {cmd: "exit 7"} }] },
+      { label: "download", calls: [{ id: "download-one", name: "workspace_file_transfer", arguments: {action: "request_download", target} }] },
+      { label: "done", text: "文件可以下载了。" },
+    ], session);
+    for (const phase of ["settled", "refresh"]) {
+      evidence.phase = phase;
+      if (phase === "refresh") await page.reload({waitUntil: "domcontentloaded"});
+      await expect(thread.getByText("文件可以下载了。", { exact: true })).toBeVisible({timeout: 60000});
+      const activity = thread.locator(".chat-turn-activity").first();
+      const toggle = activity.locator(":scope > .chat-process-header > .chat-thinking-toggle[aria-expanded]");
+      await expect(toggle.locator(".codicon-check")).toBeVisible();
+      if (await toggle.getAttribute("aria-expanded") === "false") await toggle.press("Enter");
+      const group = activity.locator(".chat-activity-group > button").first();
+      await expect(group).toBeVisible({timeout: 15000});
+      if (await group.getAttribute("aria-expanded") === "false") await group.press("Enter");
+      const button = activity.getByRole("button", {name: "下载 action-proof.txt", exact: true});
+      await expect(button).toBeVisible({timeout: 15000});
+      const commandRow = activity.locator(".chat-tool-row").filter({hasText: "执行命令"});
+      await expect(commandRow).toHaveCount(2);
+      for (const row of await commandRow.all()) {
+        await row.locator(".chat-tool-summary").click({button: "right"});
+        await expect(page.getByText("保留执行和输出", {exact: true}).first()).toBeVisible();
+        await page.keyboard.press("Escape");
+      }
+      const history = "/api/v1/sessions/" + sessionId + "/history";
+      const {data: tail} = await api(history, {direction: "tail"}, headers);
+      const {data: outline} = await api(history, {
+        turn_ids: [tail.items[0].turn_id], include: ["activity_outline"],
+        source_view_id: tail.source_view_id, source_view_revision: tail.source_view_revision,
+      }, headers);
+      const parts = outline.items[0].response_items.filter(part => part.kind === "tool_result");
+      const terminals = parts.filter(part => part.ui?.terminal).map(part => part.ui);
+      expect(terminals).toHaveLength(2);
+      const download = parts.find(part => part.ui?.download);
+      for (const ui of terminals) {
+        expect(ui.presentation).toBe("terminal");
+        expect(ui.terminal.single_command).toBe(true);
+      }
+      expect(download.ui.download.path).toBe(target);
+      if (phase === "settled") {
+        evidence.terminals = terminals.map(ui => ui.terminal);
+        evidence.download = download.ui.download;
+      } else {
+        expect(terminals.map(ui => ui.terminal)).toEqual(evidence.terminals);
+        expect(download.ui.download).toEqual(evidence.download);
+        expect(download.result || download.text || "").toBe("");
+        await page.screenshot({path: artifact("actions.png")});
+        const saved = page.waitForEvent("download", {timeout: 15000});
+        await button.click();
+        await (await saved).saveAs(artifact("downloaded.txt"));
+      }
+    }
   } else if (scenario === "summary") {
     const { verifyActivity } = await import("./tool_activity_summary.mjs");
     await verifyActivity({ page, openSession, send, evidence, model, endpoint, artifact, checkThemes, command, owner, api, headers });

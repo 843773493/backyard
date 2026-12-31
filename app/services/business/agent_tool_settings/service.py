@@ -12,6 +12,7 @@ from app.agents.policy import (
     validate_tool_dependencies,
 )
 from app.agents.policy.tool_groups import TERMINAL_TOOL_NAMES
+from app.agents.tool_identity import TOOL_DISCOVERY_NAME
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.schemas.internal_v2.tool import (
@@ -150,6 +151,10 @@ class AgentToolSettingsService:
             test_supported=tool_id in self._test_supported_tools,
             execution_locked=policy.execution_locked,
             model_visibility_locked=policy.model_visibility_locked,
+            visibility_changes_prefix=(
+                tool.get("origin", "builtin") == "builtin" and tool_id != TOOL_DISCOVERY_NAME
+                and policy.execution_enabled and not policy.model_visibility_locked
+            ),
             availability=tool.get("availability"),
             availability_detail=tool.get("availability_detail"),
         )

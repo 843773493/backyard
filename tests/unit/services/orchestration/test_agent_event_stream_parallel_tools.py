@@ -2780,7 +2780,7 @@ async def test_resource_tool_is_projected_as_resource_activity(
             "name": "readPage",
             "data": {"input": {"pageId": "browser_1"}},
             "metadata": {
-                "resource_activity": {"resource_id": "browser_1"},
+                "resource_activity": {"resource_id": "browser_1", "resource_kind": "browser"},
             },
         },
         {
@@ -2826,6 +2826,7 @@ async def test_resource_tool_is_projected_as_resource_activity(
     ]
     assert activity_events[0][1]["kind"] == "resource.operation"
     assert activity_events[0][1]["resource_refs"] == ["browser_1"]
+    assert all(payload["detail"]["resource_kind"] == "browser" for _, payload in activity_events)
     assert activity_events[1][1]["detail"]["resource_id"] == "browser_1"
 
 
@@ -2884,7 +2885,7 @@ async def test_retryable_resource_failure_does_not_abort_event_stream(
             "name": "readPage",
             "data": {"input": {"pageId": "browser_1"}},
             "metadata": {
-                "resource_activity": {"resource_id": "browser_1"},
+                "resource_activity": {"resource_id": "browser_1", "resource_kind": "browser"},
             },
         },
         {
@@ -2938,6 +2939,7 @@ async def test_retryable_resource_failure_does_not_abort_event_stream(
     assert activity_events[-1][1]["outcome"] == "outcome_unknown"
     assert activity_events[-1][1]["detail"] == {
         "resource_id": "browser_1",
+        "resource_kind": "browser",
         "operation": "readPage",
         "phase": "failed",
         "code": "browser_tool_timeout",

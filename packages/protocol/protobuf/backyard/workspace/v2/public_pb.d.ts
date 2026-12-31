@@ -284,6 +284,55 @@ export declare type ModelPlansDTO = Message<"backyard.workspace.v2.ModelPlansDTO
 export declare const ModelPlansDTOSchema: GenMessage<ModelPlansDTO>;
 
 /**
+ * 仅在读取诊断记录时投影。请求中的目标不代表已获授权或已执行。
+ *
+ * @generated from message backyard.workspace.v2.ToolDiagnostics
+ */
+export declare type ToolDiagnostics = Message<"backyard.workspace.v2.ToolDiagnostics"> & {
+  /**
+   * @generated from field: optional string extension_entry = 1;
+   */
+  extensionEntry?: string | undefined;
+
+  /**
+   * @generated from field: repeated backyard.workspace.v2.ExtensionRequest requested_targets = 2;
+   */
+  requestedTargets: ExtensionRequest[];
+
+  /**
+   * @generated from field: repeated string loaded_skills = 3;
+   */
+  loadedSkills: string[];
+};
+
+/**
+ * Describes the message backyard.workspace.v2.ToolDiagnostics.
+ * Use `create(ToolDiagnosticsSchema)` to create a new message.
+ */
+export declare const ToolDiagnosticsSchema: GenMessage<ToolDiagnostics>;
+
+/**
+ * @generated from message backyard.workspace.v2.ExtensionRequest
+ */
+export declare type ExtensionRequest = Message<"backyard.workspace.v2.ExtensionRequest"> & {
+  /**
+   * @generated from field: optional string call_id = 1;
+   */
+  callId?: string | undefined;
+
+  /**
+   * @generated from field: optional string target = 2;
+   */
+  target?: string | undefined;
+};
+
+/**
+ * Describes the message backyard.workspace.v2.ExtensionRequest.
+ * Use `create(ExtensionRequestSchema)` to create a new message.
+ */
+export declare const ExtensionRequestSchema: GenMessage<ExtensionRequest>;
+
+/**
  * @generated from message backyard.workspace.v2.AgentStateMessagesDTO
  */
 export declare type AgentStateMessagesDTO = Message<"backyard.workspace.v2.AgentStateMessagesDTO"> & {
@@ -301,6 +350,11 @@ export declare type AgentStateMessagesDTO = Message<"backyard.workspace.v2.Agent
    * @generated from field: string jsonl = 3;
    */
   jsonl: string;
+
+  /**
+   * @generated from field: optional backyard.workspace.v2.ToolDiagnostics tool_diagnostics = 4;
+   */
+  toolDiagnostics?: ToolDiagnostics | undefined;
 };
 
 /**
@@ -4758,6 +4812,11 @@ export declare type LLMRequestLogRecordDTO = Message<"backyard.workspace.v2.LLMR
    * @generated from field: optional google.protobuf.Struct upstream = 8;
    */
   upstream?: JsonObject | undefined;
+
+  /**
+   * @generated from field: optional backyard.workspace.v2.ToolDiagnostics tool_diagnostics = 9;
+   */
+  toolDiagnostics?: ToolDiagnostics | undefined;
 };
 
 /**
@@ -16301,6 +16360,11 @@ export declare type ToolDTO = Message<"backyard.workspace.v2.ToolDTO"> & {
    * @generated from field: optional backyard.common.v1.ToolUi ui = 17;
    */
   ui?: ToolUi | undefined;
+
+  /**
+   * @generated from field: optional bool visibility_changes_prefix = 18;
+   */
+  visibilityChangesPrefix?: boolean | undefined;
 };
 
 /**

@@ -74,10 +74,23 @@ message ModelPlansDTO {
   repeated ConfiguredModelDTO voice_models = 6;
 }
 
+// 仅在读取诊断记录时投影。请求中的目标不代表已获授权或已执行。
+message ToolDiagnostics {
+  optional string extension_entry = 1;
+  repeated ExtensionRequest requested_targets = 2;
+  repeated string loaded_skills = 3;
+}
+
+message ExtensionRequest {
+  optional string call_id = 1;
+  optional string target = 2;
+}
+
 message AgentStateMessagesDTO {
   string session_id = 1;
   int64 message_count = 2;
   string jsonl = 3;
+  optional ToolDiagnostics tool_diagnostics = 4;
 }
 
 message ArtifactDTO {
@@ -1082,6 +1095,7 @@ message LLMRequestLogRecordDTO {
   optional google.protobuf.Struct request = 6;
   optional google.protobuf.Struct response = 7;
   optional google.protobuf.Struct upstream = 8;
+  optional ToolDiagnostics tool_diagnostics = 9;
 }
 
 message LLMRequestLogReferenceDTO {
@@ -3751,6 +3765,7 @@ message ToolDTO {
   optional string availability = 15;
   optional string availability_detail = 16;
   optional backyard.common.v1.ToolUi ui = 17;
+  optional bool visibility_changes_prefix = 18;
 }
 
 message ToolSelectionChange {

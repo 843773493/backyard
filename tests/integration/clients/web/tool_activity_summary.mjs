@@ -23,9 +23,14 @@ export async function verifyActivity({ page, openSession, send, evidence, model,
     // 重开时状态栏先于过程内容就绪，等它真正可展开再操作。
     const toggle = activity.locator(":scope > .chat-process-header > .chat-thinking-toggle[aria-expanded]");
     await expect(toggle).toBeVisible({ timeout: 15000 });
+    if (["settled", "refresh", "reopened"].includes(evidence.phase)) {
+      await expect(toggle.locator(".codicon-check")).toBeVisible();
+      await expect(toggle).toHaveAttribute("aria-busy", "false");
+    }
     if (evidence.phase === "settled") await expect(toggle).toHaveAttribute("aria-expanded", "false");
-    if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
-    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    // 关闭编辑器时保存了展开态。重开会在 bootstrap 后恢复，不能在恢复途中又点一次。
+    if (evidence.phase !== "reopened" && await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true", {timeout: 15000});
     return activity.locator(".chat-activity-group > button");
   };
   const find = id => ({ id, name: "search_tools", arguments: {tool_ids: ["read_settings"]} });

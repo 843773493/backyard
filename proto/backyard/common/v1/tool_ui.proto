@@ -21,9 +21,35 @@ message ProgramSummary {
   repeated ProgramCategory categories = 2;
 }
 
+message TerminalAction {
+  string resource_id = 1;
+  bool single_command = 2;
+}
+
+message DownloadAction {
+  string gateway_id = 1;
+  string workspace_id = 2;
+  string path = 3;
+  string name = 4;
+}
+
+message McpRegistrationAction {
+  string gateway_id = 1;
+  string workspace_id = 2;
+  string server_id = 3;
+  string registration_id = 4;
+  string display_name = 5;
+  bool persistent = 6;
+}
+
 message ToolUi {
   optional ToolActivityUi activity = 1;
   optional ProgramSummary program = 2;
+  optional string presentation = 3;
+  // 仅调用结果可携带宿主核验的资源操作，声明方不能指定。
+  optional TerminalAction terminal = 4;
+  optional DownloadAction download = 5;
+  optional McpRegistrationAction mcp = 6;
 }
 
 message PluginServiceUi {

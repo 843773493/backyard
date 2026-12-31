@@ -41,7 +41,12 @@ from app.core.model_delta_context import (
     model_tool_invocation_scope,
 )
 from app.core.phase_observer import observe_phase
-from app.core.tool_activity import project_tool_ui, retained_ui, subcall_state
+from app.core.tool_activity import (
+    project_tool_ui,
+    result_ui,
+    retained_ui,
+    subcall_state,
+)
 from app.core.turn_execution_scope import (
     ScopeCancelledError,
     get_current_turn_execution_scope,
@@ -558,6 +563,7 @@ class ToolInvocationContextMiddleware(AgentMiddleware):
                 receipt = entry.get("receipt")
                 ack = json.dumps(receipt, ensure_ascii=False) if isinstance(receipt, dict) and receipt.get("operation_id") else None
                 state = subcall_state(entry)
+                child.ui = result_ui(child.ui, None, result=entry, failed=state != "succeeded")
                 await child.record(entry["status"] if state == "failed" else state, settings_ack=ack)
                 if ui := retained_ui(child.ui):
                     entry["ui"] = ui

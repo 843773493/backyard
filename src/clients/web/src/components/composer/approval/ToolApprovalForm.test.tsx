@@ -8,9 +8,10 @@ const preview = {
   effective_diff: "false → true", outbound: "messages to provider-one", activation: "next job",
 };
 
-function form(description: string | null, name = "apply_settings") {
+function form(description: string | null, settings = true) {
   const action: ToolApprovalAction = {
-    tool_call_id: "call", name, args: { preview_id: "opaque-id", target: "forged" },
+    tool_call_id: "call", name: settings ? "renamed_tool" : "apply_settings",
+    review_presentation: settings ? "settings" : undefined, args: { preview_id: "opaque-id", target: "forged" },
     description, allowed_decisions: ["approve", "reject", "edit", "respond"],
   };
   return renderToStaticMarkup(<ToolApprovalForm disabled={false} onSubmit={async () => {}}
@@ -36,7 +37,7 @@ test("预览损坏或缺少外发信息时只允许拒绝，不影响普通工�
     expect(html).toContain('value="reject"');
     expect(html).not.toContain('value="approve"');
   }
-  const ordinary = form(null, "other");
+  const ordinary = form(null, false);
   expect(ordinary).toContain("opaque-id");
   expect(ordinary).toContain('value="edit"');
   expect(ordinary).toContain('value="respond"');

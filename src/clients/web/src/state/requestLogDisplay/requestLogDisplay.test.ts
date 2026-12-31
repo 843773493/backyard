@@ -12,7 +12,7 @@ test("请求日志解析完整 Skill 回执后才截断展示，不按文件读�
   const name = "long-skill-" + "x".repeat(150);
   const receipt = JSON.stringify({ name, mode: "snapshot", status: "already_active",
     append_status: "already_active", error: null });
-  const summary = buildRequestLogKeyFlow([requestLogRecordFixture({ request: { messages: [
+  const summary = buildRequestLogKeyFlow([requestLogRecordFixture({ tool_diagnostics: {loaded_skills: [name], requested_targets: []}, request: { messages: [
     { role: "assistant", tool_calls: [{ name: "read_file", args: { path: ".bkyd/skills/fake/SKILL.md" } },
       { name: "skill_load", args: { name: "only-requested" } }] },
     { role: "tool", name: "read_file", content: receipt },
@@ -65,6 +65,7 @@ const multiCustomToolLog = requestLogRecordFixture({
   timestamp: 1,
   session_id: "ses_multi_custom_tool",
   file_name: "request-log.json",
+  tool_diagnostics: { extension_entry: "invoke_extension_tool", loaded_skills: [], requested_targets: [{call_id: "call_alpha", target: "alpha_tool"}, {call_id: "call_beta", target: "beta_tool"}] },
   request: {
     tools: [{ name: "invoke_extension_tool" }],
     messages: [
@@ -122,6 +123,7 @@ const splitResultLog = requestLogRecordFixture({
   timestamp: 1,
   session_id: "ses_split_custom_tool",
   file_name: "result-log.json",
+  tool_diagnostics: { extension_entry: "invoke_extension_tool", loaded_skills: [], requested_targets: [] },
   request: {
     tools: [{ name: "invoke_extension_tool" }],
     messages: [
@@ -141,6 +143,7 @@ const splitCallLog = requestLogRecordFixture({
   timestamp: 2,
   session_id: "ses_split_custom_tool",
   file_name: "call-log.json",
+  tool_diagnostics: { extension_entry: "invoke_extension_tool", loaded_skills: [], requested_targets: [{call_id: "call_split", target: "test_tool_2"}] },
   request: {
     tools: [{ name: "invoke_extension_tool" }],
     messages: [],
@@ -171,6 +174,7 @@ assert(
 const additionalToolCallsLog = requestLogRecordFixture({
   timestamp: 3,
   session_id: "ses_additional_tool_calls",
+  tool_diagnostics: { extension_entry: "invoke_extension_tool", loaded_skills: [], requested_targets: ["request_direct", "request_additional", "response_direct", "response_additional"].map(target => ({target})) },
   request: {
     messages: [
       {
@@ -211,6 +215,7 @@ const retryAfterInvalidInvocationLog = requestLogRecordFixture({
   timestamp: 3,
   session_id: "ses_retry_after_invalid_invocation",
   file_name: "retry-after-invalid-invocation.json",
+  tool_diagnostics: { extension_entry: "invoke_extension_tool", loaded_skills: [], requested_targets: [{call_id: "call_invalid"}, {call_id: "call_valid", target: "test_tool_2"}] },
   request: {
     tools: [{ name: "invoke_extension_tool" }],
     messages: [

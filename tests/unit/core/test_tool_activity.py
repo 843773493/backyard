@@ -71,7 +71,6 @@ def test_subcall_state_and_first_sequence_ignore_completion_order():
     }
 
 
-
 def test_declaration_and_projection_cannot_supply_each_others_fields():
     from backyard_plugin_sdk.tool_ui import ToolCallUi, ToolUi
 
@@ -81,3 +80,55 @@ def test_declaration_and_projection_cannot_supply_each_others_fields():
         ToolUi.model_validate({"program": {"states": {"succeeded": 1}, "categories": []}})
     with pytest.raises(ValidationError):
         ToolCallUi.model_validate({"activity": {"target_field": "path"}})
+
+
+def test_only_bound_host_receipts_can_offer_resource_actions():
+    from backyard_plugin_sdk.tool_ui import ToolUi
+
+    target = {"gateway_id": "g", "workspace_id": "w"}
+    download = {**target, "name": "a.txt", "path": "backyard://g/workspace/w/files/root/a.txt"}
+    receipt = {"state": "awaiting_user_confirmation", "download": download}
+    with pytest.raises(ValidationError):
+        ToolUi.model_validate({"download": download})
+    fake = project_tool_ui({"ui": {"presentation": "terminal"}}, receipt)
+    assert result_ui(fake, None, result=receipt).download is None
+    binding = project_tool_ui({"backyard_receipt": "download"}, {})
+    assert retained_ui(binding) is None
+    assert retained_ui(result_ui(binding, None)) is None
+    assert retained_ui(result_ui(binding, None, result={"status": "success", "result": receipt})) == {
+        "download": download,
+    }
+    assert retained_ui(result_ui(binding, None, result={"status": "error", "result": receipt})) is None
+    registration = {"server_id": "server", "registration_id": "frozen", "display_name": "工具库", "persistent": False}
+    mcp = project_tool_ui({"backyard_receipt": "mcp"}, {})
+    body = {"authorization_layer": "server", "target": {**target, "kind": "workspace"}}
+    for action in ("register", "edit", "stop", "remove"):
+        result = {**body, "registration": {**registration, "action": action, "preview_id": "private"}}
+        assert retained_ui(result_ui(mcp, None, result=result)) == (
+            None if action == "remove" else {"mcp": {**target, **registration}}
+        )
+    assert retained_ui(result_ui(mcp, None, result={**body, "preview": registration})) is None
+
+
+@pytest.mark.parametrize(("kind", "status", "single"), [
+    ("input", "interactive", False), ("input", "running", True), ("command", "success", True),
+])
+def test_terminal_action_comes_from_bound_result_not_command_arguments(kind, status, single):
+    binding = project_tool_ui({"backyard_receipt": kind, "ui": {"presentation": "terminal"}}, {"session_id": "term_other"})
+    assert retained_ui(binding) == {"presentation": "terminal"}
+    result = {"terminal_id": "term_123", "status": status, "output": "不进入轻投影"}
+    assert retained_ui(result_ui(binding, None, result=result)) == {
+        "presentation": "terminal", "terminal": {"resource_id": "term_123", "single_command": single},
+    }
+    assert result_ui(binding, None, result={"terminal_id": "not-an-id"}).terminal is None
+
+
+def test_failed_command_keeps_only_confirmed_terminal_exit():
+    binding = project_tool_ui({"backyard_receipt": "command"}, {})
+    result = {"terminal_id": "term_123", "status": "error", "exit_code": 7}
+    failure = {"status": "error", "error": {"code": "command_failed"}, "result": result}
+    for value in (result, failure):
+        assert result_ui(binding, None, result=value, failed=True).terminal.resource_id == "term_123"
+    for code in ("tool_outcome_unknown", "permission_denied", "aborted"):
+        assert result_ui(binding, None, result={**failure, "error": {"code": code}}, failed=True).terminal is None
+    assert result_ui(binding, None, result={"terminal_id": "term_123"}, failed=True).terminal is None

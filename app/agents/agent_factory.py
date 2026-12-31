@@ -78,6 +78,7 @@ from app.agents.summarization.tool_middleware import (
     READ_COMPACTION_HISTORY_TOOL,
 )
 from app.agents.tool_identity import (
+    APPLY_SETTINGS_NAME,
     EXTENSION_TOOL_INVOKER_NAME,
     TOOL_DISCOVERY_NAME,
     ToolDefinitionLike,
@@ -335,7 +336,7 @@ def assemble_deep_agent(
 
     workspace_root = workspace_root.resolve()
     settings_session = SettingsSession(config_service, agent_id, tool_selection_reader, usage_diagnostics)
-    review_descriptions = {"apply_settings": settings_session.review}
+    review_descriptions = {APPLY_SETTINGS_NAME: settings_session.review}
     if agent_memory_service is not None:
         review_descriptions["manage_memory"] = partial(review_memory_write, agent_memory_service, agent_id)
 

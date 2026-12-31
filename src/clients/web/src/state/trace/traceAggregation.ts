@@ -286,7 +286,7 @@ export function aggregateConversationEvents(
       }
       pendingToolCalls.delete(id);
       const completedToolItem = buildCompletedToolItem(pending, payload);
-      recordSkillLoadResult(skillFlow, { toolName: completedToolItem.toolName, result: payload.result });
+      recordSkillLoadResult(skillFlow, payload.loaded_skill);
       items[pending.itemIndex] = completedToolItem;
       const startPayload = pending.payload;
       recordKeyFlowToolResult(skillFlow, {

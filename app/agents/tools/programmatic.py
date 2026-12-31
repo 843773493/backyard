@@ -99,5 +99,5 @@ def create_run_code_tool(*, invocation_context: ToolInvocationContext) -> BaseTo
             )
         return json.dumps(value, ensure_ascii=False), ProgramReport(call_records, error_message)
 
-    run_code.metadata = {"ui": {"activity": {"category": "program"}}}
+    run_code.metadata = {"ui": {"presentation": "program", "activity": {"category": "program"}}}
     return run_code

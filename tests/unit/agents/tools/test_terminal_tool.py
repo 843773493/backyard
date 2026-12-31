@@ -53,6 +53,7 @@ from app.core.turn_execution_scope import (
     set_current_turn_execution_scope,
 )
 from app.domain.itemized.execution_admission import ExecutionAdmission
+from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.schemas.gateway.service_plugin import PluginBinding
 from app.services.business.terminal_resources.owner import TerminalResourceOwner
@@ -240,7 +241,7 @@ def terminal_env(tmp_path: Path) -> Iterator[TerminalEnvironment]:
         job_id="job-terminal-test", admission_idempotency_key="admission-terminal-test",
         execution_origin="internal", turn_id=None,
     )
-    tool_token = context.set_tool_call_id("tool-call-terminal-test")
+    tool_token = context.set_tool_call_id("tool-call-terminal-test", projection_identity=ItemProjectionIdentity(model_call_id="terminal-model"))
     scope_token = set_current_turn_execution_scope(TurnExecutionScope(admission.execution_id))
     with (
         session_thread_owner_scope(MutationIntentOwner(SESSION_A, THREAD_A), langgraph_thread_id=THREAD_A),

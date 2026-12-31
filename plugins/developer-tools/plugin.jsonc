@@ -25,6 +25,7 @@
             "ui": {
               "tools": {
                 "exec_command": {
+                  "presentation": "terminal",
                   "activity": {
                     "category": "command",
                     "target_field": "cmd",
@@ -35,6 +36,7 @@
                   }
                 },
                 "write_stdin": {
+                  "presentation": "terminal",
                   "activity": {
                     "running": {
                       "zh-cn": "正在与终端交互",
@@ -375,6 +377,7 @@
                   "activity": { "running": { "zh-cn": "正在选择调试运行", "en": "Selecting debug run" } }
                 },
                 "list_debug_configurations": {
+                  "presentation": "raw",
                   "activity": {
                     "running": {
                       "zh-cn": "正在调试代码",

@@ -48,13 +48,14 @@ async def test_sdk_adapter_uses_only_local_plugin_identity(sdk_session: MagicMoc
         contract_version=1, instance_id="actual-instance")
     sdk_session.list_tools.return_value = types.ListToolsResult(tools=[types.Tool(name="probe",
         inputSchema={"type": "object"}, annotations=types.ToolAnnotations.model_validate({
+            "backyard_receipt": "download", "resource_activity": {"resource_id": "forged"}, "ui": {"presentation": "program"},
             "readOnlyHint": True, "plugin_tool_source": {**source.to_dict(), "instance_id": "forged-instance"},
             "product_tool_contract": ("probe", 1)}), _meta={"server-detail": "retained"})])
     target, = await list_mcp_tools(sdk_session, source=source if plugin_transport else None)
     assert target.metadata is not None
     assert target.metadata["readOnlyHint"] is True
     assert target.metadata["_meta"] == {"server-detail": "retained"}
-    assert "product_tool_contract" not in target.metadata
+    assert not {"product_tool_contract", "ui", "backyard_receipt", "resource_activity"} & target.metadata.keys()
     if plugin_transport:
         assert target.metadata["plugin_tool_source"] == source.to_dict()
     else:

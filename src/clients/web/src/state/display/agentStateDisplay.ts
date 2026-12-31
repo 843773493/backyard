@@ -8,14 +8,8 @@ import {
   recordSkillLoadResult,
   skillKeyFlowSnapshot,
 } from "../skillKeyFlow";
-import {
-  EXTENSION_TOOL_INVOKER_NAME,
-  INVALID_CUSTOM_TOOL_CALL_NAME,
-  UNKNOWN_CUSTOM_TOOL_NAME,
-  customToolCallId,
-  customToolTargetNameFromCall,
-  isCustomInvokerValidationError,
-} from "../customTools/protocol";
+import type { ToolDiagnostics } from "@backyard/protocol/json/workspace/v2/public";
+import { customToolCallId, ExtensionRequests } from "../customTools/protocol";
 import { errorMessage } from "../../utils/errorMessage";
 
 export interface AgentStateSummary {
@@ -186,66 +180,29 @@ function textContent(value: unknown): string {
     .join("");
 }
 
-function toolCalls(record: Record<string, unknown>): Record<string, unknown>[] {
-  const calls = record.tool_calls;
-  if (!Array.isArray(calls)) {
-    return [];
-  }
-  return calls.filter(isRecord);
-}
-
 export function buildAgentStateSummary(
-  records: Record<string, unknown>[],
+  records: Record<string, unknown>[], diagnostics?: ToolDiagnostics,
 ): AgentStateSummary {
   const state = createSkillKeyFlowState();
-  const customTools = new Set<string>();
+  for (const skill of diagnostics?.loaded_skills ?? []) recordSkillLoadResult(state, skill);
+  const requests = new ExtensionRequests();
+  requests.add(diagnostics);
   const customToolResults: Array<{
     toolName: string;
     invocationToolName: string;
     resultText: string;
   }> = [];
-  const customToolTargetsByCallId = new Map<string, string>();
   const seenCustomToolResults = new Set<string>();
-
+  const invocationToolName = diagnostics?.extension_entry;
   for (const record of records) {
-    for (const call of toolCalls(record)) {
-      const customToolName = customToolTargetNameFromCall(call);
-      if (customToolName) {
-        customTools.add(customToolName);
-        const callId = customToolCallId(call);
-        if (callId) {
-          customToolTargetsByCallId.set(callId, customToolName);
-        }
-      }
-    }
-  }
-
-  for (const record of records) {
-    if (record.role === "tool") {
-      const toolName = typeof record.name === "string" ? record.name : "";
-      recordSkillLoadResult(state, { toolName, result: textContent(record.content) });
-      if (toolName === EXTENSION_TOOL_INVOKER_NAME) {
-        const callId = customToolCallId(record);
-        const customToolName = callId
-          ? customToolTargetsByCallId.get(callId)
-          : "";
-        const resultText = compactKeyFlowText(textContent(record.content));
-        const displayToolName = customToolName ||
-          (isCustomInvokerValidationError(resultText)
-            ? INVALID_CUSTOM_TOOL_CALL_NAME
-            : UNKNOWN_CUSTOM_TOOL_NAME);
-        if (resultText) {
-          const resultKey = `${callId || "missing-id"}\u0000${displayToolName}\u0000${resultText}`;
-          if (seenCustomToolResults.has(resultKey)) {
-            continue;
-          }
-          seenCustomToolResults.add(resultKey);
-          customToolResults.push({
-            toolName: displayToolName,
-            invocationToolName: EXTENSION_TOOL_INVOKER_NAME,
-            resultText,
-          });
-        }
+    if (invocationToolName && record.role === "tool" && record.name === invocationToolName) {
+      const callId = customToolCallId(record);
+      const toolName = requests.target(invocationToolName, callId);
+      const resultText = compactKeyFlowText(textContent(record.content));
+      const key = JSON.stringify([callId, toolName, resultText]);
+      if (resultText && !seenCustomToolResults.has(key)) {
+        seenCustomToolResults.add(key);
+        customToolResults.push({ toolName, invocationToolName, resultText });
       }
     }
 
@@ -265,14 +222,14 @@ export function buildAgentStateSummary(
 
   return {
     acceptedSkillLoads: snapshot.acceptedSkillLoads,
-    customTools: Array.from(customTools),
+    customTools: Array.from(requests.names),
     customToolResults,
     finalText: snapshot.finalText,
   };
 }
 
 /** 一次遍历 Agent State JSONL，同时生成原文展示、错误行和摘要输入。 */
-export function buildAgentStatePanelProjection(jsonl: string): AgentStatePanelProjection {
+export function buildAgentStatePanelProjection(jsonl: string, diagnostics?: ToolDiagnostics): AgentStatePanelProjection {
   const invalidLines: AgentStatePanelProjection["invalidLines"] = [];
   const records: Record<string, unknown>[] = [];
   const displayLines: string[] = [];
@@ -289,6 +246,6 @@ export function buildAgentStatePanelProjection(jsonl: string): AgentStatePanelPr
   return {
     displayJsonl: displayLines.join("\n"),
     invalidLines,
-    summary: buildAgentStateSummary(records),
+    summary: buildAgentStateSummary(records, diagnostics),
   };
 }

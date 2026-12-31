@@ -357,6 +357,7 @@ def create_exec_command_tool(
             return _command_result(result)
 
     exec_command.handle_tool_error = True
+    exec_command.metadata = {"backyard_receipt": "command"}
     return exec_command
 
 
@@ -438,6 +439,7 @@ def create_write_stdin_tool(
             return _command_result(result)
 
     write_stdin.handle_tool_error = True
+    write_stdin.metadata = {"backyard_receipt": "input"}
     return write_stdin
 
 

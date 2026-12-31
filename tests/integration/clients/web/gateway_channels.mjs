@@ -334,7 +334,9 @@ try {
   await expect.poll(async () => (await control('connections')).starts).toBe(2);
   assert.deepEqual((await control('sends')).receipts, before, '关闭/重连/重复事件不能重放回复');
   result.connections = await control('connections');
+  const title = '.monaco-workbench .part.panel > .title';
   await checkContrast(second, 'dark');
+  await checkContrast(second, 'panel-title-dark', title);
   await checkContrast(second, 'panel-dark', '.part.panel .backyard-react-surface >> .gateway-service-view .gateway-channels');
   // 次要账号操作沿原 Workbench 菜单，秘密不回填；关闭草稿不改变账号。
   await accountRow(second).getByRole('button', { name: '账号操作', exact: true }).click();
@@ -346,6 +348,7 @@ try {
   await expect(replacement).toHaveCount(0);
   await selectTheme(second, 'Light Modern', 'vs');
   await checkContrast(second, 'light');
+  await checkContrast(second, 'panel-title-light', title);
   await checkContrast(second, 'panel-light', '.part.panel .backyard-react-surface >> .gateway-service-view .gateway-channels');
   await second.screenshot({ path: path.join(input.artifacts, 'channels-redesign-light.png'), fullPage: true });
   await second.setViewportSize({ width: 760, height: 920 });
@@ -357,9 +360,19 @@ try {
   result.phase = 'telegram-token';
   await openChannels(second);
   const telegram = providerPanel(second, 'telegram.mock');
-  const themeSelection = command(second, 'backyard.appearance.selectPluginTheme');
-  await second.locator('.quick-input-widget').getByText('通透 · Clear', { exact: true }).click();
-  await themeSelection;
+  for (const [id, name] of [['alpine', '雪山湖泊 · Alpine Lake'], ['clear', '通透 · Clear']]) {
+    const themeSelection = command(second, 'backyard.appearance.selectPluginTheme');
+    await second.locator('.quick-input-widget').getByText(name, { exact: true }).click();
+    await themeSelection;
+    const bar = second.locator(title);
+    await expect(bar).toHaveCSS('--modern-ui-connected-tab-strip-background', 'transparent');
+    await expect(bar.locator('.composite-bar .action-item.checked > .action-label')).toHaveCSS('color', 'rgb(255, 255, 255)');
+    const other = bar.locator('.composite-bar .action-item:not(.checked):not([aria-haspopup]) > .action-label').first();
+    await other.hover();
+    await expect(other).toHaveCSS('color', 'rgb(255, 255, 255)');
+    await checkContrast(second, `panel-title-${id}`, title);
+    await bar.screenshot({ path: path.join(input.artifacts, `panel-title-${id}.png`) });
+  }
   await bottom(second).getByRole('button', { name: '管理通道', exact: true }).click();
   const tokenDialog = second.getByRole('dialog').filter({ hasText: 'telegram.mock' });
   const activate = telegram.getByRole('button', { name: '启用并添加凭据', exact: true });

@@ -211,7 +211,7 @@ export function buildKeyTraceSummary(
 
     if (type === "tool_call_end") {
       const toolName = payloadString(payload, "tool_name");
-      recordSkillLoadResult(state, { toolName, result: payload.result });
+      recordSkillLoadResult(state, payload.loaded_skill);
       const skillNames = keyFlowSkillNames(payload.skill_names);
       const invocationToolName = payloadString(payload, "invocation_tool_name");
       const resultText = compactKeyFlowText(payload.result, 120);

@@ -51,6 +51,8 @@ message ToolApprovalAction {
   google.protobuf.Struct args = 3;
   optional string description = 4;
   repeated string allowed_decisions = 5;
+  // 仅解释原检查点冻结的 description，不改变允许的决定。
+  optional string review_presentation = 6;
 }
 
 message ToolApproval {

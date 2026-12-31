@@ -36,11 +36,42 @@ class ProgramSummary(BaseModel):
     categories: list[ProgramCategory] = Field(max_length=13)
 
 
+class TerminalAction(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    resource_id: str = Field(pattern=r"^term_[a-zA-Z0-9_-]+$")
+    single_command: bool
+
+
+class DownloadAction(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    gateway_id: ActivityText
+    workspace_id: ActivityText
+    path: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+
+
+class McpRegistrationAction(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    gateway_id: ActivityText
+    workspace_id: ActivityText
+    server_id: ActivityText
+    registration_id: ActivityText
+    display_name: str
+    persistent: bool
+
+
 class _UiEnvelope(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
+    presentation: Literal["terminal", "raw", "program"] | None = None
     activity: ToolActivityUi | None = None
     program: ProgramSummary | None = None
+    terminal: TerminalAction | None = None
+    download: DownloadAction | None = None
+    mcp: McpRegistrationAction | None = None
 
 
 class ToolUi(_UiEnvelope):
@@ -48,13 +79,15 @@ class ToolUi(_UiEnvelope):
 
     @model_validator(mode="after")
     def declaration_only(self) -> ToolUi:
+        if self.terminal or self.mcp or self.download:
+            raise ValueError("工具声明不能提供资源操作")
         if self.program is not None or self.activity and self.activity.target is not None:
             raise ValueError("工具声明不能指定调用目标或编排结果")
         return self
 
 
 class ToolCallUi(_UiEnvelope):
-    """调用沿用原协议字段，禁止透传取材规则。"""
+    """只有实际调用可以产生资源操作，声明侧不能指定。"""
 
     @model_validator(mode="after")
     def projection_only(self) -> ToolCallUi:

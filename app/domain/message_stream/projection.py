@@ -83,8 +83,7 @@ def uncommitted_projection(snapshot: Mapping[str, Any]) -> dict[str, Any]:
         "tool_calls": [{key: value for key, value in call.items() if key != "arguments"}
                        if call.get("arguments_anchor") else call for call in calls],
         "tool_executions": [{key: value for key, value in execution.items() if key not in {"result", "error"}}
-                            if execution["tool_call_id"] in result_ids and execution["status"] != "running"
-                            and execution["tool_name"] != "workspace_file_transfer" else execution
+                            if execution["tool_call_id"] in result_ids and execution["status"] != "running" else execution
                             for execution in snapshot.get("tool_executions", ())],
     }
 

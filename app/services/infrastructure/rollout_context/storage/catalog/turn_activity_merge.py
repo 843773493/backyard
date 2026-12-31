@@ -120,7 +120,7 @@ def _merge_activity_items(
                         tool = matched[1]
             # 没有声明来源时保留独立回执；不能用 block ID、工具名或本页
             # 唯一候选补配。参数／结果详情仍由原 locator 读取。
-            if semantic_kind == "tool_result" and (tool is None or tool["tool_name"] != "workspace_file_transfer"):
+            if semantic_kind == "tool_result":
                 activity_item["text"] = ""
             activity_item.update({
                 "tool_call_id": call_id,

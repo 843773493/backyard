@@ -361,7 +361,7 @@ function ThreadConversation({ input, onQuestionsRevealed, initialDisclosures, in
         contentView={contentView} apiPort={0} workspaceId={requestKey}
         session={state.currentSession} sessionId={owner.sessionId} hasActiveSession activeSessionCacheKey={runtime.scopeKey}
         expandedDetails={state.expandDetails}
-        agentStateJsonl={state.agentStateJsonl} agentStateMessageCount={state.agentStateMessageCount}
+        agentStateToolDiagnostics={state.agentStateToolDiagnostics} agentStateJsonl={state.agentStateJsonl} agentStateMessageCount={state.agentStateMessageCount}
         agentStateLoadedAt={state.agentStateLoadedAt} agentStateLoading={state.agentStateLoading} agentStateError={state.agentStateError}
         receivedEvents={runtime.receivedEvents} activeTraceHistory={runtime.traceHistory}
         onLoadOlderTraceHistory={runtime.traces.loadOlder} onRetryTraceHistory={runtime.traces.refresh}

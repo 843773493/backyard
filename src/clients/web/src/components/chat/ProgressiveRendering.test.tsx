@@ -110,7 +110,7 @@ describe("渐进 Markdown 渲染", () => {
 });
 
 describe("折叠详情按需解析", () => {
-  test("扩展调试配置卡显示人类可读摘要，展开才显示完整原始工具结果", async () => {
+  test("扩展工具按声明展示原始结果，折叠时不推断配置数量", async () => {
     const result = JSON.stringify({
       ok: true, scope: "workspace", configurations: [{ name: "debug_demo", script_path: "debug_demo.mjs" }],
       diagnostics: "x".repeat(13_000),
@@ -121,7 +121,7 @@ describe("折叠详情按需解析", () => {
         arguments: '{"arguments":{},"tool_name":"list_debug_configurations"}',
         source: { item_id: "debug-call-item", model_call_id: "debug-model-call", message_sequence: 1 } },
       { id: "debug-output", kind: "tool_result", projection: "detail", status: "completed",
-        tool_call_id: "debug-call", tool_name: "invoke_extension_tool", result,
+        tool_call_id: "debug-call", tool_name: "invoke_extension_tool", result, ui: { presentation: "raw" },
         source: { item_id: "debug-result-item", model_call_id: "debug-model-call", message_sequence: 2 } },
     ]);
     if (item.kind !== "aggregated_tool") throw new Error("缺少调试工具行");
@@ -131,8 +131,8 @@ describe("折叠详情按需解析", () => {
     const rawResults = () => renderer.root.findAllByType("pre").filter(node => node.props["aria-label"] === "原始工具结果");
     try {
       expect(header().props["aria-expanded"]).toBe(false);
-      expect(renderer.root.findByProps({ className: "chat-tool-label" }).children).toEqual(["查看调试配置"]);
-      expect(renderer.root.findByProps({ className: "chat-tool-preview" }).children).toEqual(["1 套"]);
+      expect(renderer.root.findByProps({ className: "chat-tool-label" }).children).toEqual(["已运行 invoke_extension_tool"]);
+      expect(renderer.root.findByProps({ className: "chat-tool-preview" }).children.join("")).toBe("");
       expect(rawResults()).toHaveLength(0);
       await act(async () => header().props.onClick());
       expect(rawResults()[0].children).toEqual([result]);
@@ -165,7 +165,8 @@ describe("折叠详情按需解析", () => {
       expect(header().props["aria-expanded"]).toBe(true);
       expect(header().props["aria-busy"]).toBe(false);
       expect(renderer.root.findByProps({ className: "chat-tool-preview" }).children.join(""))
-        .toContain("目录不能作为文件读取");
+        .not.toContain("目录不能作为文件读取");
+      expect(JSON.stringify(renderer.toJSON())).toContain("目录不能作为文件读取");
     } finally { act(() => renderer.unmount()); }
   });
 
@@ -184,6 +185,7 @@ describe("折叠详情按需解析", () => {
             toolCallId: "call-load-failure",
             inputText: "",
             resultText: "已有错误摘要",
+            ui: { activity: { category: "read", target: "src/demo.ts", running: {} } },
             timestamp: null,
             rawStart: {},
             rawEnd: {},
@@ -206,15 +208,12 @@ describe("折叠详情按需解析", () => {
 
     expect(summary.props["aria-expanded"]).toBe(true);
     expect(summary.props["aria-busy"]).toBe(true);
-    expect(renderer!.root.findByProps({ className: "chat-tool-preview" }).children.join("")).toContain("已有错误摘要");
+    expect(renderer!.root.findByProps({ className: "chat-tool-preview" }).children.join("")).toBe("src/demo.ts");
     expect(renderer!.root.findByProps({ className: "codicon codicon-error" })).toBeTruthy();
     await act(async () => { rejectDetails(new Error("详情读取超时")); });
     expect(summary.props["aria-busy"]).toBe(false);
-    const alert = renderer!.root.findAll(
-      (node) => node.props.role === "alert",
-    );
-    expect(alert).toHaveLength(1);
-    expect(alert[0]!.children.join("")).toContain("详情读取超时");
+    const issue = renderer!.root.findByProps({ className: "chat-tool-detail-state", role: "status" });
+    expect(issue.findAll(node => node.props.tooltip === "详情读取超时").length).toBeGreaterThan(0);
     renderer!.unmount();
   });
 

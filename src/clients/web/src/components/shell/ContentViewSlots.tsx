@@ -74,6 +74,7 @@ interface ContentViewSlotsProps extends Pick<
   activeSessionCacheKey: string | null;
   expandedDetails: boolean;
   agentStateJsonl: string;
+  agentStateToolDiagnostics?: import("@backyard/protocol/json/workspace/v2/public").ToolDiagnostics;
   agentStateMessageCount: number;
   agentStateLoadedAt: string | null;
   agentStateLoading: boolean;
@@ -156,6 +157,7 @@ export default function ContentViewSlots({
   activeSessionCacheKey,
   expandedDetails,
   agentStateJsonl,
+  agentStateToolDiagnostics,
   agentStateMessageCount,
   agentStateLoadedAt,
   agentStateLoading,
@@ -228,6 +230,7 @@ export default function ContentViewSlots({
           session={session}
           active={contentView === "agent"}
           jsonl={agentStateJsonl}
+          diagnostics={agentStateToolDiagnostics}
           messageCount={agentStateMessageCount}
           loadedAt={agentStateLoadedAt}
           loading={agentStateLoading}

@@ -50,6 +50,7 @@ from app.services.mapping.agent_content_mapper import (
     stream_chunk_token_usage,
 )
 from app.services.mapping.itemized.provider_history import visible_text
+from app.services.mapping.tool_diagnostics import loaded_skill
 from app.services.orchestration.event_stream.contracts import (
     AgentEventSource,
     AgentEventStreamResult,
@@ -71,6 +72,7 @@ from app.services.orchestration.event_stream.reader import (
 )
 from app.services.orchestration.event_stream.tool_events import (
     SUBAGENT_TOOL_NAMES,
+    ResourceActivityBinding,
     activity_result_detail,
     build_tool_display_context,
     normalize_tool_args,
@@ -146,7 +148,7 @@ async def process_agent_event_stream(
     latest_model_reasoning_seen = False
     final_message_id: str | None = None
     tool_contexts_by_run_id: dict[str, ToolEventDisplayContext] = {}
-    activity_bindings_by_run_id: dict[str, tuple[tuple[str, str, str | None], ...]] = {}
+    activity_bindings_by_run_id: dict[str, tuple[tuple[str, str, ResourceActivityBinding | None], ...]] = {}
     tool_scopes_by_run_id: dict[str, TurnExecutionScope] = {}
     message_stream_tool_call_ids_by_run_id: dict[str, str] = {}
     message_stream_tool_attempt_ids_by_run_id: dict[str, str] = {}
@@ -195,16 +197,15 @@ async def process_agent_event_stream(
                 raise RuntimeError(
                     "message-stream activity runtime 不可在执行中消失"
                 )
-            for activity_id, activity_kind, resource_id in activity_bindings:
+            for activity_id, activity_kind, resource in activity_bindings:
                 detail = activity_result_detail(
                     result_text,
                     tool_name=display_context.tool_name,
                     agent_id=agent_id, failed=failed,
                 )
-                if activity_kind == "resource.operation":
+                if resource is not None:
+                    detail.update(resource)
                     detail["operation"] = display_context.tool_name
-                    if resource_id is not None:
-                        detail["resource_id"] = resource_id
                 await activities.updated(
                     activity_id=activity_id,
                     kind=activity_kind,
@@ -223,6 +224,7 @@ async def process_agent_event_stream(
                     await activities.completed(
                         activity_id=activity_id,
                         kind=activity_kind,
+                        detail=detail if resource is not None else None,
                         summary=(
                             "子 Agent 已接受并独立运行"
                             if activity_kind == "subagent.run"
@@ -638,7 +640,7 @@ async def process_agent_event_stream(
                         started_at=callback_binding.started_at,
                         ui=callback_binding.ui,
                     )
-                    activity_bindings: list[tuple[str, str, str | None]] = []
+                    activity_bindings: list[tuple[str, str, ResourceActivityBinding | None]] = []
                     if (
                         message_stream_runtime.writer is not None
                         and message_stream_runtime.activities is not None
@@ -680,16 +682,16 @@ async def process_agent_event_stream(
                             cancellable=True,
                             resumable=False,
                             side_effect_policy="external",
-                            resource_refs=(resource_binding.resource_id,),
+                            resource_refs=(resource_binding["resource_id"],),
                             detail={
-                                "resource_id": resource_binding.resource_id,
+                                **resource_binding,
                                 "operation": display_context.tool_name,
                                 "phase": "starting",
                                 "agent_id": agent_id,
                             },
                         )
                         activity_bindings.append(
-                            (activity_id, "resource.operation", resource_binding.resource_id)
+                            (activity_id, "resource.operation", resource_binding)
                         )
                     if activity_bindings:
                         activity_bindings_by_run_id[run_id] = tuple(activity_bindings)
@@ -781,14 +783,16 @@ async def process_agent_event_stream(
                     "execution_id": tool_attempt_id,
                     "tool_call_id": tool_call_id,
                     "tool_name": display_context.tool_name,
-                    "result": visible_text(output.content) if display_context.tool_name == "read_file"
-                    and isinstance(output.content, list) and any(
+                    "result": visible_text(output.content) if isinstance(output.content, list) and any(
                         isinstance(block, Mapping) and block.get("type") == "image" for block in output.content
                     ) else result_text,
                     "status": effective_tool_status,
                     "failed": effective_tool_status == "error",
                     "agent_id": agent_id,
                 }
+                if (effective_tool_status == "success" and display_context.invocation_tool_name is None
+                        and (skill := loaded_skill(display_context.tool_name, raw_result_text))):
+                    payload["loaded_skill"] = skill
                 tool_output_reference = extract_tool_output_reference(output)
                 if tool_output_reference is not None:
                     payload["tool_output"] = tool_output_reference

@@ -73,6 +73,39 @@ def test_transcript_snapshot_only_omits_reasoning_with_exact_committed_anchor() 
     assert state["blocks"][0]["text"] == "committed reasoning"
 
 
+@pytest.mark.parametrize("ui", [
+    {"download": {"gateway_id": "gateway", "workspace_id": "workspace", "name": "a.txt",
+                  "path": "backyard://gateway/workspace/workspace/resources/files/root/a.txt"}},
+    {"terminal": {"resource_id": "term_123", "single_command": False}},
+    {"program": {"states": {"failed": 1}, "categories": []}},
+    {"program": {"states": {"succeeded": 1}, "categories": [{"category": "read", "count": 1, "first": 0}]}},
+    {"mcp": {"gateway_id": "gateway", "workspace_id": "workspace", "server_id": "server",
+             "registration_id": "registration", "persistent": False, "display_name": "工具库"}},
+])
+def test_transcript_snapshot_keeps_action_without_committed_result_body(ui: dict) -> None:
+    call = {"tool_name": "workspace_file_transfer", "tool_call_id": "call"}
+    execution = {**call, "tool_execution_id": "exec", "status": "completed", "result": "正文",
+                 "ui": ui}
+    snapshot = {
+        "thread_id": THREAD_ID, "stream_epoch": "epoch", "snapshot_seq": 12, "current_attempt": 0,
+        "resumable": True, "stream_status": "open", "agent_loop_status": "running",
+        "tool_calls": [{**call, "result_anchor": {"item_id": "item", "view_id": "view", "view_revision": 3}}],
+        "tool_executions": [execution],
+    }
+    body = message_stream_api._public_snapshot(
+        session_id=SESSION_ID, turn_id="turn", turn_stream_id="stream", snapshot=uncommitted_projection(snapshot),
+    )
+    assert body.tool_calls[0].result_anchor.item_id == "item"
+    projected = body.tool_executions[0]
+    assert projected.result is None
+    assert projected.ui.model_dump(exclude_none=True) == ui
+    assert execution["result"] == "正文"
+    event = {"event_id": "complete", "session_id": SESSION_ID, "thread_id": THREAD_ID,
+             "turn_id": "turn", "turn_stream_id": "stream", "event_seq": 11, "type": "tool.completed",
+             "payload": execution}
+    assert message_stream_api._public_event_json(event)["payload"]["ui"] == ui
+
+
 def test_public_snapshot_event_reuses_protobuf_json_projection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

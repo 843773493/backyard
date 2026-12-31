@@ -112,7 +112,8 @@ describe("Activity Renderer", () => {
     const item = activity("resource.operation", "failed");
     item.detail_available = true;
     item.detail = {
-      operation: "runPlaywrightCode",
+      resource_kind: "browser",
+      operation: "anotherAction",
       code: "browser_tool_timeout",
       retryable: true,
       recovery: "page_reset",
@@ -123,5 +124,7 @@ describe("Activity Renderer", () => {
 
     expect(html).toContain("浏览器操作失败");
     expect(html).toContain("页面已重置，请重新读取页面后重试");
+    item.detail = {operation: "runPlaywrightCode"};
+    expect(renderToStaticMarkup(<>{activityRendererRegistry.render(item)}</>)).toContain("工作区资源操作失败");
   });
 });

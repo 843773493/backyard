@@ -129,7 +129,7 @@ function ToolRow({
   const handleClick = () => { if (open && containsTarget) close(); setError(null); setOpen(!open); };
 
   const resultSource = item.responseSources?.find(part => part.kind === "tool_result");
-  const program = item.toolName === "run_code";
+  const program = item.ui?.presentation === "program";
   const issue = error ?? detailIssue(item.toolDetailState);
   const inputTarget = () => responseItemTarget(item, "tool_call");
   const resultTarget = () => responseItemTarget(item, "tool_result");

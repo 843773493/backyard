@@ -97,6 +97,10 @@ def _adapt_tool(session: ClientSession, definition: mcp_types.Tool, source: Plug
     # 来源由本地已认证的插件路由交付，远端 annotations 不能自称产品或插件工具。
     metadata.pop("plugin_tool_source", None)
     metadata.pop("product_tool_contract", None)
+    # 展示声明只来自已绑定清单；操作回执投影仅由宿主工具工厂登记。
+    metadata.pop("ui", None)
+    metadata.pop("backyard_receipt", None)
+    metadata.pop("resource_activity", None)
     if source is not None:
         metadata["plugin_tool_source"] = source.to_dict()
     return CallBoundStructuredTool(

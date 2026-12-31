@@ -273,6 +273,7 @@ export function useGatewayWorkspaceMutations({
             llmRequestLogs: [],
             sessionResources: [],
             agentStateJsonl: "",
+            agentStateToolDiagnostics: undefined,
             agentStateMessageCount: 0,
           };
         });

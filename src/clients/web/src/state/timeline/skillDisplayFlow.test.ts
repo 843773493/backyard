@@ -2,7 +2,6 @@ import type { TraceEvent } from "../../types/backend";
 import type { ConversationView } from "../../types/frontend";
 import { buildTraceTimelineItems } from "./chatTimeline";
 import type { TimelineItem } from "./timelineTypes";
-import { isSkillInternalToolItem } from "../display/toolDisplay";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) {
@@ -74,6 +73,7 @@ const skillEvents: TraceEvent[] = [
   }, "tool_read_skill"),
   event(12, "tool_call_end", {
     tool_name: "skill_load",
+    loaded_skill: "test-tool-2",
     result: JSON.stringify({ name: "test-tool-2", mode: "snapshot", status: "loaded",
       append_status: "appended", queued: true, error: null }),
   }, "tool_read_skill"),
@@ -141,11 +141,6 @@ assert(
   toolItems.some((item) => item.toolName === "glob"),
   "完整时间线应保留 glob 工具，供事件/请求视图使用",
 );
-assert(
-  toolItems.some(isSkillInternalToolItem),
-  "skill 内部工具项应被识别，供默认视图过滤",
-);
-
 assert(
   items.some((item) => item.kind === "skill_summary"),
   "默认可见项中应保留 Skill 执行验证摘要",

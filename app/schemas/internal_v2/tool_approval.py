@@ -12,6 +12,7 @@ class ToolApprovalActionDTO(BaseModel):
     name: str
     args: dict[str, object]
     description: str | None = None
+    review_presentation: Literal["settings"] | None = None
     allowed_decisions: list[Literal["approve", "edit", "reject", "respond"]]
 
 

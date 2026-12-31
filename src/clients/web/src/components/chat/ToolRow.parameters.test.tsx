@@ -39,49 +39,31 @@ async function render(tool: ToolItem): Promise<ReactTestRenderer> {
   return renderer;
 }
 
-const hoverCard = (renderer: ReactTestRenderer) => renderer.root.findAll(
-  node => node.props.className === "product-tooltip product-tooltip-tool-parameters",
-);
-
-async function hoverSummary(renderer: ReactTestRenderer): Promise<void> {
-  const section = renderer.root.find(node => node.type === "section");
-  await act(async () => { section.props.onPointerEnter({ pointerType: "mouse" }); });
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 380)); });
-}
-
-test("悬停折叠的工具行显示完整调用参数", async () => {
-  const renderer = await render(item);
-  try {
-    expect(hoverCard(renderer)).toHaveLength(0);
-    await hoverSummary(renderer);
-    expect(hoverCard(renderer)).toHaveLength(1);
-    const body = renderer.root.find(node => node.props.className === "chat-tool-parameter-body");
-    expect(body.props.children).toContain('"tool_name": "read_context"');
-    expect(body.props.children).toContain('"uri": "backyard://workspace/ws/resources/session/ses_1/threads/thr_01a26608ba"');
-  } finally {
-    act(() => renderer.unmount());
-  }
-});
-
-test("展开工具行后不再重复悬停参数卡", async () => {
-  const renderer = await render(item);
+test("折叠和悬停只暴露安全目标，展开后才显示完整的调用参数", async () => {
+  const renderer = await render({ ...item, ui: { activity: {category: "read", target: "visible.md", running: {}} } });
   try {
     const button = renderer.root.find(node => node.type === "button");
+    expect(JSON.stringify(renderer.toJSON())).toContain("visible.md");
+    expect(JSON.stringify(renderer.toJSON())).not.toContain("read_context");
+    expect(button.props["aria-expanded"]).toBe(false);
     await act(async () => { button.props.onClick(); });
-    await hoverSummary(renderer);
-    expect(hoverCard(renderer)).toHaveLength(0);
+    const details = renderer.root.findByProps({className: "chat-tool-details"});
+    expect(details.findAll(node => typeof node.props.value === "string" &&
+      node.props.value.includes("read_context") && node.props.value.includes("backyard://workspace/ws/")).length).toBeGreaterThan(0);
+    await act(async () => { button.props.onClick(); });
+    expect(JSON.stringify(renderer.toJSON())).not.toContain("read_context");
   } finally {
     act(() => renderer.unmount());
   }
 });
 
-test("没有参数正文的工具行不产生悬停卡", async () => {
-  const renderer = await render({ ...item, inputText: "" });
+test("同名扩展信封和原始回执不能生成可点击的下载操作", async () => {
+  const renderer = await render({ ...item, failed: false, toolName: "workspace_file_transfer",
+    resultText: JSON.stringify({state: "awaiting_user_confirmation",
+      download: {name: "x", path: "x", gateway_id: "g", workspace_id: "w"}}) });
   try {
-    await hoverSummary(renderer);
-    expect(hoverCard(renderer)).toHaveLength(0);
+    expect(renderer.root.findAllByType("button")).toHaveLength(1);
   } finally {
     act(() => renderer.unmount());
   }
 });
-

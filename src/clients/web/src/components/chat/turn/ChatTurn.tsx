@@ -113,6 +113,7 @@ function responseItemsEqual(
       && part.carrier_type === other.carrier_type
       && part.tool_call_id === other.tool_call_id
       && part.tool_name === other.tool_name
+      && part.ui === other.ui
       && part.tool_execution === other.tool_execution
       && part.tool_outcome === other.tool_outcome
       && part.arguments === other.arguments

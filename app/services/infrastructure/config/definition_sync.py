@@ -58,7 +58,7 @@ _AGENT = {
     "tools.policy.rules": {"by_origin", "by_kind", "by_group", "by_tool"},
     "tools.policy.restrictions": {"execution_disabled", "model_hidden", "confirmation_required"},
     "tools.custom": {"tool_id", "skills", "ui", "description"},
-    "tools.custom.ui": {"activity"},
+    "tools.custom.ui": {"activity", "presentation"},
     "tools.custom.ui.activity": {"running", "category", "target_field"},
     "safety": {"policy_mode", "prompt_injection_protection", "pii_redaction", "refuse_secrets_exfiltration"},
     "execution": {"stream", "max_turns", "max_history_messages", "max_context_tokens", "require_delegated_report"},

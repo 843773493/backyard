@@ -555,7 +555,11 @@ class MessageStreamToolCallsMixin:
                 tool_execution_id, normalized_status, normalized_outcome,
             )
             active = self._active_tool_executions.get(tool_execution_id)
-            ui = result_ui(active.ui, active.program_calls) if active is not None else None
+            ui = result_ui(
+                active.ui, active.program_calls,
+                result=result if normalized_outcome not in {"outcome_unknown", "cancelled", "user_interrupt"} else None,
+                failed=normalized_outcome != "success" or normalized_status != "completed" or error is not None,
+            ) if active is not None else None
             if ui:
                 payload["ui"] = ui.model_dump(mode="json", exclude_none=True)
             if evidence is not None:
@@ -602,6 +606,8 @@ class MessageStreamToolCallsMixin:
                         # canonical 是唯一正文来源；收尾不得把先提交的成功/失败改成未知。
                         persisted = item.payload
                         persisted_outcome = persisted["tool_outcome"]
+                        if persisted.get("tool_ui"):
+                            payload["ui"] = persisted["tool_ui"]
                         payload["result"] = tool_result_content_text(persisted["content"])
                         payload["outcome"] = (
                             "outcome_unknown" if persisted_outcome == "unknown"

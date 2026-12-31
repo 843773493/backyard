@@ -91,6 +91,99 @@ export declare type ProgramSummary = Message<"backyard.common.v1.ProgramSummary"
 export declare const ProgramSummarySchema: GenMessage<ProgramSummary>;
 
 /**
+ * @generated from message backyard.common.v1.TerminalAction
+ */
+export declare type TerminalAction = Message<"backyard.common.v1.TerminalAction"> & {
+  /**
+   * @generated from field: string resource_id = 1;
+   */
+  resourceId: string;
+
+  /**
+   * @generated from field: bool single_command = 2;
+   */
+  singleCommand: boolean;
+};
+
+/**
+ * Describes the message backyard.common.v1.TerminalAction.
+ * Use `create(TerminalActionSchema)` to create a new message.
+ */
+export declare const TerminalActionSchema: GenMessage<TerminalAction>;
+
+/**
+ * @generated from message backyard.common.v1.DownloadAction
+ */
+export declare type DownloadAction = Message<"backyard.common.v1.DownloadAction"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: string workspace_id = 2;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: string path = 3;
+   */
+  path: string;
+
+  /**
+   * @generated from field: string name = 4;
+   */
+  name: string;
+};
+
+/**
+ * Describes the message backyard.common.v1.DownloadAction.
+ * Use `create(DownloadActionSchema)` to create a new message.
+ */
+export declare const DownloadActionSchema: GenMessage<DownloadAction>;
+
+/**
+ * @generated from message backyard.common.v1.McpRegistrationAction
+ */
+export declare type McpRegistrationAction = Message<"backyard.common.v1.McpRegistrationAction"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: string workspace_id = 2;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: string server_id = 3;
+   */
+  serverId: string;
+
+  /**
+   * @generated from field: string registration_id = 4;
+   */
+  registrationId: string;
+
+  /**
+   * @generated from field: string display_name = 5;
+   */
+  displayName: string;
+
+  /**
+   * @generated from field: bool persistent = 6;
+   */
+  persistent: boolean;
+};
+
+/**
+ * Describes the message backyard.common.v1.McpRegistrationAction.
+ * Use `create(McpRegistrationActionSchema)` to create a new message.
+ */
+export declare const McpRegistrationActionSchema: GenMessage<McpRegistrationAction>;
+
+/**
  * @generated from message backyard.common.v1.ToolUi
  */
 export declare type ToolUi = Message<"backyard.common.v1.ToolUi"> & {
@@ -103,6 +196,28 @@ export declare type ToolUi = Message<"backyard.common.v1.ToolUi"> & {
    * @generated from field: optional backyard.common.v1.ProgramSummary program = 2;
    */
   program?: ProgramSummary | undefined;
+
+  /**
+   * @generated from field: optional string presentation = 3;
+   */
+  presentation?: string | undefined;
+
+  /**
+   * 仅调用结果可携带宿主核验的资源操作，声明方不能指定。
+   *
+   * @generated from field: optional backyard.common.v1.TerminalAction terminal = 4;
+   */
+  terminal?: TerminalAction | undefined;
+
+  /**
+   * @generated from field: optional backyard.common.v1.DownloadAction download = 5;
+   */
+  download?: DownloadAction | undefined;
+
+  /**
+   * @generated from field: optional backyard.common.v1.McpRegistrationAction mcp = 6;
+   */
+  mcp?: McpRegistrationAction | undefined;
 };
 
 /**

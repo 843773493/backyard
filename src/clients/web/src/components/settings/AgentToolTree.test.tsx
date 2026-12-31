@@ -90,7 +90,7 @@ describe("AgentToolTree 工具能力按钮", () => {
       name: "混合工具",
       kind: "extension",
       items: [
-        tool("apply_patch", true, true),
+        { ...tool("apply_patch", true, true), visibility_changes_prefix: true },
         tool("search_tools", true, true),
         { ...tool("mcp__mini__echo", true, false), origin: "mcp" },
         { ...tool("custom_ci", true, true), origin: "custom" },

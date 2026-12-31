@@ -20,6 +20,7 @@ from app.services.mapping.itemized.history_turns.content import (
     content_text,
     message_time,
 )
+from app.services.mapping.tool_diagnostics import loaded_skill
 
 _TOOL_SUMMARY_LIMIT = 64
 
@@ -128,6 +129,7 @@ def tool_items(
                     raw={
                         "payload": {
                             "result": content_text(message),
+                            "loaded_skill": loaded_skill(name, message.content) if message.status == "success" else None,
                             "tool_call_id": tool_call_id,
                             "tool_name": name,
                         }

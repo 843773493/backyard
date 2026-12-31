@@ -7,8 +7,7 @@ import { actionLabel, groupSummary } from "./toolActivity";
 import type { TimelineItem } from "../timeline/timelineTypes";
 import {
   deriveToolRowDisplay,
-  isRoutineInternalToolItem,
-  isSkillInternalToolItem,
+  terminalToolTarget,
 } from "./toolDisplay";
 
 type AggregatedToolItem = Extract<TimelineItem, { kind: "aggregated_tool" }>;
@@ -18,6 +17,7 @@ function toolItem(toolName: string): AggregatedToolItem {
     kind: "aggregated_tool",
     id: `tool_${toolName}`,
     toolName,
+    ui: { presentation: "terminal" },
     inputText: "",
     resultText: "",
     timestamp: null,
@@ -174,14 +174,11 @@ test("直接投影的调试配置调用失败时不把旧状态快照当成本�
     state: { status: "exited", active_configuration_name: "demo", configurations: [{ name: "demo" }] },
   });
   item.failed = true;
+  item.ui = { presentation: "raw" };
   expect(deriveToolRowDisplay(item, true)).toMatchObject({
     previewText: "",
     detailsContent: { rawResult: true, result: item.resultText },
   });
-});
-
-test("已移除的 filesystem execute 不再属于常规内部工具", () => {
-  expect(isRoutineInternalToolItem(toolItem("execute"))).toBe(false);
 });
 
 test("write_stdin 的调用参数与回执引用同一终端时只展示一次终端 ID", () => {
@@ -222,15 +219,15 @@ test("普通文件读取不按路径推断 Skill 来源或宣称已加载", () =
     path: ".bkyd/skills/guide.md",
   };
 
-  expect(isSkillInternalToolItem(item)).toBe(false);
+  item.ui = undefined;
   expect(deriveToolRowDisplay(item, false).previewText).toBe("");
 });
 
-test("Skill 加载工具由明确工具名分类，错误回执保留原结果", () => {
+test("Skill 加载错误回执不进入折叠标题", () => {
   const item = toolItem("skill_load");
   item.resultText = '{"status":"error","name":"browser-control"}';
   item.rawEnd.result = item.resultText;
-  expect(isSkillInternalToolItem(item)).toBe(true);
+  item.ui = undefined;
   expect(deriveToolRowDisplay(item, false).previewText).toBe("");
 });
 
@@ -242,17 +239,24 @@ test("折叠行与悬停只消费安全投影，不解析调用输入和结果",
   expect(deriveToolRowDisplay(item, false)).toEqual({ toolLabel: "读取文件", previewText: "src/main.py", detailsContent: null });
 });
 
-test("仅真实的连接管理注册结果携带工作区和原注册身份，预览及同形的其它结果不提供动作", () => {
-  const registration = { server_id: "server", registration_id: "frozen", display_name: "工具库", persistent: false, action: "register" };
-  const result = { authorization_layer: "server", registration, target: { gateway_id: "gateway", workspace_id: "workspace" } };
-  const project = (name: string, value: Record<string, unknown>) => deriveToolRowDisplay(
-    newProtocolToolItem("invoke_extension_tool", { tool_name: name }, value), false).mcp;
-  expect(project("connections.manage", result)).toEqual({ gatewayId: "gateway", workspaceId: "workspace", serverId: "server",
+test("相同工具名和相同正文不能伪造操作，异名工具按资源回执展示", () => {
+  const mcp = { gateway_id: "gateway", workspace_id: "workspace", server_id: "server", registration_id: "frozen",
+    display_name: "工具库", persistent: false };
+  const download = { gateway_id: "gateway", workspace_id: "workspace", path: "work/a", name: "a" };
+  const item = newProtocolToolItem("invoke_extension_tool", { tool_name: "connections.manage" }, {
+    authorization_layer: "server", registration: mcp, target: mcp,
+  });
+  expect(deriveToolRowDisplay(item, false).mcp).toBeUndefined();
+  expect(terminalToolTarget(toolItem("exec_command"))).toBeUndefined();
+  item.toolName = "future_tool";
+  item.ui = { mcp };
+  expect(deriveToolRowDisplay(item, false).mcp).toEqual({ gatewayId: "gateway", workspaceId: "workspace", serverId: "server",
     registrationId: "frozen", displayName: "工具库", persistent: false });
-  expect(project("other", result)).toBeUndefined();
-  expect(project("connections.manage", { ...result, registration: undefined, preview: registration })).toBeUndefined();
-  expect(project("connections.manage", { ...result, registration: { ...registration, registration_id: "" } })).toBeUndefined();
-  expect(project("connections.manage", { ...result, registration: { ...registration, action: "remove" } })).toBeUndefined();
+  item.ui = { download };
+  expect(deriveToolRowDisplay(item, false).download).toEqual(download);
+  expect(deriveToolRowDisplay({...item, outcomeUnknown: true}, false).download).toBeUndefined();
+  item.ui = { terminal: { resource_id: "term_123", single_command: false } };
+  expect(terminalToolTarget(item)).toEqual({resourceId: "term_123", singleCommand: false});
 });
 
 test("编排按登记序合并成功类别，区分部分完成和子项异常", () => {

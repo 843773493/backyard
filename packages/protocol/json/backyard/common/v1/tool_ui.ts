@@ -37,9 +37,37 @@ export interface ProgramSummary_StatesEntry {
   value: number;
 }
 
+export interface TerminalAction {
+  resource_id: string;
+  single_command: boolean;
+}
+
+export interface DownloadAction {
+  gateway_id: string;
+  workspace_id: string;
+  path: string;
+  name: string;
+}
+
+export interface McpRegistrationAction {
+  gateway_id: string;
+  workspace_id: string;
+  server_id: string;
+  registration_id: string;
+  display_name: string;
+  persistent: boolean;
+}
+
 export interface ToolUi {
   activity?: ToolActivityUi | undefined;
   program?: ProgramSummary | undefined;
+  presentation?:
+    | string
+    | undefined;
+  /** 仅调用结果可携带宿主核验的资源操作，声明方不能指定。 */
+  terminal?: TerminalAction | undefined;
+  download?: DownloadAction | undefined;
+  mcp?: McpRegistrationAction | undefined;
 }
 
 export interface PluginServiceUi {
@@ -296,8 +324,147 @@ export const ProgramSummary_StatesEntry: MessageFns<ProgramSummary_StatesEntry> 
   },
 };
 
+function createBaseTerminalAction(): TerminalAction {
+  return { resource_id: "", single_command: false };
+}
+
+export const TerminalAction: MessageFns<TerminalAction> = {
+  fromJSON(object: any): TerminalAction {
+    return {
+      resource_id: isSet(object.resource_id) ? globalThis.String(object.resource_id) : "",
+      single_command: isSet(object.single_command) ? globalThis.Boolean(object.single_command) : false,
+    };
+  },
+
+  toJSON(message: TerminalAction): unknown {
+    const obj: any = {};
+    if (message.resource_id !== "") {
+      obj.resource_id = message.resource_id;
+    }
+    if (message.single_command !== false) {
+      obj.single_command = message.single_command;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TerminalAction>, I>>(base?: I): TerminalAction {
+    return TerminalAction.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TerminalAction>, I>>(object: I): TerminalAction {
+    const message = createBaseTerminalAction();
+    message.resource_id = object.resource_id ?? "";
+    message.single_command = object.single_command ?? false;
+    return message;
+  },
+};
+
+function createBaseDownloadAction(): DownloadAction {
+  return { gateway_id: "", workspace_id: "", path: "", name: "" };
+}
+
+export const DownloadAction: MessageFns<DownloadAction> = {
+  fromJSON(object: any): DownloadAction {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      path: isSet(object.path) ? globalThis.String(object.path) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+    };
+  },
+
+  toJSON(message: DownloadAction): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.path !== "") {
+      obj.path = message.path;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<DownloadAction>, I>>(base?: I): DownloadAction {
+    return DownloadAction.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<DownloadAction>, I>>(object: I): DownloadAction {
+    const message = createBaseDownloadAction();
+    message.gateway_id = object.gateway_id ?? "";
+    message.workspace_id = object.workspace_id ?? "";
+    message.path = object.path ?? "";
+    message.name = object.name ?? "";
+    return message;
+  },
+};
+
+function createBaseMcpRegistrationAction(): McpRegistrationAction {
+  return { gateway_id: "", workspace_id: "", server_id: "", registration_id: "", display_name: "", persistent: false };
+}
+
+export const McpRegistrationAction: MessageFns<McpRegistrationAction> = {
+  fromJSON(object: any): McpRegistrationAction {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      server_id: isSet(object.server_id) ? globalThis.String(object.server_id) : "",
+      registration_id: isSet(object.registration_id) ? globalThis.String(object.registration_id) : "",
+      display_name: isSet(object.display_name) ? globalThis.String(object.display_name) : "",
+      persistent: isSet(object.persistent) ? globalThis.Boolean(object.persistent) : false,
+    };
+  },
+
+  toJSON(message: McpRegistrationAction): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.server_id !== "") {
+      obj.server_id = message.server_id;
+    }
+    if (message.registration_id !== "") {
+      obj.registration_id = message.registration_id;
+    }
+    if (message.display_name !== "") {
+      obj.display_name = message.display_name;
+    }
+    if (message.persistent !== false) {
+      obj.persistent = message.persistent;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<McpRegistrationAction>, I>>(base?: I): McpRegistrationAction {
+    return McpRegistrationAction.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<McpRegistrationAction>, I>>(object: I): McpRegistrationAction {
+    const message = createBaseMcpRegistrationAction();
+    message.gateway_id = object.gateway_id ?? "";
+    message.workspace_id = object.workspace_id ?? "";
+    message.server_id = object.server_id ?? "";
+    message.registration_id = object.registration_id ?? "";
+    message.display_name = object.display_name ?? "";
+    message.persistent = object.persistent ?? false;
+    return message;
+  },
+};
+
 function createBaseToolUi(): ToolUi {
-  return { activity: undefined, program: undefined };
+  return {
+    activity: undefined,
+    program: undefined,
+    presentation: undefined,
+    terminal: undefined,
+    download: undefined,
+    mcp: undefined,
+  };
 }
 
 export const ToolUi: MessageFns<ToolUi> = {
@@ -305,6 +472,10 @@ export const ToolUi: MessageFns<ToolUi> = {
     return {
       activity: isSet(object.activity) ? ToolActivityUi.fromJSON(object.activity) : undefined,
       program: isSet(object.program) ? ProgramSummary.fromJSON(object.program) : undefined,
+      presentation: isSet(object.presentation) ? globalThis.String(object.presentation) : undefined,
+      terminal: isSet(object.terminal) ? TerminalAction.fromJSON(object.terminal) : undefined,
+      download: isSet(object.download) ? DownloadAction.fromJSON(object.download) : undefined,
+      mcp: isSet(object.mcp) ? McpRegistrationAction.fromJSON(object.mcp) : undefined,
     };
   },
 
@@ -315,6 +486,18 @@ export const ToolUi: MessageFns<ToolUi> = {
     }
     if (message.program !== undefined) {
       obj.program = ProgramSummary.toJSON(message.program);
+    }
+    if (message.presentation !== undefined) {
+      obj.presentation = message.presentation;
+    }
+    if (message.terminal !== undefined) {
+      obj.terminal = TerminalAction.toJSON(message.terminal);
+    }
+    if (message.download !== undefined) {
+      obj.download = DownloadAction.toJSON(message.download);
+    }
+    if (message.mcp !== undefined) {
+      obj.mcp = McpRegistrationAction.toJSON(message.mcp);
     }
     return obj;
   },
@@ -329,6 +512,16 @@ export const ToolUi: MessageFns<ToolUi> = {
       : undefined;
     message.program = (object.program !== undefined && object.program !== null)
       ? ProgramSummary.fromPartial(object.program)
+      : undefined;
+    message.presentation = object.presentation ?? undefined;
+    message.terminal = (object.terminal !== undefined && object.terminal !== null)
+      ? TerminalAction.fromPartial(object.terminal)
+      : undefined;
+    message.download = (object.download !== undefined && object.download !== null)
+      ? DownloadAction.fromPartial(object.download)
+      : undefined;
+    message.mcp = (object.mcp !== undefined && object.mcp !== null)
+      ? McpRegistrationAction.fromPartial(object.mcp)
       : undefined;
     return message;
   },

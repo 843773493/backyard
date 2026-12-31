@@ -34,27 +34,10 @@ function compactionLabel(activity: MessageStreamActivity): string {
 
 type ActivityLabels = Record<MessageStreamActivity["status"], string>;
 
-const BROWSER_OPERATIONS = new Set([
-  "listBrowserPage",
-  "openBrowserPage",
-  "readPage",
-  "navigatePage",
-  "clickElement",
-  "typeInPage",
-  "hoverElement",
-  "dragElement",
-  "handleDialog",
-  "screenshotPage",
-  "runPlaywrightCode",
-]);
-
 function resourceActivityLabels(
   activity: MessageStreamActivity,
 ): ActivityLabels {
-  const operation = activity.detail?.operation;
-  const isBrowserOperation = typeof operation === "string"
-    && BROWSER_OPERATIONS.has(operation);
-  const subject = isBrowserOperation ? t("chat.resource.browser") : t("chat.resource.workspace");
+  const subject = activity.detail?.resource_kind === "browser" ? t("chat.resource.browser") : t("chat.resource.workspace");
   return {
     running: t("chat.resource.running", subject),
     waiting: t("chat.resource.waiting", subject),

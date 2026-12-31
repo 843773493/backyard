@@ -77,10 +77,23 @@ export interface ModelPlansDTO {
   voice_models: ConfiguredModelDTO[];
 }
 
+/** 仅在读取诊断记录时投影。请求中的目标不代表已获授权或已执行。 */
+export interface ToolDiagnostics {
+  extension_entry?: string | undefined;
+  requested_targets: ExtensionRequest[];
+  loaded_skills: string[];
+}
+
+export interface ExtensionRequest {
+  call_id?: string | undefined;
+  target?: string | undefined;
+}
+
 export interface AgentStateMessagesDTO {
   session_id: string;
   message_count: number;
   jsonl: string;
+  tool_diagnostics?: ToolDiagnostics | undefined;
 }
 
 export interface ArtifactDTO {
@@ -1137,6 +1150,7 @@ export interface LLMRequestLogRecordDTO {
   request?: { [key: string]: any } | undefined;
   response?: { [key: string]: any } | undefined;
   upstream?: { [key: string]: any } | undefined;
+  tool_diagnostics?: ToolDiagnostics | undefined;
 }
 
 export interface LLMRequestLogReferenceDTO {
@@ -3834,6 +3848,7 @@ export interface ToolDTO {
   availability?: string | undefined;
   availability_detail?: string | undefined;
   ui?: ToolUi | undefined;
+  visibility_changes_prefix?: boolean | undefined;
 }
 
 export interface ToolSelectionChange {
@@ -5806,8 +5821,85 @@ export const ModelPlansDTO: MessageFns<ModelPlansDTO> = {
   },
 };
 
+function createBaseToolDiagnostics(): ToolDiagnostics {
+  return { extension_entry: undefined, requested_targets: [], loaded_skills: [] };
+}
+
+export const ToolDiagnostics: MessageFns<ToolDiagnostics> = {
+  fromJSON(object: any): ToolDiagnostics {
+    return {
+      extension_entry: isSet(object.extension_entry) ? globalThis.String(object.extension_entry) : undefined,
+      requested_targets: globalThis.Array.isArray(object?.requested_targets)
+        ? object.requested_targets.map((e: any) => ExtensionRequest.fromJSON(e))
+        : [],
+      loaded_skills: globalThis.Array.isArray(object?.loaded_skills)
+        ? object.loaded_skills.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ToolDiagnostics): unknown {
+    const obj: any = {};
+    if (message.extension_entry !== undefined) {
+      obj.extension_entry = message.extension_entry;
+    }
+    if (message.requested_targets?.length) {
+      obj.requested_targets = message.requested_targets.map((e) => ExtensionRequest.toJSON(e));
+    }
+    if (message.loaded_skills?.length) {
+      obj.loaded_skills = message.loaded_skills;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ToolDiagnostics>, I>>(base?: I): ToolDiagnostics {
+    return ToolDiagnostics.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ToolDiagnostics>, I>>(object: I): ToolDiagnostics {
+    const message = createBaseToolDiagnostics();
+    message.extension_entry = object.extension_entry ?? undefined;
+    message.requested_targets = object.requested_targets?.map((e) => ExtensionRequest.fromPartial(e)) || [];
+    message.loaded_skills = object.loaded_skills?.map((e) => e) || [];
+    return message;
+  },
+};
+
+function createBaseExtensionRequest(): ExtensionRequest {
+  return { call_id: undefined, target: undefined };
+}
+
+export const ExtensionRequest: MessageFns<ExtensionRequest> = {
+  fromJSON(object: any): ExtensionRequest {
+    return {
+      call_id: isSet(object.call_id) ? globalThis.String(object.call_id) : undefined,
+      target: isSet(object.target) ? globalThis.String(object.target) : undefined,
+    };
+  },
+
+  toJSON(message: ExtensionRequest): unknown {
+    const obj: any = {};
+    if (message.call_id !== undefined) {
+      obj.call_id = message.call_id;
+    }
+    if (message.target !== undefined) {
+      obj.target = message.target;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ExtensionRequest>, I>>(base?: I): ExtensionRequest {
+    return ExtensionRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ExtensionRequest>, I>>(object: I): ExtensionRequest {
+    const message = createBaseExtensionRequest();
+    message.call_id = object.call_id ?? undefined;
+    message.target = object.target ?? undefined;
+    return message;
+  },
+};
+
 function createBaseAgentStateMessagesDTO(): AgentStateMessagesDTO {
-  return { session_id: "", message_count: 0, jsonl: "" };
+  return { session_id: "", message_count: 0, jsonl: "", tool_diagnostics: undefined };
 }
 
 export const AgentStateMessagesDTO: MessageFns<AgentStateMessagesDTO> = {
@@ -5816,6 +5908,7 @@ export const AgentStateMessagesDTO: MessageFns<AgentStateMessagesDTO> = {
       session_id: isSet(object.session_id) ? globalThis.String(object.session_id) : "",
       message_count: isSet(object.message_count) ? globalThis.Number(object.message_count) : 0,
       jsonl: isSet(object.jsonl) ? globalThis.String(object.jsonl) : "",
+      tool_diagnostics: isSet(object.tool_diagnostics) ? ToolDiagnostics.fromJSON(object.tool_diagnostics) : undefined,
     };
   },
 
@@ -5830,6 +5923,9 @@ export const AgentStateMessagesDTO: MessageFns<AgentStateMessagesDTO> = {
     if (message.jsonl !== "") {
       obj.jsonl = message.jsonl;
     }
+    if (message.tool_diagnostics !== undefined) {
+      obj.tool_diagnostics = ToolDiagnostics.toJSON(message.tool_diagnostics);
+    }
     return obj;
   },
 
@@ -5841,6 +5937,9 @@ export const AgentStateMessagesDTO: MessageFns<AgentStateMessagesDTO> = {
     message.session_id = object.session_id ?? "";
     message.message_count = object.message_count ?? 0;
     message.jsonl = object.jsonl ?? "";
+    message.tool_diagnostics = (object.tool_diagnostics !== undefined && object.tool_diagnostics !== null)
+      ? ToolDiagnostics.fromPartial(object.tool_diagnostics)
+      : undefined;
     return message;
   },
 };
@@ -13237,6 +13336,7 @@ function createBaseLLMRequestLogRecordDTO(): LLMRequestLogRecordDTO {
     request: undefined,
     response: undefined,
     upstream: undefined,
+    tool_diagnostics: undefined,
   };
 }
 
@@ -13250,6 +13350,7 @@ export const LLMRequestLogRecordDTO: MessageFns<LLMRequestLogRecordDTO> = {
       request: isObject(object.request) ? object.request : undefined,
       response: isObject(object.response) ? object.response : undefined,
       upstream: isObject(object.upstream) ? object.upstream : undefined,
+      tool_diagnostics: isSet(object.tool_diagnostics) ? ToolDiagnostics.fromJSON(object.tool_diagnostics) : undefined,
     };
   },
 
@@ -13276,6 +13377,9 @@ export const LLMRequestLogRecordDTO: MessageFns<LLMRequestLogRecordDTO> = {
     if (message.upstream !== undefined) {
       obj.upstream = message.upstream;
     }
+    if (message.tool_diagnostics !== undefined) {
+      obj.tool_diagnostics = ToolDiagnostics.toJSON(message.tool_diagnostics);
+    }
     return obj;
   },
 
@@ -13291,6 +13395,9 @@ export const LLMRequestLogRecordDTO: MessageFns<LLMRequestLogRecordDTO> = {
     message.request = object.request ?? undefined;
     message.response = object.response ?? undefined;
     message.upstream = object.upstream ?? undefined;
+    message.tool_diagnostics = (object.tool_diagnostics !== undefined && object.tool_diagnostics !== null)
+      ? ToolDiagnostics.fromPartial(object.tool_diagnostics)
+      : undefined;
     return message;
   },
 };
@@ -30485,6 +30592,7 @@ function createBaseToolDTO(): ToolDTO {
     availability: undefined,
     availability_detail: undefined,
     ui: undefined,
+    visibility_changes_prefix: undefined,
   };
 }
 
@@ -30512,6 +30620,9 @@ export const ToolDTO: MessageFns<ToolDTO> = {
         ? globalThis.String(object.availability_detail)
         : undefined,
       ui: isSet(object.ui) ? ToolUi.fromJSON(object.ui) : undefined,
+      visibility_changes_prefix: isSet(object.visibility_changes_prefix)
+        ? globalThis.Boolean(object.visibility_changes_prefix)
+        : undefined,
     };
   },
 
@@ -30568,6 +30679,9 @@ export const ToolDTO: MessageFns<ToolDTO> = {
     if (message.ui !== undefined) {
       obj.ui = ToolUi.toJSON(message.ui);
     }
+    if (message.visibility_changes_prefix !== undefined) {
+      obj.visibility_changes_prefix = message.visibility_changes_prefix;
+    }
     return obj;
   },
 
@@ -30593,6 +30707,7 @@ export const ToolDTO: MessageFns<ToolDTO> = {
     message.availability = object.availability ?? undefined;
     message.availability_detail = object.availability_detail ?? undefined;
     message.ui = (object.ui !== undefined && object.ui !== null) ? ToolUi.fromPartial(object.ui) : undefined;
+    message.visibility_changes_prefix = object.visibility_changes_prefix ?? undefined;
     return message;
   },
 };

@@ -252,6 +252,7 @@ export interface AppState {
   agentSessionsPanelOpen: boolean;
   contentView: ConversationContentView;
   agentStateJsonl: string;
+  agentStateToolDiagnostics?: import("@backyard/protocol/json/workspace/v2/public").ToolDiagnostics;
   agentStateMessageCount: number;
   agentStateLoadedAt: string | null;
   agentStateLoading: boolean;

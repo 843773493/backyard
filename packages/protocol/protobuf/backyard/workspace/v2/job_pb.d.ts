@@ -120,6 +120,13 @@ export declare type ToolApprovalAction = Message<"backyard.workspace.v2.ToolAppr
    * @generated from field: repeated string allowed_decisions = 5;
    */
   allowedDecisions: string[];
+
+  /**
+   * 仅解释原检查点冻结的 description，不改变允许的决定。
+   *
+   * @generated from field: optional string review_presentation = 6;
+   */
+  reviewPresentation?: string | undefined;
 };
 
 /**

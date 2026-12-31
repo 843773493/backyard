@@ -6,13 +6,6 @@ import type { WorkspaceFileDownloadTarget } from "../../api/workspaceFilesystem"
 
 type AggregatedToolItem = Extract<TimelineItem, { kind: "aggregated_tool" }>;
 
-const ROUTINE_INTERNAL_TOOL_NAMES = new Set([
-  "glob",
-  "grep",
-  "ls",
-  "read_file",
-]);
-
 function parseJsonRecord(value: unknown): Record<string, unknown> | null {
   if (isRecord(value)) {
     return value;
@@ -84,25 +77,10 @@ function terminalReceiptStatus(result: Record<string, unknown>): string {
   return fieldText(result, "session_id") ? t("chat.tool.commandRunning") : "";
 }
 
-function isTerminalToolItem(item: AggregatedToolItem): boolean {
-  return item.toolName === "exec_command" || item.toolName === "write_stdin";
-}
-
-export function terminalResultResourceId(receipt: unknown): string | undefined {
-  const id = parseJsonRecord(receipt)?.terminal_id;
-  return typeof id === "string" && /^term_[a-zA-Z0-9_-]+$/.test(id) ? id : undefined;
-}
-
-export function terminalToolTarget(item: TimelineItem): { itemId: string; resourceId?: string; singleCommand: boolean } | undefined {
-  if (item.kind !== "aggregated_tool" || !isTerminalToolItem(item)) return undefined;
-  const result = item.responseSources?.find(part => part.kind === "tool_result");
-  const itemId = result?.source.item_id;
-  if (!itemId) return undefined;
-  const receipt = toolResultRecord(item);
-  const resourceId = terminalResultResourceId(receipt) ?? terminalResultResourceId(item.rawEnd.result);
-  if (!resourceId && result?.projection !== "summary") return undefined;
-  const singleCommand = item.toolName === "exec_command" || receipt.status === "running" || typeof receipt.exit_code === "number";
-  return { itemId, resourceId, singleCommand };
+export function terminalToolTarget(item: TimelineItem) {
+  if (item.kind !== "aggregated_tool" || item.active || item.outcomeUnknown) return undefined;
+  const terminal = item.ui?.terminal;
+  return terminal ? { resourceId: terminal.resource_id, singleCommand: terminal.single_command } : undefined;
 }
 
 function formatTerminalToolContent(
@@ -112,7 +90,7 @@ function formatTerminalToolContent(
   failure: string,
 ): ToolDetails {
   const runningSessionId = fieldText(resultRecord, "session_id");
-  const terminalId = terminalResultResourceId(resultRecord) || runningSessionId;
+  const terminalId = fieldText(resultRecord, "terminal_id") || runningSessionId;
   const inputTerminalId = fieldText(inputRecord, "session_id");
   const exitCode = fieldText(resultRecord, "exit_code");
   const output = fieldText(resultRecord, "output");
@@ -157,14 +135,6 @@ function invocationToolName(item: AggregatedToolItem): string {
     fieldText(item.rawEnd, "invocation_tool_name");
 }
 
-export function isSkillInternalToolItem(item: AggregatedToolItem): boolean {
-  return item.toolName === "skill_load" || skillNames(item).length > 0;
-}
-
-export function isRoutineInternalToolItem(item: AggregatedToolItem): boolean {
-  return ROUTINE_INTERNAL_TOOL_NAMES.has(item.toolName);
-}
-
 interface ToolDetails { input: string; result: string; rawResult?: boolean }
 
 function formatCustomToolCardContent(item: AggregatedToolItem): ToolDetails {
@@ -201,53 +171,32 @@ export function deriveToolRowDisplay(item: AggregatedToolItem, includeExpandedCo
   const activity = item.ui?.activity;
   const toolLabel = activity?.category ? activityName(activity.category) : undefined;
   const previewText = item.ui?.program ? programLabel(item.ui.program) : activity?.target ?? "";
-  const base = {toolLabel, previewText};
-  if (!includeExpandedContent && !["connections.manage", "invoke_extension_tool", "workspace_file_transfer"].includes(item.toolName)) {
-    return {...base, detailsContent: null};
-  }
-  // 只在展开详情或需要核验资源操作入口时读取原始载体。
-  const inputRecord = toolInputRecord(item);
-  const invocationInput = item.toolName === "invoke_extension_tool" ? inputRecord : null;
-  if (item.toolName === "list_debug_configurations" || invocationInput?.tool_name === "list_debug_configurations") {
-    return {...base, detailsContent: includeExpandedContent ? {
-      input: item.inputText ? t("chat.tool.inputBody", item.inputText) : "", result: item.resultText, rawResult: true,
-    } : null};
-  }
-  const resultRecord = toolResultRecord(item);
-  if (item.outcomeUnknown) return {...base, detailsContent: includeExpandedContent ? formatCustomToolCardContent(item) : null};
-  if ((item.toolName === "connections.manage" || invocationInput?.tool_name === "connections.manage")
-      && !item.failed && !item.active && resultRecord.authorization_layer === "server"
-      && isRecord(resultRecord.target) && isRecord(resultRecord.registration)) {
-    const { gateway_id, workspace_id } = resultRecord.target;
-    const { server_id, registration_id, display_name, persistent, action } = resultRecord.registration;
-    if (action !== "remove" && typeof gateway_id === "string" && typeof workspace_id === "string"
-        && typeof server_id === "string" && typeof registration_id === "string" && registration_id
-        && typeof display_name === "string" && typeof persistent === "boolean") {
-      return {
-        ...base,
-        mcp: { gatewayId: gateway_id, workspaceId: workspace_id, serverId: server_id, registrationId: registration_id,
-          displayName: display_name, persistent },
-        detailsContent: includeExpandedContent ? formatCustomToolCardContent(item) : null,
-      };
+  const actions = item.active || item.failed || item.outcomeUnknown ? undefined : item.ui;
+  const registration = actions?.mcp;
+  const mcp = registration ? {
+    gatewayId: registration.gateway_id, workspaceId: registration.workspace_id,
+    serverId: registration.server_id, registrationId: registration.registration_id,
+    displayName: registration.display_name, persistent: registration.persistent,
+  } : undefined;
+  return {
+    toolLabel, previewText, mcp, download: actions?.download,
+    detailsContent: includeExpandedContent ? toolDetails(item) : null,
+  };
+}
+
+function toolDetails(item: AggregatedToolItem): ToolDetails {
+  if (item.outcomeUnknown) return formatCustomToolCardContent(item);
+  switch (item.ui?.presentation) {
+    case "raw":
+      return { input: item.inputText ? t("chat.tool.inputBody", item.inputText) : "", result: item.resultText, rawResult: true };
+    case "terminal": {
+      const result = toolResultRecord(item);
+      const failure = item.failed ? fieldText(parseJsonRecord(result.error) ?? {}, "message")
+        || fieldText(result, "error") || fieldText(result, "result") || item.resultText : "";
+      const status = item.failed ? t("chat.tool.commandFailed") : terminalReceiptStatus(result);
+      return formatTerminalToolContent(toolInputRecord(item), result, status, failure);
     }
+    default:
+      return formatCustomToolCardContent(item);
   }
-  if (item.toolName === "workspace_file_transfer" && !item.failed
-      && resultRecord.state === "awaiting_user_confirmation" && isRecord(resultRecord.download)) {
-    const { path, name, gateway_id, workspace_id } = resultRecord.download;
-    if (typeof path === "string" && typeof name === "string"
-        && typeof gateway_id === "string" && typeof workspace_id === "string") {
-      return {
-        ...base,
-        detailsContent: includeExpandedContent ? { input: "", result: "" } : null,
-        download: { path, name, gateway_id, workspace_id },
-      };
-    }
-  }
-  if (includeExpandedContent && isTerminalToolItem(item)) {
-    const failure = item.failed ? fieldText(parseJsonRecord(resultRecord.error) ?? {}, "message")
-      || fieldText(resultRecord, "error") || fieldText(resultRecord, "result") || item.resultText : "";
-    const status = item.failed ? t("chat.tool.commandFailed") : terminalReceiptStatus(resultRecord);
-    return {...base, detailsContent: formatTerminalToolContent(inputRecord, resultRecord, status, failure)};
-  }
-  return {...base, detailsContent: includeExpandedContent ? formatCustomToolCardContent(item) : null};
 }

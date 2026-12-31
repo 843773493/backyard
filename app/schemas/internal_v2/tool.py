@@ -4,6 +4,17 @@ from backyard_plugin_sdk.tool_ui import ToolUi
 from pydantic import BaseModel, Field, field_validator
 
 
+class ExtensionRequest(BaseModel):
+    call_id: str | None = None
+    target: str | None = None
+
+
+class ToolDiagnostics(BaseModel):
+    extension_entry: str | None = None
+    requested_targets: list[ExtensionRequest] = Field(default_factory=list)
+    loaded_skills: list[str] = Field(default_factory=list)
+
+
 class ToolDTO(BaseModel):
     ui: ToolUi | None = None
     tool_id: str
@@ -20,6 +31,7 @@ class ToolDTO(BaseModel):
     test_supported: bool = False
     execution_locked: bool = False
     model_visibility_locked: bool = False
+    visibility_changes_prefix: bool = False
     availability: str | None = None
     availability_detail: str | None = None
 

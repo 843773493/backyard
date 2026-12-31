@@ -7,7 +7,7 @@ import {
   type MessageStreamEvent,
 } from "../messageStream/index";
 import { mergeCanonicalItems, responseItemsToTimelineItems } from "./responseItems";
-import { deriveToolRowDisplay } from "../display/toolDisplay";
+import { deriveToolRowDisplay, terminalToolTarget } from "../display/toolDisplay";
 import type { TurnResponseItem } from "../../types/backend";
 
 function streamEvent(
@@ -136,24 +136,24 @@ describe("responseItemsToTimelineItems", () => {
     expect(items[1]).toMatchObject({ toolName: "second", resultText: "调用取消", active: false, failed: false, incomplete: true, outcomeUnknown: true });
   });
 
-  it("live SSE 的 exec_command 参数和结果贯通到终端展示", () => {
+  it("live SSE 的 renamed_shell 参数和结果贯通到终端展示", () => {
     let state = applyMessageStreamEvent(
       createMessageStreamState("ses_1", "turn_1", "stream_1", "test-workspace::ses_1", "thr_00000000400070008000000000000002"),
       streamEvent(1, "tool_call", {
         tool_call_id: "call-exec",
-        tool_name: "exec_command",
+        tool_name: "renamed_shell",
         arguments: { cmd: "pwd", yield_time_ms: 10000 },
       }),
     );
     state = applyMessageStreamEvent(state, streamEvent(2, "tool.started", {
       tool_execution_id: "exec-1",
       tool_call_id: "call-exec",
-      tool_name: "exec_command",
+      tool_name: "renamed_shell", ui: { presentation: "terminal" },
     }));
     state = applyMessageStreamEvent(state, streamEvent(3, "tool.completed", {
       tool_execution_id: "exec-1",
       tool_call_id: "call-exec",
-      tool_name: "exec_command",
+      tool_name: "renamed_shell", ui: { presentation: "terminal", terminal: { resource_id: "term_real", single_command: true } },
       status: "completed",
       result: JSON.stringify({
         chunk_id: "term-1",
@@ -166,7 +166,7 @@ describe("responseItemsToTimelineItems", () => {
     const [item] = responseItemsToTimelineItems(messageStreamToResponseItems(state));
     expect(item).toMatchObject({
       kind: "aggregated_tool",
-      toolName: "exec_command",
+      toolName: "renamed_shell",
       inputText: JSON.stringify({ cmd: "pwd", yield_time_ms: 10000 }),
       resultText: JSON.stringify({
         chunk_id: "term-1",
@@ -176,6 +176,7 @@ describe("responseItemsToTimelineItems", () => {
       }),
     });
     if (item?.kind !== "aggregated_tool") throw new Error("应生成工具时间线项");
+    expect(terminalToolTarget(item)).toEqual({ resourceId: "term_real", singleCommand: true });
     const display = deriveToolRowDisplay(item, true);
     expect(display.previewText).toBe("");
     expect(display.detailsContent?.result).toContain("/workspace");
@@ -190,7 +191,7 @@ describe("responseItemsToTimelineItems", () => {
         status: "completed",
         source: { message_sequence: 1, assistant_message_sequence: 1, call_index: 0 },
         tool_call_id: "call-detail",
-        tool_name: "exec_command",
+        tool_name: "exec_command", ui: { presentation: "terminal" },
         arguments: JSON.stringify({ cmd: "ls", path: "." }),
       },
       {
@@ -221,7 +222,7 @@ describe("responseItemsToTimelineItems", () => {
         status: "completed",
         source: { message_sequence: 1, assistant_message_sequence: 1, call_index: 0 },
         tool_call_id: "call-summary",
-        tool_name: "exec_command",
+        tool_name: "exec_command", ui: { presentation: "terminal" },
         arguments: null,
       },
     ]);

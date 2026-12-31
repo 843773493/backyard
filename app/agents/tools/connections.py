@@ -180,5 +180,5 @@ def create_connections_tool(context: CustomToolFactoryContext) -> BaseTool:
     return StructuredTool.from_function(
         coroutine=manage, name="connections.manage", args_schema=ConnectionsInput,
         description="按 server_id 查询、连接或断开当前工作区的共享 MCP Server，断开影响所有使用者。按 operation_id 查询进度。仅处理 Server 访问授权，用户通过产品入口授权；已连接 Server 要求上游应用授权时，用 search_tools 查找该 Server 已发布的管理工具并经信封调用，保留其真实授权状态，无对应能力时明确报告不支持。通过 preview 预检 register、update、unregister、stop，在同一次执行中按已有权限原样提交返回的 request，目标或基线改变时重新预览。只注册、编辑和移除临时服务。需保留到工作区或修改持久服务时用 preview_settings 的 mcp_action。stop 仅停止独立托管进程。重连不代表上游应用授权，不代填凭据。",
-        handle_tool_error=True,
+        handle_tool_error=True, metadata={"backyard_receipt": "mcp"},
     )

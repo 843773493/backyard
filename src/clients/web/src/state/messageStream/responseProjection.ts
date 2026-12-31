@@ -220,8 +220,8 @@ export function messageStreamToResponseItems(
         parts.push({
           id: `${execution.tool_call_id}:result`,
           kind: "tool_result",
-          projection: execution.tool_name !== "workspace_file_transfer" && resultAnchor
-            ? "summary" : "streaming",
+          projection: resultAnchor ? "summary" : "streaming",
+          ui: execution.ui,
           status,
           source: toolItemSource(toolCall, "result_anchor"),
           carrier_type: resultAnchor?.carrier_type,

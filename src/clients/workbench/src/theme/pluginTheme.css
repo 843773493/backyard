@@ -79,6 +79,13 @@
   --modern-ui-connected-tab-strip-background: var(--vscode-editorGroupHeader-connectedTabsBackground);
   --modern-ui-connected-tab-upper-hover-background: var(--vscode-modernEditorTab-hoverBackground);
 }
+/* 面板标题透出面板自身的底色和对比度遮罩，页签文字沿用面板标题配色。 */
+.monaco-workbench.backyard-theme-background.modern-ui-connected-editor-tabs:not(.hc-black, .hc-light) .part.panel > .title {
+  --modern-ui-connected-tab-strip-background: transparent;
+  --vscode-modernTab-activeForeground: var(--vscode-panelTitle-activeForeground);
+  --vscode-modernTab-hoverForeground: var(--vscode-panelTitle-activeForeground);
+  --modern-ui-tab-hover-background: var(--vscode-toolbar-hoverBackground);
+}
 .monaco-workbench.backyard-theme-background .part.editor .editor-container:has(> .editor-instance > .backyard-thread) {
   background-color: var(--vscode-editorPane-background, var(--vscode-editor-background)) !important;
 }

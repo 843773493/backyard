@@ -53,7 +53,7 @@ def settings_plugin_package(prepared_developer_tools_package: Path, chat_backend
     return seed_developer_tools_package(prepared_developer_tools_package, chat_backend_backyard_home)
 
 
-@pytest.mark.parametrize("scenario", ["settings", "summary", "naming", "defaults"])
+@pytest.mark.parametrize("scenario", ["settings", "summary", "naming", "defaults", "actions"])
 @pytest.mark.parametrize(
     "chat_backend",
     [pytest.param({"assisted_settings": True, "naming_suggestion": True, "tool_continuation": True,
@@ -70,6 +70,8 @@ async def test_manual_sse_programmatic_settings_through_workbench(
     settings_plugin_package: Path,
 ) -> None:
     backend_url, workspace, replay = chat_backend
+    if scenario == "actions":
+        (workspace / "action-proof.txt").write_text("verified download", encoding="utf-8")
     test_file = Path(request.node.path)
     run = TestRunContext.from_test_file(test_file).prepare()
     ports = integration_ports_for_file(test_file)
@@ -138,6 +140,16 @@ async def test_manual_sse_programmatic_settings_through_workbench(
         for record in captures if record["identity"]["session_id"] in evidence["sessions"]
     }
     assert set(records) == set(evidence["planned"])
+    if scenario == "actions":
+        assert len(records) == 4
+        tools = [m for m in records[evidence["planned"][-1]]["messages"] if m["role"] == "tool"]
+        assert len(tools) == 3 and all("ui" not in m and "presentation" not in m["content"] for m in tools)
+        terminal, failed, download = (json.loads(m["content"])["result"] for m in tools)
+        assert terminal["exit_code"] == 0 and failed["exit_code"] == 7
+        assert [terminal["terminal_id"], failed["terminal_id"]] == [item["resource_id"] for item in evidence["terminals"]]
+        assert download["download"] == evidence["download"]
+        assert (run.artifacts_dir / "downloaded.txt").read_text(encoding="utf-8") == "verified download"
+        return
     if scenario == "defaults":
         assert len(records) == 8
         for index, (scope, pointer, value) in enumerate((

@@ -1,5 +1,6 @@
 """工具实际绑定处生成安全展示值，模型输入和授权不消费这些字段。"""
 
+import json
 from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
@@ -7,12 +8,16 @@ from urllib.parse import urlsplit
 
 import regex
 from backyard_plugin_sdk.tool_ui import (
+    DownloadAction,
+    McpRegistrationAction,
     ProgramCategory,
     ProgramSummary,
+    TerminalAction,
     ToolActivityUi,
     ToolCallUi,
     ToolUi,
 )
+from pydantic import Field
 
 from app.core.path_utils import current_workspace_root
 from app.core.secret_values import looks_like_secret_value
@@ -69,16 +74,79 @@ def _target(category: str | None, field: str | None, arguments: object) -> str |
     return "".join(parts) + "…" if parts else None
 
 
+class _BoundUi(ToolCallUi):
+    # 仅宿主工具工厂指定；不接受插件清单或模型参数指定，不进入任何序列化结果。
+    receipt: str = Field(exclude=True)
+
+
 def project_tool_ui(metadata: object, arguments: object) -> ToolCallUi | None:
-    if not isinstance(metadata, Mapping) or metadata.get("ui") is None:
+    if not isinstance(metadata, Mapping):
         return None
-    activity = ToolUi.model_validate(metadata["ui"]).activity
-    if activity is None:
+    receipt = metadata.get("backyard_receipt")
+    if not receipt and not metadata.get("ui"):
         return None
-    return ToolCallUi(activity=ToolActivityUi(
+    declaration = ToolUi.model_validate(metadata.get("ui") or {})
+    activity = declaration.activity
+    projected = ToolActivityUi(
         category=activity.category, running=activity.running,
         target=_target(activity.category, activity.target_field, arguments),
-    ))
+    ) if activity else None
+    if receipt:
+        return _BoundUi(receipt=receipt, presentation=declaration.presentation, activity=projected)
+    return ToolCallUi(presentation=declaration.presentation, activity=projected)
+
+
+def json_record(value: object) -> dict:
+    if isinstance(value, str) and value.lstrip().startswith("{"):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            return {}
+    return value if isinstance(value, dict) else {}
+
+
+def result_record(value: object) -> dict:
+    """只读取最外一层统一回执。截断、非对象和失败文本不产生操作。"""
+    value = json_record(value)
+    if value.get("status") == "success" and "result" in value:
+        value = value["result"]
+    return value if isinstance(value, dict) else {}
+
+
+def _resource_action(kind: str, value: object, *, failed: bool) -> dict:
+    if failed:
+        # 非零退出仍有已结算的终端资源。未执行、取消和结果未知均无此凭据。
+        if kind not in {"command", "input"}:
+            return {}
+        result = json_record(value)
+        if "result" in result:
+            if json_record(result.get("error")).get("code") != "command_failed":
+                return {}
+            result = json_record(result["result"])
+        if type(result.get("exit_code")) is not int or result["exit_code"] == 0:
+            return {}
+    else:
+        result = result_record(value)
+    if kind in {"command", "input"}:
+        resource_id = result.get("terminal_id")
+        if isinstance(resource_id, str) and regex.fullmatch(r"term_[a-zA-Z0-9_-]+", resource_id):
+            return {"terminal": TerminalAction(
+                resource_id=resource_id,
+                single_command=kind == "command" or result.get("status") == "running" or type(result.get("exit_code")) is int,
+            )}
+    elif kind == "download" and result.get("state") == "awaiting_user_confirmation":
+        return {"download": DownloadAction.model_validate(result["download"])}
+    elif kind == "mcp" and result.get("authorization_layer") == "server":
+        registration = result.get("registration")
+        target = result.get("target")
+        if (isinstance(registration, dict) and registration.get("action") in ("register", "edit", "stop")
+                and registration.get("registration_id") and isinstance(target, dict) and target.get("gateway_id")):
+            return {"mcp": McpRegistrationAction(
+                gateway_id=target["gateway_id"], workspace_id=target["workspace_id"],
+                server_id=registration["server_id"], registration_id=registration["registration_id"],
+                display_name=registration["display_name"], persistent=registration["persistent"],
+            )}
+    return {}
 
 
 def retained_ui(ui: ToolCallUi | None) -> dict | None:
@@ -100,7 +168,12 @@ def subcall_state(call: dict) -> str:
             "invalid_arguments": "not_started"}.get(call.get("error", {}).get("code"), "failed")
 
 
-def result_ui(ui: ToolCallUi | None, calls: list[dict] | None) -> ToolCallUi | None:
+def result_ui(
+    ui: ToolCallUi | None, calls: list[dict] | None, *, result: object = None, failed: bool = False,
+) -> ToolCallUi | None:
+    if isinstance(ui, _BoundUi):
+        action = _resource_action(ui.receipt, result, failed=failed)
+        ui = ToolCallUi(activity=ui.activity, presentation=ui.presentation, **action)
     if not calls:
         return ui
     states = Counter()
@@ -113,7 +186,7 @@ def result_ui(ui: ToolCallUi | None, calls: list[dict] | None) -> ToolCallUi | N
             category = call.get("ui", {}).get("activity", {}).get("category") or "tool"
             counts[category] += 1
             first[category] = min(first.get(category, call["sequence"]), call["sequence"])
-    return ToolCallUi(activity=ui.activity if ui else ToolActivityUi(category="program"), program=ProgramSummary(
+    return ToolCallUi(presentation="program", activity=ui.activity if ui else ToolActivityUi(category="program"), program=ProgramSummary(
         states=dict(states), categories=[ProgramCategory(category=key, count=count, first=first[key])
                                          for key, count in counts.items()],
     ))

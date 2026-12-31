@@ -327,7 +327,9 @@ export function mergeCanonicalItem(previous: TurnResponseItem | undefined, incom
   const tool_outcome = previous.tool_outcome != null && (incoming.tool_outcome == null
     || previous.tool_outcome !== "unknown" && incoming.tool_outcome === "unknown")
     ? previous.tool_outcome : incoming.tool_outcome;
-  const ui = previous.ui?.program && !incoming.ui?.program || before && execution === before && after?.status === "running"
+  // 迟到的开始帧或仅带展示声明的详情不能冲掉已结算的资源操作。
+  const settled = previous.ui?.program || previous.ui?.terminal || previous.ui?.download || previous.ui?.mcp;
+  const ui = settled || before && execution === before && after?.status === "running"
     ? previous.ui : incoming.ui ?? previous.ui;
   return { ...merged, tool_execution, tool_outcome, ui };
 }

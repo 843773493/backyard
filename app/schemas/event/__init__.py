@@ -232,6 +232,7 @@ class ToolCallEndPayload(BaseModel):
     invocation_tool_name: str | None = None
     skill_names: list[str] = Field(default_factory=list)
     tool_output: ToolOutputReferencePayload | None = None
+    loaded_skill: str | None = None
     file_edits: list[ToolFileEffect] = Field(default_factory=list)
     call_index: int | None = Field(default=None, ge=0)
 

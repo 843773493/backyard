@@ -13,7 +13,10 @@ from langgraph.types import Interrupt, StateSnapshot
 from app.core.execution_pause import ExecutionPause, bind_execution_pause
 from app.core.turn_execution_scope import AgentControlCommand, AgentControlInbox
 from app.schemas.internal_v2.tool_approval import ToolApprovalSubmitRequest
-from app.services.orchestration.execution_step.approval import ToolApprovalService
+from app.services.orchestration.execution_step.approval import (
+    ToolApprovalService,
+    approval_actions,
+)
 
 
 class ControlledInbox(AgentControlInbox):
@@ -69,6 +72,22 @@ def approval_snapshot() -> StateSnapshot:
             "review_configs": [{"action_name": "ls", "allowed_decisions": ["approve"]}],
         }, id="approval"),),
     )
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_review_presentation_follows_original_target_even_when_reviewing_extension_entry(wrapped: bool) -> None:
+    args = {"preview_id": "preview"}
+    entry = "invoke_extension_tool"
+    envelope = {"tool_name": "apply_settings", "arguments": args}
+    assistant = AIMessage(content="", tool_calls=[{"name": entry, "args": envelope, "id": "call"}])
+    name, reviewed = (entry, envelope) if wrapped else ("apply_settings", args)
+    interrupt = Interrupt({
+        "action_requests": [{"name": name, "args": reviewed, "description": "已冻结的预览"}],
+        "review_configs": [{"action_name": name, "allowed_decisions": ["reject"]}],
+    }, id="approval")
+    [(_, [action])] = approval_actions(assistant, [interrupt])
+    assert action.review_presentation == "settings" and action.description == "已冻结的预览"
+    assert action.allowed_decisions == ["reject"] and action.tool_call_id == "call"
 
 
 @pytest.fixture

@@ -16,6 +16,7 @@ export function resetAgentStateFields(
   return {
     ...state,
     agentStateJsonl: "",
+    agentStateToolDiagnostics: undefined,
     agentStateMessageCount: 0,
     agentStateLoadedAt: loadedAt,
     agentStateLoading: false,
@@ -108,6 +109,7 @@ export function useAgentStateSnapshotLoader({
             ...prev,
             contentView: "agent",
             agentStateJsonl: snapshot.jsonl,
+            agentStateToolDiagnostics: snapshot.tool_diagnostics,
             agentStateMessageCount: snapshot.message_count,
             agentStateLoadedAt: new Date().toISOString(),
             agentStateLoading: false,

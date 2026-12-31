@@ -13,6 +13,7 @@ import {
 
 export default function AgentStatePanel({
   jsonl,
+  diagnostics,
   messageCount,
   loadedAt,
   loading,
@@ -23,6 +24,7 @@ export default function AgentStatePanel({
   active,
 }: {
   jsonl: string;
+  diagnostics?: import("@backyard/protocol/json/workspace/v2/public").ToolDiagnostics;
   messageCount: number;
   loadedAt: string | null;
   loading: boolean;
@@ -36,8 +38,8 @@ export default function AgentStatePanel({
   const loadedAtText = loadedAt ? formatDateTime(loadedAt) : "";
   // 合并快照解析、错误行筛选与展示文本生成，切换冻结模式不重复遍历 JSONL。
   const { displayJsonl, invalidLines, summary } = useMemo(() => {
-    return buildAgentStatePanelProjection(jsonl);
-  }, [jsonl]);
+    return buildAgentStatePanelProjection(jsonl, diagnostics);
+  }, [jsonl, diagnostics]);
 
   return (
     <section className="agent-state-panel panel-feedback-host" aria-busy={loading}>

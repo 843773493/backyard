@@ -158,4 +158,5 @@ def create_workspace_file_transfer_tool(
                                      authorize_write=lambda uri: require_access(uri, "write"))
         return receipt_result(receipt)
 
+    workspace_file_transfer.metadata = {"backyard_receipt": "download"}
     return workspace_file_transfer

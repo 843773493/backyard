@@ -22,7 +22,7 @@ import type {
 
 /** 与正文快照一致：已有权威定位的已结束结果可按需读取。 */
 export function releaseToolResult(execution: MessageStreamToolExecution): MessageStreamToolExecution {
-  if (execution.status === "running" || execution.tool_name === "workspace_file_transfer"
+  if (execution.status === "running"
     || (execution.result === undefined && execution.error === undefined)) return execution;
   const { result: _result, error: _error, ...metadata } = execution;
   return metadata;

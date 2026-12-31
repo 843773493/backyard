@@ -142,6 +142,7 @@ class ActivityHandlerRegistry:
                 frozenset(
                     {
                         "resource_id",
+                        "resource_kind",
                         "operation",
                         "phase",
                         "code",

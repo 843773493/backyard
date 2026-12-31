@@ -84,18 +84,20 @@ class Job(_message.Message):
     def __init__(self, job_id: _Optional[str] = ..., message_id: _Optional[str] = ..., session_id: _Optional[str] = ..., mode: _Optional[_Union[RunMode, str]] = ..., status: _Optional[_Union[JobStatus, str]] = ..., entry_agent: _Optional[str] = ..., progress: _Optional[int] = ..., current_step: _Optional[str] = ..., error_message: _Optional[str] = ..., metadata: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., ended_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., thread_id: _Optional[str] = ...) -> None: ...
 
 class ToolApprovalAction(_message.Message):
-    __slots__ = ("tool_call_id", "name", "args", "description", "allowed_decisions")
+    __slots__ = ("tool_call_id", "name", "args", "description", "allowed_decisions", "review_presentation")
     TOOL_CALL_ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     ARGS_FIELD_NUMBER: _ClassVar[int]
     DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
     ALLOWED_DECISIONS_FIELD_NUMBER: _ClassVar[int]
+    REVIEW_PRESENTATION_FIELD_NUMBER: _ClassVar[int]
     tool_call_id: str
     name: str
     args: _struct_pb2.Struct
     description: str
     allowed_decisions: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, tool_call_id: _Optional[str] = ..., name: _Optional[str] = ..., args: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., description: _Optional[str] = ..., allowed_decisions: _Optional[_Iterable[str]] = ...) -> None: ...
+    review_presentation: str
+    def __init__(self, tool_call_id: _Optional[str] = ..., name: _Optional[str] = ..., args: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., description: _Optional[str] = ..., allowed_decisions: _Optional[_Iterable[str]] = ..., review_presentation: _Optional[str] = ...) -> None: ...
 
 class ToolApproval(_message.Message):
     __slots__ = ("approval_id", "checkpoint_id", "job_id", "session_id", "thread_id", "actions")

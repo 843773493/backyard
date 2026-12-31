@@ -74,7 +74,7 @@ test("事件汇总只接受 Skill 加载成功回执，普通文件和失败回�
   const events = [
     event(1, "tool_call_start", { tool_name: "read_file", args: { path: ".bkyd/skills/fake/SKILL.md" } }),
     event(2, "tool_call_end", { tool_name: "read_file", result: receipt }),
-    event(3, "tool_call_end", { tool_name: "skill_load", result: JSON.stringify(receipt) }),
+    event(3, "tool_call_end", { tool_name: "different_name", loaded_skill: "actual", result: JSON.stringify(receipt) }),
     event(4, "tool_call_end", { tool_name: "skill_load", result: { ...receipt, name: "failed", status: "error" } }),
     event(5, "tool_call_end", { tool_name: "skill_load", result: { ...receipt, name: "untracked", mode: "untrack" } }),
   ];

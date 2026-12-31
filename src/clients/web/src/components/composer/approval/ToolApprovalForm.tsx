@@ -19,7 +19,7 @@ const settingsFields = [
 ] as const;
 
 function presentAction(action: ToolApprovalAction) {
-  if (action.name !== "apply_settings") return {
+  if (action.review_presentation !== "settings") return {
     choices: action.allowed_decisions, details: <pre>{JSON.stringify(action.args, null, 2)}</pre>,
   };
   // 只展示审批 owner 冻结的预览，绝不从模型提供的参数推断变更。

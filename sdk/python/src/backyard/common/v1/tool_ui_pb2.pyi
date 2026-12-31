@@ -50,13 +50,57 @@ class ProgramSummary(_message.Message):
     categories: _containers.RepeatedCompositeFieldContainer[ProgramCategory]
     def __init__(self, states: _Optional[_Mapping[str, int]] = ..., categories: _Optional[_Iterable[_Union[ProgramCategory, _Mapping]]] = ...) -> None: ...
 
+class TerminalAction(_message.Message):
+    __slots__ = ("resource_id", "single_command")
+    RESOURCE_ID_FIELD_NUMBER: _ClassVar[int]
+    SINGLE_COMMAND_FIELD_NUMBER: _ClassVar[int]
+    resource_id: str
+    single_command: bool
+    def __init__(self, resource_id: _Optional[str] = ..., single_command: _Optional[bool] = ...) -> None: ...
+
+class DownloadAction(_message.Message):
+    __slots__ = ("gateway_id", "workspace_id", "path", "name")
+    GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    PATH_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    gateway_id: str
+    workspace_id: str
+    path: str
+    name: str
+    def __init__(self, gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., path: _Optional[str] = ..., name: _Optional[str] = ...) -> None: ...
+
+class McpRegistrationAction(_message.Message):
+    __slots__ = ("gateway_id", "workspace_id", "server_id", "registration_id", "display_name", "persistent")
+    GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    SERVER_ID_FIELD_NUMBER: _ClassVar[int]
+    REGISTRATION_ID_FIELD_NUMBER: _ClassVar[int]
+    DISPLAY_NAME_FIELD_NUMBER: _ClassVar[int]
+    PERSISTENT_FIELD_NUMBER: _ClassVar[int]
+    gateway_id: str
+    workspace_id: str
+    server_id: str
+    registration_id: str
+    display_name: str
+    persistent: bool
+    def __init__(self, gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., server_id: _Optional[str] = ..., registration_id: _Optional[str] = ..., display_name: _Optional[str] = ..., persistent: _Optional[bool] = ...) -> None: ...
+
 class ToolUi(_message.Message):
-    __slots__ = ("activity", "program")
+    __slots__ = ("activity", "program", "presentation", "terminal", "download", "mcp")
     ACTIVITY_FIELD_NUMBER: _ClassVar[int]
     PROGRAM_FIELD_NUMBER: _ClassVar[int]
+    PRESENTATION_FIELD_NUMBER: _ClassVar[int]
+    TERMINAL_FIELD_NUMBER: _ClassVar[int]
+    DOWNLOAD_FIELD_NUMBER: _ClassVar[int]
+    MCP_FIELD_NUMBER: _ClassVar[int]
     activity: ToolActivityUi
     program: ProgramSummary
-    def __init__(self, activity: _Optional[_Union[ToolActivityUi, _Mapping]] = ..., program: _Optional[_Union[ProgramSummary, _Mapping]] = ...) -> None: ...
+    presentation: str
+    terminal: TerminalAction
+    download: DownloadAction
+    mcp: McpRegistrationAction
+    def __init__(self, activity: _Optional[_Union[ToolActivityUi, _Mapping]] = ..., program: _Optional[_Union[ProgramSummary, _Mapping]] = ..., presentation: _Optional[str] = ..., terminal: _Optional[_Union[TerminalAction, _Mapping]] = ..., download: _Optional[_Union[DownloadAction, _Mapping]] = ..., mcp: _Optional[_Union[McpRegistrationAction, _Mapping]] = ...) -> None: ...
 
 class PluginServiceUi(_message.Message):
     __slots__ = ("tools",)

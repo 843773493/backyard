@@ -91,6 +91,7 @@ from app.services.mapping.message_content import (
     checkpoint_message_to_dto,
     is_user_visible_message,
 )
+from app.services.mapping.tool_diagnostics import tool_diagnostics
 from app.services.mapping.user_message_content_projection import (
     message_reference_blocks,
     message_reference_metadata,
@@ -576,17 +577,16 @@ class MessageService:
     async def get_agent_state_messages(self, session_id: str) -> AgentStateMessagesDTO:
         records = await self.list_agent_state_records(session_id, strict=True)
 
-        def encode_jsonl() -> str:
-            return "\n".join(
-                json.dumps(public_message_record(record), ensure_ascii=False, separators=(",", ":"))
-                for record in records
+        def project() -> AgentStateMessagesDTO:
+            return AgentStateMessagesDTO(
+                session_id=session_id, message_count=len(records), tool_diagnostics=tool_diagnostics(records),
+                jsonl="\n".join(
+                    json.dumps(public_message_record(record), ensure_ascii=False, separators=(",", ":"))
+                    for record in records
+                ),
             )
 
-        return AgentStateMessagesDTO(
-            session_id=session_id,
-            message_count=len(records),
-            jsonl=await run_sync_shielded(encode_jsonl),
-        )
+        return await run_sync_shielded(project)
 
     def execution_output_for_job(self, session_id: str, *, thread_id: str, job_id: str) -> tuple[str, InternalDisplayProvenance]:
         if self._checkpointer is None:

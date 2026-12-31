@@ -137,7 +137,7 @@ def message_stream_to_json(
     if value.type == "stream.snapshot":
         payload = _denormalize_snapshot(payload)
     else:
-        _restore_activity_timing_zero(payload)
+        _restore_activity_defaults(payload)
     result: dict[str, Any] = {field.name: getattr(value, field.name)
                               for field in _required_envelope_fields(cast(Descriptor, value.DESCRIPTOR))}
     result["payload"] = payload
@@ -283,14 +283,25 @@ def _denormalize_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
         }
     for collection in ("blocks", "tool_executions"):
         for entity in payload.get(collection, []):
-            _restore_activity_timing_zero(entity)
+            _restore_activity_defaults(entity)
     return payload
 
 
-def _restore_activity_timing_zero(payload: Mapping[str, Any]) -> None:
+def _restore_activity_defaults(payload: Mapping[str, Any]) -> None:
     # 样本消息的 presence 已经区分缺失和零；Proto JSON 会省略其中的零值。
     if isinstance(timing := payload.get("activity_timing"), dict):
         timing.setdefault("elapsed_ms", 0)
+    # 仅在对应回执存在时还原 proto3 的非可选零值，不生成操作或填入动态结果。
+    if not (ui := payload.get("ui")):
+        return
+    if "terminal" in ui:
+        ui["terminal"].setdefault("single_command", False)
+    if "mcp" in ui:
+        ui["mcp"].setdefault("persistent", False)
+        ui["mcp"].setdefault("display_name", "")
+    if "program" in ui:
+        for category in ui["program"].setdefault("categories", []):
+            category.setdefault("first", 0)
 
 
 def _elapsed_sample(start: object, end: object) -> dict[str, int] | None:

@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.canonical_params import CanonicalSessionId
+from app.schemas.internal_v2.tool import ToolDiagnostics
 
 LLMRequestLogLimit = Literal["result_limit", "scan_limit", "byte_limit", "deadline", "item_size_limit"]
 
@@ -22,6 +23,7 @@ class LLMRequestLogSummaryPageDTO(BaseModel):
 
 
 class LLMRequestLogRecordDTO(BaseModel):
+    tool_diagnostics: ToolDiagnostics | None = None
     session_id: str
     job_id: str | None = None
     timestamp: int = Field(description="handler 结束或失败后组装日志的 epoch 毫秒时刻；文件名的 epoch 纳秒只用于排序。")

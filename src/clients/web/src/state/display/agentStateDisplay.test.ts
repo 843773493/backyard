@@ -45,7 +45,7 @@ test("Skill 汇总只消费成功加载回执，不从普通读取或调用参�
     { role: "tool", name: "skill_load", content: JSON.stringify({ name: "removed", mode: "untrack",
       status: "loaded", append_status: "none", error: null }) },
     { role: "tool", name: "skill_load", content: '{"name":"truncated","status":"loaded"' },
-  ]);
+  ], { loaded_skills: ["actual"], requested_targets: [] });
   expect(summary.acceptedSkillLoads).toEqual(["actual"]);
   expect(summary.customTools).toEqual([]);
 });
@@ -59,7 +59,7 @@ test("固定入口缺参数失败归为 invalid_custom_tool_call，而不是 unk
       content:
         "Error invoking tool 'invoke_extension_tool' with kwargs {} with error:\n tool_name: Field required\n Please fix the error and try again.",
     },
-  ]);
+  ], { extension_entry: "invoke_extension_tool", loaded_skills: [], requested_targets: [{call_id: "call_missing_tool_name"}] });
 
   expect(summary.customToolResults).toHaveLength(1);
   expect(summary.customToolResults[0]?.toolName).toBe("invalid_custom_tool_call");
@@ -73,7 +73,7 @@ test("固定入口其它失败文本归为 unknown_custom_tool", () => {
       tool_call_id: "call_other_failure",
       content: "Error invoking tool 'invoke_extension_tool' with error:\n 工具不存在",
     },
-  ]);
+  ], { extension_entry: "invoke_extension_tool", loaded_skills: [], requested_targets: [] });
 
   expect(summary.customToolResults).toHaveLength(1);
   expect(summary.customToolResults[0]?.toolName).toBe("unknown_custom_tool");

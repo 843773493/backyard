@@ -187,9 +187,8 @@ def activity_items_from_projection(
         # 完整参数/结果必须经显式 tool_call/tool_result include 补拉。这与
         # summary 模式「不物化工具 payload」的既有契约一致；否则默认历史页
         # 会把 item_projections 的整段工具正文（上限 64KB）随页带出。
-        download_receipt = kind == "tool_result" and tool_name == "workspace_file_transfer"
         hide_text = kind in {"tool_call", "tool_result"} or "activity_outline" in include and kind != "text"
-        part_text = "" if part_projection == "summary" and hide_text and not download_receipt else text
+        part_text = "" if part_projection == "summary" and hide_text else text
         tool_call_id = raw.get("tool_call_id")
         identity = ItemProjectionIdentity.from_dict(
             {"model_call_id": raw.get("model_call_id")}

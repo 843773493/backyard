@@ -1,10 +1,10 @@
 # 目录用途
 
-`src/clients/web/src/state/customTools/` 存放前端对固定扩展工具入口协议的纯解析 helper。
+`src/clients/web/src/state/customTools/` 存放请求日志和 Agent State 共用的扩展调用关联逻辑。
 
 # 可修改内容
 
-- 可以维护 `invoke_extension_tool` 相关常量、参数解析、调用链展示名和安全 JSON 解析。
+- 沿后端 `tool_diagnostics` 投影按入口和调用身份配对请求目标与结果。
 - 可以新增只依赖普通对象输入输出的协议工具函数。
 
 # 不可修改内容
@@ -14,5 +14,5 @@
 
 # 规范
 
-- 对模型/日志返回的字符串参数必须安全解析，解析失败返回空结构或显式未知值，不抛到 UI 层。
+- 不得按固定工具名、参数或报错文案猜测调用目标。请求意图不证明实际执行，相同身份存在冲突时显示未知。
 - 保持 helper 无副作用，方便请求日志、Agent State 和事件视图共享。

@@ -581,7 +581,8 @@ def test_summary_uses_sqlite_projection_without_materializing_records() -> None:
         "tool_call",
         "final_text",
     ]
-    assert all(part.projection == "summary" for part in parts)
+    # 末项已携带完整最终正文，只有工具和思考仍是摘要。
+    assert [part.projection for part in parts] == ["summary", "summary", "detail"]
     assert parts[0].id == "summary-1"
 
 

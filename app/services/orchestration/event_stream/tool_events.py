@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 
 from langchain_core.messages import ToolMessage
 from langgraph.types import Command
@@ -26,11 +25,11 @@ def normalize_tool_args(value: object) -> dict[str, Any]:
     return {"input": value}
 
 
-@dataclass(frozen=True, slots=True)
-class ResourceActivityBinding:
+class ResourceActivityBinding(TypedDict):
     """由实际资源 owner 附带到工具事件的已确认资源身份。"""
 
     resource_id: str
+    resource_kind: NotRequired[str]
 
 
 def resource_activity_binding_from_metadata(
@@ -42,13 +41,19 @@ def resource_activity_binding_from_metadata(
     raw_binding = metadata["resource_activity"]
     if not isinstance(raw_binding, Mapping):
         raise TypeError("resource_activity 必须是对象")
-    unknown = set(raw_binding) - {"resource_id"}
+    unknown = set(raw_binding) - {"resource_id", "resource_kind"}
     if unknown:
         raise TypeError(f"resource_activity 含未知字段: {sorted(unknown)}")
     resource_id = raw_binding.get("resource_id")
     if not isinstance(resource_id, str) or not resource_id.strip():
         raise TypeError("resource_activity.resource_id 必须是非空字符串")
-    return ResourceActivityBinding(resource_id=resource_id.strip())
+    binding = ResourceActivityBinding(resource_id=resource_id.strip())
+    if "resource_kind" in raw_binding:
+        kind = raw_binding["resource_kind"]
+        if not isinstance(kind, str) or not kind.strip():
+            raise TypeError("resource_activity.resource_kind 必须是非空字符串")
+        binding["resource_kind"] = kind.strip()
+    return binding
 
 
 def tool_message_from_output(

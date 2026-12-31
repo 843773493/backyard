@@ -43,6 +43,7 @@ from app.services.infrastructure.llm_request_logs.pending import (
     LogCandidate,
     PendingLogs,
 )
+from app.services.mapping.tool_diagnostics import log_tool_diagnostics
 
 MAX_LOG_RECORD_BYTES = 1024 * 1024
 MAX_SEARCH_BYTES = 8 * 1024 * 1024
@@ -584,7 +585,7 @@ class LLMRequestLogReader:
                 raise NotFoundError(f"LLM 请求日志文件已不存在: {file_name}") from error
             if hashlib.sha256(raw).hexdigest() != row["content_version"]:
                 raise LLMRequestLogError("stale_request_log_reference", "record_changed", "请求日志正文已变化")
-        return self._decode_log(raw, path, session_id)
+        return self._decode_log(raw, path, session_id, diagnostics=True)
 
     def find_item_request(
         self, session_id: str, *, model_call_id: str | None, message_id: str | None,
@@ -709,7 +710,7 @@ class LLMRequestLogReader:
                 raise LLMRequestLogError("stale_request_log_reference", "record_deleted", "命中的请求日志已删除或被留存策略裁剪") from error
         if hashlib.sha256(raw).hexdigest() != reference.content_version:
             raise LLMRequestLogError("stale_request_log_reference", "record_changed", "命中的请求日志已变化")
-        record = self._decode_log(raw, path, reference.session_id)
+        record = self._decode_log(raw, path, reference.session_id, diagnostics=True)
         text = self._search_text(record)
         if reference.end_codepoint > len(text):
             raise LLMRequestLogError("stale_request_log_reference", "position_out_of_bounds", "请求日志命中位置已失效")
@@ -728,7 +729,7 @@ class LLMRequestLogReader:
             raise LLMRequestLogError("stale_request_log_reference", "record_size_limit", "LLM 请求日志超出本次读取字节上限，无法核验原版本")
         return raw
 
-    def _decode_log(self, raw_bytes: bytes, log_file: Path, session_id: str) -> LLMRequestLogRecordDTO:
+    def _decode_log(self, raw_bytes: bytes, log_file: Path, session_id: str, *, diagnostics: bool = False) -> LLMRequestLogRecordDTO:
         raw = json.loads(raw_bytes.decode("utf-8"))
         if not isinstance(raw, dict):
             raise TypeError(f"LLM 请求日志不是 JSON object: {log_file}")
@@ -749,6 +750,7 @@ class LLMRequestLogReader:
         return LLMRequestLogRecordDTO(
             session_id=session_id, job_id=raw_job_id if isinstance(raw_job_id, str) else None,
             timestamp=timestamp, file_name=log_file.name, request=request, response=response, upstream=upstream,
+            tool_diagnostics=log_tool_diagnostics(request, response) if diagnostics else None,
         )
 
     def _record_field(self, raw: dict[str, Any], field_name: str, log_file: Path) -> dict[str, Any]:

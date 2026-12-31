@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n backyard/common/v1/tool_ui.proto\x12\x12\x62\x61\x63kyard.common.v1\"\xa6\x02\n\x0eToolActivityUi\x12I\n\x07running\x18\x01 \x03(\x0b\x32/.backyard.common.v1.ToolActivityUi.RunningEntryR\x07running\x12\x1f\n\x08\x63\x61tegory\x18\x02 \x01(\tH\x00R\x08\x63\x61tegory\x88\x01\x01\x12&\n\x0ctarget_field\x18\x03 \x01(\tH\x01R\x0btargetField\x88\x01\x01\x12\x1b\n\x06target\x18\x04 \x01(\tH\x02R\x06target\x88\x01\x01\x1a:\n\x0cRunningEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\tR\x05value:\x02\x38\x01\x42\x0b\n\t_categoryB\x0f\n\r_target_fieldB\t\n\x07_target\"Y\n\x0fProgramCategory\x12\x1a\n\x08\x63\x61tegory\x18\x01 \x01(\tR\x08\x63\x61tegory\x12\x14\n\x05\x63ount\x18\x02 \x01(\x05R\x05\x63ount\x12\x14\n\x05\x66irst\x18\x03 \x01(\x05R\x05\x66irst\"\xd8\x01\n\x0eProgramSummary\x12\x46\n\x06states\x18\x01 \x03(\x0b\x32..backyard.common.v1.ProgramSummary.StatesEntryR\x06states\x12\x43\n\ncategories\x18\x02 \x03(\x0b\x32#.backyard.common.v1.ProgramCategoryR\ncategories\x1a\x39\n\x0bStatesEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\x05R\x05value:\x02\x38\x01\"\xa9\x01\n\x06ToolUi\x12\x43\n\x08\x61\x63tivity\x18\x01 \x01(\x0b\x32\".backyard.common.v1.ToolActivityUiH\x00R\x08\x61\x63tivity\x88\x01\x01\x12\x41\n\x07program\x18\x02 \x01(\x0b\x32\".backyard.common.v1.ProgramSummaryH\x01R\x07program\x88\x01\x01\x42\x0b\n\t_activityB\n\n\x08_program\"\xad\x01\n\x0fPluginServiceUi\x12\x44\n\x05tools\x18\x01 \x03(\x0b\x32..backyard.common.v1.PluginServiceUi.ToolsEntryR\x05tools\x1aT\n\nToolsEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x30\n\x05value\x18\x02 \x01(\x0b\x32\x1a.backyard.common.v1.ToolUiR\x05value:\x02\x38\x01\"/\n\x0e\x41\x63tivityTiming\x12\x1d\n\nelapsed_ms\x18\x01 \x01(\x03R\telapsedMsb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n backyard/common/v1/tool_ui.proto\x12\x12\x62\x61\x63kyard.common.v1\"\xa6\x02\n\x0eToolActivityUi\x12I\n\x07running\x18\x01 \x03(\x0b\x32/.backyard.common.v1.ToolActivityUi.RunningEntryR\x07running\x12\x1f\n\x08\x63\x61tegory\x18\x02 \x01(\tH\x00R\x08\x63\x61tegory\x88\x01\x01\x12&\n\x0ctarget_field\x18\x03 \x01(\tH\x01R\x0btargetField\x88\x01\x01\x12\x1b\n\x06target\x18\x04 \x01(\tH\x02R\x06target\x88\x01\x01\x1a:\n\x0cRunningEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\tR\x05value:\x02\x38\x01\x42\x0b\n\t_categoryB\x0f\n\r_target_fieldB\t\n\x07_target\"Y\n\x0fProgramCategory\x12\x1a\n\x08\x63\x61tegory\x18\x01 \x01(\tR\x08\x63\x61tegory\x12\x14\n\x05\x63ount\x18\x02 \x01(\x05R\x05\x63ount\x12\x14\n\x05\x66irst\x18\x03 \x01(\x05R\x05\x66irst\"\xd8\x01\n\x0eProgramSummary\x12\x46\n\x06states\x18\x01 \x03(\x0b\x32..backyard.common.v1.ProgramSummary.StatesEntryR\x06states\x12\x43\n\ncategories\x18\x02 \x03(\x0b\x32#.backyard.common.v1.ProgramCategoryR\ncategories\x1a\x39\n\x0bStatesEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\x05R\x05value:\x02\x38\x01\"X\n\x0eTerminalAction\x12\x1f\n\x0bresource_id\x18\x01 \x01(\tR\nresourceId\x12%\n\x0esingle_command\x18\x02 \x01(\x08R\rsingleCommand\"z\n\x0e\x44ownloadAction\x12\x1d\n\ngateway_id\x18\x01 \x01(\tR\tgatewayId\x12!\n\x0cworkspace_id\x18\x02 \x01(\tR\x0bworkspaceId\x12\x12\n\x04path\x18\x03 \x01(\tR\x04path\x12\x12\n\x04name\x18\x04 \x01(\tR\x04name\"\xe2\x01\n\x15McpRegistrationAction\x12\x1d\n\ngateway_id\x18\x01 \x01(\tR\tgatewayId\x12!\n\x0cworkspace_id\x18\x02 \x01(\tR\x0bworkspaceId\x12\x1b\n\tserver_id\x18\x03 \x01(\tR\x08serverId\x12\'\n\x0fregistration_id\x18\x04 \x01(\tR\x0eregistrationId\x12!\n\x0c\x64isplay_name\x18\x05 \x01(\tR\x0b\x64isplayName\x12\x1e\n\npersistent\x18\x06 \x01(\x08R\npersistent\"\xd1\x03\n\x06ToolUi\x12\x43\n\x08\x61\x63tivity\x18\x01 \x01(\x0b\x32\".backyard.common.v1.ToolActivityUiH\x00R\x08\x61\x63tivity\x88\x01\x01\x12\x41\n\x07program\x18\x02 \x01(\x0b\x32\".backyard.common.v1.ProgramSummaryH\x01R\x07program\x88\x01\x01\x12\'\n\x0cpresentation\x18\x03 \x01(\tH\x02R\x0cpresentation\x88\x01\x01\x12\x43\n\x08terminal\x18\x04 \x01(\x0b\x32\".backyard.common.v1.TerminalActionH\x03R\x08terminal\x88\x01\x01\x12\x43\n\x08\x64ownload\x18\x05 \x01(\x0b\x32\".backyard.common.v1.DownloadActionH\x04R\x08\x64ownload\x88\x01\x01\x12@\n\x03mcp\x18\x06 \x01(\x0b\x32).backyard.common.v1.McpRegistrationActionH\x05R\x03mcp\x88\x01\x01\x42\x0b\n\t_activityB\n\n\x08_programB\x0f\n\r_presentationB\x0b\n\t_terminalB\x0b\n\t_downloadB\x06\n\x04_mcp\"\xad\x01\n\x0fPluginServiceUi\x12\x44\n\x05tools\x18\x01 \x03(\x0b\x32..backyard.common.v1.PluginServiceUi.ToolsEntryR\x05tools\x1aT\n\nToolsEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x30\n\x05value\x18\x02 \x01(\x0b\x32\x1a.backyard.common.v1.ToolUiR\x05value:\x02\x38\x01\"/\n\x0e\x41\x63tivityTiming\x12\x1d\n\nelapsed_ms\x18\x01 \x01(\x03R\telapsedMsb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -47,12 +47,18 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_PROGRAMSUMMARY']._serialized_end=661
   _globals['_PROGRAMSUMMARY_STATESENTRY']._serialized_start=604
   _globals['_PROGRAMSUMMARY_STATESENTRY']._serialized_end=661
-  _globals['_TOOLUI']._serialized_start=664
-  _globals['_TOOLUI']._serialized_end=833
-  _globals['_PLUGINSERVICEUI']._serialized_start=836
-  _globals['_PLUGINSERVICEUI']._serialized_end=1009
-  _globals['_PLUGINSERVICEUI_TOOLSENTRY']._serialized_start=925
-  _globals['_PLUGINSERVICEUI_TOOLSENTRY']._serialized_end=1009
-  _globals['_ACTIVITYTIMING']._serialized_start=1011
-  _globals['_ACTIVITYTIMING']._serialized_end=1058
+  _globals['_TERMINALACTION']._serialized_start=663
+  _globals['_TERMINALACTION']._serialized_end=751
+  _globals['_DOWNLOADACTION']._serialized_start=753
+  _globals['_DOWNLOADACTION']._serialized_end=875
+  _globals['_MCPREGISTRATIONACTION']._serialized_start=878
+  _globals['_MCPREGISTRATIONACTION']._serialized_end=1104
+  _globals['_TOOLUI']._serialized_start=1107
+  _globals['_TOOLUI']._serialized_end=1572
+  _globals['_PLUGINSERVICEUI']._serialized_start=1575
+  _globals['_PLUGINSERVICEUI']._serialized_end=1748
+  _globals['_PLUGINSERVICEUI_TOOLSENTRY']._serialized_start=1664
+  _globals['_PLUGINSERVICEUI_TOOLSENTRY']._serialized_end=1748
+  _globals['_ACTIVITYTIMING']._serialized_start=1750
+  _globals['_ACTIVITYTIMING']._serialized_end=1797
 # @@protoc_insertion_point(module_scope)

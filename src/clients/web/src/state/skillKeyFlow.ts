@@ -1,5 +1,4 @@
 import { normalizeDisplayText, truncateDisplayText } from "../utils/displayText";
-import { isRecord, toolBusinessValue } from "../utils/jsonDisplay";
 
 export interface KeyFlowToolCallSummary {
   toolName: string;
@@ -55,32 +54,8 @@ export function keyFlowSkillNames(value: unknown): string[] {
   )));
 }
 
-export function recordSkillLoadResult(
-  state: SkillKeyFlowState,
-  options: { toolName: string; result: unknown },
-): void {
-  if (options.toolName !== "skill_load") {
-    return;
-  }
-  let receipt: unknown = options.result;
-  if (typeof receipt === "string") {
-    try {
-      receipt = JSON.parse(receipt);
-    } catch {
-      // 原始失败或截断结果仍由工具卡展示，不把它汇总为成功回执。
-      return;
-    }
-  }
-  receipt = toolBusinessValue(receipt);
-  if (isRecord(receipt)
-      && typeof receipt.name === "string" && receipt.name.trim()
-      && (receipt.mode === "snapshot" || receipt.mode === "tracked")
-      && (receipt.status === "loaded" || receipt.status === "already_active" || receipt.status === "rebound")
-      && (receipt.append_status === "appended" || receipt.append_status === "already_active")
-      && receipt.error === null) {
-    // queued 只表示 owner 接受加载，不能据此声称已注入模型。
-    state.acceptedSkillLoads.add(receipt.name);
-  }
+export function recordSkillLoadResult(state: SkillKeyFlowState, name: unknown): void {
+  if (typeof name === "string" && name.trim()) state.acceptedSkillLoads.add(name);
 }
 
 export function recordKeyFlowToolCall(

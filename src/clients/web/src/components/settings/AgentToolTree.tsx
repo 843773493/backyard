@@ -43,12 +43,6 @@ function ariaPressed(
   return state === "mixed" ? "mixed" : state === "on";
 }
 
-function toolVisibilityChangesPrefix(tool: ToolCatalogItem): boolean {
-  // 扩展定义走 CSM；内置发现入口固定包含在 Provider ToolSet 中。
-  return tool.origin === "builtin" && tool.tool_id !== "search_tools"
-    && tool.execution_enabled && !tool.model_visibility_locked;
-}
-
 function ToolVisibilityButton({ name, state, show, disabled, changesPrefix, onClick }: {
   name: string;
   state: "on" | "off" | "mixed";
@@ -164,7 +158,7 @@ export default function AgentToolTree({
                     state={modelState}
                     show={nextModelVisibility}
                     disabled={groupSaving || executionState === "off" || group.items.every((tool) => tool.model_visibility_locked)}
-                    changesPrefix={group.items.some((tool) => toolVisibilityChangesPrefix(tool) && tool.model_visible !== nextModelVisibility)}
+                    changesPrefix={group.items.some((tool) => tool.visibility_changes_prefix === true && tool.model_visible !== nextModelVisibility)}
                     onClick={() => onToggleGroupCapability(group, "model")}
                   />
                 </div>
@@ -200,7 +194,7 @@ export default function AgentToolTree({
                             state={tool.model_visible ? "on" : "off"}
                             show={!tool.model_visible}
                             disabled={saving || tool.model_visibility_locked || !tool.execution_enabled}
-                            changesPrefix={toolVisibilityChangesPrefix(tool)}
+                            changesPrefix={tool.visibility_changes_prefix === true}
                             onClick={() => onToggleToolModelVisibility(tool.tool_id)}
                           />
                         </div>

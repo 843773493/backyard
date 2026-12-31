@@ -175,6 +175,8 @@ export interface ToolApprovalAction {
   args: { [key: string]: any } | undefined;
   description?: string | undefined;
   allowed_decisions: string[];
+  /** 仅解释原检查点冻结的 description，不改变允许的决定。 */
+  review_presentation?: string | undefined;
 }
 
 export interface ToolApproval {
@@ -325,7 +327,14 @@ export const Job: MessageFns<Job> = {
 };
 
 function createBaseToolApprovalAction(): ToolApprovalAction {
-  return { tool_call_id: "", name: "", args: undefined, description: undefined, allowed_decisions: [] };
+  return {
+    tool_call_id: "",
+    name: "",
+    args: undefined,
+    description: undefined,
+    allowed_decisions: [],
+    review_presentation: undefined,
+  };
 }
 
 export const ToolApprovalAction: MessageFns<ToolApprovalAction> = {
@@ -338,6 +347,9 @@ export const ToolApprovalAction: MessageFns<ToolApprovalAction> = {
       allowed_decisions: globalThis.Array.isArray(object?.allowed_decisions)
         ? object.allowed_decisions.map((e: any) => globalThis.String(e))
         : [],
+      review_presentation: isSet(object.review_presentation)
+        ? globalThis.String(object.review_presentation)
+        : undefined,
     };
   },
 
@@ -358,6 +370,9 @@ export const ToolApprovalAction: MessageFns<ToolApprovalAction> = {
     if (message.allowed_decisions?.length) {
       obj.allowed_decisions = message.allowed_decisions;
     }
+    if (message.review_presentation !== undefined) {
+      obj.review_presentation = message.review_presentation;
+    }
     return obj;
   },
 
@@ -371,6 +386,7 @@ export const ToolApprovalAction: MessageFns<ToolApprovalAction> = {
     message.args = object.args ?? undefined;
     message.description = object.description ?? undefined;
     message.allowed_decisions = object.allowed_decisions?.map((e) => e) || [];
+    message.review_presentation = object.review_presentation ?? undefined;
     return message;
   },
 };

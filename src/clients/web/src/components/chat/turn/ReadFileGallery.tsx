@@ -52,9 +52,9 @@ function ReadImageThumbnail({ owner, itemId, index }: {
 export function ReadFileGallery({ group, ids, defaultOpen }: {
   group: Extract<RenderGroup, {kind: "work"}>; ids: readonly string[]; defaultOpen: boolean;
 }) {
-  // 以已经声明的首个读取调用定位，后续并发图片完成与实时结果转为历史 Item 时不重置开合。
-  const firstRead = group.items.find(item => item.kind === "aggregated_tool" && item.toolName === "read_file")?.responseSources?.[0];
-  const call = firstRead && modelToolAssociationKey(firstRead);
+  // 按组内首个调用定位，后续并发图片乱序完成也不改变图集开合。
+  const firstCall = group.items.find(item => item.kind === "aggregated_tool")?.responseSources?.[0];
+  const call = firstCall && modelToolAssociationKey(firstCall);
   const key = nodeKey(call ? { kind: "stream", id: call } : activityGroupNode(group).source_ref, "read_images");
   const [open, setOpen] = useTranscriptDisclosure(key, defaultOpen, undefined, true);
   const focus = useDisclosureFocus(open);

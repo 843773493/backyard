@@ -6,6 +6,8 @@ from typing import Any
 from langchain_core.tools import BaseTool
 
 EXTENSION_TOOL_INVOKER_NAME = "invoke_extension_tool"
+APPLY_SETTINGS_NAME = "apply_settings"
+SKILL_LOAD_NAME = "skill_load"
 TOOL_DISCOVERY_NAME = "search_tools"
 WORKSPACE_TOOL_REGISTRATION_METADATA = "backyard_workspace_tool_registration"
 WORKSPACE_TOOL_REGISTRATION_PREFIX = "workspace-tool-registration:v1:"

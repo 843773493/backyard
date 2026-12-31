@@ -13,6 +13,7 @@ from langchain_core.messages import AIMessage
 from langgraph.types import Command, Interrupt, StateSnapshot
 from pydantic import TypeAdapter
 
+from app.agents.tool_identity import APPLY_SETTINGS_NAME, EXTENSION_TOOL_INVOKER_NAME
 from app.core.execution_pause import current_execution_pause
 from app.core.turn_execution_scope import AgentControlCommand, AgentControlInbox
 from app.schemas.internal_v2.tool_approval import (
@@ -75,13 +76,15 @@ def approval_actions(
                 if call_id in matched:
                     continue
                 name, args = call["name"], call["args"]
-                if name == "invoke_extension_tool" and name != action["name"]:
-                    name, args = args.get("tool_name"), args.get("arguments", {})
+                target = args.get("tool_name") if name == EXTENSION_TOOL_INVOKER_NAME else name
+                if name == EXTENSION_TOOL_INVOKER_NAME and name != action["name"]:
+                    name, args = target, args.get("arguments", {})
                 if name == action["name"] and args == action["args"]:
                     matched.add(call_id)
                     projected.append(ToolApprovalActionDTO(
                         tool_call_id=call_id, name=action["name"], args=action["args"],
                         description=action.get("description"), allowed_decisions=review["allowed_decisions"],
+                        review_presentation="settings" if target == APPLY_SETTINGS_NAME else None,
                     ))
                     break
             else:

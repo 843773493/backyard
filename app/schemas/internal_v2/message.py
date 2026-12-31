@@ -9,6 +9,7 @@ from app.domain.itemized.execution_queue import (
     ComposerAdmissionDelivery,
     ComposerDisposition,
 )
+from app.schemas.internal_v2.tool import ToolDiagnostics
 
 from .attachment import AttachmentRef, ResolvedAttachmentRef
 from .common import MessageRole, RunMode, TimestampedDTO
@@ -195,6 +196,7 @@ class MessageDTO(TimestampedDTO):
 
 
 class AgentStateMessagesDTO(BaseModel):
+    tool_diagnostics: ToolDiagnostics | None = None
     session_id: str
     message_count: int
     jsonl: str

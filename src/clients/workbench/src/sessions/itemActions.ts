@@ -12,7 +12,6 @@ import { resourceReference } from '../resources/resourceActions.js';
 import { ThreadInput } from './threadInput.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { getWorkspaceResource, type WorkspaceResourceDTO } from '../../../web/src/api/workspaceResources.js';
-import { terminalResultResourceId } from '../../../web/src/state/display/toolDisplay.js';
 import { resourceActionCommand, resourceFocusCommand } from '../resources/runtimeActions.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import type { ResourceOpenOptions } from '../resources/resourceOpener.js';
@@ -176,11 +175,7 @@ export class ChatItemActions extends Disposable {
         label: t(terminal.singleCommand ? 'resources.keepTerminalExecution' : 'resources.keep'),
         tooltip: t(terminal.singleCommand ? 'resources.keepTerminalExecutionHint' : 'chat.itemMenu.keepTerminalHint'),
         run: () => this.run(groupId, async (signal, check) => {
-          const id = terminal.resourceId ?? terminalResultResourceId(
-            (await inspect('raw_content', signal, terminal.itemId)).contents.find(content => content.name === 'result')?.content,
-          );
-          check();
-          if (!id) throw new Error(t('chat.itemMenu.terminalUnavailable'));
+          const id = terminal.resourceId;
           const resource = await getWorkspaceResource(0, workspaceRequestKey(owner), id, signal, false);
           check();
           if (resource.kind !== 'terminal' || resource.status === 'deleted') throw new Error(t('chat.itemMenu.terminalUnavailable'));

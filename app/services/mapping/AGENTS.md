@@ -18,6 +18,7 @@ mapping/
 ├── 运行事件
 │   └── trace_event_mapper.py                trace_event_to_dto：持久Trace事件 → 公开Trace DTO
 ├── 工具管理目录
+│   ├── tool_diagnostics.py                 只读诊断中的请求目标、调用身份和 Skill 回执
 │   └── tool_catalog.py                      tools_to_catalog_definitions：已注册工具 → 管理目录定义
 └── itemized/                                selection、provider与canonical history投影
     └── history_turns/                       已提交历史消息 → Turn 详情、摘要及独立执行历史 DTO

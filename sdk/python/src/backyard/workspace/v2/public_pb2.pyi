@@ -126,15 +126,35 @@ class ModelPlansDTO(_message.Message):
     voice_models: _containers.RepeatedCompositeFieldContainer[ConfiguredModelDTO]
     def __init__(self, workspace_id: _Optional[str] = ..., active_revision: _Optional[int] = ..., active_digest: _Optional[str] = ..., plans: _Optional[_Iterable[_Union[ModelPlanDTO, _Mapping]]] = ..., configured_models: _Optional[_Iterable[_Union[ConfiguredModelDTO, _Mapping]]] = ..., voice_models: _Optional[_Iterable[_Union[ConfiguredModelDTO, _Mapping]]] = ...) -> None: ...
 
+class ToolDiagnostics(_message.Message):
+    __slots__ = ("extension_entry", "requested_targets", "loaded_skills")
+    EXTENSION_ENTRY_FIELD_NUMBER: _ClassVar[int]
+    REQUESTED_TARGETS_FIELD_NUMBER: _ClassVar[int]
+    LOADED_SKILLS_FIELD_NUMBER: _ClassVar[int]
+    extension_entry: str
+    requested_targets: _containers.RepeatedCompositeFieldContainer[ExtensionRequest]
+    loaded_skills: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, extension_entry: _Optional[str] = ..., requested_targets: _Optional[_Iterable[_Union[ExtensionRequest, _Mapping]]] = ..., loaded_skills: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class ExtensionRequest(_message.Message):
+    __slots__ = ("call_id", "target")
+    CALL_ID_FIELD_NUMBER: _ClassVar[int]
+    TARGET_FIELD_NUMBER: _ClassVar[int]
+    call_id: str
+    target: str
+    def __init__(self, call_id: _Optional[str] = ..., target: _Optional[str] = ...) -> None: ...
+
 class AgentStateMessagesDTO(_message.Message):
-    __slots__ = ("session_id", "message_count", "jsonl")
+    __slots__ = ("session_id", "message_count", "jsonl", "tool_diagnostics")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     MESSAGE_COUNT_FIELD_NUMBER: _ClassVar[int]
     JSONL_FIELD_NUMBER: _ClassVar[int]
+    TOOL_DIAGNOSTICS_FIELD_NUMBER: _ClassVar[int]
     session_id: str
     message_count: int
     jsonl: str
-    def __init__(self, session_id: _Optional[str] = ..., message_count: _Optional[int] = ..., jsonl: _Optional[str] = ...) -> None: ...
+    tool_diagnostics: ToolDiagnostics
+    def __init__(self, session_id: _Optional[str] = ..., message_count: _Optional[int] = ..., jsonl: _Optional[str] = ..., tool_diagnostics: _Optional[_Union[ToolDiagnostics, _Mapping]] = ...) -> None: ...
 
 class ArtifactDTO(_message.Message):
     __slots__ = ("artifact_id", "job_id", "type", "name", "path", "metadata")
@@ -1931,7 +1951,7 @@ class JobDispatchSnapshotDTO(_message.Message):
     def __init__(self, session_id: _Optional[str] = ..., job_id: _Optional[str] = ..., job_status: _Optional[str] = ..., active_job_id: _Optional[str] = ..., blocked_by_job_id: _Optional[str] = ..., queued_jobs_ahead: _Optional[int] = ..., queued_job_count: _Optional[int] = ..., pending_job_count: _Optional[int] = ..., queue_dispatch_policy: _Optional[str] = ..., enqueue_sequence: _Optional[int] = ..., queue_snapshot_version: _Optional[int] = ..., thread_id: _Optional[str] = ...) -> None: ...
 
 class LLMRequestLogRecordDTO(_message.Message):
-    __slots__ = ("session_id", "job_id", "timestamp", "file_name", "request", "response", "upstream")
+    __slots__ = ("session_id", "job_id", "timestamp", "file_name", "request", "response", "upstream", "tool_diagnostics")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     JOB_ID_FIELD_NUMBER: _ClassVar[int]
     TIMESTAMP_FIELD_NUMBER: _ClassVar[int]
@@ -1939,6 +1959,7 @@ class LLMRequestLogRecordDTO(_message.Message):
     REQUEST_FIELD_NUMBER: _ClassVar[int]
     RESPONSE_FIELD_NUMBER: _ClassVar[int]
     UPSTREAM_FIELD_NUMBER: _ClassVar[int]
+    TOOL_DIAGNOSTICS_FIELD_NUMBER: _ClassVar[int]
     session_id: str
     job_id: str
     timestamp: int
@@ -1946,7 +1967,8 @@ class LLMRequestLogRecordDTO(_message.Message):
     request: _struct_pb2.Struct
     response: _struct_pb2.Struct
     upstream: _struct_pb2.Struct
-    def __init__(self, session_id: _Optional[str] = ..., job_id: _Optional[str] = ..., timestamp: _Optional[int] = ..., file_name: _Optional[str] = ..., request: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., response: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., upstream: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ...) -> None: ...
+    tool_diagnostics: ToolDiagnostics
+    def __init__(self, session_id: _Optional[str] = ..., job_id: _Optional[str] = ..., timestamp: _Optional[int] = ..., file_name: _Optional[str] = ..., request: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., response: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., upstream: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., tool_diagnostics: _Optional[_Union[ToolDiagnostics, _Mapping]] = ...) -> None: ...
 
 class LLMRequestLogReferenceDTO(_message.Message):
     __slots__ = ("session_id", "file_name", "content_version", "start_codepoint", "end_codepoint")
@@ -6380,7 +6402,7 @@ class TimestampedDTO(_message.Message):
     def __init__(self, created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
 
 class ToolDTO(_message.Message):
-    __slots__ = ("tool_id", "name", "origin", "description", "parameters", "category", "group_id", "group_name", "kind", "execution_enabled", "model_visible", "test_supported", "execution_locked", "model_visibility_locked", "availability", "availability_detail", "ui")
+    __slots__ = ("tool_id", "name", "origin", "description", "parameters", "category", "group_id", "group_name", "kind", "execution_enabled", "model_visible", "test_supported", "execution_locked", "model_visibility_locked", "availability", "availability_detail", "ui", "visibility_changes_prefix")
     TOOL_ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     ORIGIN_FIELD_NUMBER: _ClassVar[int]
@@ -6398,6 +6420,7 @@ class ToolDTO(_message.Message):
     AVAILABILITY_FIELD_NUMBER: _ClassVar[int]
     AVAILABILITY_DETAIL_FIELD_NUMBER: _ClassVar[int]
     UI_FIELD_NUMBER: _ClassVar[int]
+    VISIBILITY_CHANGES_PREFIX_FIELD_NUMBER: _ClassVar[int]
     tool_id: str
     name: str
     origin: str
@@ -6415,7 +6438,8 @@ class ToolDTO(_message.Message):
     availability: str
     availability_detail: str
     ui: _tool_ui_pb2.ToolUi
-    def __init__(self, tool_id: _Optional[str] = ..., name: _Optional[str] = ..., origin: _Optional[str] = ..., description: _Optional[str] = ..., parameters: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., category: _Optional[str] = ..., group_id: _Optional[str] = ..., group_name: _Optional[str] = ..., kind: _Optional[str] = ..., execution_enabled: _Optional[bool] = ..., model_visible: _Optional[bool] = ..., test_supported: _Optional[bool] = ..., execution_locked: _Optional[bool] = ..., model_visibility_locked: _Optional[bool] = ..., availability: _Optional[str] = ..., availability_detail: _Optional[str] = ..., ui: _Optional[_Union[_tool_ui_pb2.ToolUi, _Mapping]] = ...) -> None: ...
+    visibility_changes_prefix: bool
+    def __init__(self, tool_id: _Optional[str] = ..., name: _Optional[str] = ..., origin: _Optional[str] = ..., description: _Optional[str] = ..., parameters: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., category: _Optional[str] = ..., group_id: _Optional[str] = ..., group_name: _Optional[str] = ..., kind: _Optional[str] = ..., execution_enabled: _Optional[bool] = ..., model_visible: _Optional[bool] = ..., test_supported: _Optional[bool] = ..., execution_locked: _Optional[bool] = ..., model_visibility_locked: _Optional[bool] = ..., availability: _Optional[str] = ..., availability_detail: _Optional[str] = ..., ui: _Optional[_Union[_tool_ui_pb2.ToolUi, _Mapping]] = ..., visibility_changes_prefix: _Optional[bool] = ...) -> None: ...
 
 class ToolSelectionChange(_message.Message):
     __slots__ = ("tool_id", "execution_enabled", "model_visible")

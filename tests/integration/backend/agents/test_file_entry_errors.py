@@ -208,7 +208,9 @@ async def test_agent_transfer_registers_same_file_owner_and_preserves_native_dow
     }, headers=headers)
     outline.raise_for_status()
     results = [part for part in outline.json()["data"]["items"][0]["response_items"] if part["kind"] == "tool_result"]
-    assert [json.loads(part["text"])["result"] for part in results if part["text"]] == [handoff]
+    assert results and all(not part.get("text") and not part.get("result") for part in results)
+    assert [part["ui"]["download"] for part in results if (part.get("ui") or {}).get("download")] == [handoff["download"]]
+    assert all("ui" not in msg for msg in (receipt, handoff))
 
     async with asyncio.timeout(10):
         while True:

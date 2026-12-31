@@ -248,6 +248,11 @@ def compare(before: dict[str, str], after: dict[str, str], changed_files: list[s
              if step["source_commit"] else None}
             for _, step in sorted(current.items())
         ]
+        # 旧发行没有声明时，只接受新 owner 显式登记且匹配完整来源提交的唯一版本边。
+        historical = [step for step in fixed if step["matches_source_ref"] and new is not None
+                      and step["from"] < step["to"] == new.number]
+        if old is None and len(historical) == 1:
+            old = Version(historical[0]["from"], new.file)
         status, path = _status(old, new, files, modified_steps, fixed)
         results.append({
             "id": contract, "from_version": old.number if old else None, "to_version": new.number if new else None,

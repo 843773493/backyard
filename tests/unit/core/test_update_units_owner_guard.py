@@ -26,6 +26,8 @@ UNIFIED_OWNERS = {
     "app/services/infrastructure/workspace_state_store/migrations",
 }
 PENDING_UNIFICATION = {
+    # JSON owner 记录先由产品启动及升级预检统一停写处理。
+    "app/services/business/workspace_resources/migrations",
     "app/core/session_control_communication_ledger/migrations",
     "app/core/session_control_operation_lease/migrations",
     "app/core/session_control_store/migrations",
@@ -72,4 +74,4 @@ def test_declared_owners_are_actually_registered(tmp_path: Path) -> None:
     assert gateway_owners == {"personal_memory", "gateway_state", "gateway_workspace_registry", "gateway_provider_usage", "gateway_secret_vault", "runtime_diagnostics"}
     assert workspace_owners == {"workspace_memory", "workspace_provider_usage", "workspace_config", "workspace_files", "compaction_policy", "resource_leases", "attachment_catalog", "session_catalog", "workspace_state", "message_stream_activity", "rollout_history_prune"}
     activity = next(status for status in workspace_registry.statuses() if status.owner_id == "message_stream_activity")
-    assert (activity.current, activity.target, activity.state) == ("1", "3", "pending")
+    assert (activity.current, activity.target, activity.state) == ("1", "4", "pending")

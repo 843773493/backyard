@@ -29,6 +29,9 @@ from app.gateway.registry import REGISTRY_SCHEMA_VERSION, GatewayWorkspaceRegist
 from app.gateway.registry.migrations.v14_json_to_v15_json import (
     register_migrated_connections,
 )
+from app.services.business.workspace_resources.migrations.v1_json_to_v2_json import (
+    upgrade_resource_records,
+)
 from app.services.infrastructure.agent_memory import store as memory
 from app.services.infrastructure.config.recovery import live_gateway_generations
 from app.services.infrastructure.external_resource_leases.database import (
@@ -329,6 +332,7 @@ def prepare_startup_migrations(
                     raise ValueError(f"已完成 {key} 升级的会话目录又变回旧版，须核对原备份: {root}")
                 current_history_upgrades[key].append(root)
     roots = compatible_roots
+    resource_record_roots = [root for root in roots if upgrade_resource_records(root, preview=True)]
     if deferred_rollouts:
         reports["deferred_rollouts"] = {"state": "migration_required", "workspaces": deferred_rollouts}
     # 旧开发构建冻结的创建意图带已下线功能字段；当前闭集校验会拒绝启动，按数据
@@ -511,6 +515,14 @@ def prepare_startup_migrations(
         reports["empty_resource_ledgers"] = {
             "state": "migration_required" if preview else "completed",
             "workspaces": [str(root) for root in empty_resource_roots],
+        }
+    if resource_record_roots:
+        if not preview:
+            for root in resource_record_roots:
+                upgrade_resource_records(root, preview=False)
+        reports["workspace_resource_records"] = {
+            "state": "migration_required" if preview else "completed",
+            "workspaces": [str(root) for root in resource_record_roots],
         }
     if not preview:
         for root in session_upgrades:

@@ -322,6 +322,18 @@ test("release 比较两个 Git ref 时直接读取版本声明和维护登记", 
     status: "fixed-maintenance-source-mismatch", registered_path: null,
     fixed_migrations: [{ plan: "fixture", matches_source_ref: false }],
   });
+  writeFileSync(declaration, schema(36));
+  writeFileSync(registry, [
+    'SOURCE = "' + legacy + '"',
+    'MIGRATIONS: Annotated[dict, "backyard.migrations:test.schema", "backyard.plan:fixture",',
+    '    "backyard.source:SOURCE"] = {(35, 36): upgrade}',
+    "",
+  ].join("\n"));
+  const undeclaredSource = commit("登记没有版本标记的固定发行来源");
+  expect(await compare(legacy, undeclaredSource)).toMatchObject({
+    from_version: 35, to_version: 36, status: "fixed-maintenance-review",
+    fixed_migrations: [{ matches_source_ref: true }],
+  });
   expect(await compare(registered, drift)).toMatchObject({
     from_version: 36, to_version: 36, status: "same-version-contract-files-changed",
     changed_contract_files: [ddl], removed_migrations: [{ from: 35, to: 36 }],

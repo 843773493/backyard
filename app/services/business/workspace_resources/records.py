@@ -10,7 +10,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Never
+from typing import Annotated, Literal, Never
 
 from pydantic import ConfigDict, StrictInt, TypeAdapter, ValidationError
 from pydantic_core import to_json
@@ -23,6 +23,10 @@ from app.core.identifier import validate_session_id, validate_thread_id
 from app.core.resource_uri import ResourceUriGrammarError, parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.workspace_identity import validate_workspace_id
+
+RESOURCE_RECORD_SCHEMA_VERSION: Annotated[
+    int, "backyard.version:workspace.resource_records", "backyard.contract-files:migrations/*.py",
+] = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,9 +92,9 @@ class OwnedResourceRecord:
             validate_session_id(source.session_id)
             validate_thread_id(source.thread_id)
         if kind == "browser":
-            if self.browser_profile not in {"isolated", "persistent"} or self.creator_kind not in {"user", "agent"}:
-                raise ValueError(f"浏览器缺少资料类型或创建身份: {self.resource_id}")
-            if self.uses_persistent_browser_profile and (self.source_thread or self.creator_kind != "user"):
+            if self.browser_profile not in {"isolated", "persistent"}:
+                raise ValueError(f"浏览器缺少资料类型: {self.resource_id}")
+            if self.uses_persistent_browser_profile and (self.source_thread or self.creator_kind == "agent"):
                 raise ValueError("持久浏览器必须由用户在工作区打开")
             if self.creator_kind == "agent" and self.source_thread is None:
                 raise ValueError("Agent 创建的浏览器缺少来源 Thread")
@@ -106,13 +110,30 @@ class OwnedResourceRecord:
 _RESOURCE_RECORDS = TypeAdapter(list[OwnedResourceRecord], config=ConfigDict(extra="forbid"))
 
 
+def decode_resource_records(payload: object, workspace_id: str, kind: ResourceKind) -> dict[str, OwnedResourceRecord]:
+    if not isinstance(payload, dict):
+        raise TypeError("记录根必须是对象")
+    if type(payload.get("schema_version")) is not int or payload["schema_version"] != RESOURCE_RECORD_SCHEMA_VERSION:
+        raise ValueError("资源 owner 记录格式不受支持")
+    if payload.get("workspace_id") != workspace_id:
+        raise ValueError("资源 owner 记录工作区不匹配")
+    if not isinstance(payload.get("records"), list):
+        raise TypeError("records 必须是数组")
+    records = {}
+    for record in _RESOURCE_RECORDS.validate_python(payload["records"]):
+        record.validate(workspace_id, kind)
+        if record.resource_id in records:
+            raise ValueError(f"资源 owner 记录重复: {record.resource_id}")
+        records[record.resource_id] = record
+    return records
+
+
 class ResourceRecordStore:
     """原 owner 的唯一持久快照；读取副本，写盘成功后才发布。"""
 
     def __init__(self, *, workspace_root: Path, workspace_id: str, kind: ResourceKind,
                  on_changed: Callable[[frozenset[str]], None] | None = None) -> None:
         self.kind = kind
-        self.schema_version = 2
         self.workspace_id = validate_workspace_id(workspace_id)
         self.path = workspace_root / ".bkyd" / f"{kind}-resources.json"
         self._records: dict[str, OwnedResourceRecord] = {}
@@ -125,23 +146,10 @@ class ResourceRecordStore:
                 payload = json.loads(self.path.read_text(encoding="utf-8"))
         except (UnicodeError, json.JSONDecodeError) as error:
             self._raise_failure("decode", error)
-        if not isinstance(payload, dict):
-            self._raise_failure("validate", TypeError("记录根必须是对象"))
-        if payload.get("schema_version") != self.schema_version or payload.get("workspace_id") != workspace_id:
-            self._raise_failure("validate", ValueError("持久格式或工作区不匹配"))
-        if not isinstance(payload.get("records"), list):
-            self._raise_failure("validate", TypeError("records 必须是数组"))
         try:
-            # 结构直接取自现有 dataclass；Thread/回执/URI 的业务规则仍由原 owner 核对。
-            candidate = {}
-            for record in _RESOURCE_RECORDS.validate_python(payload["records"]):
-                record.validate(workspace_id, kind)
-                if record.resource_id in candidate:
-                    raise ValueError(f"资源 owner 记录重复: {record.resource_id}")
-                candidate[record.resource_id] = record
+            self._records = decode_resource_records(payload, self.workspace_id, kind)
         except (ValueError, TypeError) as error:
             self._raise_failure("validate", error)
-        self._records = candidate
 
     def _raise_failure(self, stage: str, error: OSError | ValueError | TypeError) -> Never:
         error.add_note(f"资源 owner 记录位置: {self.path}")
@@ -196,7 +204,7 @@ class ResourceRecordStore:
                 with self._io("write"):
                     atomic_write(
                         self.path, to_json({
-                            "schema_version": self.schema_version,
+                            "schema_version": RESOURCE_RECORD_SCHEMA_VERSION,
                             "workspace_id": self.workspace_id,
                             "records": list(candidate.values()),
                         }),

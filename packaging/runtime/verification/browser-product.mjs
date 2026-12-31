@@ -32,17 +32,11 @@ export async function verifyBrowserResource(requestJson, { gatewayId, workspaceI
   await setDeveloperPluginBinding(requestJson, { gatewayId, workspaceId, pluginId: "browser", packageVersion, enabled: true });
 
   const headers = { "X-Backyard-Workspace-Id": workspaceId };
-  const session = (await requestJson("/api/v1/sessions", {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ title: "Packaged Browser Smoke" }),
-  })).data;
   // 打开页面由 Workspace 申请使用并等待插件就绪。
   const resource = (await requestJson("/api/v1/resources/browsers", {
     method: "POST",
     headers,
-    body: JSON.stringify({ session_id: session.session_id, thread_id: session.initial_thread_selection.thread_id,
-      retention_scope: "workspace", url }),
+    body: JSON.stringify({ retention_scope: "workspace", url }),
   })).data;
   if (resource.status !== "running" || !resource.metadata?.page_id) {
     throw new Error(`安装版 Gateway 未通过 Browser 产品入口启动页面: ${JSON.stringify(resource)}`);

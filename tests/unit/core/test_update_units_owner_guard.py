@@ -37,14 +37,18 @@ PENDING_UNIFICATION = {
     "app/services/infrastructure/llm_request_logs/migrations",
     "app/services/infrastructure/rollout_context/activation/migrations",
     "app/services/infrastructure/rollout_context/fork/migrations",
-    "app/services/infrastructure/rollout_context/migrations",
     "app/services/infrastructure/rollout_context/storage/migrations",
     "app/services/infrastructure/session_trace/migrations",
 }
 
 
 def test_every_migration_owner_is_declared() -> None:
-    discovered = {path.as_posix() for path in Path("app").rglob("migrations") if path.is_dir()}
+    # 共享 worktree 可能保留已移除迁移目录的 Python 字节码。
+    discovered = {
+        path.as_posix()
+        for path in Path("app").rglob("migrations")
+        if path.is_dir() and any(file.is_file() and "__pycache__" not in file.parts for file in path.rglob("*"))
+    }
     declared = UNIFIED_OWNERS | PENDING_UNIFICATION
     assert discovered == declared, (
         "新增或移除了迁移目录，必须同步决定是否接入统一升级状态；"

@@ -4,6 +4,7 @@ import sqlite3
 from pathlib import Path
 
 from app.core.session_catalog_store._schema import _SIBLING_ORDER_DDL
+from app.core.session_catalog_store.queries import _register_session_list_functions
 from app.core.session_catalog_store.schema_validation import require_catalog_schema
 from app.core.session_catalog_store.sqlite_integrity import (
     verify_catalog_sqlite_integrity,
@@ -12,6 +13,7 @@ from app.core.sqlite_state import _execute_migration_sql
 
 
 def upgrade_catalog_v17(connection: sqlite3.Connection, *, path: Path) -> None:
+    _register_session_list_functions(connection)
     connection.execute("BEGIN IMMEDIATE")
     with connection:
         if connection.execute("PRAGMA user_version").fetchone()[0] != 17:

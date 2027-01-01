@@ -46,6 +46,7 @@ def require_settled_migration_journal(journal_path: Path) -> None:
                 ".session-naming-history-migration.json": " --session-naming",
                 ".session-pending-delete-control-migration.json": " --pending-delete-control",
                 ".workspace-copy-history-migration.json": " --workspace-copy",
+                ".session-sibling-order-migration.json": " --session-sibling-order",
                 ".session-fork-index-migration.json": " --fork-indexes",
                 ".session-request-budget-index-migration.json": " --request-budget-index",
                 ".session-replay-header-index-migration.json": " --replay-header-index",

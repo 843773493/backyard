@@ -54,6 +54,9 @@ from app.core.session_catalog_store.migrations.v15_sqlite_to_v17_sqlite import (
 )
 from app.core.session_catalog_store.migrations.v17_sqlite_to_v18_sqlite import (
     # backyard.migrations:session.catalog.sqlite:17:18
+    # backyard.plan:session-sibling-order
+    # backyard.source:_INSIDERS_140_CATALOG_SOURCE
+    # backyard.source:_INSIDERS_141_CATALOG_SOURCE
     upgrade_catalog_v17,
 )
 from app.core.session_catalog_store.schema_validation import require_catalog_schema
@@ -267,6 +270,10 @@ _THREAD_COLLABORATION_SOURCE = "fd00594435e90fd7292dcc029477036c2122d88a"
 THREAD_COLLABORATION_JOURNAL = ".thread-collaboration-migration.json"
 _WORKSPACE_COPY_SOURCE = "239d376789ad8573a7cc37a182d67f5fa01103eb"
 WORKSPACE_COPY_JOURNAL = ".workspace-copy-history-migration.json"
+# TODO(1.0.40／1.0.41 Insiders): 原 v17 来源退出支持后再收口独立升级入口。
+_INSIDERS_140_CATALOG_SOURCE = "76441755d878cd8825fcf8b1bd622094b2563510"
+_INSIDERS_141_CATALOG_SOURCE = "2bd121708036fca3376078588fadfd42a1f77a89"
+SESSION_SIBLING_ORDER_JOURNAL = ".session-sibling-order-migration.json"
 _FORK_INDEX_SOURCE = "9e6aad330dda223fed2fc3e678ea9b1b0deb234f"
 FORK_INDEX_JOURNAL = ".session-fork-index-migration.json"
 _REQUEST_BUDGET_INDEX_SOURCE = "6c76bab3d14c9d579ccbbc6af9fda3ca4e03f5b4"
@@ -346,7 +353,7 @@ def preview_session_archive(workspace: Path) -> SessionHistoryPlan | None:
         return None
     with closing(_readonly(catalog)) as connection:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
-        if version in {15, SessionCatalogStore.SCHEMA_VERSION}:
+        if version in {15, 17, SessionCatalogStore.SCHEMA_VERSION}:
             return None
         if version != 14:
             raise UnsupportedHistorySchemaError(
@@ -425,7 +432,7 @@ def preview_workspace_copy(workspace: Path) -> SessionHistoryPlan | None:
         return None
     with closing(_readonly(catalog)) as source:
         version = source.execute("PRAGMA user_version").fetchone()[0]
-        if version == SessionCatalogStore.SCHEMA_VERSION:
+        if version in {17, SessionCatalogStore.SCHEMA_VERSION}:
             return None
         if version != 15 or catalog.resolve() != catalog:
             raise UnsupportedHistorySchemaError(f"工作区复制升级只接受原会话目录 v15，实际 v{version}: {catalog}")
@@ -467,6 +474,21 @@ def preview_workspace_copy(workspace: Path) -> SessionHistoryPlan | None:
             databases.append((control, upgrade_control_v26))
     databases.append((catalog, partial(_upgrade_catalog_after_archive, path=catalog)))
     return SessionHistoryPlan(workspace, tuple(databases), (), _WORKSPACE_COPY_SOURCE)
+
+
+def preview_session_sibling_order(workspace: Path) -> SessionHistoryPlan | None:
+    catalog = workspace / ".bkyd/navigation/session-catalog.sqlite"
+    if not catalog.exists():
+        return None
+    with closing(_readonly(catalog)) as source:
+        if source.execute("PRAGMA user_version").fetchone()[0] != 17:
+            return None
+        if catalog.resolve() != catalog:
+            raise ValueError(f"会话目录路径已被替换，保留原件: {catalog}")
+        require_catalog_schema(source, database_path=catalog, current=17, database_label="迁移来源")
+    return SessionHistoryPlan(
+        workspace, ((catalog, partial(upgrade_catalog_v17, path=catalog)),), (), _INSIDERS_140_CATALOG_SOURCE,
+    )
 
 
 def _upgrade_control_after_archive(connection: sqlite3.Connection) -> None:
@@ -856,7 +878,8 @@ def _registered_session_controls(
         return None
     with closing(_readonly(catalog)) as source:
         catalog_version = source.execute("PRAGMA user_version").fetchone()[0]
-        if catalog_version != SessionCatalogStore.SCHEMA_VERSION:
+        # v17 的会话定位字段与当前版一致，启动预检仍可核验已有控制库和历史。
+        if catalog_version not in {17, SessionCatalogStore.SCHEMA_VERSION}:
             if allow_older_catalog:
                 return  # 旧目录先由归档或工作区复制阶段发布。
             raise ValueError(f"Rollout 索引维护要求当前会话目录: {catalog}")
@@ -1238,7 +1261,8 @@ def migrate_session_history(
     workspace: Path, *, restore: bool = False, queue_dispatch: bool = False, thread_selection: bool = False,
     task_turns: bool = False, archive: bool = False, fork_indexes: bool = False, request_budget_index: bool = False,
     replay_header_index: bool = False, turnless_execution_index: bool = False, thread_collaboration: bool = False,
-    workspace_copy: bool = False, session_naming: bool = False, thread_reasoning_effort: bool = False,
+    workspace_copy: bool = False, session_sibling_order: bool = False,
+    session_naming: bool = False, thread_reasoning_effort: bool = False,
     pending_delete_control: bool = False, thread_notices: bool = False, thread_deletion: bool = False,
     rollout_storage: bool = False, include_naming_rollouts: bool = True,
     frozen_history_journal: str | None = None,
@@ -1264,6 +1288,9 @@ def migrate_session_history(
     if workspace_copy:
         journal_name = WORKSPACE_COPY_JOURNAL
         plan_builder = preview_workspace_copy
+    if session_sibling_order:
+        journal_name = SESSION_SIBLING_ORDER_JOURNAL
+        plan_builder = preview_session_sibling_order
     if fork_indexes:
         journal_name = FORK_INDEX_JOURNAL
         plan_builder = preview_fork_indexes
@@ -1393,6 +1420,7 @@ if __name__ == "__main__":
     source.add_argument("--task-turns", action="store_true", help="显式转换已授权的 dev control v23／rollout v36 与 JSONL v3")
     source.add_argument("--archive", action="store_true", help="预检或维护启动使用的 catalog v14／control v24 归档升级")
     source.add_argument("--workspace-copy", action="store_true", help="预检或恢复 catalog v15／control v26 工作区复制升级")
+    source.add_argument("--session-sibling-order", action="store_true", help="预检或恢复会话目录 v17→v18 排序升级")
     source.add_argument("--fork-indexes", action="store_true", help="核对或恢复启动使用的 v37 Fork 索引维护")
     source.add_argument("--request-budget-index", action="store_true", help="显式补建 v37 输入用量索引并保留原库")
     source.add_argument("--replay-header-index", action="store_true", help="核对或恢复启动使用的 v37→v38 Replay header 索引升级")
@@ -1431,6 +1459,8 @@ if __name__ == "__main__":
             plan = preview_session_archive(workspace)
         elif args.workspace_copy:
             plan = preview_workspace_copy(workspace)
+        elif args.session_sibling_order:
+            plan = preview_session_sibling_order(workspace)
         elif args.task_turns:
             plan = preview_task_turns(workspace)
         elif args.thread_selection:
@@ -1451,7 +1481,8 @@ if __name__ == "__main__":
                                          archive=args.archive, fork_indexes=args.fork_indexes,
                                          request_budget_index=args.request_budget_index, replay_header_index=args.replay_header_index,
                                          turnless_execution_index=args.turnless_execution_index,
-                                         workspace_copy=args.workspace_copy, session_naming=args.session_naming,
+                                         workspace_copy=args.workspace_copy, session_sibling_order=args.session_sibling_order,
+                                         session_naming=args.session_naming,
                                          thread_reasoning_effort=args.thread_reasoning_effort, thread_deletion=args.thread_deletion,
                                          pending_delete_control=args.pending_delete_control, thread_notices=args.thread_notices,
                                          rollout_storage=args.rollout_storage)

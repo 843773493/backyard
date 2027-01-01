@@ -78,6 +78,7 @@ from configs.maintenance.session_history import (
     ROLLOUT_STORAGE_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
     SESSION_NAMING_JOURNAL,
+    SESSION_SIBLING_ORDER_JOURNAL,
     THREAD_DELETION_JOURNAL,
     THREAD_REASONING_EFFORT_JOURNAL,
     TURNLESS_EXECUTION_INDEX_JOURNAL,
@@ -136,11 +137,16 @@ def test_startup_previews_legacy_task_action_without_changing_source(tmp_path: P
     assert database.read_bytes() == source_bytes
 
 
-def _restore_v15_catalog_shape(source: sqlite3.Connection) -> None:
+def _restore_v17_catalog_shape(source: sqlite3.Connection) -> None:
     source.execute("DROP INDEX idx_nodes_position")
     source.execute("ALTER TABLE nodes DROP COLUMN sibling_position")
     source.execute("ALTER TABLE nodes DROP COLUMN manual_children")
     source.execute("ALTER TABLE catalog_metadata DROP COLUMN manual_children")
+    source.execute("PRAGMA user_version=17")
+
+
+def _restore_v15_catalog_shape(source: sqlite3.Connection) -> None:
+    _restore_v17_catalog_shape(source)
     source.execute("DROP INDEX idx_workspace_copy_capture_owner")
     source.execute("DROP TABLE workspace_copy_entries")
     source.execute("DROP TABLE workspace_copy_operations")
@@ -325,6 +331,49 @@ def test_initialize_upgrades_session_archive_and_resumes_publication(
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}
     assert {path: path.read_bytes() for path in files} == upgraded
+
+
+def test_initialize_upgrades_v17_catalog_after_completed_workspace_copy(
+    startup_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace = tmp_path / "source-v17"
+    box = workspace / ".bkyd"
+    sessions = box / "sessions"
+    bundle = seed_catalog_session_bundle(sessions, session_id_at(datetime(2026, 12, 1, tzinfo=UTC)))
+    catalog = box / "navigation/session-catalog.sqlite"
+    control = bundle.directory / "session-control.sqlite"
+    with closing(sqlite3.connect(catalog)) as source, source:
+        _restore_v17_catalog_shape(source)
+    # 旧复制回执只负责自己的目标，不能挡住后一版本的目录升级。
+    previous_receipt = box / WORKSPACE_COPY_JOURNAL
+    previous_receipt.write_text('{"state":"completed"}', encoding="utf-8")
+    originals = {path: path.read_bytes() for path in (catalog, control, previous_receipt)}
+    args = ["backyard", "initialize", "--workspace", str(workspace)]
+    monkeypatch.setattr("sys.argv", [*args, "--preview"])
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"]["session_sibling_order"]["state"] == "migration_required"
+    assert {path: path.read_bytes() for path in originals} == originals
+    assert not startup_home.exists()
+
+    monkeypatch.setattr("sys.argv", args)
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"]["session_sibling_order"]["state"] == "completed"
+    receipt_path = box / SESSION_SIBLING_ORDER_JOURNAL
+    receipt = json.loads(receipt_path.read_bytes())
+    assert [(asset["path"], Path(asset["before"]).read_bytes()) for asset in receipt["assets"]] == [
+        (str(catalog), originals[catalog]),
+    ]
+    assert control.read_bytes() == originals[control]
+    assert previous_receipt.read_bytes() == originals[previous_receipt]
+    with closing(SessionCatalogStore(catalog, sessions, read_only=True)) as store, store.read_transaction() as connection:
+        assert connection.execute(
+            "SELECT node_id, main_thread_id, manual_children, sibling_position FROM nodes WHERE kind='session'",
+        ).fetchone()[:] == (bundle.session_id, bundle.main_thread_id, 0, None)
+
+    upgraded = {path: path.read_bytes() for path in (catalog, receipt_path)}
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"] == {}
+    assert {path: path.read_bytes() for path in upgraded} == upgraded
 
 
 def test_initialize_upgrades_v15_local_fork_lineage_and_control_before_serving(

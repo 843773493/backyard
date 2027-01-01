@@ -74,6 +74,7 @@ from configs.maintenance.session_history import (
     ROLLOUT_V84_MIGRATION_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
     SESSION_NAMING_JOURNAL,
+    SESSION_SIBLING_ORDER_JOURNAL,
     THREAD_COLLABORATION_JOURNAL,
     THREAD_DELETION_JOURNAL,
     THREAD_NOTICES_JOURNAL,
@@ -88,6 +89,7 @@ from configs.maintenance.session_history import (
     preview_rollout_schema_upgrades,
     preview_session_archive,
     preview_session_control_versions,
+    preview_session_sibling_order,
     preview_thread_deletion,
     preview_thread_reasoning_effort,
     preview_workspace_copy,
@@ -216,6 +218,7 @@ def prepare_startup_migrations(
     history_journals = {
         "thread_collaboration": THREAD_COLLABORATION_JOURNAL,
         "workspace_copy": WORKSPACE_COPY_JOURNAL,
+        "session_sibling_order": SESSION_SIBLING_ORDER_JOURNAL,
         "session_naming": SESSION_NAMING_JOURNAL,
         "thread_notices": THREAD_NOTICES_JOURNAL,
         "legacy_rollout_manifests": LEGACY_ROLLOUT_MANIFESTS_JOURNAL,
@@ -237,7 +240,8 @@ def prepare_startup_migrations(
         "turnless_execution_index": TURNLESS_EXECUTION_INDEX_JOURNAL,
     }
     current_history_upgrades: dict[str, list[Path]] = {
-        "workspace_copy": [], "session_naming": [], "thread_reasoning_effort": [], "thread_deletion": [],
+        "workspace_copy": [], "session_sibling_order": [], "session_naming": [],
+        "thread_reasoning_effort": [], "thread_deletion": [],
         "pending_delete_control": [],
     }
     index_recoveries: dict[str, list[Path]] = {key: [] for key in history_journals}
@@ -269,6 +273,10 @@ def prepare_startup_migrations(
                 archive_upgrade or state not in {None, "completed"}
                 or index_states["thread_collaboration"] not in {None, "completed"}
                 or preview_workspace_copy(root) is not None
+            )
+            sibling_order_upgrade = index_states["workspace_copy"] in {None, "completed"} and (
+                index_states["session_sibling_order"] in {None, "completed"}
+                and preview_session_sibling_order(root) is not None
             )
             control_sources = preview_session_control_versions(root)
             settings_upgrade = index_states["session_naming"] in {None, "completed"} and (
@@ -324,7 +332,9 @@ def prepare_startup_migrations(
         for key, index_state in index_states.items():
             if index_state not in {None, "completed"}:
                 index_recoveries[key].append(root)
-            elif ((key == "workspace_copy" and copy_upgrade) or (key == "session_naming" and naming_upgrade)
+            elif ((key == "workspace_copy" and copy_upgrade)
+                  or (key == "session_sibling_order" and sibling_order_upgrade)
+                  or (key == "session_naming" and naming_upgrade)
                   or (key == "thread_reasoning_effort" and reasoning_upgrade)
                   or (key == "thread_deletion" and thread_deletion_upgrade)
                   or (key == "pending_delete_control" and delete_control_upgrade)):
@@ -554,6 +564,7 @@ def prepare_startup_migrations(
             *current_history_upgrades["thread_reasoning_effort"],
         )))
         for key, plan in (
+            ("session_sibling_order", preview_session_sibling_order),
             ("thread_reasoning_effort", preview_thread_reasoning_effort),
             ("thread_deletion", preview_thread_deletion),
             ("pending_delete_control", preview_pending_delete_controls),

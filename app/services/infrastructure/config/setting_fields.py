@@ -20,10 +20,18 @@ from app.services.infrastructure.config.source_document import (
     redact_source_payload,
 )
 from configs.inheritance.values import json_pointer
+from configs.network import ExplicitProxy
 
 _PRIVATE = re.compile(r"(?:^|[_-])(?:password|passwd|secret|token|api[_-]?key|authorization|cookie|private_key|headers|env)$", re.IGNORECASE)
 _MANAGED = (("plugins", "runtime"), ("plugins", "configuration"), ("mcp", "servers"))
 REMOVE = object()
+
+
+def source_scope(key: str) -> str:
+    return {"workspace_local_mutable_override": "所有工作区（仅继承此来源的工作区）",
+            "workspace_root_mutable_override": "当前项目",
+            "workspace_mutable_override": "所有工作区（安装新包时覆盖）",
+            "inline": "内置默认值（只读）"}.get(key, key)
 
 
 def parts(pointer: str) -> tuple[str, ...]:
@@ -127,19 +135,50 @@ def _child(root: dict, node: dict, key: str, current: object = REMOVE) -> dict:
     return resolved
 
 
-def protected(key: str, node: dict) -> bool:
+def protected(key: str, node: dict, parent: tuple[str, ...] = ()) -> bool:
+    if key == "auth" and parent[-2:] == ("network", "proxy"):
+        return True
     normalized = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key)
     return bool(node.get("writeOnly") or node.get("format") == "password" or _PRIVATE.search(normalize_query(normalized)))
 
 
 def field_schema(root: dict, path: tuple[str, ...], values: object = REMOVE) -> dict:
     node = _resolve(root, root, current=values)
-    for key in path:
+    for index, key in enumerate(path):
         values = values.get(key, REMOVE) if isinstance(values, Mapping) else REMOVE
         node = _child(root, node, key, values)
-        if protected(key, node):
+        if protected(key, node, path[:index]):
             raise ValueError("凭据及只写字段请通过原凭据入口办理")
     return node
+
+
+def edit_hints(root: dict, path: tuple[str, ...], *, writable: bool) -> dict:
+    """查询时展开所有可选分支，切换模式时也能找到当前尚未填写的字段。"""
+    node = field_schema(root, path)
+    if not writable or node.get("readOnly"):
+        return {"writable": False, "edit": "read_only"}
+    if not (node.get("type") == "object" or node.get("properties") or node.get("additionalProperties")):
+        return {"writable": True, "edit": "set"}
+    hints = {"writable": False, "edit": "children"}
+    children = {}
+    for key in node.get("properties", {}):
+        child = _child(root, node, key)
+        if protected(key, child, path) or child.get("readOnly") or child.get("x-backyard-user-action"):
+            continue
+        children[key] = json_pointer((*path, key))
+        if len(children) == 32:
+            break
+    hints["children"] = children
+    discriminator = node.get("discriminator")
+    if discriminator:
+        hints["discriminator"] = discriminator["propertyName"]
+        hints["variants"] = {
+            mode: {"required": [key for key in variant.get("required", ()) if key in children],
+                   "fields": [key for key in variant.get("properties", {}) if key in children]}
+            for mode, ref in discriminator.get("mapping", {}).items()
+            for variant in [_resolve(root, {"$ref": ref})]
+        }
+    return hints
 
 
 def validate_edit(root: dict, path: tuple[str, ...], value: object, *, plugin: bool = False, layers: tuple[Mapping, ...] = ()) -> None:
@@ -183,6 +222,8 @@ def validate_edit(root: dict, path: tuple[str, ...], value: object, *, plugin: b
             url = urlsplit(value)
             if url.scheme not in {"http", "https"} or not url.hostname or url.username is not None or url.query or url.fragment or "\\" in value:
                 raise ValueError("服务地址需要不含凭据、查询或片段的 HTTP(S) URL")
+        if path[-3:] == ("network", "proxy", "url"):
+            ExplicitProxy.validate_url(value)
 
 
 def public_value(path: tuple[str, ...], value: object, *, schema: dict | None = None, node: dict | None = None) -> object:
@@ -190,7 +231,7 @@ def public_value(path: tuple[str, ...], value: object, *, schema: dict | None = 
         result = {}
         for key, child in value.items():
             definition = _child(schema, node, key, child) if schema is not None and node is not None else {}
-            if not protected(key, definition):
+            if not protected(key, definition, path):
                 result[key] = public_value((*path, key), child, schema=schema, node=definition)
         return result
     if isinstance(value, (list, tuple)):
@@ -204,6 +245,8 @@ def public_value(path: tuple[str, ...], value: object, *, schema: dict | None = 
             entries.append(public_value((*path, str(index)), child, schema=schema, node=definition))
         return entries
     if isinstance(value, str):
+        if (path[-3:] == ("network", "proxy", "url") or path[-1] == "endpoint") and any(c in value for c in "@?#"):
+            return "[已隐藏]"
         if path[-1] == "system_prompt":
             return {"length": len(value), "digest": config_revision({"text": value})}
         if is_source_placeholder(value) or looks_like_secret_value(value):
@@ -224,7 +267,7 @@ def walk_fields(root: dict, values: Mapping, *, declared_only: bool = False) -> 
                 # 运行时派生值没有来源定义，不可通过搜索获得编辑权。
                 continue
             child = _child(root, node, key, actual.get(key, REMOVE))
-            if protected(key, child):
+            if protected(key, child, path):
                 continue
             location = (*path, key)
             yield location, child
@@ -315,7 +358,10 @@ def search_source_fields(document, query: str, *, offset: int, limit: int) -> Co
     items = []
     for item in page["items"]:
         path = parts(item["id"])
-        defined = resolve_pointer(local, item["id"], REMOVE) is not REMOVE
+        value = resolve_pointer(local, item["id"], REMOVE)
+        defined = value is not REMOVE
+        if isinstance(value, Mapping):
+            item["writable"] = False
         items.append(ConfigFieldMatchDTO(**item, definition_path=json_pointer(source_path(path, scope)) if defined else None))
     return ConfigFieldPageDTO(gateway_id=document.gateway_id, workspace_id=workspace, source_key=document.source_key,
                               revision=field_revision(document), items=items, next_offset=page["next_offset"])

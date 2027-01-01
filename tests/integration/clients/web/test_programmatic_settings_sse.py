@@ -198,7 +198,7 @@ async def test_manual_sse_programmatic_settings_through_workbench(
     ]
     assert [key for key, _ in terminal] == ["terminal-list", "terminal-assign", "terminal-summary"]
     plain, assigned, summary = (value for _, value in terminal)
-    assert plain == {"status": "success", "result": {"sessions": []}}
+    assert plain == {"status": "success", "result": {"sessions": [], "truncated": False}}
     assert assigned["status"] == summary["status"] == "success"
     assert assigned["result"] is None and summary["result"] == {"count": 0, "sessions": []}
     assert set(assigned) == set(summary) == {"status", "result"}
@@ -216,6 +216,7 @@ async def test_manual_sse_programmatic_settings_through_workbench(
         "llm/model_plans/default/name": "日常方案", "llm/model_plans/naming/name": "普通命名验收",
     }
     assert applied["state"] == "active" and applied["saved"] and applied["operation_id"]
+    assert applied["source_key"] == "workspace_root_mutable_override" and applied["scope"] == "当前项目"
     assert read["items"][0]["effective"]["name"] == "日常方案"
     assert evidence["ordinary"]["source_edits"] == 1
     assert evidence["programmatic"]["source_edits"] == 1

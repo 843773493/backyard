@@ -22,6 +22,8 @@ from app.services.infrastructure.config.assisted_models import (
     ModelAction,
     ModelActionPreview,
     preview_model_action,
+    profile_consumers,
+    profile_overridden,
 )
 from app.services.infrastructure.config.assisted_plugins import (
     PluginAction,
@@ -37,16 +39,19 @@ from app.services.infrastructure.config.llm_catalog import public_endpoint
 from app.services.infrastructure.config.llm_resolution import LlmResolution
 from app.services.infrastructure.config.setting_fields import (
     REMOVE,
+    edit_hints,
     field_root,
     field_schema,
     parts,
     public_value,
     source_path,
+    source_scope,
     source_values,
     validate_edit,
 )
 from app.services.infrastructure.config.source_document import (
     parse_source_text,
+    redact_source_payload,
     remove_source_value,
     set_source_value,
 )
@@ -97,7 +102,7 @@ class DefinitionImport(BaseModel):
 class SettingsChange(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
     fields: dict[str, object] = Field(default_factory=dict, max_length=1024,
-        description="以设置查询返回的 JSON Pointer 为键。显式 null 表示设置为空，数组整体编辑。")
+        description="使用查询返回的叶字段 JSON Pointer。已有对象按 children 分项修改，数组整体编辑，显式 null 表示设置为空。")
     remove: list[str] = Field(default_factory=list, max_length=1024, description="移除指定字段的本层覆盖以恢复继承。")
     target: SettingsTarget | None = None
     client_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$", description="工作台偏好用已发现的窗口引用，每次只改一个字段。")
@@ -193,6 +198,7 @@ def _public_values(values: Mapping, kind: str, path: tuple[str, ...], keys: tupl
 
 def query_settings(document: ConfigSourceValues | GatewayConfigSourceDocumentDTO, agent_id: str, *, domain: Domain | None,
                    schema: dict | None = None, scope: str = "workspace",
+                   snapshot: ConfigSnapshot | None = None,
                    plugins: dict[str, PluginFields] | None = None, plugin_writable: bool = False,
                    identity: str | None = None, query: str = "", offset: int = 0, limit: int = 10) -> dict:
     values = document.effective
@@ -210,7 +216,7 @@ def query_settings(document: ConfigSourceValues | GatewayConfigSourceDocumentDTO
         if "default" in node and not isinstance(node["default"], (dict, list)):
             info["default"] = public_value(path, node["default"])
         item = {"id": identity, "domain": "field", "schema": info, "source_key": document.source_key,
-                "writable": document.writable and not node.get("readOnly", False)}
+                **edit_hints(root, path, writable=document.writable and not node.get("readOnly"))}
         for key, layer in (("effective", values), ("saved", document.source_effective),
                            ("inherited", document.source_inherited), ("local", local)):
             value = resolve_pointer(layer, identity, REMOVE)
@@ -218,6 +224,26 @@ def query_settings(document: ConfigSourceValues | GatewayConfigSourceDocumentDTO
                 item[key] = public_value(path, value, schema=root, node=field_schema(root, path, layer))
         origins = document.origins if isinstance(document, GatewayConfigSourceDocumentDTO) else document.active_origins
         item["origins"] = [o.model_dump() for o in origins if o.path == identity]
+        if (path[0] == "profiles" and len(path) >= 4 and path[2] == "settings"
+                and path[3] in {"network", "model_options"} and snapshot is not None):
+            if snapshot.revision != document.active_digest:
+                raise ConfigConflictError("读取配置节点期间版本已变化，请重新查询")
+            pointer = json_pointer(path[:2])
+            matches = [(target, ancestor) for target, _, ancestor in profile_consumers(snapshot, document.source_key)
+                       if ancestor.location.pointer == pointer]
+            item["used_by"] = [json_pointer(target) for target, _ in matches]
+            if matches:
+                profile = matches[0][1]
+                for key, resolved in (("effective", profile), ("inherited", profile.parent)):
+                    if resolved is None:
+                        continue
+                    value = resolve_pointer(resolved.settings, json_pointer(path[3:]), REMOVE)
+                    if value is not REMOVE:
+                        item[key] = public_value(path, redact_source_payload(value, path), schema=root, node=node)
+                if "effective" in item:
+                    origin = profile.origins.locate(path[3:])
+                    item["origins"] = [{"path": identity, "source_key": snapshot.graph.source_keys[origin.source_uri],
+                                        "definition_path": origin.pointer}]
         if len(json.dumps(item, ensure_ascii=False).encode()) > 32768:
             raise ValueError("对象超出读取预算，请选择子字段")
         page = {"items": [item], "next_offset": None}
@@ -235,14 +261,14 @@ def query_settings(document: ConfigSourceValues | GatewayConfigSourceDocumentDTO
         if kind == "task":
             path = ("agents", agent_id, "derived_tasks", *path)
         effective = _public_values(values, kind, path, keys)
-        name = DERIVED_TASKS[key].label if kind == "task" else effective.get("name", "")
+        name = DERIVED_TASKS[key].label if kind == "task" else effective.get("name") or effective.get("model", "")
         if kind == "plugin":
             name = key
         label = {"provider": "服务商", "model": "模型", "model_plan": "模型方案", "agent": "智能体", "task": "派生任务", "plugin": "插件"}[kind]
         if query.casefold() not in f"{label} {kind} {key} {name} {tuple(keys) if kind == 'plugin' else ''}".casefold():
             continue
         matched += 1
-        if matched <= offset:
+        if identity is None and matched <= offset:
             continue
         item = {"domain": kind, "id": key, "name": name, "fields": keys, "scope": "workspace",
                 "writable_source": document.source_key if document.writable else None}
@@ -252,7 +278,7 @@ def query_settings(document: ConfigSourceValues | GatewayConfigSourceDocumentDTO
             if not any(field["writable"] for field in item["fields"].values()):
                 item["writable_source"] = None
         if identity is not None:
-            prefix = "/" + "/".join(path) + "/"
+            prefix = json_pointer(path) + "/"
             item.update(effective=effective, saved=_public_values(document.source_effective, kind, path, keys),
                         inherited=_public_values(document.source_inherited, kind, path, keys),
                         origins=[origin.model_dump() for origin in document.active_origins
@@ -326,6 +352,45 @@ def _projection(values: Mapping, paths: dict) -> dict:
         if value is not REMOVE:
             result[key[1:]] = public_value(path, value)
     return result
+
+
+def _profile_changes(active: ConfigSnapshot, candidate: ConfigSnapshot, source_key: str,
+                     paths: dict, prior: dict, proposed: dict) -> tuple[dict, set[str]]:
+    """源字段在 profiles 下，发布配置中的同一选项可能落到多个模型。"""
+    profiles: dict[str, list[tuple[str, ...]]] = {}
+    for path in paths:
+        if path[0] == "profiles" and len(path) >= 2:
+            profiles.setdefault(json_pointer(path[:2]), []).append(path)
+    impacts = {}
+    providers = set()
+    if not profiles:
+        return impacts, providers
+    targets = {}
+    unreferenced = set(profiles)
+    for snapshot in (active, candidate):
+        for target, node, ancestor in profile_consumers(snapshot, source_key):
+            for path in profiles.get(ancestor.location.pointer, ()):
+                unreferenced.discard(ancestor.location.pointer)
+                providers.add(target[2])
+                # 一次新建整份定义时已有来源差异，只列出引用它的目标，避免展开全部选项。
+                if path[2:3] != ("settings",) or len(path) < 4:
+                    impacts[json_pointer(target)] = "referenced"
+                    continue
+                options = path[3:]
+                effective_path = (*target, "options", *options)
+                targets[effective_path] = snapshot is candidate and profile_overridden(node, ancestor, options)
+    for pointer in sorted(unreferenced):
+        impacts[pointer] = "unreferenced"
+    for path, overridden in targets.items():
+        pointer = json_pointer(path)
+        before = resolve_pointer(active.effective_values, pointer, REMOVE)
+        after = resolve_pointer(candidate.effective_values, pointer, REMOVE)
+        for result, value in ((prior, before), (proposed, after)):
+            if value is not REMOVE:
+                result[pointer[1:]] = public_value(path, redact_source_payload(value, path))
+        state = "unchanged" if before == after else "changed"
+        impacts[pointer] = "overridden" if overridden and state == "unchanged" else state
+    return impacts, providers
 
 
 def _draft(document: ConfigSourceDocumentDTO, change: SettingsChange,
@@ -457,10 +522,11 @@ async def preview_settings(service: ConfigService, document: ConfigSourceDocumen
             outbound_impacts.append({"kind": "agent_instruction", "agent_id": key,
                                      "verified": True, "may_charge": False,
                                      "summary": f"{key} · 新指令将随该 Agent 后续模型请求发送"})
-    for key, provider in values["llm"]["providers"].items():
-        ref = provider["config_ref"]
-        if not (touched(("llm", "providers", key, "config_ref")) or
-                ref.startswith("#/profiles/") and touched(parts(ref[1:]))):
+    prior = _projection(document.effective, paths)
+    proposed = _projection(values, paths)
+    impacts, providers = _profile_changes(active, snapshot, document.source_key, paths, prior, proposed)
+    for key in values["llm"]["providers"]:
+        if key not in providers and not touched(("llm", "providers", key, "config_ref")):
             continue
         options = snapshot.graph.resolve_provider(key).settings["model_options"]
         endpoint = public_endpoint(options["endpoint"])
@@ -475,11 +541,9 @@ async def preview_settings(service: ConfigService, document: ConfigSourceDocumen
                                  "may_charge": True,
                                  "summary": f"方案使用者的消息与上下文 → {destination(plan)}"})
     outbound = [str(item["summary"]) for item in outbound_impacts]
-    prior = _projection(document.effective, paths)
-    proposed = _projection(values, paths)
     details = {
         "target": f"Gateway {document.gateway_id} / Workspace {document.workspace_id}",
-        "scope": f"{request.source_key} · " + ("、".join(sorted(agents)) or "配置来源"),
+        "scope": f"{source_scope(request.source_key)} · " + ("、".join(sorted(agents)) or "配置来源"),
         "source_diff": f"{json.dumps(before, ensure_ascii=False)} → {json.dumps(after, ensure_ascii=False)}",
         "effective_diff": f"{json.dumps(prior, ensure_ascii=False)} → {json.dumps(proposed, ensure_ascii=False)}",
         "outbound": "；".join(outbound) or "仅保存定义，本次不会测试或调用模型",
@@ -493,6 +557,8 @@ async def preview_settings(service: ConfigService, document: ConfigSourceDocumen
         "activation_conditions": {"when": "after_save_and_apply", "current_execution_unchanged": True,
                                   "may_charge": any(item["may_charge"] for item in outbound_impacts)},
     }
+    if impacts:
+        details["profile_impacts"] = impacts
     if change.plugin and plugin:
         for value in (*prior.values(), *proposed.values()):
             plugin.check(change.plugin.field, value)

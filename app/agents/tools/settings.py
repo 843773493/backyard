@@ -55,6 +55,7 @@ from app.schemas.internal_v2.mcp import McpRegistrationRequestDTO, McpWorkspaceT
 from app.services.infrastructure.client_actions import request_client_action
 from app.services.infrastructure.config.assisted_models import (
     ModelActionPreview,
+    model_settings,
     run_model_probe,
     select_model_credential,
 )
@@ -101,6 +102,7 @@ from app.services.infrastructure.config.setting_fields import (
     parts,
     plugin_identity,
     search_source_fields,
+    source_scope,
 )
 from app.services.infrastructure.config.source_document import (
     parse_source_text,
@@ -852,7 +854,7 @@ class SettingsSession:
                     return await self._search(arguments, context, gateway_id, allowed("read_settings"))
                 if arguments.pop("cursor", None):
                     raise SettingsToolError("cursor_invalid", "此目录不接受字段续点")
-            if revision and arguments.get("domain") not in ("client", "field", "model", "plugin_field"):
+            if revision and arguments.get("domain") not in ("client", "field", "model", "provider", "plugin_field"):
                 raise SettingsToolError("target_mismatch", "修订仅适用于原设置目标")
             if name in {"read_settings", "search_settings"}:
                 ref = arguments.pop("client_ref", None)
@@ -1054,7 +1056,8 @@ class SettingsSession:
                             actions.append("uninstall")
                         item["actions"] = actions
                     return catalog
-                if target and self._uses_target_owner(target, gateway_id):
+                remote = target is not None and self._uses_target_owner(target, gateway_id)
+                if remote:
                     if domain not in (None, "field") or target.scope == "template":
                         raise SettingsToolError("target_mismatch", "请按选定来源查找具体字段")
                     document, _ = await self._read_scope_document(target, target.source_key, read_only=True, fields=True)
@@ -1066,18 +1069,37 @@ class SettingsSession:
                     if target and target.workspace_id not in (None, document.workspace_id):
                         raise SettingsToolError("target_mismatch", "设置目标工作区与当前来源不一致")
                     schema = service.setting_schema()
-                if revision and revision != (document.active_digest if domain == "model" else field_revision(document)):
+                if revision and revision != (document.active_digest if domain in ("model", "provider") else field_revision(document)):
                     raise ConfigConflictError("设置来源已变化，请重新查找")
                 result = query_settings(document, self.agent_id, scope=target.scope if target else "workspace",
+                                        snapshot=service.get_active_snapshot() if not remote and domain == "field" else None,
                                         schema=schema, **arguments)
                 if document.source_key in {"gateway_mutable_override", "workspace_mutable_override"}:
                     result["source_notice"] = "可编辑，安装新包时会覆盖。长期设置请保存到本地或项目配置。"
-                if name == "read_settings" and domain == "model":
-                    provider, model_id = arguments["identity"].split("/", 1)
+                if domain in ("model", "provider") and name == "search_settings" and allowed("read_settings"):
+                    for item in result["items"]:
+                        next_args = {"domain": domain, "identity": item["id"], "revision": document.active_digest}
+                        if target:
+                            next_args["target"] = target.model_dump(exclude_none=True)
+                        item["next_action"] = {"tool": "read_settings", "arguments": next_args}
+                if name == "read_settings" and domain in ("model", "provider"):
+                    provider, _, model_id = arguments["identity"].partition("/")
                     inspection = await asyncio.to_thread(service.get_active_options_inspection, gateway_id=gateway_id,
-                                                         provider_id=provider, model_id=model_id)
-                    if inspection.active_digest != document.active_digest:
+                                                         provider_id=provider, model_id=model_id or None)
+                    if inspection.active_digest != document.active_digest or inspection.workspace_id != document.workspace_id:
                         raise ConfigConflictError("读取模型能力期间设置已变化，请重新查找")
+                    result["connection"] = model_settings(inspection, schema)
+                    result["sources"] = [{"scope": source_scope(key), "target": {
+                        "gateway_id": gateway_id, "workspace_id": document.workspace_id, "source_key": key,
+                    }} for key in inspection.source_baseline if key in (WORKSPACE_SOURCE, "workspace_local_mutable_override")]
+                    if domain == "provider":
+                        models = document.effective["llm"]["providers"][provider]["models"]
+                        start = arguments["offset"]
+                        end = start + arguments["limit"]
+                        result["models"] = [{"id": f"{provider}/{key}", "model": models[key]["model"]}
+                                            for key in sorted(models)[start:end]]
+                        result["model_count"] = len(models)
+                        result["next_models_offset"] = end if end < len(models) else None
                     model = inspection.model_options
                     if model is not None:
                         info = model.options.get("api_mode", {}).get("model_info", {})
@@ -1131,7 +1153,7 @@ class SettingsSession:
                     try:
                         receipt = await registrations.submit(prepared.request, workspace, agent=origin)
                     except (RegistrationNotActive, OSError, httpx.TransportError):
-                        return await run_sync_shielded(service.settings_receipt, gateway_id, key)
+                        return await run_sync_shielded(service.settings_receipt, gateway_id, key, WORKSPACE_SOURCE)
                     return {"operation_id": key, "state": "active", "saved": True,
                             "registration": receipt.model_dump(mode="json", exclude={"preview_id"}),
                             "connection": connections.list_connections(receipt.server_id)[0] if receipt.action != "remove" else None}
@@ -1194,8 +1216,13 @@ class SettingsSession:
                 if isinstance(prepared, SettingsPreview) and prepared.change.target:
                     target = prepared.change.target
                     source_key = target.source_key or WORKSPACE_SOURCE
-            document = await run_sync_shielded(service.get_source_document, source_key=source_key,
-                                               gateway_id=gateway_id, idempotency_key=operation_id)
+            if name == "apply_settings" and prepared is None:
+                document = await run_sync_shielded(service.get_settings_submission, gateway_id, operation_id)
+                if document is None or document.edit is None:
+                    raise SettingsToolError("preview_invalid", "缺少本次执行的有效预览，请重新预览")
+            else:
+                document = await run_sync_shielded(service.get_source_document, source_key=source_key,
+                                                   gateway_id=gateway_id, idempotency_key=operation_id)
             if target and target.workspace_id not in (None, document.workspace_id):
                 raise SettingsToolError("target_mismatch", "当前工作区与原目标不符")
             if name == "preview_settings":
@@ -1208,7 +1235,7 @@ class SettingsSession:
             phase_details = {"session_id": admission.session_id, "thread_id": admission.thread_id}
             saved = document
             if saved.edit is None:
-                preview = self._preview(gateway_id, admission, preview_id)
+                preview = prepared
                 if preview is None:
                     raise SettingsToolError("preview_invalid", "缺少本次执行的有效预览，请重新预览")
                 self.pending = None
@@ -1256,9 +1283,23 @@ class SettingsSession:
                 if self.draft is not None and (self.draft.draft_id, self.draft.revision) == (draft_id, revision):
                     self.draft = None
                 self.finalized_draft = None
-            return {"operation_id": operation_id, "state": saved.edit.state, "saved": saved.edit.source_saved,
-                    "imported": saved.edit.layer_imported, "restart_required": saved.status.restart_required,
-                    "deferred_paths": saved.status.deferred_paths}
+            result = {"operation_id": operation_id, "state": saved.edit.state, "saved": saved.edit.source_saved,
+                      "imported": saved.edit.layer_imported, "restart_required": saved.status.restart_required,
+                      "deferred_paths": saved.status.deferred_paths, "source_key": saved.source_key,
+                      "workspace_id": saved.workspace_id, "scope": source_scope(saved.source_key)}
+            if saved.fanout and saved.edit.layer_imported and allowed("read_settings"):
+                result["fanout"] = saved.fanout.model_dump(exclude={"workspaces"})
+                result["fanout"]["workspaces"] = [row.model_dump(include={"workspace_id", "status", "result"})
+                                                  for row in saved.fanout.workspaces[:50]]
+                result["fanout"]["total"] = len(saved.fanout.workspaces)
+            if (isinstance(prepared, SettingsPreview) and prepared.details.get("profile_impacts") and saved.edit.state == "active"
+                    and saved.active_digest == prepared.candidate_digest and allowed("read_settings")):
+                result["active_revision"] = saved.active_revision
+                changes = prepared.details["effective_changes"]
+                assert isinstance(changes, dict)
+                result["effective"] = changes["after"]
+                result["profile_impacts"] = prepared.details["profile_impacts"]
+            return result
 
     async def _run_draft(self, arguments: dict, document: ConfigSourceDocumentDTO, admission: ExecutionAdmission,
                          gateway_id: str, allowed: Callable[[str], bool]) -> dict:
@@ -1383,16 +1424,16 @@ def _tool(context: CustomToolFactoryContext, name: str, schema: type[BaseModel],
 
 
 def create_search_settings_tool(context: CustomToolFactoryContext) -> BaseTool:
-    return _tool(context, "search_settings", SearchSettings, "搜索设置 Search settings。按中英文、路径查字段，按 next_action 继续。一次性导入的来源目录选 definitions，MCP 注册选 mcp，插件选 plugin，工作台偏好用 clients 列举窗口、client 按 client_ref 查找。其余目标可选 Gateway 或工作区。")
+    return _tool(context, "search_settings", SearchSettings, "搜索设置 Search settings。服务商代理与连接用 domain=provider、query=名称，模型用 model，按 next_action 继续。按中英文、路径查字段。一次性导入的来源目录选 definitions，MCP 注册选 mcp，插件选 plugin，工作台偏好用 clients 列举窗口、client 按 client_ref 查找。其余目标可选 Gateway 或工作区。")
 
 
 def create_read_settings_tool(context: CustomToolFactoryContext) -> BaseTool:
-    return _tool(context, "read_settings", ReadSettings, "按稳定 ID 读取设置 Read settings 的有效值、来源、继承与待应用状态。context 用 current 查看本次实际模型、Thread 方案与工作区覆盖，或按 Agent ID 查看其默认方案。diagnostics 用 recent 或 attempt_id 查询当前 Thread 请求失败与缓存用量 request errors and cache usage。")
+    return _tool(context, "read_settings", ReadSettings, "按稳定 ID 读取设置 Read settings 的有效值、来源、继承与待应用状态。provider 和 model 返回 connection，代理编辑用 proxy.target 与 children。context 用 current 查看本次实际模型、Thread 方案与工作区覆盖，或按 Agent ID 查看其默认方案。diagnostics 用 recent 或 attempt_id 查询当前 Thread 请求失败与缓存用量 request errors and cache usage。")
 
 
 def create_preview_settings_tool(context: CustomToolFactoryContext) -> BaseTool:
-    return _tool(context, "preview_settings", SettingsChange, "预览同一来源的设置。fields 按查得的 /路径 设置值，remove 恢复继承。客户端偏好带 client_ref。分批使用 draft_action 和 draft_change，提交需最新 preview_id。一次性导入用 definition_import，不传凭据。持久 MCP 服务和保留临时注册用 mcp_action。具名操作单独预览。")
+    return _tool(context, "preview_settings", SettingsChange, "预览同一来源的设置。传入查询所得 target，省略时只改当前项目。fields 用叶字段路径，remove 恢复继承。核对 effective_changes 和 profile_impacts。客户端偏好带 client_ref。分批使用 draft_action 和 draft_change，提交需最新 preview_id。一次性导入用 definition_import，不传凭据。持久 MCP 服务和保留临时注册用 mcp_action。具名操作单独预览。")
 
 
 def create_apply_settings_tool(context: CustomToolFactoryContext) -> BaseTool:
-    return _tool(context, "apply_settings", ApplySettings, "提交本次执行的最新设置预览 Apply settings，按当前权限返回实际回执。凭据需本人在设置页办理，结果未知时不要重发。")
+    return _tool(context, "apply_settings", ApplySettings, "提交本次执行的最新设置预览 Apply settings。区分保存、生效与重启，fanout 仅含已观察到的工作区，生效不代表连通。凭据需本人在设置页办理，结果未知时不要重发。")

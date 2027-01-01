@@ -3,7 +3,9 @@ name: backyard-settings
 description: 用 search_settings / read_settings 核对当前工作区的有效设置、来源和默认助手。Workspace settings, defaults and inheritance.
 ---
 
-用 search_tools 读取当前工具参数，再用 invoke_extension_tool 调用。也可按普通文件权限直接编辑配置、使用补丁或 Shell。先核实目标、继承链和并发修改，保留注释与无关字段，写后检查预检、生效或需重启状态。不要在对话中收集密钥。
+优先用 search_tools 读取设置工具参数，再用 invoke_extension_tool 调用。日常改设置无需读源码、日志或运行 Shell。用户指定直改文件或工具未覆盖时，按普通文件权限操作，直接写入会跳过设置工具的基线核对与预览，须自行核实目标、继承链、并发修改与生效状态，保留注释与无关字段。不要在对话中收集密钥。
+
+服务商代理、网络与模型测试请加载 `model-management`，从 `search_settings(domain="provider", query="服务商名称")` 的 next_action 开始。按返回的 target 选择范围，省略 target 默认编辑当前项目。已有对象标记 `edit=children` 时，按 children 指向的叶字段编辑，不能整体替换。
 
 日常修改当前 Gateway 用 gateway_local.jsonc，所有工作区用 workspace_local.jsonc（仅影响同一 Home 内继承该文件的工作区），当前项目用 .bkyd/workspace.jsonc。显式指定来源时沿用目录返回的 source_key。gateway.jsonc 和 workspace.jsonc 可直接编辑，安装新包时整份覆盖，不用于长期保存。无需额外确认。
 
@@ -21,7 +23,7 @@ description: 用 search_settings / read_settings 核对当前工作区的有效�
 
 同源相关变更可一次预览。用 fields 指定核实过的字段路径。核对目标与差异，只将最近一次预览的 preview_id 交给 apply_settings。以实际回执为准，勿自行增加确认步骤。需要本人操作时说明入口并继续独立工作。拒绝后停止该操作，修改或冲突后重新预览。区分保存、生效和实际触发。结果未知时核对原回执，不要重新写入。
 
-大变更可在当前 Thread 分批起草。每批至多 12 个模型。检查每次返回的 `missing_references`，补齐引用后再完整预检。普通工具和 `run_code` 选择一种即可。下例仅演示如何在编排中传递真实修订，运行前将方案和修改值换成已核实的目标。
+大变更可在当前 Thread 分批起草。每批至多 12 个模型。检查每次返回的 `missing_references`，补齐引用后再完整预检。普通工具和 `run_code` 选择一种即可。用最后一个表达式返回结果，不用 print。下例演示如何传递真实修订，运行前将方案和修改值换成已核实的目标。
 
 ```python
 stage = await call("invoke_extension_tool", {"tool_name": "preview_settings", "arguments": {

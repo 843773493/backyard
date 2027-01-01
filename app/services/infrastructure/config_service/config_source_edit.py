@@ -201,10 +201,22 @@ class ConfigSourceEditMixin:
         return source_key not in {"inline", service._RUNTIME_OVERRIDE_CONFIG_KEY} and any(
             detail.source_key == source_key for detail in snapshot.source_details)
 
-    def settings_receipt(self, gateway_id: str, operation_id: str) -> dict[str, object]:
+    def get_settings_submission(self, gateway_id: str, operation_id: str) -> ConfigSourceDocumentDTO | None:
+        """预览已消费时，仅按原操作定位来源，再由文档入口核验完整目标身份。"""
+        service = cast("ConfigService", self)
+        store = service._workspace_state_store
+        if store is None:
+            raise ValueError("设置回执需要已绑定的工作区")
+        candidate = store.get_pending_config_candidate(config_domain=service._CONFIG_DOMAIN, idempotency_key=operation_id)
+        if candidate is None or candidate.source_edit is None:
+            return None
+        return self.get_source_document(gateway_id=gateway_id, source_key=str(candidate.source_edit["source_key"]),
+                                        idempotency_key=operation_id)
+
+    def settings_receipt(self, gateway_id: str, operation_id: str, source_key: str) -> dict[str, object]:
         """只读核实原工作区设置提交。没有证据时不尝试写入或推断成功。"""
         document = self.get_source_document(
-            gateway_id=gateway_id, source_key=_WORKSPACE_SOURCE, idempotency_key=operation_id,
+            gateway_id=gateway_id, source_key=source_key, idempotency_key=operation_id,
         )
         edit = document.edit
         if edit is None:

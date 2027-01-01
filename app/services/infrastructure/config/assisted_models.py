@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.internal_v2.config import (
+    ConfigActiveOptionsInspectionDTO,
     ConfigSourceBaselineDTO,
     ConfigSourceDocumentDTO,
 )
@@ -19,11 +21,80 @@ from app.schemas.internal_v2.llm_probe import (
 )
 from app.services.infrastructure.client_actions import client_action_required
 from app.services.infrastructure.config.llm_catalog import public_endpoint
+from app.services.infrastructure.config.setting_fields import (
+    edit_hints,
+    field_root,
+    parts,
+    public_value,
+    source_scope,
+)
 from app.services.infrastructure.config.state import ConfigConflictError
 from app.services.infrastructure.provider_usage.capture import model_test_scope
+from configs.inheritance.values import ResolvedNode, json_pointer
 
 if TYPE_CHECKING:
+    from app.services.infrastructure.config.snapshot import ConfigSnapshot
     from app.services.infrastructure.config_service import ConfigService
+
+
+def model_settings(inspection: ConfigActiveOptionsInspectionDTO, schema: dict) -> dict:
+    """从设置页同一份检查结果交付连接信息，不输出请求头、凭据或原生路径。"""
+    node = inspection.model_options or inspection.provider_options
+    if not node or not node.chain:
+        raise ConfigConflictError("缺少已发布的模型选项")
+    source = node.chain[-1]
+    target = {"gateway_id": inspection.gateway_id, "workspace_id": inspection.workspace_id,
+              "source_key": source.source_key}
+    result: dict = {
+        "endpoint": node.options["endpoint"],
+        "network": public_value(("network",), node.network),
+        "local_network": public_value(("network",), node.local_settings.get("network", {})),
+        "inherited_network": public_value(("network",), node.inherited_settings.get("network", {})),
+        "chain": [{"source_key": item.source_key, "definition_path": item.definition_path} for item in node.chain],
+        "shared": node.shared, "source_scope": source_scope(source.source_key),
+    }
+    if source.definition_path.startswith("/profiles/") and source.source_key != "inline":
+        path = (*parts(source.definition_path), "settings", "network", "proxy")
+        result["proxy"] = {"target": target, "path": json_pointer(path),
+                           **edit_hints(field_root(schema, "workspace"), path, writable=True),
+                           "url_format": "http(s)://host[:port]，显式模式必填，不含凭据、查询或路径"}
+        if node.shared:
+            result["proxy"]["notice"] = "此配置节点由多个对象共用，修改前请核对预览中的实际影响。"
+    if inspection.model_options:
+        ref = inspection.model_options.model_ref
+        result["test_action"] = {"tool": "preview_settings", "arguments": {
+            "model_action": {"action": "test", "provider_id": ref.provider_id, "model_id": ref.model_id}}}
+    return result
+
+
+def profile_overridden(node: ResolvedNode, ancestor: ResolvedNode, path: tuple[str, ...]) -> bool:
+    # 子节点改为直连时 URL 不再存在，此时按最近存在的父字段判断。
+    origin = node.origins
+    for key in path:
+        if key not in origin.children:
+            break
+        origin = origin.children[key]
+    for current in reversed(node.chain):
+        if current.node_id == ancestor.node_id:
+            break
+        if current.node_id == origin.origin.node_id:
+            return True
+    return False
+
+
+def profile_consumers(snapshot: ConfigSnapshot, source_key: str) -> Iterator[
+    tuple[tuple[str, ...], ResolvedNode, ResolvedNode]
+]:
+    """依真实父链匹配来源和节点，不能用同名 profile 或 config_ref 字符串猜测。"""
+    graph = snapshot.graph
+    for provider_id, provider in snapshot.read_only["llm"]["providers"].items():
+        prefix = ("llm", "providers", provider_id)
+        for model_id in (None, *provider["models"]):
+            node = graph.resolve_provider(provider_id) if model_id is None else graph.resolve_model(provider_id, model_id)
+            target = prefix if model_id is None else (*prefix, "models", model_id)
+            for ancestor in node.chain:
+                if ancestor.location.pointer.startswith("/profiles/") and graph.source_keys[ancestor.origins.origin.source_uri] == source_key:
+                    yield target, node, ancestor
 
 
 class ModelAction(BaseModel):

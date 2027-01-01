@@ -3710,6 +3710,7 @@ async def test_interrupted_settings_uses_bound_owner_or_frozen_ack(message_strea
             key = SettingsOperation(
                 action=action, operation_id=f"op-{sequence}", gateway_id=f"gateway-{sequence}",
                 identity="package/1/plugin", gateway_connection_id="connection-key",
+                source_key="workspace_local_mutable_override" if action == "local" else None,
             )
             await writer.record_subcall(*args, "submitting", key.model_dump_json(), None)
             if sequence == 1:
@@ -3720,7 +3721,8 @@ async def test_interrupted_settings_uses_bound_owner_or_frozen_ack(message_strea
 
     reads = []
 
-    def local_receipt(gateway_id, operation_id):
+    def local_receipt(gateway_id, operation_id, source_key):
+        assert source_key == "workspace_local_mutable_override"
         reads.append((gateway_id, operation_id))
         return {"operation_id": operation_id, "state": "pending_restart", "saved": True}
 

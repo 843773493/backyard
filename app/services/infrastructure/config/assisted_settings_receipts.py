@@ -37,7 +37,8 @@ class SettingsTarget(BaseModel):
     gateway_connection_id: str | None = Field(default=None, min_length=1, max_length=160)
     workspace_id: str | None = Field(default=None, min_length=1, max_length=160)
     scope: Literal["workspace", "gateway", "template"] = "workspace"
-    source_key: str | None = Field(default=None, min_length=1, max_length=160)
+    source_key: str | None = Field(default=None, min_length=1, max_length=160,
+        description="工作区来源按查询结果选择。workspace_local_mutable_override 为所有继承它的工作区，workspace_root_mutable_override 为当前项目。")
 
 
 class SettingsOperation(SettingsTarget):
@@ -95,7 +96,9 @@ async def recover_settings_receipt(service: ConfigService, raw: str, ack: str | 
             return result
     try:
         if operation.action == "local":
-            return {**result, **await run_sync_shielded(service.settings_receipt, operation.gateway_id, key)}
+            if not operation.source_key:
+                raise ValueError("原工作区操作缺少来源")
+            return {**result, **await run_sync_shielded(service.settings_receipt, operation.gateway_id, key, operation.source_key)}
         if operation.action == "source":
             workspace = operation.scope == "workspace"
             if not operation.source_key or workspace != bool(operation.workspace_id):

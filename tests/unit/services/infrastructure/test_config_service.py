@@ -3862,6 +3862,8 @@ async def test_frozen_model_plan_keeps_options_across_new_configuration(
 
 @pytest.fixture
 def assisted_settings_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest):
+    from app.services.infrastructure.config.source_owner import WorkspaceSourceOwner
+
     monkeypatch.setenv("TEST_API_KEY", "do-not-expose-this-key")
     config = _base_config()
     workspace = config["settings"]["workspace"]
@@ -3872,14 +3874,16 @@ def assisted_settings_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     path = _write_workspace_config(tmp_path, config)
     root = tmp_path / "workspace"
     source = _initialize_workspace_config(root)
-    load_or_create_workspace_id(root)
+    workspace_id = load_or_create_workspace_id(root)
     if hasattr(request, "param"):
         source.write_text(json.dumps({"config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local",
                                       "settings": {"workspace": {"plugins": request.param}}}))
     source.write_text("// 保留注释\n" + source.read_text())
     with WorkspaceStateStore(workspace_root=root) as store:
         service = ConfigService(config_dir=Path.cwd() / "configs", config_path=path,
-                                workspace_root=root, workspace_state_store=store)
+                                workspace_root=root, workspace_state_store=store,
+                                source_owner=WorkspaceSourceOwner(path=tmp_path / "workspace-source.sqlite"),
+                                source_owner_workspace_id=workspace_id)
         service.validate_workspace_config()
         yield service, source
 
@@ -4177,6 +4181,91 @@ def settings_call_context(assisted_settings_workspace):
             yield service, source, context, admission
     finally:
         reset_current_gateway_id(token)
+
+
+@pytest.mark.asyncio
+async def test_assisted_settings_shared_provider_proxy_round_trip(settings_call_context):
+    from app.agents.tools import settings
+
+    service, project, context, _ = settings_call_context
+    search = settings.create_search_settings_tool(context)
+    read = settings.create_read_settings_tool(context)
+    preview = settings.create_preview_settings_tool(context)
+    apply = settings.create_apply_settings_tool(context)
+    original = project.read_bytes()
+    target = {"gateway_id": "gateway_" + "a" * 32, "workspace_id": service.get_active_snapshot().graph.owner_id,
+              "source_key": "workspace_local_mutable_override"}
+    profile = _base_config()["profiles"]["primary"]
+    profile["settings"]["model_options"]["api_key"] = ""
+    profile["settings"]["network"] = {"proxy": {"mode": "explicit", "url": "http://localhost:3128"}}
+    create = await preview.ainvoke({"target": target, "fields": {
+        "/profiles/connection": profile,
+        "/profiles/custom": {"extends": "context:provider/sample", "settings": {
+            "network": {"proxy": {"mode": "direct"}}}},
+        "/llm/providers/sample": {"name": "Codex", "config_ref": "#/profiles/connection", "models": {
+            "first": {"model": "gpt-4o-mini", "config_ref": "context:provider/sample"},
+            "second": {"model": "gpt-4o", "config_ref": "#/profiles/custom"}}},
+    }})
+    assert "preview_id" in create, create
+    assert (await apply.ainvoke({"preview_id": create["preview_id"]}))["saved"]
+    found = await search.ainvoke({"domain": "provider", "query": "codex"})
+    action = found["items"][0]["next_action"]
+    details = await read.ainvoke(action["arguments"])
+    page = await read.ainvoke({**action["arguments"], "limit": 1})
+    assert page["next_models_offset"] == 1
+    rest = await read.ainvoke({**action["arguments"], "offset": page["next_models_offset"]})
+    assert page["models"] + rest["models"] == details["models"] and rest["next_models_offset"] is None
+    assert details["connection"]["endpoint"] == "https://example.com/v1"
+    assert details["connection"]["network"]["proxy"]["url"] == "http://localhost:3128"
+    assert details["model_count"] == 2
+    assert "TEST_API_KEY" not in str(details)
+    proxy = details["connection"]["proxy"]
+    assert proxy["target"] == target
+    assert "auth" not in proxy["children"] and details["connection"]["shared"]
+    assert proxy["variants"]["explicit"]["required"] == ["mode", "url"]
+    query = {"domain": "field", "target": proxy["target"], "identity": proxy["path"]}
+    field = (await read.ainvoke(query))["items"][0]
+    assert field["edit"] == "children" and not field["writable"]
+    assert field["effective"] == field["local"] and field["origins"][0]["source_key"] == target["source_key"]
+    assert (await read.ainvoke({**query, "identity": proxy["path"] + "/auth/username"}))["reason"] == "invalid_setting"
+    assert (await preview.ainvoke({"target": target, "fields": {proxy["path"]: {"mode": "direct"}}}))["reason"] == "invalid_setting"
+    url = field["children"]["url"]
+    invalid = await preview.ainvoke({"target": target, "fields": {url: "127.0.0.1:10809"}})
+    assert invalid["reason"] == "invalid_setting" and "HTTP" in invalid["message"]
+    address = "http://127.0.0.1:10809"
+    change = await preview.ainvoke({"target": target, "fields": {url: address}})
+    prefix = "llm/providers/sample"
+    suffix = "/options/network/proxy/url"
+    after = {prefix + suffix: address, prefix + "/models/first" + suffix: address}
+    assert change["effective_changes"]["after"] == after
+    assert set(change["effective_changes"]["before"].values()) == {"http://localhost:3128"}
+    assert change["profile_impacts"]["/" + prefix + "/models/second" + suffix] == "overridden"
+    saved = await apply.ainvoke({"preview_id": change["preview_id"]})
+    assert saved["state"] == "active" and saved["effective"] == after
+    assert saved["source_key"] == target["source_key"] and project.read_bytes() == original
+    assert saved["fanout"]["coverage"] == "observed_only"
+    assert saved["fanout"]["workspaces"] == [{"workspace_id": target["workspace_id"], "status": "applied", "result": "applied"}]
+    replay = await apply.ainvoke({"preview_id": change["preview_id"]})
+    assert replay["operation_id"] == saved["operation_id"] and replay["source_key"] == saved["source_key"]
+    assert replay["state"] == "active" and replay["fanout"] == saved["fanout"]
+    assert (await read.ainvoke(action["arguments"]))["reason"] == "source_baseline_conflict"
+    assert (await read.ainvoke({**query, "identity": url}))["items"][0]["effective"] == address
+    model = await read.ainvoke({"domain": "model", "identity": "sample/second"})
+    assert model["connection"]["network"]["proxy"]["mode"] == "direct"
+    assert model["connection"]["inherited_network"]["proxy"]["url"] == address
+    children = model["connection"]["proxy"]["children"]
+    switch = await preview.ainvoke({"target": target, "fields": {children["mode"]: "explicit", children["url"]: address}})
+    assert switch["effective_changes"]["after"] == {
+        prefix + "/models/second" + suffix: address, prefix + "/models/second/options/network/proxy/mode": "explicit"}
+    assert model["connection"]["test_action"]["arguments"]["model_action"]["model_id"] == "second"
+    primary = await read.ainvoke({"domain": "provider", "identity": "primary"})
+    assert primary["connection"]["network"]["proxy"]["mode"] == "environment"
+    options = await read.ainvoke({"domain": "field", "identity": "/profiles/primary/settings/model_options",
+                                 "target": primary["connection"]["proxy"]["target"]})
+    assert options["items"][0]["effective"]["endpoint"] == "https://example.com/v1"
+    assert all(secret not in str((options, primary)) for secret in ("TEST_API_KEY", "do-not-expose-this-key", "api_key"))
+    wrong_layer = await read.ainvoke({"domain": "field", "identity": url})
+    assert wrong_layer["items"][0]["used_by"] == [] and "effective" not in wrong_layer["items"][0]
 
 
 @pytest.mark.asyncio

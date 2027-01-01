@@ -206,7 +206,7 @@ def _read(files: dict[str, str]):
 
 
 def _status(old: Version | None, new: Version | None, files: list[str],
-            modified_steps: list[int], fixed: list[dict]) -> tuple[str, list[int] | None]:
+            modified_steps: list[int], fixed: list[dict], added: list[dict]) -> tuple[str, list[int] | None]:
     if old is None:
         return "missing-source-declaration", None
     if new is None:
@@ -214,6 +214,10 @@ def _status(old: Version | None, new: Version | None, files: list[str],
     if modified_steps or bool(old.ordered) != bool(new.ordered):
         return "ordered-history-changed", None
     if old.number == new.number:
+        if any(step["from"] == step["to"] == new.number for step in added):
+            direct = [step for step in fixed if step["from"] == step["to"] == new.number]
+            return ("fixed-maintenance-review" if any(step["matches_source_ref"] for step in direct)
+                    else "fixed-maintenance-source-mismatch"), None
         return ("same-version-contract-files-changed" if files else "unchanged"), None
     if new.review:
         return "contract-version-changed", None
@@ -253,13 +257,14 @@ def compare(before: dict[str, str], after: dict[str, str], changed_files: list[s
                       and step["from"] < step["to"] == new.number]
         if old is None and len(historical) == 1:
             old = Version(historical[0]["from"], new.file)
-        status, path = _status(old, new, files, modified_steps, fixed)
+        added = [current[edge] for edge in sorted(current.keys() - previous.keys())]
+        status, path = _status(old, new, files, modified_steps, fixed, added)
         results.append({
             "id": contract, "from_version": old.number if old else None, "to_version": new.number if new else None,
             "status": status, "review": (new or old).review if (new or old) else None,
             "changed_contract_files": files, "registered_path": path, "changed_ordered_steps": modified_steps,
             "fixed_migrations": fixed,
-            "added_migrations": [current[edge] for edge in sorted(current.keys() - previous.keys())],
+            "added_migrations": added,
             "removed_migrations": [previous[edge] for edge in sorted(previous.keys() - current.keys())],
         })
     return results

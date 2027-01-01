@@ -97,6 +97,9 @@ if (linuxChannel) {
         if (JSON.stringify(entry.changed_contract_files) !== JSON.stringify(reviewed[id])) return true;
         if (status === "fixed-maintenance-review" && values["isolated-channel"]) {
           const edges = entry.fixed_migrations.filter(step => step.from === entry.from_version);
+          // 同版维护只接受当前来源新增的单一资产转换，历史步骤的变更仍须拒绝。
+          if (entry.from_version === entry.to_version &&
+              (entry.added_migrations.length !== 1 || entry.removed_migrations.length || !edges[0]?.artifact)) return true;
           return edges.length !== 1 || edges[0].to !== entry.to_version || !edges[0].matches_source_ref ||
             JSON.stringify(edges[0]) !== JSON.stringify(fixed[id]);
         }

@@ -4224,6 +4224,10 @@ async def test_assisted_settings_shared_provider_proxy_round_trip(settings_call_
     assert "TEST_API_KEY" not in str(details)
     proxy = details["connection"]["proxy"]
     assert proxy["target"] == target
+    assert proxy["workspace_usage"] == {"total": 3, "truncated": False, "items": {
+        "/llm/providers/sample": "uses_proxy", "/llm/providers/sample/models/first": "uses_proxy",
+        "/llm/providers/sample/models/second": "overridden",
+    }}
     assert "auth" not in proxy["children"] and details["connection"]["shared"]
     assert proxy["variants"]["explicit"]["required"] == ["mode", "url"]
     query = {"domain": "field", "target": proxy["target"], "identity": proxy["path"]}
@@ -4252,7 +4256,8 @@ async def test_assisted_settings_shared_provider_proxy_round_trip(settings_call_
     assert replay["operation_id"] == saved["operation_id"] and replay["source_key"] == saved["source_key"]
     assert replay["state"] == "active" and replay["fanout"] == saved["fanout"]
     assert (await read.ainvoke(action["arguments"]))["reason"] == "source_baseline_conflict"
-    assert (await read.ainvoke({**query, "identity": url}))["items"][0]["effective"] == address
+    updated = await read.ainvoke({**query, "identity": url, "revision": saved["read_revisions"]["field"]})
+    assert updated["items"][0]["effective"] == address
     model = await read.ainvoke({"domain": "model", "identity": "sample/second"})
     assert model["connection"]["network"]["proxy"]["mode"] == "direct"
     assert model["connection"]["inherited_network"]["proxy"]["url"] == address
@@ -4405,6 +4410,9 @@ async def test_assisted_settings_preview_is_bound_and_consumed(settings_call_con
     disabled.clear()
     receipt = await invoke("apply_settings", **arguments)
     assert receipt["state"] == "active" and receipt["saved"]
+    refreshed = await invoke("read_settings", **{**automatic["next_action"]["arguments"],
+                                                  "revision": receipt["read_revisions"]["object"]})
+    assert refreshed["items"][0]["effective"]["enabled"] is True
     context.settings_session = settings.SettingsSession(service, "default", context.selection)
     assert await apply.ainvoke(arguments) == receipt and len(calls) == 1
 

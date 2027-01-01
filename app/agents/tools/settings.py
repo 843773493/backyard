@@ -147,7 +147,7 @@ class ReadSettings(BaseModel):
     client_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     identity: str = Field(min_length=1, max_length=2048, description="目录对象使用 search_settings 命中的 id，字段使用完整 JSON Pointer")
     target: SettingsTarget | None = None
-    revision: str | None = Field(default=None, max_length=256)
+    revision: str | None = Field(default=None, max_length=256, description="查询返回的修订，保存后失效。如需复查使用回执的 read_revisions 或重新搜索。")
     draft_revision: int | None = Field(default=None, ge=1)
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=20, ge=1, le=50)
@@ -1092,13 +1092,13 @@ class SettingsSession:
                                                          provider_id=provider, model_id=model_id or None)
                     if inspection.active_digest != document.active_digest or inspection.workspace_id != document.workspace_id:
                         raise ConfigConflictError("读取模型能力期间设置已变化，请重新查找")
-                    result["connection"] = model_settings(inspection, schema)
+                    snapshot = service.get_active_snapshot()
+                    result["connection"] = model_settings(inspection, schema, snapshot)
                     result["sources"] = [{"scope": source_scope(key), "target": {
                         "gateway_id": gateway_id, "workspace_id": document.workspace_id, "source_key": key,
                     }} for key in inspection.source_baseline if key in (WORKSPACE_SOURCE, "workspace_local_mutable_override")]
                     if domain == "provider":
-                        result.update(provider_models(service.get_active_snapshot(), document.active_digest, provider,
-                                                      arguments["offset"], arguments["limit"]))
+                        result.update(provider_models(snapshot, provider, arguments["offset"], arguments["limit"]))
                     model = inspection.model_options
                     if model is not None:
                         info = model.options.get("api_mode", {}).get("model_info", {})
@@ -1291,13 +1291,15 @@ class SettingsSession:
                 result["fanout"]["workspaces"] = [row.model_dump(include={"workspace_id", "status", "result"})
                                                   for row in saved.fanout.workspaces[:50]]
                 result["fanout"]["total"] = len(saved.fanout.workspaces)
-            if (isinstance(prepared, SettingsPreview) and prepared.details.get("profile_impacts") and saved.edit.state == "active"
-                    and saved.active_digest == prepared.candidate_digest and allowed("read_settings")):
-                result["active_revision"] = saved.active_revision
-                changes = prepared.details["effective_changes"]
-                assert isinstance(changes, dict)
-                result["effective"] = changes["after"]
-                result["profile_impacts"] = prepared.details["profile_impacts"]
+            if saved.edit.state == "active" and saved.file_digest == saved.edit.file_digest and allowed("read_settings"):
+                result["read_revisions"] = {"field": field_revision(saved), "object": saved.active_digest}
+                if (isinstance(prepared, SettingsPreview) and prepared.details.get("profile_impacts")
+                        and saved.active_digest == prepared.candidate_digest):
+                    result["active_revision"] = saved.active_revision
+                    changes = prepared.details["effective_changes"]
+                    assert isinstance(changes, dict)
+                    result["effective"] = changes["after"]
+                    result["profile_impacts"] = prepared.details["profile_impacts"]
             return result
 
     async def _run_draft(self, arguments: dict, document: ConfigSourceDocumentDTO, admission: ExecutionAdmission,
@@ -1435,4 +1437,4 @@ def create_preview_settings_tool(context: CustomToolFactoryContext) -> BaseTool:
 
 
 def create_apply_settings_tool(context: CustomToolFactoryContext) -> BaseTool:
-    return _tool(context, "apply_settings", ApplySettings, "提交本次执行的最新设置预览 Apply settings。区分保存、生效与重启，fanout 仅含已观察到的工作区，生效不代表连通。凭据需本人在设置页办理，结果未知时不要重发。")
+    return _tool(context, "apply_settings", ApplySettings, "提交本次执行的最新设置预览 Apply settings。active 表示已生效，无需重复读取。按需复查时字段用 read_revisions.field，目录对象用 object。fanout 仅含已观察到的工作区，生效不代表连通。凭据需本人在设置页办理，结果未知时不要重发。")

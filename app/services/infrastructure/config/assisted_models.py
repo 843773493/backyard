@@ -37,8 +37,10 @@ if TYPE_CHECKING:
     from app.services.infrastructure.config_service import ConfigService
 
 
-def model_settings(inspection: ConfigActiveOptionsInspectionDTO, schema: dict) -> dict:
+def model_settings(inspection: ConfigActiveOptionsInspectionDTO, schema: dict, snapshot: ConfigSnapshot) -> dict:
     """从设置页同一份检查结果交付连接信息，不输出请求头、凭据或原生路径。"""
+    if snapshot.revision != inspection.active_digest or snapshot.graph.owner_id != inspection.workspace_id:
+        raise ConfigConflictError("读取模型连接期间设置已变化，请重新查找")
     node = inspection.model_options or inspection.provider_options
     if not node or not node.chain:
         raise ConfigConflictError("缺少已发布的模型选项")
@@ -58,8 +60,17 @@ def model_settings(inspection: ConfigActiveOptionsInspectionDTO, schema: dict) -
         result["proxy"] = {"target": target, "path": json_pointer(path),
                            **edit_hints(field_root(schema, "workspace"), path, writable=True),
                            "url_format": "http(s)://host[:port]，显式模式必填，不含凭据、查询或路径"}
-        if node.shared:
-            result["proxy"]["notice"] = "此配置节点由多个对象共用，修改前请核对预览中的实际影响。"
+        # 直接共用与经父链继承都可能受影响，按当前工作区的真实引用给出有界列表。
+        usage = {}
+        count = 0
+        for target_path, consumer, ancestor in profile_consumers(snapshot, source.source_key):
+            if ancestor.node_id != node.node_id:
+                continue
+            count += 1
+            if count <= 20:
+                overridden = profile_overridden(consumer, ancestor, ("network", "proxy", "mode"))
+                usage[json_pointer(target_path)] = "overridden" if overridden else "uses_proxy"
+        result["proxy"]["workspace_usage"] = {"items": usage, "total": count, "truncated": count > len(usage)}
     if inspection.model_options:
         ref = inspection.model_options.model_ref
         result["test_action"] = {"tool": "preview_settings", "arguments": {
@@ -67,10 +78,8 @@ def model_settings(inspection: ConfigActiveOptionsInspectionDTO, schema: dict) -
     return result
 
 
-def provider_models(snapshot: ConfigSnapshot, digest: str, provider_id: str, offset: int, limit: int) -> dict:
+def provider_models(snapshot: ConfigSnapshot, provider_id: str, offset: int, limit: int) -> dict:
     """只解析当前页的引用关系。相同地址也可能来自独立配置。"""
-    if snapshot.revision != digest:
-        raise ConfigConflictError("读取模型列表期间设置已变化，请重新查找")
     models = snapshot.effective_values["llm"]["providers"][provider_id]["models"]
     provider = snapshot.graph.resolve_provider(provider_id)
     page = []
@@ -80,7 +89,7 @@ def provider_models(snapshot: ConfigSnapshot, digest: str, provider_id: str, off
         proxy = models[key]["options"]["network"]["proxy"]
         follows = (any(parent.node_id == provider.node_id for parent in node.chain)
                    and not profile_overridden(node, provider, ("network", "proxy", "mode")))
-        page.append({"id": f"{provider_id}/{key}", "model": models[key]["model"],
+        page.append({"domain": "model", "id": f"{provider_id}/{key}", "model": models[key]["model"],
                      "uses_provider_proxy": follows,
                      "proxy": public_value(("network", "proxy"), {
                          field: proxy[field] for field in ("mode", "url") if field in proxy})})

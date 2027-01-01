@@ -5,12 +5,7 @@ description: 查询和修改 Provider 代理、网络、模型与方案，核对
 
 优先用 search_tools 查设置工具，再用 invoke_extension_tool 调用。日常改设置无需读源码、日志或运行 Shell。用户指定直接编辑文件或工具未覆盖时，按普通文件权限操作，自行核实继承、并发修改和生效状态，保留注释与无关字段。不要在对话中收集密钥。
 
-修改服务商代理时，按下面的顺序操作。
-
-1. 用 `search_settings(domain="provider", query="服务商名称")`，核对稳定 ID，沿命中项的 `next_action` 读取。查看 `connection.network`、本层与继承值和 `chain`。查单个模型用 `domain="model"` 和返回的完整模型 ID。
-2. 核对 `connection.proxy.target` 与用户选的范围。“所有工作区”只影响继承该来源的工作区。“当前项目”只改项目层。共享节点会影响其他引用者，不能换一个 source_key 就假定同名节点等价。范围不符时先核对来源与引用。
-3. 将该 target 和 `children` 返回的叶字段路径交给 `preview_settings`。已有显式代理只改 URL 时，fields 只传 URL 路径与带 http:// 或 https:// 的地址。切换模式时按 `variants` 补齐必填字段，用 remove 移除不再适用的本层字段。不要替换整个 proxy。
-4. 核对 `source_changes`、`effective_changes` 和 `profile_impacts`。overridden 表示下游另有覆盖，unreferenced 表示当前工作区没有引用该来源的节点。按本次 preview_id 提交一次。回执中 active 表示当前工作区已应用，fanout 只报告已观察的工作区。无需用 Shell 反复验证。用户需要实测时再按模型的 `connection.test_action` 单独预览和提交，测试可能计费，只证明该模型当次的结果。
+按名称或 ID 搜索，沿 next_action 读取。connection 给出连接来源、继承和可编辑字段，服务商的 models 分页展示各模型是否沿用其代理。按用户范围核对 target 和实际引用，已有对象按 children 编辑，切换类型时核对 variants。共享节点的改动可能影响多个引用者，预览中核对 effective_changes 和 profile_impacts，overridden 表示下游另有覆盖。回执 fanout 只涵盖已观察的工作区。
 
 用 search_settings 的 domain=model_plan、provider 或 model 查目录，省略 query 可分页列出。当前请求实际采用的模型查 domain=context、identity=current，不带 target，按 next_action 查询生效能力。新增 Provider 使用全新 ID 和不含凭据的 endpoint，更改已有地址前核实引用此连接的方案、外发目标与凭据绑定。模型和方案用稳定 ID，不能按同名对象推断。ChatGPT 使用原服务模板与目标机 Codex 登录。不要索要令牌、代替用户登录或将 OAuth 指向其他地址。
 

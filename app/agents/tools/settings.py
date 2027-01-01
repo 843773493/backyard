@@ -56,6 +56,7 @@ from app.services.infrastructure.client_actions import request_client_action
 from app.services.infrastructure.config.assisted_models import (
     ModelActionPreview,
     model_settings,
+    provider_models,
     run_model_probe,
     select_model_credential,
 )
@@ -126,6 +127,9 @@ if TYPE_CHECKING:
     from app.services.infrastructure.config_service import ConfigService
 
 
+_WORKSPACE_OBJECTS = ("model", "provider", "agent", "model_plan", "task")
+
+
 class SearchSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query: str = Field(default="", max_length=128)
@@ -141,7 +145,7 @@ class ReadSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     domain: Domain | Literal["context", "diagnostics", "draft", "client", "mcp", "definitions", "plugin_installation", "plugin_field"]
     client_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
-    identity: str = Field(min_length=1, max_length=2048)
+    identity: str = Field(min_length=1, max_length=2048, description="目录对象使用 search_settings 命中的 id，字段使用完整 JSON Pointer")
     target: SettingsTarget | None = None
     revision: str | None = Field(default=None, max_length=256)
     draft_revision: int | None = Field(default=None, ge=1)
@@ -854,7 +858,7 @@ class SettingsSession:
                     return await self._search(arguments, context, gateway_id, allowed("read_settings"))
                 if arguments.pop("cursor", None):
                     raise SettingsToolError("cursor_invalid", "此目录不接受字段续点")
-            if revision and arguments.get("domain") not in ("client", "field", "model", "provider", "plugin_field"):
+            if revision and arguments.get("domain") not in ("client", "field", "plugin_field", *_WORKSPACE_OBJECTS):
                 raise SettingsToolError("target_mismatch", "修订仅适用于原设置目标")
             if name in {"read_settings", "search_settings"}:
                 ref = arguments.pop("client_ref", None)
@@ -1069,14 +1073,14 @@ class SettingsSession:
                     if target and target.workspace_id not in (None, document.workspace_id):
                         raise SettingsToolError("target_mismatch", "设置目标工作区与当前来源不一致")
                     schema = service.setting_schema()
-                if revision and revision != (document.active_digest if domain in ("model", "provider") else field_revision(document)):
+                if revision and revision != (document.active_digest if domain in _WORKSPACE_OBJECTS else field_revision(document)):
                     raise ConfigConflictError("设置来源已变化，请重新查找")
                 result = query_settings(document, self.agent_id, scope=target.scope if target else "workspace",
                                         snapshot=service.get_active_snapshot() if not remote and domain == "field" else None,
                                         schema=schema, **arguments)
                 if document.source_key in {"gateway_mutable_override", "workspace_mutable_override"}:
                     result["source_notice"] = "可编辑，安装新包时会覆盖。长期设置请保存到本地或项目配置。"
-                if domain in ("model", "provider") and name == "search_settings" and allowed("read_settings"):
+                if domain in _WORKSPACE_OBJECTS and name == "search_settings" and allowed("read_settings"):
                     for item in result["items"]:
                         next_args = {"domain": domain, "identity": item["id"], "revision": document.active_digest}
                         if target:
@@ -1093,13 +1097,8 @@ class SettingsSession:
                         "gateway_id": gateway_id, "workspace_id": document.workspace_id, "source_key": key,
                     }} for key in inspection.source_baseline if key in (WORKSPACE_SOURCE, "workspace_local_mutable_override")]
                     if domain == "provider":
-                        models = document.effective["llm"]["providers"][provider]["models"]
-                        start = arguments["offset"]
-                        end = start + arguments["limit"]
-                        result["models"] = [{"id": f"{provider}/{key}", "model": models[key]["model"]}
-                                            for key in sorted(models)[start:end]]
-                        result["model_count"] = len(models)
-                        result["next_models_offset"] = end if end < len(models) else None
+                        result.update(provider_models(service.get_active_snapshot(), document.active_digest, provider,
+                                                      arguments["offset"], arguments["limit"]))
                     model = inspection.model_options
                     if model is not None:
                         info = model.options.get("api_mode", {}).get("model_info", {})
@@ -1424,11 +1423,11 @@ def _tool(context: CustomToolFactoryContext, name: str, schema: type[BaseModel],
 
 
 def create_search_settings_tool(context: CustomToolFactoryContext) -> BaseTool:
-    return _tool(context, "search_settings", SearchSettings, "搜索设置 Search settings。服务商代理与连接用 domain=provider、query=名称，模型用 model，按 next_action 继续。按中英文、路径查字段。一次性导入的来源目录选 definitions，MCP 注册选 mcp，插件选 plugin，工作台偏好用 clients 列举窗口、client 按 client_ref 查找。其余目标可选 Gateway 或工作区。")
+    return _tool(context, "search_settings", SearchSettings, "搜索设置 Search settings。按名称、ID 或路径查找，沿 next_action 读取。可选 provider（服务商与代理）、model、model_plan、agent、task（当前助手的派生任务）等，省略 query 列目录。一次性导入的来源目录选 definitions，MCP 注册选 mcp，插件选 plugin，工作台偏好用 clients 列举窗口、client 按 client_ref 查找。其余目标可选 Gateway 或工作区。")
 
 
 def create_read_settings_tool(context: CustomToolFactoryContext) -> BaseTool:
-    return _tool(context, "read_settings", ReadSettings, "按稳定 ID 读取设置 Read settings 的有效值、来源、继承与待应用状态。provider 和 model 返回 connection，代理编辑用 proxy.target 与 children。context 用 current 查看本次实际模型、Thread 方案与工作区覆盖，或按 Agent ID 查看其默认方案。diagnostics 用 recent 或 attempt_id 查询当前 Thread 请求失败与缓存用量 request errors and cache usage。")
+    return _tool(context, "read_settings", ReadSettings, "按稳定 ID 读取设置 Read settings 的有效值、来源、继承与待应用状态。对象按 children 定位字段，provider 和 model 返回连接及覆盖关系。context 用 current 查看本次实际模型、Thread 方案与工作区覆盖，或按 Agent ID 查看其默认方案。diagnostics 用 recent 或 attempt_id 查询当前 Thread 请求失败与缓存用量 request errors and cache usage。")
 
 
 def create_preview_settings_tool(context: CustomToolFactoryContext) -> BaseTool:

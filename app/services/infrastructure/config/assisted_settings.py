@@ -191,8 +191,6 @@ def _public_values(values: Mapping, kind: str, path: tuple[str, ...], keys: tupl
         # 方案成员可能包含请求覆盖，只交付稳定模型引用。
         result["primary"] = _fields(result["primary"], (), ("provider_id", "model_id"))
         result["fallbacks"] = [_fields(item, (), ("provider_id", "model_id")) for item in result.get("fallbacks", [])]
-    if kind == "task":
-        result.setdefault("enabled", False)
     return result
 
 
@@ -265,7 +263,8 @@ def query_settings(document: ConfigSourceValues | GatewayConfigSourceDocumentDTO
         if kind == "plugin":
             name = key
         label = {"provider": "服务商", "model": "模型", "model_plan": "模型方案", "agent": "智能体", "task": "派生任务", "plugin": "插件"}[kind]
-        if query.casefold() not in f"{label} {kind} {key} {name} {tuple(keys) if kind == 'plugin' else ''}".casefold():
+        pointer = json_pointer(path)
+        if query.casefold() not in f"{label} {kind} {key} {name} {tuple(keys) if kind == 'plugin' else pointer}".casefold():
             continue
         matched += 1
         if identity is None and matched <= offset:
@@ -277,8 +276,14 @@ def query_settings(document: ConfigSourceValues | GatewayConfigSourceDocumentDTO
             item["fields"] = describe_plugin_fields(plugin.fields, writable=plugin_writable and document.writable)
             if not any(field["writable"] for field in item["fields"].values()):
                 item["writable_source"] = None
+        else:
+            item["path"] = pointer
+            if identity is not None or kind == "task":
+                item["children"] = {field: json_pointer((*path, field)) for field in keys}
         if identity is not None:
-            prefix = json_pointer(path) + "/"
+            if kind == "task":
+                effective.setdefault("enabled", False)
+            prefix = pointer + "/"
             item.update(effective=effective, saved=_public_values(document.source_effective, kind, path, keys),
                         inherited=_public_values(document.source_inherited, kind, path, keys),
                         origins=[origin.model_dump() for origin in document.active_origins
@@ -295,6 +300,8 @@ def query_settings(document: ConfigSourceValues | GatewayConfigSourceDocumentDTO
             break
         items.append(item)
     if identity is not None and not items:
+        if domain == "task":
+            raise ValueError(f"请用 search_settings(domain='task') 核对当前助手的任务 ID，可选 {', '.join(DERIVED_TASKS)}")
         raise ValueError("当前工作区没有该设置，请按稳定 ID 重新搜索")
     return {"gateway_id": document.gateway_id, "workspace_id": document.workspace_id, "agent_id": agent_id,
             "state": document.status.state, "pending_revision": document.status.pending_revision, "restart_required": document.status.restart_required,

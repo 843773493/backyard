@@ -4218,6 +4218,9 @@ async def test_assisted_settings_shared_provider_proxy_round_trip(settings_call_
     assert details["connection"]["endpoint"] == "https://example.com/v1"
     assert details["connection"]["network"]["proxy"]["url"] == "http://localhost:3128"
     assert details["model_count"] == 2
+    first, second = details["models"]
+    assert first["uses_provider_proxy"] and first["proxy"] == {"mode": "explicit", "url": "http://localhost:3128"}
+    assert not second["uses_provider_proxy"] and second["proxy"] == {"mode": "direct"}
     assert "TEST_API_KEY" not in str(details)
     proxy = details["connection"]["proxy"]
     assert proxy["target"] == target
@@ -4257,6 +4260,10 @@ async def test_assisted_settings_shared_provider_proxy_round_trip(settings_call_
     switch = await preview.ainvoke({"target": target, "fields": {children["mode"]: "explicit", children["url"]: address}})
     assert switch["effective_changes"]["after"] == {
         prefix + "/models/second" + suffix: address, prefix + "/models/second/options/network/proxy/mode": "explicit"}
+    assert (await apply.ainvoke({"preview_id": switch["preview_id"]}))["state"] == "active"
+    first, second = (await read.ainvoke({"domain": "provider", "identity": "sample"}))["models"]
+    assert first["proxy"] == second["proxy"]
+    assert first["uses_provider_proxy"] and not second["uses_provider_proxy"]
     assert model["connection"]["test_action"]["arguments"]["model_action"]["model_id"] == "second"
     primary = await read.ainvoke({"domain": "provider", "identity": "primary"})
     assert primary["connection"]["network"]["proxy"]["mode"] == "environment"
@@ -4271,12 +4278,17 @@ async def test_assisted_settings_shared_provider_proxy_round_trip(settings_call_
 @pytest.mark.asyncio
 async def test_assisted_settings_rechecks_user_tool_selection(settings_call_context) -> None:
     from app.abstractions.tool_selection import ToolSelectionSnapshot
-    from app.agents.tools.settings import create_read_settings_tool
+    from app.agents.tools.settings import (
+        create_read_settings_tool,
+        create_search_settings_tool,
+    )
 
     _, _, context, _ = settings_call_context
     read = create_read_settings_tool(context)
     arguments = {"domain": "task", "identity": "automatic"}
     context.selection.snapshot.return_value = ToolSelectionSnapshot("default", {"read_settings": False}, {})
+    tasks = await create_search_settings_tool(context).ainvoke({"domain": "task"})
+    assert tasks["items"] and all("next_action" not in item and "effective" not in item for item in tasks["items"])
     with pytest.raises(ToolPolicyDenied):
         await read.ainvoke(arguments)
     context.selection.snapshot.return_value = ToolSelectionSnapshot("default", {"read_settings": True}, {})
@@ -4351,7 +4363,13 @@ async def test_assisted_settings_preview_is_bound_and_consumed(settings_call_con
     result = await invoke("search_settings", query="自动命名")
     assert result["items"][0]["id"].endswith("/automatic"), result
     assert (await invoke("search_settings", query="automatic"))["items"][0]["id"].endswith("/automatic")
-    current = await invoke("read_settings", domain="task", identity="automatic")
+    tasks = await invoke("search_settings", domain="task", query="session_naming")
+    automatic, suggestion = tasks["items"]
+    assert [automatic["id"], suggestion["id"]] == ["automatic", "suggestion"]
+    assert automatic["children"]["enabled"] in intent["fields"]
+    assert suggestion["children"]["enabled"] == "/agents/default/derived_tasks/session_naming/suggestion/enabled"
+    assert "suggestion" in (await invoke("read_settings", domain="task", identity="session_naming"))["message"]
+    current = await invoke("read_settings", **automatic["next_action"]["arguments"])
     assert current["items"][0]["effective"] == {"enabled": False, "model_plan_id": "default"}
     result = await invoke("preview_settings", **intent)
     arguments = {"preview_id": result["preview_id"]}

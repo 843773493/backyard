@@ -5,7 +5,7 @@ description: 用 search_settings / read_settings 核对当前工作区的有效�
 
 优先用 search_tools 读取设置工具参数，再用 invoke_extension_tool 调用。日常改设置无需读源码、日志或运行 Shell。用户指定直改文件或工具未覆盖时，按普通文件权限操作，直接写入会跳过设置工具的基线核对与预览，须自行核实目标、继承链、并发修改与生效状态，保留注释与无关字段。不要在对话中收集密钥。
 
-服务商代理、网络与模型测试请加载 `model-management`，从 `search_settings(domain="provider", query="服务商名称")` 的 next_action 开始。按返回的 target 选择范围，省略 target 默认编辑当前项目。已有对象标记 `edit=children` 时，按 children 指向的叶字段编辑，不能整体替换。
+模型连接与方案见 `model-management`，助手及派生任务见 `agent-management`。按返回的 target 选择范围，省略 target 默认编辑当前项目。已有对象标记 `edit=children` 时，按 children 指向的叶字段编辑，不能整体替换。
 
 日常修改当前 Gateway 用 gateway_local.jsonc，所有工作区用 workspace_local.jsonc（仅影响同一 Home 内继承该文件的工作区），当前项目用 .bkyd/workspace.jsonc。显式指定来源时沿用目录返回的 source_key。gateway.jsonc 和 workspace.jsonc 可直接编辑，安装新包时整份覆盖，不用于长期保存。无需额外确认。
 

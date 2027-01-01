@@ -67,6 +67,26 @@ def model_settings(inspection: ConfigActiveOptionsInspectionDTO, schema: dict) -
     return result
 
 
+def provider_models(snapshot: ConfigSnapshot, digest: str, provider_id: str, offset: int, limit: int) -> dict:
+    """只解析当前页的引用关系。相同地址也可能来自独立配置。"""
+    if snapshot.revision != digest:
+        raise ConfigConflictError("读取模型列表期间设置已变化，请重新查找")
+    models = snapshot.effective_values["llm"]["providers"][provider_id]["models"]
+    provider = snapshot.graph.resolve_provider(provider_id)
+    page = []
+    end = offset + limit
+    for key in sorted(models)[offset:end]:
+        node = snapshot.graph.resolve_model(provider_id, key)
+        proxy = models[key]["options"]["network"]["proxy"]
+        follows = (any(parent.node_id == provider.node_id for parent in node.chain)
+                   and not profile_overridden(node, provider, ("network", "proxy", "mode")))
+        page.append({"id": f"{provider_id}/{key}", "model": models[key]["model"],
+                     "uses_provider_proxy": follows,
+                     "proxy": public_value(("network", "proxy"), {
+                         field: proxy[field] for field in ("mode", "url") if field in proxy})})
+    return {"models": page, "model_count": len(models), "next_models_offset": end if end < len(models) else None}
+
+
 def profile_overridden(node: ResolvedNode, ancestor: ResolvedNode, path: tuple[str, ...]) -> bool:
     # 子节点改为直连时 URL 不再存在，此时按最近存在的父字段判断。
     origin = node.origins

@@ -24,7 +24,14 @@ export function parseSearchEditorScope(value: unknown): SearchEditorScope | unde
       || !('label' in target) || typeof target.label !== 'string' || !target.label) {
       throw new Error(t('quickAccess.editor.invalidWorkspaceFields'));
     }
-    return { gatewayId: target.gatewayId, workspaceId: target.workspaceId, rootUri: target.rootUri, label: target.label };
+    const folderUri = 'folderUri' in target ? target.folderUri : undefined;
+    const gatewayConnectionId = 'gatewayConnectionId' in target ? target.gatewayConnectionId : undefined;
+    if (folderUri !== undefined && (typeof folderUri !== 'string' || !folderUri.startsWith(target.rootUri + '/'))
+      || gatewayConnectionId !== undefined && (typeof gatewayConnectionId !== 'string' || !gatewayConnectionId)) {
+      throw new Error(t('quickAccess.editor.invalidWorkspaceFields'));
+    }
+    return { gatewayId: target.gatewayId, workspaceId: target.workspaceId, rootUri: target.rootUri, label: target.label,
+      ...(folderUri ? { folderUri } : {}), ...(gatewayConnectionId ? { gatewayConnectionId } : {}) };
   });
   return { version: 1, kind: 'workspace', workspaces };
 }
@@ -32,7 +39,7 @@ export function parseSearchEditorScope(value: unknown): SearchEditorScope | unde
 /** 展示名称不是范围身份；不使用内容 hash 或额外缓存。 */
 export function searchEditorScopeKey(scope: SearchEditorScope | undefined): string {
   return JSON.stringify(scope?.kind === 'workspace'
-    ? scope.workspaces.map(target => [target.gatewayId, target.workspaceId, target.rootUri]).sort()
+    ? scope.workspaces.map(target => [target.gatewayId, target.workspaceId, target.rootUri, target.folderUri, target.gatewayConnectionId]).sort()
     : scope?.kind ?? null);
 }
 

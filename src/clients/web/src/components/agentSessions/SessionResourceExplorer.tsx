@@ -1,3 +1,8 @@
+import CatalogSelection, { type CatalogActions, type CatalogMenu } from "./CatalogSelection";
+import { workspaceRequestKey } from "../../api/workspaceIdentity";
+import { useResourceTreeSelection, useTreeUndo } from "../../hooks/useResourceTreeSelection";
+import TreeNameInput from "../overlays/TreeNameInput";
+import type { CatalogDragItem } from "./useSessionResourceTreeNavigation";
 import PanelFeedback from '../feedback/PanelFeedback.js';
 import { formatNumber, t } from '../../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, nullableGatewayWorkspaceKey } from "../../api/workspaceIdentity";
@@ -56,6 +61,7 @@ export interface SessionResourceExplorerActions {
 }
 
 interface SessionResourceExplorerProps {
+  catalogActions?: CatalogActions;
   onActionsChange?: (actions?: SessionResourceExplorerActions) => void;
   catalogReveal?: CatalogRevealRequest;
   apiPort: number;
@@ -74,7 +80,6 @@ interface SessionResourceExplorerProps {
     workspaceId: string,
     parentWorkspaceId: string | null,
   ) => Promise<void>;
-  onRefreshWorkspaceSessions: (workspaceId: string) => Promise<void>;
   onCreateCatalogSession: (workspaceId: string, locationName: string, parentNodeId?: string) => void;
   onSessionFolderDeleted: (
     workspaceId: string,
@@ -89,8 +94,8 @@ interface SessionResourceExplorerProps {
   onPinSession?: (workspaceId: string, sessionId: string) => void;
   onStatusChange: (message: string) => void;
   onOpenDiagnostic: (title: string, detail: string) => void;
-  onOpenWorkspaceMenu: (workspace: GatewayWorkspace, x: number, y: number) => void;
-  onOpenSessionMenu: (session: Session, workspaceId: string, x: number, y: number) => void;
+  onOpenWorkspaceMenu: (workspace: GatewayWorkspace, x: number, y: number, sort?: () => void) => void;
+  onOpenSessionMenu: (session: Session, workspaceId: string, x: number, y: number, organize?: () => void, sort?: () => void) => void;
   runningSessionKeys: ReadonlySet<string>;
   unreadSessionKeys: ReadonlySet<string>;
   onRequestAddWorkspace: (parentNodeId?: string) => void;
@@ -158,7 +163,7 @@ function buildSessionActivityNodes(
 }
 
 export default function SessionResourceExplorer({
-  onActionsChange,
+  catalogActions, onActionsChange,
   catalogReveal,
   apiPort,
   workspaces,
@@ -173,7 +178,6 @@ export default function SessionResourceExplorer({
   removingWorkspaceIds,
   onActivateWorkspace,
   onSetWorkspaceParent,
-  onRefreshWorkspaceSessions,
   onCreateCatalogSession,
   onSessionFolderDeleted,
   catalogRefreshVersions,
@@ -289,8 +293,10 @@ export default function SessionResourceExplorer({
     return () => document.removeEventListener("pointerdown", closeOnOutsidePointerDown, true);
   }, [workspaceFolderEditorOpen]);
 
+  const [menu, setMenu] = useState<CatalogMenu>();
+  const [editing, setEditing] = useState<string>();
   const {
-    navigationChildren,
+    navigationChildren, hoverExpanded, cancelMove, cutSources, paste, dropAnnouncement,
     dragItem,
     dropTargetClass,
     clearDropTarget,
@@ -302,11 +308,11 @@ export default function SessionResourceExplorer({
     openSessionNode,
   } = useSessionResourceTreeNavigation({
     canStillMove,
+    selectedSources: item => selection.snapshot(`catalog:${item.workspaceId}:${item.nodeId}`).map(row => row.item),
     explorer,
     navigationNodes,
     handleError,
     onSetWorkspaceParent,
-    onRefreshWorkspaceSessions,
     onStatusChange,
     onSelectSession,
   });
@@ -320,11 +326,6 @@ export default function SessionResourceExplorer({
     });
   };
 
-  const refreshWorkspaceNavigationInBackground = () => {
-    void explorer.refreshNavigation().catch(() => {
-      // 导航加载状态已有错误出口，不能再弹出一份操作错误。
-    });
-  };
   const refreshResourceTreeInBackground = () => {
     void explorer.refreshResourceTree().catch(() => {
       // 导航与目录请求各自保存失败状态，由对应节点提供重试与诊断入口。
@@ -440,15 +441,92 @@ export default function SessionResourceExplorer({
     }
     const workspace = workspacesById.get(source.workspaceId);
     if (!workspace || removingWorkspaceIds.has(source.workspaceId)) return false;
+    if (source.kind !== "workspace" && workspace.status !== "ready") return false;
     if (source.kind === "workspace") {
       const node = workspaceRefsByWorkspaceId.get(source.workspaceId);
       return !workspaceSwitching && node?.node_id === source.nodeId && node.parent_node_id === source.parentNodeId
         && nullableGatewayWorkspaceKey(workspace.parent_workspace) === source.parentWorkspaceId;
     }
     return !!catalogBranch(source.workspaceId, source.parentNodeId)?.items.some(node =>
-      node.node_id === source.nodeId && node.state !== "deleting" && node.parent_node_id === source.parentNodeId);
+      node.node_id === source.nodeId && node.state !== "deleting" && node.parent_node_id === source.parentNodeId
+      && (source.revision === undefined || source.revision === node.node_revision));
   }
 
+  const rows: { key: string; scope: string; segment: number; item: CatalogDragItem;
+    parent?: string; expanded?: boolean; node: CatalogProjectedNode }[] = [];
+  let segment = 0;
+  const visit = (scope: string, parentId: string | null) => {
+    const branch = catalogBranch(scope, parentId);
+    if (!branch) { segment++; return; }
+    for (const node of branch.items) {
+      if (node.state === "deleting" || !node.node_revision || node.client_ref) continue;
+      const key = `catalog:${scope}:${node.node_id}`;
+      const expanded = node.has_children || node.kind === "folder"
+        ? explorer.expandedIds.has(key) || hoverExpanded.has(key) : undefined;
+      const location = { nodeId: node.node_id, parentNodeId: parentId, workspaceId: scope, revision: node.node_revision };
+      const item: CatalogDragItem = node.kind === "folder" ? { ...location, kind: "session_folder" }
+        : { ...location, kind: "session", sessionId: node.session_id! };
+      rows.push({ key, scope, segment, expanded, item, node, parent: parentId ? `catalog:${scope}:${parentId}` : undefined });
+      if (expanded) visit(scope, node.node_id);
+    }
+    if (branch.cursor || branch.error) segment++;
+  };
+  const visitWorkspace = (id: string) => {
+    if (!explorer.expandedIds.has(`workspace:${id}`) || removingWorkspaceIds.has(id)) return;
+    for (const child of workspaceChildren.get(id) ?? []) visitWorkspace(gatewayWorkspaceKey(child.workspace!));
+    visit(id, null);
+  };
+  const visitNavigation = (parent: string | null) => {
+    for (const node of navigationChildren.get(parent) ?? []) {
+      if (node.kind === "workspace_ref" && node.workspace) {
+        const id = gatewayWorkspaceKey(node.workspace);
+        if (!workspaceNavigationParent(workspacesById.get(id))) visitWorkspace(id);
+      } else if (explorer.expandedIds.has(`navigation:${node.node_id}`)) visitNavigation(node.node_id);
+    }
+  };
+  if (!(searchOpen && searchQuery.trim())) visitNavigation(null);
+  const selection = useResourceTreeSelection(rows, onStatusChange, {
+    partial: segment > 0, cancel: cancelMove,
+    expand: row => explorer.toggleExpanded(row.key, row.scope, row.item.nodeId),
+    open: row => row.item.kind === "session"
+      ? openSessionNode(row.scope, row.item.sessionId, sessionScopeKey(row.scope, row.item.sessionId))
+      : explorer.toggleExpanded(row.key, row.scope, row.item.nodeId),
+    rename: row => setEditing(row.key),
+  });
+  const treeRef = useRef<HTMLUListElement>(null);
+  useTreeUndo(treeRef, key => {
+    const row = rows.find(item => item.key === key);
+    if (row && explorer.canUndoPlacement(row.scope)) void explorer.placeCatalogNodes(row.scope, [], null, "undo")
+      .catch(error => handleError(t("tree.undo"), error, row.scope));
+  });
+
+  const live = useRef({ canStillMove, explorer });
+  useLayoutEffect(() => { live.current = { canStillMove, explorer }; });
+  const sortLayer = (workspace: string, parent: string | null, source?: CatalogDragItem) => {
+    const route = workspaceRequestKey(explorer.workspaceRequestTarget(workspace));
+    return () => {
+      const current = live.current;
+      void (async () => {
+        if ((source && !current.canStillMove(source))
+          || workspaceRequestKey(current.explorer.workspaceRequestTarget(workspace)) !== route) throw new Error(t("tree.changed"));
+        await current.explorer.placeCatalogNodes(workspace, [], parent, "automatic");
+      })().catch(error => handleError(t(parent ? "tree.sortChildren" : "tree.sortRoot"), error, workspace));
+    };
+  };
+  const captureMenu = (key: string, x: number, y: number) => {
+    if (!catalogActions) return;
+    const chosen = selection.snapshot(key);
+    if (!chosen[0]) return;
+    const ancestors = new Map(rows.map(row => [row.key, row.parent]));
+    const keys = new Set(chosen.map(row => row.key));
+    const sources = chosen.map(row => ({ item: row.item, name: row.node.name }));
+    const roots = sources.filter((_, index) => {
+      for (let parent = chosen[index].parent; parent; parent = ancestors.get(parent)) if (keys.has(parent)) return false;
+      return true;
+    });
+    return { x, y, rows: sources, roots, route: workspaceRequestKey(explorer.workspaceRequestTarget(chosen[0].scope)),
+      selected: selection.selected.has(key), toggle: () => selection.select(key, "toggle") };
+  };
   const isCatalogBranchLoading = (workspaceId: string, parentNodeId: string | null) => {
     const branch = catalogBranch(workspaceId, parentNodeId);
     return !branch || (branch.loading && branch.catalog_revision === undefined && !branch.local_pending);
@@ -616,9 +694,8 @@ export default function SessionResourceExplorer({
     node: CatalogProjectedNode,
     depth: number,
   ): ReactNode => {
-    const workspace = workspacesById.get(workspaceId);
     const expansionId = `catalog:${workspaceId}:${node.node_id}`;
-    const expanded = explorer.expandedIds.has(expansionId);
+    const expanded = explorer.expandedIds.has(expansionId) || hoverExpanded.has(expansionId);
     const isFolder = node.kind === "folder";
     const available = node.state !== "deleting";
     const canExpand = available && (isFolder || node.has_children);
@@ -633,7 +710,7 @@ export default function SessionResourceExplorer({
     const sessionCacheKey = node.session_id
       ? sessionScopeKey(workspaceId, node.session_id)
       : null;
-    const isSelected = sessionCacheKey !== null && sessionCacheKey === selectedSessionKey;
+    const isReading = sessionCacheKey !== null && sessionCacheKey === selectedSessionKey;
     const opening = sessionCacheKey !== null
       && sessionCacheKey === openingSession?.sessionKey;
     const unread = sessionCacheKey !== null && unreadSessionKeys.has(sessionCacheKey);
@@ -656,21 +733,26 @@ export default function SessionResourceExplorer({
       : { ...location, kind: "session" as const, sessionId: node.session_id as string };
     const targetKey = sessionResourceDropTargetKey(target);
     return (
-      <li key={node.node_id} role="treeitem" aria-selected={isSelected} aria-expanded={canExpand ? expanded : undefined}>
+      <li key={node.node_id} role="treeitem" aria-selected={selection.selected.has(expansionId)} aria-expanded={canExpand ? expanded : undefined}>
         <div
-          className={`session-resource-row row-with-actions${isSelected ? " current-session" : ""}${dropTargetClass(targetKey)}${dragItem?.nodeId === node.node_id ? " dragging" : ""}`}
+          className={`session-resource-row row-with-actions${isReading ? " current-session" : ""}${dropTargetClass(targetKey)}${dragItem?.nodeId === node.node_id ? " dragging" : ""}`}
           aria-current={isCurrent ? "true" : undefined}
           aria-grabbed={dragItem?.nodeId === node.node_id}
-          {...moveRow(target, available && (isFolder ? !!node.folder_id : !!node.session_id))}
+          {...moveRow(target, available && !node.pending_state && editing !== expansionId && (isFolder ? !!node.folder_id : !!node.session_id))}
+          {...selection.bind(expansionId)}
           style={{ paddingLeft: `${depth * 12 + 4}px` }}
           data-testid={`catalog-node-${workspaceId}-${node.node_id}`}
           onContextMenu={(event) => {
             event.preventDefault();
             setWorkspaceFolderMenu(null);
             if (node.state === "deleting") return;
+            const captured = captureMenu(expansionId, event.clientX, event.clientY);
+            const organize = captured ? () => setMenu(captured) : undefined;
+            if (captured && captured.rows.length > 1) { setMenu(captured); return; }
+            const sort = captured && node.has_children ? sortLayer(workspaceId, node.node_id, captured.rows[0].item) : undefined;
             if (isFolder && (node.folder_id || node.client_ref)) {
               setFolderMenu({
-                workspaceId,
+                organize, sort, workspaceId,
                 nodeId: node.node_id,
                 folderId: node.folder_id,
                 parentNodeId: node.parent_node_id ?? null,
@@ -678,9 +760,6 @@ export default function SessionResourceExplorer({
                 x: event.clientX,
                 y: event.clientY,
               });
-              if (workspace?.status === "ready" && node.folder_id) {
-                refreshSessionCatalogBranchInBackground(workspaceId, node.node_id);
-              }
               return;
             }
             if (isFolder) {
@@ -717,10 +796,13 @@ export default function SessionResourceExplorer({
               );
               return;
             }
-            onOpenSessionMenu(session, workspaceId, event.clientX, event.clientY);
+            onOpenSessionMenu(session, workspaceId, event.clientX, event.clientY, organize, sort);
           }}
         >
-          <TooltipButton
+          {editing === expansionId ? <TreeNameInput name={node.name}
+            close={() => setEditing(undefined)} submit={value => explorer.renameCatalogNode(
+              workspaceId, node.node_id, value, node.parent_node_id, true,
+            )} /> : <TooltipButton
             type="button"
             className={`session-resource-main-action${canExpand ? " session-resource-expand-toggle" : ""}`}
             ref={workspaceId === catalogTarget.workspaceId && node.node_id === catalogTarget.nodeId ? catalogTarget.reveal : undefined}
@@ -749,7 +831,7 @@ export default function SessionResourceExplorer({
             {!isFolder && loading ? (
               <span className="codicon codicon-loading codicon-modifier-spin session-resource-branch-loading" aria-hidden="true" />
             ) : null}
-          </TooltipButton>
+          </TooltipButton>}
           {canExpand && expanded ? renderCatalogStatus(workspaceId, node.node_id) : null}
           {isFolder && canExpand && node.folder_id && sessionCreationReady(workspaceId)
             ? renderNewSessionButton(() => onCreateCatalogSession(workspaceId, node.name, node.node_id)) : null}
@@ -831,10 +913,7 @@ export default function SessionResourceExplorer({
             }
             setWorkspaceFolderMenu(null);
             if (workspace) {
-              onOpenWorkspaceMenu(workspace, event.clientX, event.clientY);
-              if (workspace.status === "ready") {
-                refreshSessionCatalogBranchInBackground(workspaceId, null);
-              }
+              onOpenWorkspaceMenu(workspace, event.clientX, event.clientY, sortLayer(workspaceId, null));
             }
           }}
         >
@@ -916,7 +995,6 @@ export default function SessionResourceExplorer({
               x: event.clientX,
               y: event.clientY,
             });
-            refreshWorkspaceNavigationInBackground();
           }}
         >
           <TooltipButton
@@ -1089,9 +1167,10 @@ export default function SessionResourceExplorer({
           {t('navigation.workspace.empty')}
         </div>
       ) : null}
+      <span className="tree-selection-status" aria-live="polite">{dropAnnouncement || t("tree.count", selection.selected.size)}</span>
       <ul
         className={`session-resource-list navigation-root${dropTargetClass("navigation_root")}`}
-        role="tree"
+        ref={treeRef} role="tree" aria-multiselectable="true"
         tabIndex={0}
         aria-label={t('navigation.workspace.root')}
         data-testid="workspace-navigation-root-drop-target"
@@ -1129,6 +1208,16 @@ export default function SessionResourceExplorer({
         {(navigationChildren.get(null) ?? []).map((node) => renderNavigationNode(node, []))}
       </ul>
     </section>
+    {catalogActions && menu && <CatalogSelection menu={menu} explorer={explorer} actions={catalogActions}
+      check={source => {
+        if ((source ? !live.current.canStillMove(source) : menu.rows.some(({ item }) => !live.current.canStillMove(item)))
+          || workspaceRequestKey(live.current.explorer.workspaceRequestTarget(menu.rows[0].item.workspaceId)) !== menu.route) {
+          throw new Error(t("tree.changed"));
+        }
+      }}
+      cut={() => cutSources(menu.rows[0].item, menu.rows.map(row => row.item))}
+      paste={paste && menu.rows.length === 1 ? () => paste(menu.rows[0].item) : undefined}
+      deleted={onSessionFolderDeleted} fail={handleError} close={() => setMenu(undefined)} />}
     <SessionResourceOverlays
       workspaceFolderMenu={workspaceFolderMenu}
       setWorkspaceFolderMenu={setWorkspaceFolderMenu}

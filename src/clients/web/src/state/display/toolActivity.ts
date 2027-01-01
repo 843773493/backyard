@@ -1,4 +1,8 @@
-import { getLocale, hasMessage, t } from "../../../../shared/core/i18n/index.js";
+import type { ProgramCallEvidence } from "@backyard/protocol/json/workspace/v2/public";
+import type { MessageStreamActivity } from "../messageStream/types";
+import { toolUiFromValue } from "../messageStream";
+import type { ConversationView } from "../../types/frontend";
+import { formatNumber, getLocale, hasMessage, t } from "../../../../shared/core/i18n/index.js";
 import type { ToolUi, ProgramSummary } from "@backyard/protocol/json/common/v1/tool_ui";
 import type { WorkItem } from "../timeline/chatResponseGroups";
 
@@ -66,4 +70,52 @@ export function groupSummary(items: readonly WorkItem[]) {
     (buckets.size > 3 ? t("chat.action.more") : "") : "";
   const issues = [...stateCounts(parents, false), ...stateCounts(children, true)];
   return { children: Object.values(children).reduce((a,b) => a+b, 0), text: [work, ...issues].filter(Boolean).join(" · ") };
+}
+
+export type ProgramRow = Pick<ProgramCallEvidence, "sequence" | "tool_name" | "target" | "status" | "elapsed_ms" | "unavailable" | "ui">;
+
+export function liveProgramRows(activities?: readonly MessageStreamActivity[], attempt?: string): ProgramRow[] {
+  const rows = new Map<number, ProgramRow>();
+  if (attempt) for (const activity of activities ?? []) {
+    const detail = activity.detail;
+    if (activity.kind === "program.call" && detail?.attempt === attempt && typeof detail.sequence === "number"
+      && typeof detail.tool_name === "string" && typeof detail.state === "string") {
+      rows.set(detail.sequence, {sequence: detail.sequence, tool_name: detail.tool_name, status: detail.state, ui: toolUiFromValue(detail.ui)});
+    }
+  }
+  return [...rows.values()].sort((a,b) => a.sequence - b.sequence);
+}
+
+/** 历史覆盖只补未计入的逻辑成员，编排子调用按原 attempt 独立统计。 */
+export function activityGroupSummary(items: readonly WorkItem[],
+  counts: NonNullable<ConversationView["activityStats"]>["counts"],
+  activities: readonly MessageStreamActivity[] | undefined, showThinkingCount: boolean, partial: boolean) {
+  const pending = counts ? items.filter(item => !item.responseSources?.some(part =>
+    part.source.activity_group_item_id && part.source.item_id)) : items;
+  const pendingThinking = pending.filter(item => item.kind === "aggregated_text").length;
+  const thinking = (counts?.reasoning_count ?? 0) + pendingThinking;
+  const tools = (counts?.tool_count ?? 0) + pending.length - pendingThinking;
+  const summary = groupSummary(items);
+  const committedChildren = counts ? counts.subcall_count + groupSummary(pending).children : summary.children;
+  const childCount = committedChildren + items.reduce((count, item) => {
+    if (item.kind !== "aggregated_tool" || !item.active || item.ui?.program) return count;
+    const attempt = item.toolAttemptId;
+    return count + liveProgramRows(activities, attempt).length;
+  }, 0);
+  let label = t("chat.process.thinking");
+  if (thinking && (counts || showThinkingCount)) {
+    label = tools ? t("chat.process.group", formatNumber(thinking), formatNumber(tools))
+      : t("chat.process.thinkingCount", formatNumber(thinking));
+  } else if (tools) {
+    label = t("chat.process.toolCount", formatNumber(tools));
+  }
+  if (childCount) label += t("chat.action.childCount", childCount);
+  const waiting = items.filter(item => item.kind === "aggregated_tool" && item.declared
+    && item.responseSources?.[0]?.status === "pending").length;
+  if (waiting && !partial) {
+    const completed = items.filter(item => item.kind === "aggregated_tool" && item.succeeded).length;
+    label += " · " + t("chat.action.waitCounts", formatNumber(completed), formatNumber(waiting));
+  }
+  if (partial) label += " · " + t("chat.action.partial");
+  return { label, tools, text: summary.text };
 }

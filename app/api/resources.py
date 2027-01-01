@@ -399,7 +399,7 @@ def _owner_errors(*, creating: bool = False) -> Iterator[None]:
                 "code": code, "stage": "create", "outcome": "not_created", "message": public_error(error),
                 **({"limit": error.capacity_limit} if error.capacity_limit is not None else {}),
             }) from error
-        if error.method == "POST" and error.path == "/api/browsers" and not error.operation_confirmed:
+        if error.is_creation and not error.operation_confirmed:
             raise HTTPException(error.status, detail={
                 "code": "resource_creation_unknown", "stage": "create", "outcome": "unknown",
                 "message": "浏览器是否创建尚未核实。请查询目标工作区资源，不要重复创建来探测。",

@@ -106,7 +106,6 @@ async function mountExplorer(options: {
         removingWorkspaceIds={options.removingWorkspaceIds}
         onActivateWorkspace={async () => undefined}
         onSetWorkspaceParent={async () => undefined}
-        onRefreshWorkspaceSessions={async () => undefined}
         onCreateCatalogSession={options.onCreateCatalogSession}
         onSessionFolderDeleted={async () => undefined}
         catalogRefreshVersions={new Map()}

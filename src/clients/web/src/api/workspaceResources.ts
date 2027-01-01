@@ -61,12 +61,12 @@ function creationSource(thread: ResourceThreadRef | null, retention_scope: "thre
 
 export async function createWorkspaceTerminal(
   port: number, workspaceId: WorkspaceRequestSelection, thread: ResourceThreadRef | null,
-  retentionScope: "thread" | "workspace" = "thread",
+  retentionScope: "thread" | "workspace" = "thread", cwd?: string,
 ): Promise<WorkspaceResourceDTO> {
   return unwrapApiData(await requestJson<APIResponse<WorkspaceResourceDTO>>(
     port, "/api/v1/resources/terminals", {
       method: "POST", headers: workspaceHeader(workspaceId),
-      body: JSON.stringify({ ...creationSource(thread, retentionScope) } satisfies TerminalResourceCreateRequest),
+      body: JSON.stringify({ ...creationSource(thread, retentionScope), cwd_relative: cwd } satisfies TerminalResourceCreateRequest),
     },
   ));
 }

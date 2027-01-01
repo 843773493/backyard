@@ -298,6 +298,22 @@ describe("工作区文件树精确收敛", () => {
     expect(titlesOf(renderer)).not.toContain(ROOT + "/other/b.ts");
   });
 
+  test("菜单退出和隐藏后，原写操作不能转到替换后的同名目录", async () => {
+    const handle = await mountTree(49_907);
+    await settle();
+    openMenu(handle.renderer, `${ROOT}/src`);
+    await settle();
+    const original = handle.menu()!;
+    expect(original.check).toBeFunction();
+    original.check!();
+    await handle.changeActive(false);
+    expect(original.check).toThrow("选中的资源已变化");
+    handle.directoryItems.set(ROOT, [fileNode(`${ROOT}/src`, "directory")]);
+    await handle.changeActive(true);
+    await settle();
+    expect(original.check).toThrow("选中的资源已变化");
+  });
+
   test("单目录写操作成功后只替换该目录且不触发任何目录重拉", async () => {
     const port = 49_901;
     const handle = await mountTree(port);

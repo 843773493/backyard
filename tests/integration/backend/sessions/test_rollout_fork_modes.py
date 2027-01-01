@@ -8009,6 +8009,10 @@ async def test_completed_turn_fork_excludes_later_internal_input_header(
     completed = await _get_tuple(context, source.session_id, checkpoint_id="cp-retry-final")
     assert completed is not None
     selected_items = context.saver._storage.storage.read_items(source.session_id, owner.thread_id)
+    # 这条未采用的丢失提醒只属于源 Thread，不能混入完成 Turn 的前缀。
+    lost, = [item for item in selected_items if item.item_id == "item-checkpoint:execution_lost:execution-retry-initial"]
+    assert lost.turn_scope == "pending_next_turn" and lost.turn_id is None
+    selected_items = tuple(item for item in selected_items if item != lost)
     probe = context.saver.accept_turn(
         source.session_id, thread_id=owner.thread_id, accepted_ingress_id="header-probe-ingress",
         acceptance_idempotency_key="header-probe-accept", job_id="header-probe-job",
@@ -8191,7 +8195,12 @@ async def test_fork_preserves_real_retry_internal_and_closed_tool_lineage(
     child = fork_result.session
     target_owner = context.saver.forks.source.resolve_main_thread_owner(child.session_id)
     target_items = context.saver._storage.storage.read_items(child.session_id, target_owner.thread_id)
-    assert len(target_items) == len(source_items)
+    # 全量复制保留原记录，两个前缀模式都排除未采用提醒；各自逐项检查原身份和内容。
+    lost, = [item for item in source_items if item.item_id == "item-checkpoint:execution_lost:execution-retry-initial"]
+    assert lost.turn_scope == "pending_next_turn" and lost.turn_id is None
+    assert [item.to_dict() for item in target_items] == [
+        item.to_dict() for item in source_items if mode == "full_rollout_copy" or item != lost
+    ]
     with (
         sqlite3.connect(_main_thread_node(context, child.session_id) / "rollout" / "index.sqlite") as connection,
         sqlite3.connect(_main_thread_node(context, source.session_id) / "rollout" / "index.sqlite") as source_connection,
@@ -8252,7 +8261,8 @@ async def test_fork_preserves_real_retry_internal_and_closed_tool_lineage(
             source_cursor, source_excluded = context.saver._storage.executions.execution_context_fence(
                 admission, connection=source_connection,
             )
-            assert (cursor, excluded) == (source_cursor, source_excluded)
+            assert cursor == source_cursor
+            assert excluded == (source_excluded if mode == "full_rollout_copy" else source_excluded - {lost.item_id})
             cursors[row[0]] = cursor.commit_id
             assert cursor.commit_kind == ("acceptance" if row is initial else "execution_admission")
         assert cursors[internal[0]] < cursors[initial[0]] < cursors[retry[0]]

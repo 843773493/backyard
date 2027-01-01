@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_text,
@@ -24,7 +24,7 @@ def _finalize_activity_projection(projection: dict[str, object]) -> None:
             raise TypeError("activity item projection 必须是对象")
         created_at = item.get("created_at")
         item["elapsed_ms"] = 0 if item.get("kind") == "reasoning_encrypted" else _item_elapsed_ms(
-            created_at, item.get("previous_created_at", previous_at)
+            created_at, item.get("previous_created_at", previous_at), covered_at=item.pop("covered_at", None)
         )
         if item.get("kind") != "reasoning_encrypted":
             previous_at = created_at
@@ -75,15 +75,19 @@ def _finalize_activity_projection(projection: dict[str, object]) -> None:
     projection["tool_items"] = tool_items
 
 
-def _item_elapsed_ms(created_at: object, previous_at: object) -> int:
-    """按相邻逻辑成员计算整数毫秒；缺少时区或时间倒退都明确失败。"""
+def _item_elapsed_ms(created_at: object, previous_at: object, *, covered_at: int | None = None) -> int:
+    """按相邻逻辑成员计算整数毫秒；同一请求中并行成员只计新增时间。"""
     current = _required_datetime(created_at, field="activity_item.created_at")
     previous = _required_datetime(previous_at, field="activity_item.previous_created_at")
+    if covered_at is not None:
+        covered = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=covered_at)
+        if covered >= previous:
+            return max(0, (current - covered) // timedelta(milliseconds=1))
     if current < previous:
         raise RuntimeError(
             f"activity item 创建时间倒退: current={current.isoformat()}, previous={previous.isoformat()}"
         )
-    return int((current - previous).total_seconds() * 1000)
+    return (current - previous) // timedelta(milliseconds=1)
 
 
 def _required_datetime(value: object, *, field: str) -> datetime:

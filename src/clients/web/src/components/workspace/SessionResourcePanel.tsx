@@ -1,3 +1,4 @@
+import { FileTreeOptions } from "./fileTree/FileTreePreferences";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { useState, type ReactNode } from "react";
 import type { WorkspaceFileNode } from "../../types/backend";
@@ -104,6 +105,7 @@ export default function SessionResourcePanel({
             >
               <span className="codicon codicon-collapse-all thread-resource-action-icon" aria-hidden="true" />
             </button>
+            <FileTreeOptions />
           </div>
           {attachmentPreview}
           <WorkspaceFileTreeWithFavorites

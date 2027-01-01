@@ -223,8 +223,10 @@ class ConfigSourceLayersMixin:
         )
 
     @staticmethod
-    def resolve_configured_models(graph: ConfigGraph, workspace: Mapping[str, ConfigValue]) -> dict[str, ResolvedNode]:
+    def prepare_workspace_connections(graph: ConfigGraph, workspace: Mapping[str, ConfigValue]) -> dict[str, ResolvedNode]:
         # 解析已配置的消费者，保留它们引用的额外配置文件依赖。
+        for profile_id in workspace.get("tooling", {}).get("network", {}).get("profiles", {}):
+            graph.resolve_tool_network(profile_id)
         providers = cast(Mapping, workspace["llm"]["providers"])
         resolved = {}
         for provider_id, provider in providers.items():
@@ -271,7 +273,7 @@ class ConfigSourceLayersMixin:
             scope = graph.resolve_scope()
             workspace = cast(Mapping[str, ConfigValue], scope.settings["workspace"])
             # 所有已配置消费者在发布前解析，暖读与历史恢复不延迟读取新文件。
-            self.resolve_configured_models(graph, workspace)
+            self.prepare_workspace_connections(graph, workspace)
             # 声明所依赖的文件也进入同一份来源基线，包括被工作区覆盖的共享成员。
             self._resolve_source_declarations(graph, validate=validate_candidate)
         except Exception as error:

@@ -10,6 +10,8 @@ export interface CatalogRevealRequest {
   target: GatewayWorkspaceRequestTarget;
   nodeId: string;
   focus: boolean;
+  kind?: 'folder' | 'session';
+  onArchived?: () => void;
   minimumCatalogRevision?: number;
   signal: AbortSignal;
   complete: () => void;
@@ -33,10 +35,16 @@ export function useCatalogReveal(apiPort: number, request: CatalogRevealRequest 
       .then(async breadcrumb => {
         if (!active) return;
         request.signal.throwIfAborted();
-        if (breadcrumb.items.at(-1)?.node_id !== request.nodeId || breadcrumb.items.at(-1)?.kind !== 'folder') {
+        const node = breadcrumb.items.at(-1);
+        if (!node || node.node_id !== request.nodeId || node.kind !== (request.kind ?? 'folder')) {
           throw new Error(t('navigation.catalog.folderHitExpired', request.nodeId));
         }
-        await revealSearchResult(gatewayWorkspaceKey(request.target), breadcrumb.items.map(item => item.node_id), 'folder', {
+        if (node.archived_at && request.onArchived) {
+          request.onArchived();
+          request.complete();
+          return;
+        }
+        await revealSearchResult(gatewayWorkspaceKey(request.target), breadcrumb.items.map(item => item.node_id), node.kind, {
           minimumCatalogRevision: breadcrumb.catalog_revision, knownRevision: breadcrumb.revision,
           signal: request.signal, route: request.target,
         });

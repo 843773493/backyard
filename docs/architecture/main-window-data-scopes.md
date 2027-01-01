@@ -14,6 +14,9 @@
 
 ### 交互规则
 
+- [会话树与文件树](../../openspec/changes/unify-session-and-file-tree-interactions/design.md)按各自的[可见逻辑行](../../src/clients/shared/core/treeSelection.ts)维护焦点和选择。选择不会改变活动 Thread。会话整理交给[目录执行器](../../app/services/business/session_navigation/executor.py)，文件操作交给[文件服务](../../app/services/infrastructure/workspace_files/operations.py)。拖入对话仅向实际落点草稿插入资源引用，外部文件继续走附件或上传入口。
+- [定位当前会话](../../src/clients/workbench/src/sessions/navigation/sessionNavigation.ts)跟随命令发起时的 Thread，归档项定位到原归档清单。两处文件树的[紧凑显示](../../src/clients/workbench/src/workspace/treeActions.tsx)跟随客户端 Profile。撤销由宿主按实际焦点分派，树操作用原业务回执，文本编辑沿原编辑器处理。
+
 - Thread 编辑器右侧的「文件」在有预览时优先保留正文空间。内部分隔线调整目录树，外部分隔线调整整个资源区。拖动、方向键和双击复位共用 [ThreadSash](../../src/clients/workbench/src/sessions/threadSash.tsx)，宽度随原 Thread 编辑器布局保存。空间不足时单栏查看，返回目录不丢失宽屏偏好。
 - [文件预览](../../src/clients/workbench/src/sessions/resourceView.tsx)打开 HTML 默认看已保存网页，明确定位行号则看源码。网页使用目标工作区的临时受管浏览器；切回源码、关闭或卸载时释放。独立文件编辑器默认显示源码。标题栏、标签与源码右键、文件树右键可在当前组或侧边打开 [HTML 预览](../../src/clients/workbench/src/resources/htmlPreview.tsx)。可见预览在原 HTML 文件保存后刷新，已有浏览器中的「打开 HTML」沿原实例导航。文件范围和相对资源见 [HTML 授权设计](../../openspec/changes/converge-browser-workbench-surface/design.md)。
 

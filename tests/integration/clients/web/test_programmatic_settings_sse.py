@@ -53,7 +53,43 @@ def settings_plugin_package(prepared_developer_tools_package: Path, chat_backend
     return seed_developer_tools_package(prepared_developer_tools_package, chat_backend_backyard_home)
 
 
-@pytest.mark.parametrize("scenario", ["settings", "summary", "naming", "defaults", "actions"])
+@pytest.fixture
+async def network_probe(scenario):
+    if scenario != "network":
+        yield {}
+        return
+    requests = []
+    release = asyncio.Event()
+
+    async def respond(reader, writer):
+        try:
+            request = await reader.readuntil(b"\r\n\r\n")
+            method, url, _ = request.split(b"\r\n", 1)[0].decode().split()
+            requests.append([method, url])
+            if method == "CONNECT":
+                writer.write(b"HTTP/1.1 502 Test proxy does not tunnel\r\nConnection: close\r\n\r\n")
+            else:
+                if url == "/old/start":
+                    await asyncio.wait_for(release.wait(), 100)
+                if url == "/resume":
+                    release.set()
+                body = b"verified proxy" if url.startswith("http://") else b"verified direct"
+                writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n" + body)
+            await writer.drain()
+        except asyncio.IncompleteReadError as error:
+            assert not error.partial
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async with await asyncio.start_server(respond, "127.0.0.1", 0) as server:
+        try:
+            yield {"url": f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}", "requests": requests}
+        finally:
+            release.set()
+
+
+@pytest.mark.parametrize("scenario", ["settings", "summary", "naming", "defaults", "actions", "network"])
 @pytest.mark.parametrize(
     "chat_backend",
     [pytest.param({"assisted_settings": True, "naming_suggestion": True, "tool_continuation": True,
@@ -62,7 +98,7 @@ def settings_plugin_package(prepared_developer_tools_package: Path, chat_backend
     scope="module",
 )
 async def test_manual_sse_programmatic_settings_through_workbench(
-    scenario: str,
+    scenario: str, network_probe: dict,
     request: pytest.FixtureRequest,
     chat_backend: tuple[str, Path, object],
     chat_backend_backyard_home: Path,
@@ -94,7 +130,7 @@ async def test_manual_sse_programmatic_settings_through_workbench(
             owner = (await client.get("/api/gateway/workspaces")).json()["data"]["active_workspace"]
             await enable_developer_tools_plugins(
                 client, gateway_id=owner["gateway_id"], workspace_id=owner["workspace_id"],
-                package_version=settings_plugin_package.name, plugin_ids=("terminal",),
+                package_version=settings_plugin_package.name, plugin_ids=("terminal", "browser") if scenario == "network" else ("terminal",),
             )
         with chromium_temporary_environment(run.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(
@@ -110,6 +146,7 @@ async def test_manual_sse_programmatic_settings_through_workbench(
                     **temporary,
                     **replay.environment,
                     "BACKYARD_ACTIVITY_SCENARIO": scenario,
+                    "BACKYARD_TEST_NETWORK_URL": network_probe.get("url", ""),
                     "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
                     "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
                     "BACKYARD_BROWSER_MODEL_ENDPOINT": f"http://127.0.0.1:{ports.port(10)}/v1/chat/completions",
@@ -132,6 +169,8 @@ async def test_manual_sse_programmatic_settings_through_workbench(
     (run.artifacts_dir / "browser-process.json").write_text(
         json.dumps({"command": command, "exit_code": completed.returncode}, indent=2), encoding="utf-8",
     )
+    if scenario == "network":
+        (run.artifacts_dir / "network-probe.json").write_text(json.dumps(network_probe, indent=2), encoding="utf-8")
     assert completed.returncode == 0, completed.stdout + completed.stderr
     evidence = json.loads((run.artifacts_dir / "browser-result.json").read_text(encoding="utf-8"))
     captures = [json.loads(path.read_text(encoding="utf-8")) for path in replay.artifacts.glob("*.json")]
@@ -140,6 +179,43 @@ async def test_manual_sse_programmatic_settings_through_workbench(
         for record in captures if record["identity"]["session_id"] in evidence["sessions"]
     }
     assert set(records) == set(evidence["planned"])
+    if scenario in {"network", "settings"}:
+        reads = evidence["reads"]
+        assert reads["warm_count"] == 20
+        assert len(reads["request_ids"]) == 21
+        assert all(read_id and len(read_id) == 36 for read_id in reads["request_ids"])
+        assert len(set(reads["request_ids"])) == 21
+        assert len(reads["response_bytes"]) == 21 and min(reads["response_bytes"]) > 0
+        # 浏览器开始取本机凭据到解析完整来源正文，保留每次请求及其计时。
+        assert len(reads["samples"]) == 21 and max(reads["response_bytes"]) <= 512 * 1024
+        assert reads["first"]["elapsed_ms"] <= 3000
+        assert 0 <= reads["warm_p50_ms"] <= reads["warm_p95_ms"] <= 500
+        assert reads["warm_p95_ms"] <= reads["warm_max_ms"] <= 1500
+    if scenario == "network":
+        assert evidence["controls"] >= 3
+        assert evidence["settings"][0]["ms"] <= 3000
+        assert evidence["settingsP95"] <= 500 and evidence["settingsMax"] <= 1500
+        assert len(evidence["reopen"]) == 20
+        target = network_probe["url"]
+        methods = network_probe["requests"]
+        assert any(method == "CONNECT" and url.endswith(":443") for method, url in methods), methods
+        for path in ("/old/start", "/old/after", "/new", "/fetch", "/browser-direct", "/resume"):
+            assert methods.count(["GET", path]) == 1, (path, methods)
+        for path in ("/once", "/ptc", "/browser", "/shell"):
+            assert methods.count(["GET", target + path]) == 1 and ["GET", path] not in methods, methods
+        assert not any(url.endswith("/forbidden") or "/api/" in url or "/v1/chat" in url for _, url in methods)
+        assert target not in json.dumps(records[evidence["planned"][2]])
+        final = records[evidence["planned"][-1]]
+        results = {m["tool_call_id"]: m["content"] for m in final["messages"] if m["role"] == "tool"}
+        assert "/tooling/network" in results["find-routes"]
+        assert target in results["read-routes"] and "tool_network" in results["read-routes"]
+        assert "verified direct" in results["fetch"] and "verified proxy" in results["once"]
+        assert "office" in results["ptc"] and "verified proxy" in results["ptc"]
+        assert "offline" in results["bad"] and "web-fetch" in results["bad"]
+        assert "offline" in results["ptc-bad"] and "web-fetch" in results["ptc-bad"]
+        assert "office" in results["browser"] and "direct" in results["browser-direct"]
+        assert "network_profile" not in next(t for t in final["tools"] if t["function"]["name"] == "exec_command")["function"]["parameters"]["properties"]
+        return
     if scenario == "actions":
         assert len(records) == 4
         tools = [m for m in records[evidence["planned"][-1]]["messages"] if m["role"] == "tool"]
@@ -223,17 +299,6 @@ async def test_manual_sse_programmatic_settings_through_workbench(
     before_commit = evidence["programmatic"]["before_commit"]
     assert before_commit["source_writes"] == 0
     assert before_commit["revision"] == evidence["programmatic"]["before_layer_revision"]
-    reads = evidence["reads"]
-    assert reads["warm_count"] == 20
-    assert len(reads["request_ids"]) == 21
-    assert all(read_id and len(read_id) == 36 for read_id in reads["request_ids"])
-    assert len(set(reads["request_ids"])) == 21
-    assert len(reads["response_bytes"]) == 21 and min(reads["response_bytes"]) > 0
-    # 浏览器开始取本机凭据到解析完整来源正文，保留每次请求及其计时。
-    assert len(reads["samples"]) == 21 and max(reads["response_bytes"]) <= 512 * 1024
-    assert reads["first"]["elapsed_ms"] <= 3000
-    assert 0 <= reads["warm_p50_ms"] <= reads["warm_p95_ms"] <= 500
-    assert reads["warm_p95_ms"] <= reads["warm_max_ms"] <= 1500
     assert evidence["resources"]["sampled_chromium_peak_rss_bytes"] > 0
     assert evidence["resources"]["chromium_processes"]
     assert evidence["resources"]["node_max_rss_kb"] > 0

@@ -1,5 +1,6 @@
 import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
 
+import { assertNetworkCurrent, contextNetworkOptions, validateBrowserNetwork } from "./resources/browserNetwork.js";
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { normalizeBrowserUrl, nowIso } from "./url.js";
@@ -85,6 +86,9 @@ export class BrowserSession extends EventEmitter {
   constructor({ manager, record }) {
     super();
     this.manager = manager;
+    const { network, ...facts } = record;
+    validateBrowserNetwork(network);
+    this.network = network;
     this.record = {
       viewport: { ...DEFAULT_VIEWPORT },
       viewport_override: null,
@@ -99,7 +103,7 @@ export class BrowserSession extends EventEmitter {
       sequence: 0,
       resource_state: "background",
       resource_policy: "automatic",
-      ...record,
+      ...facts,
     };
     const baseDeviceState = resolveBrowserDeviceState(
       this.record.device_profile,
@@ -700,6 +704,7 @@ export class BrowserSession extends EventEmitter {
       if (previousState === "discarded" && !["running", "lost"].includes(this.record.status)) {
         throw new Error(`已冷回收的浏览器状态非法: browser_id=${this.id}, status=${this.record.status}`);
       }
+      if (previousState === "discarded") assertNetworkCurrent(this.network);
       this.record.resource_state = "restoring";
       this.record.resource_transition_reason = reason;
       this.emit("state", this.snapshot());
@@ -962,6 +967,7 @@ export class BrowserSession extends EventEmitter {
   }
 
   async reopenPersistent() {
+    assertNetworkCurrent(this.network);
     this.record.status = "created";
     this.record.reconciliation_status = "unknown";
     this.record.error_message = null;
@@ -1094,7 +1100,7 @@ export class BrowserSession extends EventEmitter {
     let runtime;
     try {
       if (this.persistent) {
-        const window = await launchPersistentWindow(this.manager.stateStore.profilePath(this.id));
+        const window = await launchPersistentWindow(this.manager.stateStore.profilePath(this.id), this.network);
         this.nativeWindow = window;
         const browser = window.context.browser();
         runtime = {
@@ -1112,7 +1118,7 @@ export class BrowserSession extends EventEmitter {
         window.context.once("close", unexpectedExit);
         void window.exited.then(unexpectedExit);
       } else {
-        runtime = await this.manager.runtimePool.acquireContext(options);
+        runtime = await this.manager.runtimePool.acquireContext({ ...options, ...contextNetworkOptions(this.network) });
       }
     } catch (cause) {
       throw browserRuntimeFailure({ browserId: this.id, stage: "acquire_context", cause });
@@ -1617,6 +1623,7 @@ export class BrowserSession extends EventEmitter {
       agent_lock_owner_id: this.record.agent_lock_owner_id,
       agent_lock_updated_at: this.record.agent_lock_updated_at,
       browser_id: this.record.browser_id,
+      ...(this.network && { network: this.network }),
       ...(this.persistent ? { persistent: true, recent_activity: this.record.recent_activity } : {}),
       checkpoint: this.record.checkpoint,
       created_at: this.record.created_at,
@@ -1736,6 +1743,9 @@ export class BrowserSession extends EventEmitter {
     const deviceState = this.effectiveDeviceState();
     return {
       ...this.record,
+      ...(this.network && { network_binding: {
+        version: this.network.version, profile: this.network.profile, revision: this.network.revision,
+      } }),
       follow_window: this.followWindow,
       stream_quality: this.streamQuality,
       ...(this.recording && { recording: this.recording.snapshot() }),

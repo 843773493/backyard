@@ -222,6 +222,9 @@ def query_settings(document: ConfigSourceValues | GatewayConfigSourceDocumentDTO
                 item[key] = public_value(path, value, schema=root, node=field_schema(root, path, layer))
         origins = document.origins if isinstance(document, GatewayConfigSourceDocumentDTO) else document.active_origins
         item["origins"] = [o.model_dump() for o in origins if o.path == identity]
+        if path[:2] == ("tooling", "network") and isinstance(document, ConfigSourceValues):
+            item["tool_network"] = document.tool_network
+            item["origins"] = [o.model_dump() for o in origins if o.path.startswith("/tooling/network/")]
         if (path[0] == "profiles" and len(path) >= 4 and path[2] == "settings"
                 and path[3] in {"network", "model_options"} and snapshot is not None):
             if snapshot.revision != document.active_digest:
@@ -378,13 +381,16 @@ def _profile_changes(active: ConfigSnapshot, candidate: ConfigSnapshot, source_k
         for target, node, ancestor in profile_consumers(snapshot, source_key):
             for path in profiles.get(ancestor.location.pointer, ()):
                 unreferenced.discard(ancestor.location.pointer)
-                providers.add(target[2])
+                if target[0] == "llm":
+                    providers.add(target[2])
                 # 一次新建整份定义时已有来源差异，只列出引用它的目标，避免展开全部选项。
                 if path[2:3] != ("settings",) or len(path) < 4:
                     impacts[json_pointer(target)] = "referenced"
                     continue
                 options = path[3:]
-                effective_path = (*target, "options", *options)
+                if target[0] == "tooling" and options[0] != "network":
+                    continue
+                effective_path = (*target, "options", *options) if target[0] == "llm" else (*target, *options)
                 targets[effective_path] = snapshot is candidate and profile_overridden(node, ancestor, options)
     for pointer in sorted(unreferenced):
         impacts[pointer] = "unreferenced"

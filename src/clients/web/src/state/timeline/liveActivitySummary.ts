@@ -1,12 +1,23 @@
+import { t } from "../../../../shared/core/i18n/index.js";
 import type { ConversationView } from "../../types/frontend";
+import { responsePresentation } from "./timelineTypes";
 import type { RenderGroup } from "./chatResponseGroups";
 
 import type { LiveActivityItem } from "../messageStream/types";
 export type { LiveActivityItem } from "../messageStream/types";
 
+export function activityStatus(item?: LiveActivityItem) {
+  switch (item?.status) {
+    case "waiting": return t("chat.activity.waiting");
+    case "stopping": return t("chat.activity.stopping");
+    case "paused": return t("chat.activity.paused");
+    case "unknown": return t("chat.activity.connectionUnconfirmed");
+  }
+}
+
 export function activityItemsForConversation(conversation: ConversationView): LiveActivityItem[] {
   const items: LiveActivityItem[] = conversation.activityItems ?? (conversation.responseItems ?? []).filter(part => part.status === "running"
-    && (part.kind === "tool_call" || part.kind.startsWith("reasoning")))
+    && (part.kind === "tool_call" || responsePresentation[part.kind].role === "thinking"))
     .map(part => ({
       id: part.tool_execution?.tool_attempt_id ?? part.id,
       kind: part.kind === "tool_call" ? "tool" as const : "thinking" as const,

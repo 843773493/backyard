@@ -181,7 +181,7 @@ export class BrowserManager {
         const summary = {};
         const checkpoint = await this.stateStore.readCheckpoint(record.browser_id, summary);
         if (checkpoint) {
-          validateBrowserCheckpoint(record.browser_id, checkpoint);
+          validateBrowserCheckpoint(record.browser_id, checkpoint, record.network);
           const recoveredAt = nowIso();
           const interrupted = !cold || record.checkpoint?.created_at !== checkpoint.created_at;
           record.checkpoint = { ...summary, version: checkpoint.version, created_at: checkpoint.created_at,
@@ -390,7 +390,7 @@ export class BrowserManager {
     }
   }
 
-  issueTransportGrant(id, { ownerRevision }) {
+  issueTransportGrant(id, { ownerRevision, networkRevision }) {
     const browser = this.get(id);
     browser.assertReconciled();
     if (browser.transportOwnerRevision !== ownerRevision || browser.status !== "running" || browser.closingRequested) {
@@ -402,7 +402,7 @@ export class BrowserManager {
     for (const [existing, grant] of this.transportGrants) {
       if (grant.expiresAtUnixMs <= Date.now()) this.transportGrants.delete(existing);
     }
-    this.transportGrants.set(token, { browserId: id, transportOwnerRevision: ownerRevision, expiresAtUnixMs });
+    this.transportGrants.set(token, { browserId: id, transportOwnerRevision: ownerRevision, expiresAtUnixMs, networkRevision });
     return {
       resource_id: id, owner_revision: ownerRevision,
       grant_token: token, expires_at: new Date(expiresAtUnixMs).toISOString(),
@@ -439,6 +439,7 @@ export class BrowserManager {
     ownerRevision,
     title = "Browser Page",
     persistent = false,
+    network,
     url = "about:blank",
     viewport = null,
     deviceProfile = DEFAULT_BROWSER_DEVICE_PROFILE,
@@ -513,6 +514,7 @@ export class BrowserManager {
             record: {
               browser_id: id,
               ...(persistent ? { persistent: true } : {}),
+              network,
               page_id: id,
               workspace_id: workspaceId,
               transport_owner_revision: ownerRevision,

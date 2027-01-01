@@ -23,6 +23,14 @@ from app.core.session_catalog_store.contracts import (
     _UNSET,
     SessionCatalogNode,
 )
+from app.core.session_catalog_store.sibling_order import (
+    PreviousPlacement,
+    append_position,
+    branch_positions,
+    insertion_positions,
+    manual_order,
+    set_manual_order,
+)
 from app.core.session_catalog_store.validators import (
     validate_path_budget,
     validate_session_storage_identity,
@@ -94,6 +102,7 @@ class CatalogNodesMixin:
             context_source_session_id=row["context_source_session_id"],
             updated_at=row["updated_at"],
             archived_at=row["archived_at"],
+            sibling_position=row["sibling_position"],
         )
 
     @staticmethod
@@ -307,9 +316,9 @@ class CatalogNodesMixin:
             )
             active.execute(
                 "INSERT INTO nodes (node_id, kind, parent_node_id, display_name, "
-                "state, revision, workspace_id) "
-                "VALUES (?, 'folder', ?, ?, 'active', 1, ?)",
-                (node_id, parent_node_id, display_name, workspace_id),
+                "state, revision, workspace_id, sibling_position) "
+                "VALUES (?, 'folder', ?, ?, 'active', 1, ?, ?)",
+                (node_id, parent_node_id, display_name, workspace_id, append_position(active, parent_node_id)),
             )
             return self._node_from_row(self._require_node(active, node_id))
 
@@ -361,8 +370,8 @@ class CatalogNodesMixin:
                 "INSERT INTO nodes (node_id, kind, parent_node_id, display_name, "
                 "title_source, state, revision, workspace_id, created_at, "
                 "storage_relative_locator, main_thread_id, session_kind, "
-                "context_source_session_id, updated_at, archived_at) "
-                "VALUES (?, 'session', ?, ?, ?, 'active', 1, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "context_source_session_id, updated_at, archived_at, sibling_position) "
+                "VALUES (?, 'session', ?, ?, ?, 'active', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     node_id,
                     parent_node_id,
@@ -376,6 +385,7 @@ class CatalogNodesMixin:
                     context_source_session_id,
                     updated_at.isoformat(),
                     entry.archived_at if entry is not None else None,
+                    append_position(active, parent_node_id),
                 ),
             )
             if entry is not None:
@@ -486,6 +496,92 @@ class CatalogNodesMixin:
             return None
         return self._node_from_row(self._require_node(connection, node_id))
 
+    def place_nodes(
+        self, connection: sqlite3.Connection, *, workspace_id: str, parent: str | None,
+        sources: list[tuple[str, int, str | None]], position: str, anchor: str | None,
+        folder_id: str | None, name: str | None, revision: int,
+    ) -> PreviousPlacement:
+        """在目录操作的同一事务中核实最终拓扑，所有可见变化只发布一次。"""
+        selected = {key for key, _, _ in sources}
+        parents: dict[str, str | None] = {}
+
+        def ancestors(key: str | None) -> set[str]:
+            seen: set[str] = set()
+            while key is not None:
+                if key in seen:
+                    raise RuntimeError(f"会话目录祖先链循环: {key}")
+                seen.add(key)
+                if key not in parents:
+                    row = self._require_node(connection, key)
+                    if row["state"] != "active" or row["workspace_id"] != workspace_id or row["archived_at"]:
+                        raise RuntimeError(f"目录成员不可移动，请刷新目录: {key}")
+                    parents[key] = row["parent_node_id"]
+                key = parents[key]
+            return seen
+
+        if selected & ancestors(parent):
+            raise RuntimeError("不能移入自身或后代，请重新选择目标")
+        self._require_unarchived_ancestors(connection, parent)
+        manual = manual_order(connection, parent)
+        previous = PreviousPlacement(parent, manual, folder_id)
+        if position == "automatic":
+            if not manual:
+                raise RuntimeError("该层已按自动顺序排列")
+            previous.reindexed = branch_positions(connection, parent)
+            set_manual_order(connection, parent, False)
+        else:
+            if anchor is not None:
+                if selected & ancestors(anchor) or parents[anchor] != parent:
+                    raise RuntimeError(f"锚点已移动或位于选中子树，请重新选择: {anchor}")
+                self._require_unarchived_ancestors(connection, anchor)
+            for key, expected, original in sources:
+                row = self._require_node(connection, key)
+                if row["revision"] != expected or row["parent_node_id"] != original:
+                    raise RuntimeError(f"移动来源已改变，请刷新目录后重试: {key}")
+                self._require_unarchived_ancestors(connection, key)
+                if (ancestors(key) - {key}) & selected:
+                    continue
+                if position == "inside" and folder_id is None and original == parent:
+                    continue
+                previous.moved[key] = original, row["sibling_position"]
+            if not previous.moved:
+                raise RuntimeError("所选项目已在目标位置，无需移动")
+            if folder_id is not None:
+                self.create_folder(folder_id, workspace_id, parent, name, connection=connection)
+                parent = folder_id
+            positions = (insertion_positions(connection, previous, anchor, before=position == "before")
+                         if anchor is not None else None)
+            for index, key in enumerate(previous.moved):
+                row = self._require_node(connection, key)
+                if row["kind"] == "folder":
+                    self._require_folder_name_available(connection, workspace_id, parent, row["display_name"], key)
+                slot = positions[index] if positions is not None else append_position(connection, parent)
+                connection.execute(
+                    "UPDATE nodes SET parent_node_id=?, sibling_position=?, revision=revision+1 WHERE node_id=?",
+                    (parent, slot, key),
+                )
+        connection.execute("UPDATE catalog_metadata SET navigation_revision=? WHERE singleton_id=1", (revision + 1,))
+        return previous
+
+    def undo_placement(
+        self, connection: sqlite3.Connection, previous: PreviousPlacement, *, revision: int,
+    ) -> None:
+        """调用者已在同一事务核实原回执身份及提交版本。"""
+        for key, (parent, slot) in previous.moved.items():
+            self._require_unarchived_ancestors(connection, key)
+            self._require_unarchived_ancestors(connection, parent)
+            connection.execute(
+                "UPDATE nodes SET parent_node_id=?, sibling_position=?, revision=revision+1 WHERE node_id=?",
+                (parent, slot, key),
+            )
+        if previous.created_folder:
+            self.delete_empty_folder(previous.created_folder, connection=connection)
+        if previous.manual != manual_order(connection, previous.parent):
+            set_manual_order(connection, previous.parent, previous.manual)
+        if previous.reindexed:
+            connection.executemany("UPDATE nodes SET sibling_position=? WHERE node_id=?", previous.reindexed)
+        connection.execute("UPDATE catalog_metadata SET navigation_revision=? WHERE singleton_id=1", (revision + 1,))
+
     def move_node(
         self,
         node_id: str,
@@ -499,9 +595,9 @@ class CatalogNodesMixin:
                     connection, node["workspace_id"], new_parent_node_id, node["display_name"], node_id
                 )
             connection.execute(
-                "UPDATE nodes SET parent_node_id = ?, revision = revision + 1 "
+                "UPDATE nodes SET parent_node_id = ?, sibling_position = ?, revision = revision + 1 "
                 "WHERE node_id = ?",
-                (new_parent_node_id, node_id),
+                (new_parent_node_id, append_position(connection, new_parent_node_id), node_id),
             )
             return self._node_from_row(self._require_node(connection, node_id))
 
@@ -600,6 +696,9 @@ class CatalogNodesMixin:
             if new_parent_node_id is not _UNSET:
                 updates.append("parent_node_id = ?")
                 params.append(new_parent_node_id)
+                if new_parent_node_id != row["parent_node_id"]:
+                    updates.append("sibling_position = ?")
+                    params.append(append_position(active, new_parent_node_id))
             if new_display_name is not None:
                 if row["kind"] == "session":
                     new_display_name = validate_session_title_width(new_display_name)

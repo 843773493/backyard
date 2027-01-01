@@ -66,10 +66,10 @@ def test_item_lookup_uses_all_namespace_branches_and_publication_order(item_view
         database.execute("UPDATE context_views SET created_at='2099-01-01',head_message_sequence=999 WHERE view_id='old'")
         assert CheckpointForkSource._locate_item_view(
             database, checkpoint_ns="", item_id=item_id, view_id=None,
-        ) == ("latest", 0)
+        ) == "latest"
         assert CheckpointForkSource._locate_item_view(
             database, checkpoint_ns="foreign", item_id=item_id, view_id=None,
-        ) == ("foreign", 0)
+        ) == "foreign"
 
 
 def test_explicit_item_view_does_not_follow_latest(item_views):
@@ -77,20 +77,19 @@ def test_explicit_item_view_does_not_follow_latest(item_views):
     with connection() as database:
         assert CheckpointForkSource._locate_item_view(
             database, checkpoint_ns="", item_id=item_id, view_id="old",
-        ) == ("old", 0)
+        ) == "old"
 
 
-@pytest.mark.parametrize("view", ["hidden", "unselected", "backing", "foreign", "missing"])
-def test_explicit_ineligible_view_is_rejected_without_fallback(item_views, view):
+@pytest.mark.parametrize("view", ["hidden", "unselected", "backing", "foreign", "missing", None])
+def test_ineligible_item_or_view_is_rejected_without_fallback(item_views, source_seal_case, view):
     connection, item_id = item_views
-    with connection() as database, pytest.raises(ValueError, match="source-mismatch"):
-        CheckpointForkSource._locate_item_view(database, checkpoint_ns="", item_id=item_id, view_id=view)
-
-
-def test_missing_item_never_uses_other_visible_members(item_views):
-    connection, _ = item_views
-    with connection() as database, pytest.raises(ValueError, match="source-mismatch"):
-        CheckpointForkSource._locate_item_view(database, checkpoint_ns="", item_id="missing", view_id=None)
+    owner = source_seal_case.owner
+    with connection() as database, pytest.raises(ValueError, match="source-mismatch: 点击 item"):
+        source_seal_case.saver.forks.source._resolve_fork_source(
+            source_session_id=owner.session_id, source_thread_id=owner.thread_id, mode="view_prefix_fork",
+            source_view_id=view, source_view_revision=None, checkpoint_ns="", read_connection=database,
+            anchor_item_id=item_id if view is not None else "missing", anchor_mode="inclusive",
+        )
 
 
 def test_active_successor_uses_its_original_publication_not_append_time(item_views):
@@ -104,7 +103,7 @@ def test_active_successor_uses_its_original_publication_not_append_time(item_vie
         replace_members(database, "successor", [(item_id, 0, 1, "canonical", 1, 0)])
         assert CheckpointForkSource._locate_item_view(
             database, checkpoint_ns="", item_id=item_id, view_id=None,
-        ) == ("successor", 0)
+        ) == "successor"
 
 
 def test_old_view_control_event_does_not_change_creation_order(item_views):
@@ -113,7 +112,7 @@ def test_old_view_control_event_does_not_change_creation_order(item_views):
         database.execute("UPDATE context_views SET control_sequence=900 WHERE view_id='old'")
         assert CheckpointForkSource._locate_item_view(
             database, checkpoint_ns="", item_id=item_id, view_id=None,
-        ) == ("latest", 0)
+        ) == "latest"
 
 
 def test_creation_order_is_immutable_and_unique(item_views):

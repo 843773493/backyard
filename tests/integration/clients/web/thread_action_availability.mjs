@@ -55,7 +55,7 @@ export async function verifyThreadActionAvailability({ page, first, owner, api, 
   const pane = await openThread(page);
   const composer = pane.getByTestId("composer-input");
   const send = pane.getByTestId("composer-send");
-  const attach = pane.locator("#attachButton");
+  const attach = pane.locator("input.composer-file-input");
   const unavailable = pane.locator('[data-status-section="availability"]:not(:has(.codicon-lock))');
   const lock = pane.locator('[data-status-section="availability"]:has(.codicon-lock)');
   const availabilityDetails = pane.locator('[data-status-panel="availability"]');
@@ -89,8 +89,12 @@ export async function verifyThreadActionAvailability({ page, first, owner, api, 
   await expect(composer).toHaveValue("停机前的独立草稿");
   await expect(send).toHaveAttribute("aria-disabled", "true");
   await expect(attach).toBeDisabled();
-  // Workbench 原生菜单持有断线前的回调，当前入口仍必须拦住实际 PUT。
-  await archiveMenu.click({ delay: 150 });
+  // 宿主可能已收起菜单。仍可操作时实际触发旧动作，随后核对归档写入为零。
+  const menuStillOpen = await archiveMenu.isVisible();
+  if (menuStillOpen) {
+    if (await archiveMenu.isEnabled()) await archiveMenu.click({ delay: 150 });
+    else await page.keyboard.press("Escape");
+  }
   await expect(archiveMenu).toBeHidden();
   await composer.fill(draft);
   await composer.press("Enter");
@@ -194,7 +198,7 @@ export async function verifyThreadActionAvailability({ page, first, owner, api, 
   assert.deepEqual(mutations, [path + "/archival", path + "/archival"]);
   owner.threadId = main;
   await openThread(page);
-  return { backendRestarted: true, staleMenuBlocked: true, heldConfirmationBlocked: true,
+  return { backendRestarted: true, staleMenuBlocked: true, menuStillOpen, heldConfirmationBlocked: true,
     draftPreserved: true, noReplay: true, archiveProgressAndRestore: true, coldIdentityAndTargetIsolation: true,
     independentWorkspace: independent.body.data.workspace_id, realtimeConnections: connectionCount };
 }

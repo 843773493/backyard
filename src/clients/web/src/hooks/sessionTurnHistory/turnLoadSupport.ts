@@ -45,15 +45,13 @@ export async function waitForDelayAborted(
 ): Promise<boolean> {
   if (signal.aborted) return false;
   await new Promise<void>((resolve) => {
-    const timer = globalThis.setTimeout(resolve, delayMs);
-    signal.addEventListener(
-      "abort",
-      () => {
-        globalThis.clearTimeout(timer);
-        resolve();
-      },
-      { once: true },
-    );
+    const done = () => {
+      globalThis.clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = globalThis.setTimeout(done, delayMs);
+    signal.addEventListener("abort", done, { once: true });
   });
   return !signal.aborted;
 }

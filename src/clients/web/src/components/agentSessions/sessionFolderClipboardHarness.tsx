@@ -65,24 +65,19 @@ export function installClipboard(): void {
 /** 假 explorer：只记录本链路真正触发的动作，其余动作无副作用。 */
 export function fakeExplorer(): {
   explorer: SessionResourceExplorerController;
-  moveSessionFolderCalls: unknown[][];
-  assignSessionFolderCalls: unknown[][];
+  moveCatalogNodeCalls: unknown[][];
 } {
-  const moveSessionFolderCalls: unknown[][] = [];
-  const assignSessionFolderCalls: unknown[][] = [];
+  const moveCatalogNodeCalls: unknown[][] = [];
   const explorer = {
     expandedIds: new Set<string>(),
     toggleExpanded: () => undefined,
     placeWorkspaceNode: async () => undefined,
     loadBranch: async () => undefined,
-    moveSessionFolder: async (...args: unknown[]) => {
-      moveSessionFolderCalls.push(args);
-    },
-    assignSessionFolder: async (...args: unknown[]) => {
-      assignSessionFolderCalls.push(args);
+    moveCatalogNode: async (...args: unknown[]) => {
+      moveCatalogNodeCalls.push(args);
     },
   } as unknown as SessionResourceExplorerController;
-  return { explorer, moveSessionFolderCalls, assignSessionFolderCalls };
+  return { explorer, moveCatalogNodeCalls };
 }
 
 /** 按可见菜单标签定位并点击真实 button，走组件自己的 onClick 链路。 */
@@ -105,8 +100,7 @@ export function clickMenuButton(
 
 export interface OverlaysHarness {
   tree: ReactTestRenderer;
-  moveSessionFolderCalls: unknown[][];
-  assignSessionFolderCalls: unknown[][];
+  moveCatalogNodeCalls: unknown[][];
   statuses: string[];
   errors: string[];
 }
@@ -118,7 +112,7 @@ export async function renderFolderMenu(folderMenu: {
   parentNodeId: string | null;
   name: string;
 }): Promise<OverlaysHarness> {
-  const { explorer, moveSessionFolderCalls, assignSessionFolderCalls } = fakeExplorer();
+  const { explorer, moveCatalogNodeCalls } = fakeExplorer();
   const statuses: string[] = [];
   const errors: string[] = [];
   let tree!: ReactTestRenderer;
@@ -146,5 +140,5 @@ export async function renderFolderMenu(folderMenu: {
     );
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
   });
-  return { tree, moveSessionFolderCalls, assignSessionFolderCalls, statuses, errors };
+  return { tree, moveCatalogNodeCalls, statuses, errors };
 }

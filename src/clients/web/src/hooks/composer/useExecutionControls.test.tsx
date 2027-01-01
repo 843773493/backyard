@@ -29,6 +29,7 @@ test("执行状态通过共享实时订阅更新，控制失败从后端重新�
   let stream!: ReadableStreamDefaultController<Uint8Array>;
   let cancelled = 0;
   let failControl = true;
+  let failRead = false;
   let threadConfirmed = true;
   const requests: string[] = [];
   installGatewayFetch(({ path, method }) => {
@@ -38,6 +39,7 @@ test("执行状态通过共享实时订阅更新，控制失败从后端重新�
       cancel() { cancelled++; },
     }), { headers: { "Content-Type": "application/x-ndjson" } });
     expect(path).toBe("/api/v1/jobs/control");
+    if (method === "GET" && failRead) return apiErrorResponse(500, "本次读取失败");
     if (method === "POST" && failControl) return apiErrorResponse(503, "后端重启中");
     return apiSuccessResponse(method === "GET" ? snapshot : { ...snapshot, state: "running", can_resume: false });
   });
@@ -59,12 +61,26 @@ test("执行状态通过共享实时订阅更新，控制失败从后端重新�
   threadConfirmed = true;
   await act(async () => { await controls.control("resume"); });
   expect(controls.snapshot).toEqual(snapshot);
-  expect(controls.error).toContain("后端重启中");
+  expect(controls.command?.message).toContain("后端重启中");
   expect(requests.slice(-2)).toEqual(["POST /api/v1/jobs/control", "GET /api/v1/jobs/control"]);
+  failRead = true;
+  await act(async () => { await Promise.all([controls.refresh(), controls.refresh()]); });
+  expect(requests.filter(x => x === "GET /api/v1/jobs/control")).toHaveLength(2);
+  expect(controls.query?.message).toContain("本次读取失败");
+  expect(controls.command?.message).toContain("后端重启中");
+  failRead = false;
+  const retry = controls.query!.retry!;
+  await act(async () => { retry(); retry(); });
+  await until(() => !!controls.snapshot);
+  retry();
+  expect(controls.query).toBeUndefined();
+  expect(controls.command?.message).toContain("后端重启中");
+  expect(requests.filter(x => x === "GET /api/v1/jobs/control")).toHaveLength(3);
+  expect(requests.filter(x => x.startsWith("POST"))).toHaveLength(1);
   failControl = false;
   await act(async () => { await controls.control("resume"); });
   expect(controls.snapshot?.state).toBe("running");
-  expect(controls.error).toBe("");
+  expect(controls.command).toBeUndefined();
   await act(async () => { stream.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "control", id: null, data: snapshot }) + "\n")); });
   await until(() => controls.snapshot?.state === "paused");
   await act(async () => { renderer!.update(<Probe active={false} />); });
@@ -91,18 +107,18 @@ test("订阅被拒绝时明确显示原因且不能发送控制，重新激活�
     return null;
   }
   await act(async () => { renderer = create(<Probe active />); });
-  await until(() => controls.error.includes("当前无权观察执行"));
+  await until(() => controls.subscription?.message.includes("当前无权观察执行"));
   expect(controls.snapshot).toBeNull();
   await act(async () => { await controls.control("resume"); });
   expect(posts).toBe(0);
   await act(async () => { renderer!.update(<Probe active={false} />); });
-  expect(controls.error).toBe("");
+  expect(controls.subscription).toBeUndefined();
   authorized = true;
   await act(async () => { renderer!.update(<Probe active />); });
   await until(() => stream !== undefined);
   expect(controls.snapshot).toBeNull();
-  expect(controls.error).toBe("");
+  expect(controls.subscription).toBeUndefined();
   await act(async () => { stream!.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "control", id: null, data: snapshot }) + "\n")); });
   await until(() => controls.snapshot?.can_resume === true);
-  expect(controls.error).toBe("");
+  expect(controls.subscription).toBeUndefined();
 });

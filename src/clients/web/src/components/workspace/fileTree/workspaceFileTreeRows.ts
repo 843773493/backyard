@@ -113,6 +113,7 @@ export type WorkspaceFileTreeRow =
       key: string;
       kind: "node";
       node: WorkspaceFileNode;
+      segments?: WorkspaceFileNode[];
       depth: number;
       expanded: boolean;
     }
@@ -126,6 +127,7 @@ export type WorkspaceFileTreeRow =
     };
 
 interface BuildVisibleFileTreeRowsOptions {
+  compact?: boolean;
   directories: Readonly<Record<string, DirectoryCacheEntry>>;
   expandedPaths: ReadonlySet<string>;
   shortcuts: readonly FileTreeShortcut[];
@@ -140,7 +142,7 @@ interface BuildVisibleFileTreeRowsOptions {
 }
 
 export function buildVisibleFileTreeRows({
-  directories,
+  compact, directories,
   expandedPaths,
   shortcuts,
   searchQuery,
@@ -218,17 +220,20 @@ export function buildVisibleFileTreeRows({
       return;
     }
     for (const node of visibleItems) {
-      const expanded = isExpandableFileTreeNode(node) && expandedPaths.has(node.path);
-      rows.push({
-        key: `node:${node.path}`,
-        kind: "node",
-        node,
-        depth,
-        expanded,
-      });
-      if (expanded) {
-        appendDirectory(node.path, depth + 1);
+      let last = node;
+      let segments: WorkspaceFileNode[] | undefined;
+      while (compact && !nodeMatchesSearch && last.kind === "directory" && expandedPaths.has(last.path)) {
+        const listing = directories[last.path];
+        if (!listing || listing.loading || listing.error || listing.truncated || listing.nextCursor
+          || listing.directoryRevision === null || listing.items.length !== 1) break;
+        const child = listing.items[0];
+        if (child.kind !== "directory" || child.path.slice(0, child.path.lastIndexOf("/")) !== last.path) break;
+        (segments ??= [node]).push(child);
+        last = child;
       }
+      const expanded = isExpandableFileTreeNode(last) && expandedPaths.has(last.path);
+      rows.push({ key: `node:${node.path}`, kind: "node", node: last, depth, expanded, segments });
+      if (expanded) appendDirectory(last.path, depth + 1);
     }
     if (directory.nextCursor) {
       rows.push({

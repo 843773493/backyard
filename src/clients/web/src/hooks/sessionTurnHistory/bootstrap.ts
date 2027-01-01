@@ -1,13 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, type MutableRefObject } from "react";
 import { HttpRequestError, isTransientNetworkError } from "../../api/http";
-import { getSessionTurnBootstrap } from "../../api/session/sessionTurnHistory";
-import { listThreadPendingRequests } from "../../pendingRequestsApi";
+import { getSessionTurnBootstrap, historyReadSignal } from "../../api/session/sessionTurnHistory";
+import { pendingSnapshotReader } from "../session/useSessionExecutionSnapshot";
 import { cloneMaps } from "../../state/appStateMaps";
 import { mergeThreadSelection, replaceSessionMetadata } from "../../state/session/sessions";
 import {
   syncActiveJobConversation,
   writePendingList,
-  writePendingSnapshot,
 } from "../../state/conversations";
 import {
   applyTurnBootstrap,
@@ -25,7 +24,6 @@ import type { InitialHistoryAnchor } from "./page";
 
 const PARTIAL_BOOTSTRAP_POLL_BASE_DELAY_MS = 250;
 const PARTIAL_BOOTSTRAP_POLL_MAX_DELAY_MS = 2_000;
-const TRANSIENT_BOOTSTRAP_RETRY_LIMIT = 5;
 
 function threadRecoveryFailure(error: unknown): string | null {
   if (!(error instanceof HttpRequestError) || !error.detail || typeof error.detail !== "object") return null;
@@ -83,7 +81,7 @@ export function useTurnBootstrap({
   generationRef: MutableRefObject<number>;
   invalidatedTurnIdsRef: MutableRefObject<Set<string>>;
   setState: SetAppState;
-  loadInitialTurns: (latestTurnId?: string, readingAnchor?: InitialHistoryAnchor) => Promise<void>;
+  loadInitialTurns: (readingAnchor?: InitialHistoryAnchor, signal?: AbortSignal) => Promise<void>;
 }): void {
   const bootstrapAbortRef = useRef<AbortController | null>(null);
   const lastProjectionEpochRef = useRef<number | null>(null);
@@ -157,6 +155,7 @@ export function useTurnBootstrap({
     let initialHistoryIdentity: string | null = null;
     let initialHistoryLoad: Promise<void> | undefined;
     let pendingSnapshotIdentity: string | null = null;
+    const confirmPending = pendingSnapshotReader(apiPort, workspaceId, sessionId, threadId, sessionCacheKey, controller.signal, setState);
 
     setState((previous) => {
       // 显式刷新/重载必须丢弃旧的上下文窗口。旧窗口中的 Turn 可能已经
@@ -206,13 +205,15 @@ export function useTurnBootstrap({
       };
     });
 
+    const readSignal = historyReadSignal(controller.signal);
     const requestBootstrap = async (pollAttempt: number, suppliedBootstrap?: Promise<SessionTurnBootstrap>): Promise<void> => {
       try {
+        readSignal.throwIfAborted();
         const bootstrap = await (suppliedBootstrap ?? getSessionTurnBootstrap(
           apiPort,
           sessionId,
           workspaceId,
-          controller.signal,
+          readSignal,
           threadId,
         ));
         if (controller.signal.aborted || generationRef.current !== targetGeneration) return;
@@ -313,49 +314,7 @@ export function useTurnBootstrap({
         ].join(":");
         if (nextPendingIdentity !== pendingSnapshotIdentity) {
           pendingSnapshotIdentity = nextPendingIdentity;
-          void listThreadPendingRequests(
-            apiPort,
-            sessionId,
-            workspaceId,
-            controller.signal,
-            threadId,
-          ).then((snapshot) => {
-            if (
-              controller.signal.aborted
-              || generationRef.current !== targetGeneration
-            ) {
-              return;
-            }
-            setState((previous) => {
-              if (
-                previous.currentSession?.session_id !== sessionId
-                || (
-                  workspaceId
-                  && previous.currentSessionWorkspaceId !== workspaceId
-                )
-              ) {
-                return previous;
-              }
-              const next = cloneMaps(previous);
-              writePendingSnapshot(
-                next.pendingConversations,
-                next.activeJobIdsByThreadScope,
-                snapshot,
-                sessionCacheKey,
-                next.pendingQueueVersions,
-              );
-              return next;
-            });
-          }).catch((error: unknown) => {
-            if (controller.signal.aborted) return;
-            const message = isTransientNetworkError(error)
-              ? "本地服务连接暂时变化，已保留当前队列并自动重试"
-              : errorMessage(error);
-            setState((previous) => ({
-              ...previous,
-              status: `加载待处理消息失败: ${message}`,
-            }));
-          });
+          void confirmPending();
         }
         if (
           (shouldLoadInitialHistory || reconcilingWindow) && !reuseWindow
@@ -376,14 +335,14 @@ export function useTurnBootstrap({
             initialHistoryIdentity = initialHistoryRequestIdentity;
             const cachedAnchor = reconcilingWindow && cachedTimeline.hasAfter
               ? cachedTimeline.bodyWindowTurnIds?.[0] ?? cachedTimeline.orderedTurnIds[0] : undefined;
-            initialHistoryLoad = loadInitialTurns(bootstrap.latest_turn?.turn_id,
-              readingAnchor ?? (cachedAnchor ? { anchor_turn_id: cachedAnchor } : undefined),
+            initialHistoryLoad = loadInitialTurns(
+              readingAnchor ?? (cachedAnchor ? { anchor_turn_id: cachedAnchor } : undefined), readSignal,
             ).catch((error: unknown) => {
               if (controller.signal.aborted || generationRef.current !== targetGeneration) {
                 return;
               }
               const message = isTransientNetworkError(error)
-                ? "本地服务连接暂时变化，历史内容已保留并自动重试"
+                ? "本地服务连接暂时变化，已保留历史内容，请重新同步"
                 : errorMessage(error);
               setState((previous) => ({
                 ...previous,
@@ -407,17 +366,6 @@ export function useTurnBootstrap({
         }
       } catch (error: unknown) {
         if (controller.signal.aborted || generationRef.current !== targetGeneration) return;
-        if (isTransientNetworkError(error) && pollAttempt < TRANSIENT_BOOTSTRAP_RETRY_LIMIT) {
-          pollTimer = globalThis.setTimeout(() => {
-            pollTimer = null;
-            void requestBootstrap(pollAttempt + 1);
-          }, partialBootstrapPollDelay(pollAttempt));
-          setState((previous) => ({
-            ...previous,
-            status: "会话连接暂时变化，正在有限重试并保留当前内容",
-          }));
-          return;
-        }
         const message = errorMessage(error);
         const recoveryFailure = threadRecoveryFailure(error);
         setState((previous) => {
@@ -432,8 +380,8 @@ export function useTurnBootstrap({
                 ...timeline,
                 loadingBefore: false,
                 loadingAfter: false,
-                error: recoveryFailure ? null : timeline.restoredFromCache || reconcilingWindow || checkingCurrentWindow ? message : null,
-                recoveryError: recoveryFailure ?? timeline.recoveryError,
+                error: recoveryFailure ? null : message,
+                recoveryError: recoveryFailure,
               }
             : {
                 ...failTurnTimeline(
@@ -443,7 +391,7 @@ export function useTurnBootstrap({
                     ? "会话服务暂时不可用，请稍后重试"
                     : message,
                 ),
-                recoveryError: recoveryFailure ?? timeline.recoveryError,
+                recoveryError: recoveryFailure,
               };
           return {
             ...previous,

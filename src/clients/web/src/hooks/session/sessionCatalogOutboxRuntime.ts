@@ -2,6 +2,7 @@ import { createSnapshotReadCoordinator, assertMinimumVersion } from "../../../..
 import { observeSessionCatalogChanges } from "../sessionEventStream/sessionCatalogObservation";
 import { readWorkspaceObservationState, subscribeWorkspaceObservation } from "../workspace/workspaceObservationLifecycle";
 import { gatewayWorkspaceKey, gatewayWorkspaceOwner } from "../../api/workspaceIdentity";
+import { ObservationInvalidatedError } from "../../api/stream/sharedObservation";
 import { HttpRequestError } from "../../api/http";
 import {
   fetchSessionCatalogSnapshot,
@@ -406,7 +407,11 @@ export function createSessionCatalogOutboxRuntime(
     const onError = (error: unknown) => {
       if (signal.aborted) return;
       controller.abort(error);
-      reportReconciliationError(runtimeDriver, error);
+      // 连接撤下会结束目录观察，没有待结算操作时不产生另一条对账失败。
+      if (!(error instanceof ObservationInvalidatedError)
+        || runtimeDriver.driver.current().operations.some(operation => !catalogOutboxOperationIsTerminal(operation))) {
+        reportReconciliationError(runtimeDriver, error);
+      }
       for (const listener of listeners) listener();
     };
     void (options.observeChanges ?? observeSessionCatalogChanges)(options.apiPort, runtimeDriver.workspaceTarget, {
@@ -655,14 +660,18 @@ export function createSessionCatalogOutboxRuntime(
   ) => {
     const handle = await openWorkspace(workspaceTarget);
     const operationId = createSessionCatalogOperationId();
-    const targetOperations = intent.targetNodeId
-      ? orderedCatalogOutboxOperations(handle.driver.current())
-        .filter((operation) => operation.target_node_id === intent.targetNodeId
-          && !catalogOutboxOperationIsTerminal(operation))
-      : [];
-    const pendingTarget = targetOperations[targetOperations.length - 1];
+    const targets = new Set(intent.placement?.sources.map(item => item.node_id));
+    if (intent.targetNodeId) targets.add(intent.targetNodeId);
     const dependsOn = new Set(intentOptions.dependsOn ?? []);
-    if (pendingTarget) dependsOn.add(pendingTarget.client_operation_id);
+    for (const operation of orderedCatalogOutboxOperations(handle.driver.current()).reverse()) {
+      if (!targets.size) break;
+      if (catalogOutboxOperationIsTerminal(operation)) continue;
+      const keys = operation.placement?.sources.map(source => source.node_id)
+        ?? (operation.target_node_id ? [operation.target_node_id] : []);
+      for (const key of keys) {
+        if (targets.delete(key)) dependsOn.add(operation.client_operation_id);
+      }
+    }
     if (intent.parentCreatedByOperationId) {
       dependsOn.add(intent.parentCreatedByOperationId);
     }

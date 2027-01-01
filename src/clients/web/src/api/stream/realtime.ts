@@ -1,4 +1,6 @@
-import { sharedObservation } from "./sharedObservation";
+import { errorMessage } from "../../utils/errorMessage";
+import { RealtimeConnectionExhaustedError, RealtimeProtocolError } from "../../../../../shared/realtime.js";
+import { ObservationInvalidatedError, sharedObservation } from "./sharedObservation";
 import { admitConnection, onConnectionInvalidated, requestConnection, type ConnectionTarget } from "../gateway/connectionDirectory";
 import { consumeRealtimeEvents, REALTIME_IDLE_TIMEOUT_MS, type ConsumeRealtimeEventsOptions, type RealtimeSubscription } from "../../../../../shared/realtime.js";
 import {
@@ -33,7 +35,31 @@ export type RealtimeSubscriptionOptions = ConsumeRealtimeEventsOptions & {
   allowEnd?: boolean | (() => boolean);
 };
 /** 连接重试已由统一入口结清，业务层不能再叠加传输重试。 */
-export { RealtimeConnectionExhaustedError } from "../../../../../shared/realtime.js";
+export { RealtimeConnectionExhaustedError };
+
+export interface ObservationFailure {
+  id: string;
+  message: string;
+  category: "denied" | "protocol" | "exhausted" | "capacity" | "stopped";
+  diagnostic?: string;
+  retry?: () => void;
+  recovering?: boolean;
+}
+
+let occurrence = 0;
+/** 一次停止只产生一个发生身份。请求编号用于诊断，不决定合并或重试。 */
+export function observationFailure(error: unknown, retry?: () => void): ObservationFailure {
+  const reason = error instanceof RealtimeConnectionExhaustedError ? error.cause : error;
+  const origin = reason instanceof RealtimeDisconnectedError ? reason.cause ?? reason : reason;
+  const http = origin instanceof HttpRequestError || origin instanceof RealtimeTransportError ? origin : undefined;
+  const category = error instanceof RealtimeConnectionExhaustedError ? "exhausted"
+    : error instanceof ObservationInvalidatedError || http && [401, 403].includes(http.status) ? "denied"
+    : error instanceof RealtimeProtocolError ? "protocol" : "stopped";
+  const diagnostic = [http?.status, http?.path, http?.requestId && "request_id=" + http.requestId,
+    origin && origin !== error ? errorMessage(origin) : null].filter(Boolean).join(" · ");
+  return { id: "sync-" + ++occurrence, category, message: errorMessage(error), diagnostic: diagnostic || undefined,
+    retry: category === "denied" || category === "protocol" || http && [400, 404, 405, 422].includes(http.status) ? undefined : retry };
+}
 
 /** 唯一的浏览器事件订阅入口；重连重新调用 request，领域 owner 提供自己的最新游标。 */
 export async function consumeRealtimeSubscription(
@@ -64,10 +90,11 @@ export async function consumeRealtimeSubscription(
         const abort = () => controller.abort(options.signal?.reason);
         options.signal?.addEventListener("abort", abort, { once: true });
         let tokenPromise: Promise<string> | undefined;
+        let releaseRoute: (() => void) | undefined;
         try {
           const target = requestConnection(new Headers(subscription.headers), options.target);
-          const releaseRoute = target?.gateway_connection_id
-            ? onConnectionInvalidated(port, target, () => controller.abort(new Error("实时观察目标或授权已变化")), { read: true })
+          releaseRoute = target?.gateway_connection_id
+            ? onConnectionInvalidated(port, target, () => controller.abort(new ObservationInvalidatedError()), { read: true })
             : undefined;
           response = await withWorkspaceStartup(port, subscription.path, true,
             subscription.headers, controller.signal, async () => {
@@ -99,15 +126,17 @@ export async function consumeRealtimeSubscription(
                 opened.headers.get("X-Backyard-Error-Context"),
                 { body: body.diagnostic },
               );
-            }).finally(releaseRoute);
+            });
           controller.signal.throwIfAborted();
           options.onConnected?.(response.headers);
           markEstablished();
           consumed = true;
           await consumeRealtimeEvents(response, {
             ...options,
+            signal: controller.signal,
             idleTimeoutMs,
           });
+          controller.signal.throwIfAborted();
           const allowEnd = typeof options.allowEnd === "function"
             ? options.allowEnd()
             : options.allowEnd;
@@ -118,6 +147,7 @@ export async function consumeRealtimeSubscription(
           return;
         } catch (failure) {
           if (options.signal?.aborted) return;
+          controller.signal.throwIfAborted();
           // 成功响应后的普通异常来自领域消费；即使文案像网络错误，也应原样交付。
           const transportFailure = !response?.ok
             || failure instanceof RealtimeTransportError
@@ -151,6 +181,7 @@ export async function consumeRealtimeSubscription(
           }
           throw error;
         } finally {
+          releaseRoute?.();
           options.signal?.removeEventListener("abort", abort);
           controller.abort();
           if (!consumed && response?.events && !response.events.locked) await response.events.cancel();

@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { expect, spyOn, test } from "bun:test";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import { ObservationInvalidatedError } from "../../api/stream/sharedObservation";
 import { HttpRequestError } from "../../api/http";
 import * as sessions from "../../api/session/sessions";
 import { mergeThreadSelection } from "../../state/session/sessions";
@@ -90,6 +91,15 @@ test("精确 Thread 仅接受当前观察的有效版本，旧动作不能借新
     expect(observations).toHaveLength(3);
     act(() => observations[2]!.frame(next));
     expect(value.accessDenied).toBe(false);
+    await act(async () => observations[2]!.fail(new ObservationInvalidatedError()));
+    act(() => {
+      value.denyAccess(new ObservationInvalidatedError());
+      observations[2]!.frame(next);
+    });
+    expect(value.accessDenied).toBe(true);
+    expect(value.connection?.status).toBe("denied");
+    expect(() => value.requireAction("archive")).toThrow();
+    expect(errors).toHaveLength(2);
   } finally {
     act(() => renderer?.unmount());
     observe.mockRestore();

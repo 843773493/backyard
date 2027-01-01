@@ -1,4 +1,4 @@
-import type { WorkspaceFileReferencesDTO, WorkspaceFileReferenceTargetDTO, WorkspaceFileRelocationRequest, WorkspaceFileRootsDTO } from "@backyard/protocol/json/workspace/v2/public";
+import type { WorkspaceFilePlacement, WorkspaceFilePlacementPreview, WorkspaceFileReferencesDTO, WorkspaceFileReferenceTargetDTO, WorkspaceFileRelocationRequest, WorkspaceFileRootsDTO } from "@backyard/protocol/json/workspace/v2/public";
 import type {
   APIResponse,
   FileTreeShortcut,
@@ -155,6 +155,23 @@ export async function pasteWorkspaceFileEntries(
       body: JSON.stringify(payload),
     },
   ));
+}
+
+export async function previewWorkspaceFilePlacements(
+  port: number, workspaceId: string, items: WorkspaceFilePlacement[], signal?: AbortSignal,
+): Promise<WorkspaceFilePlacementPreview["items"]> {
+  assertBatchWithinLimit(items.length, "整理文件");
+  const result = unwrapApiData(await requestJson<APIResponse<WorkspaceFilePlacementPreview>>(
+    port, "/api/v1/workspace/files/placements/preview", {
+      method: "POST", headers: workspaceHeader(workspaceId), body: JSON.stringify({ items }),
+      timeoutMs: BULK_FILE_OPERATION_TIMEOUT_MS, signal,
+    },
+  ));
+  if (items.length !== result.items.length || items.some((item, index) =>
+    result.items[index].source_path !== item.source_path || !result.items[index].source_version)) {
+    throw new Error("文件预检与原始来源不一致");
+  }
+  return result.items;
 }
 
 export async function copyWorkspaceFileEntry(

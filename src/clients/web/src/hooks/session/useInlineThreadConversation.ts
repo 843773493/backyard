@@ -121,7 +121,7 @@ export function useInlineThreadConversation({
       return next === prior ? prior : { ...prior, ...next };
     });
   }, [update]);
-  const { read, cancelRead, loadProcessDetails, retainExecutionBodies, reportHistoryError, retainProcess, stream } = useInlineTurnHistory({
+  const { read, cancelRead, loadProcessDetails, retainExecutionBodies, reportHistoryError, retainProcess, streams, streamFailure } = useInlineTurnHistory({
     apiPort, enabled, workspaceId, sessionId, threadId, key, view, reportTurnId, reportKey, selectionToken,
     selectionTokenRef, activeKeyRef, latestRef, update: updateHistory, onReportRead,
   });
@@ -202,7 +202,7 @@ export function useInlineThreadConversation({
 
   return {
     selectedThread, selectionIntent, snapshot, submitBlocked, retainExecutionBodies, reportHistoryError, loadProcessDetails, retainProcess,
-    media, stream,
+    media, streams, streamFailure,
     owner: sessionId && threadId ? { sessionId, threadId } : null,
     submissionRecovery: enabled && workspaceId && sessionId && threadId
       ? { port: apiPort, owner: { workspaceKey: workspaceId, sessionId, threadId },

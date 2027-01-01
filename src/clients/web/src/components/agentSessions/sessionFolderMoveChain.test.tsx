@@ -34,7 +34,7 @@ describe("会话分组「复制 URI → 移至剪贴板指定的分组」真实�
     await clickMenuButton(target.tree, "移至剪贴板指定的分组");
 
     expect(target.errors).toEqual([]);
-    expect(target.moveSessionFolderCalls).toEqual([
+    expect(target.moveCatalogNodeCalls).toEqual([
       [workspaceId, TARGET_FOLDER_ID, FOLDER_ID, null],
     ]);
     expect(target.statuses).toEqual(["分组 目标文件夹 的移动变更已保存本地，等待提交"]);
@@ -48,7 +48,7 @@ describe("会话分组「复制 URI → 移至剪贴板指定的分组」真实�
         workspaceId, folderId: TARGET_FOLDER_ID, parentNodeId: null, name: "目标文件夹",
       });
       await clickMenuButton(target.tree, "移至剪贴板指定的分组");
-      expect(target.moveSessionFolderCalls).toEqual([]);
+      expect(target.moveCatalogNodeCalls).toEqual([]);
       expect(target.errors).toHaveLength(1);
     },
   );

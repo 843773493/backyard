@@ -37,6 +37,7 @@ function delayRetry(ms, done) {
 
 // 同一入口只保留一份物理退避。观察者自己保留单项失败次数和游标。
 class ConnectionRecovery {
+  generation = 0;
   observers = 0;
   attempt = 0;
   waiting = new Set();
@@ -46,6 +47,7 @@ class ConnectionRecovery {
 
   disconnected() {
     if (this.resume) return;
+    this.generation++;
     if (this.establishedAt !== undefined && performance.now() - this.establishedAt >= 30_000)
       this.attempt = 0;
     this.establishedAt = undefined;
@@ -85,8 +87,9 @@ export async function runWithRealtimeReconnect(operation, signal, { retryLimit =
         await recovery.wait(signal);
         continue;
       }
-      let establishedAt;
+      let establishedAt, generation = recovery?.generation;
       const sent = () => {
+        generation = recovery?.generation;
         if (retryPending) attempt++;
         retryPending = false;
       };
@@ -98,9 +101,10 @@ export async function runWithRealtimeReconnect(operation, signal, { retryLimit =
         const disconnection = error instanceof RealtimeDisconnectedError;
         if (!disconnection && !(error instanceof RealtimeTransportError && isTemporaryRealtimeStatus(error.status)))
           throw error;
+        // 父连接换代后的旧 reader 可能直到退避结束才报错。等待不算稳定运行，也不另扣一次。
+        if (recovery && (error.parentDisconnected || generation !== recovery.generation)) continue;
         if ((!disconnection || error.stableWindowEligible) && establishedAt !== undefined
           && performance.now() - establishedAt >= 30_000) attempt = 0;
-        if (recovery && error.parentDisconnected) continue;
         if (attempt >= retryLimit) throw new RealtimeConnectionExhaustedError(
           "实时订阅连续重连失败，已停止重试", { cause: error });
         retryPending = true;

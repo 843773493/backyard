@@ -73,13 +73,14 @@ workspaceContext.subscribe(() => {
 });
 
 /** 各管理视图只保存自己的展示选择；原 Gateway 仍持有路由和安装事实。 */
-export function managementGateway(scope: ManagementScope, explicitGatewayId?: string): ManagementTarget {
+export function managementGateway(scope: ManagementScope, explicitGatewayId?: string,
+  remembered?: Pick<ManagementTarget, 'gateway_id' | 'gateway_connection_id'>): ManagementTarget {
   const entry = workspaceContext.getSnapshot().gatewayId;
   if (!entry) throw new Error(t('workbench.managementTarget.gatewayNotReady'));
   const selection = selections.get(scope);
   if (selection && selection.entryGatewayId === entry && (!explicitGatewayId || selection.target.gateway_id === explicitGatewayId)) return { ...selection.target };
-  const id = explicitGatewayId ?? entry;
-  return { gateway_id: id, name: id === entry ? t('workbench.managementTarget.local') : id, connection_kind: id === entry ? 'local' : 'remote_gateway' };
+  const id = explicitGatewayId ?? remembered?.gateway_id ?? entry;
+  return { ...(!explicitGatewayId && remembered), gateway_id: id, name: id === entry ? t('workbench.managementTarget.local') : id, connection_kind: id === entry ? 'local' : 'remote_gateway' };
 }
 
 function workspaceSelectionKey(entry: string, scope: ManagementScope, target: Pick<ManagementTarget, 'gateway_id' | 'gateway_connection_id'>): string {

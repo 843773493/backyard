@@ -18,6 +18,7 @@ import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
 import { PluginRuntimeStatusDTO } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import { McpConnectionState } from '../../upstream/src/vs/workbench/contrib/mcp/common/mcpTypes.js';
 import { CancellationError } from '../../upstream/src/vs/base/common/errors.js';
+import { ObservationInvalidatedError } from '../../../web/src/api/stream/sharedObservation.js';
 import { HttpRequestError } from '../../../web/src/api/http.js';
 import { errorDiagnostic, isErrorReported, ReportedError } from '../../../web/src/utils/errorMessage.js';
 
@@ -49,6 +50,24 @@ beforeEach(() => { mocks = installMocks(); });
 afterEach(() => {
   catalogs.splice(0).forEach(catalog => catalog.dispose());
   Object.values(mocks).forEach(mock => mock.mockRestore());
+});
+
+test('目录失效通知不能自行重开，撤下旧数据并在显式刷新成功后恢复一次', async () => {
+  const watch = spyOn(api, 'watchMcpCatalog').mockRejectedValueOnce(new ObservationInvalidatedError())
+    .mockImplementation(async (_port, _owner, signal) => {
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+    });
+  try {
+    const catalog = create(target, () => catalog.observe(true));
+    await catalog.refresh();
+    await Promise.resolve();
+    expect(watch).toHaveBeenCalledTimes(1);
+    expect(catalog.snapshot.error).toBeInstanceOf(ObservationInvalidatedError);
+    expect(catalog.server('secure')).toBeUndefined();
+    await catalog.refresh({ refresh: true });
+    expect(watch).toHaveBeenCalledTimes(2);
+    expect(catalog.server('secure')).toEqual(server);
+  } finally { watch.mockRestore(); }
 });
 
 for (const replaced of [true, false]) test(`重新连接等待原断开回执与目录收敛，注册替换=${replaced}`, async () => {

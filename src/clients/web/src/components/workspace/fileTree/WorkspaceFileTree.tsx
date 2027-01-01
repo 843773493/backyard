@@ -1,5 +1,11 @@
+import { useCompactFolders } from "./FileTreePreferences";
+import TreeNameInput from "../../overlays/TreeNameInput";
+import { useResourceTreeSelection, useTreeUndo } from "../../../hooks/useResourceTreeSelection";
+import { beginTreeDrag, endTreeDrag, treeDrag, TREE_DRAG } from "../../../hooks/treeDrag";
+import { cancelFileCut, currentCut, observeFileClipboard, qualifyFileUri } from "./fileClipboard";
+import { useSyncExternalStore } from "react";
+import { showTreeDragCount, useTreeDrop } from "../../../hooks/useTreeDrop";
 import PanelFeedback from '../../feedback/PanelFeedback.js';
-import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import {
   useCallback,
   useEffect,
@@ -151,6 +157,18 @@ export default function WorkspaceFileTree({
   } | null>(null);
   const roots = rootResult?.port === port && rootResult.workspaceId === workspaceId ? rootResult.value : null;
   const treeRef = useRef<HTMLDivElement>(null);
+  const internalDrop = useTreeDrop();
+  const [highlight, setHighlight] = useState<string>();
+  const [announcement, announce] = useState<string>();
+  const cut = useSyncExternalStore(observeFileClipboard, currentCut, () => undefined);
+  const clearInternalDrop = () => { internalDrop.clear(); setHighlight(undefined); announce(undefined); };
+  useEffect(() => {
+    const document = treeRef.current?.ownerDocument;
+    document?.addEventListener("dragend", clearInternalDrop, true);
+    return () => document?.removeEventListener("dragend", clearInternalDrop, true);
+  }, []);
+  const { compact, toggleCompact } = useCompactFolders();
+  const [editing, setEditing] = useState<string>();
   const [rootsError, setRootsError] = useState<string | null>(null);
   const [rootsReloadNonce, setRootsReloadNonce] = useState(0);
   const ROOT_PATH = roots?.workspace_uri ?? "";
@@ -430,7 +448,7 @@ export default function WorkspaceFileTree({
     return () => { abortAllDirectoryRequests(); };
   }, [abortAllDirectoryRequests, commitExpandedPaths, resetDirectories, workspaceId, roots]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     // 首开和切回均由浅观察登记后的首帧按组读取，避免先读再取消。
     activeRef.current = active;
     if (!active) {
@@ -446,6 +464,7 @@ export default function WorkspaceFileTree({
         return next;
       });
     }
+    return () => { activeRef.current = false; };
   }, [abortAllDirectoryRequests, active, updateDirectories]);
 
   const [locatedReveal, setLocatedReveal] = useState<WorkspaceFileTreeReveal>();
@@ -522,6 +541,17 @@ export default function WorkspaceFileTree({
     port,
     workspaceId,
     referenceForTreePath: referenceForPath,
+    selectionFor: path => {
+      const rows = selection.snapshot(path);
+      if (!rows[0]) return {};
+      return {
+        check: () => {
+          if (!activeRef.current || rows.some(row => liveRows.current.get(row.key) !== row.node)) throw new Error(t("tree.changed"));
+        },
+        sources: rows.map(({ node }) => ({ uri: node.path, kind: node.kind, label: node.name })),
+        selected: selection.selected.has(path), toggle: () => selection.select(path, "toggle"),
+      };
+    },
     reconcileDirectories,
     acceptSnapshots,
     directoryVersion,
@@ -533,6 +563,9 @@ export default function WorkspaceFileTree({
     },
     loadDirectory,
     onStatusChange,
+  });
+  useTreeUndo(treeRef, () => {
+    if (active && menu.batch.canUndo) menu.runContextAction(t("tree.undoFile"), menu.batch.undo);
   });
   const contextMenuProps = showFileTreeMenu ? menu.rowProps : () => ({});
 
@@ -548,81 +581,13 @@ export default function WorkspaceFileTree({
     toggleDirectory(node.path, referenceForPath(node.path));
   };
 
-  // 搜索时扁平行构建和递归 DOM 渲染共用匹配缓存，避免分别深搜相同的已加载目录。
+  // 普通和虚拟列表共用可见逻辑行，不重复遍历目录。
   const nodeMatchesSearch = useMemo(
     () => !searchWorkspace && searchQuery.trim()
       ? createFileTreeSearchMatcher(directories, searchQuery)
       : undefined,
     [directories, searchQuery, searchWorkspace],
   );
-
-  const renderDirectory = (path: string, depth: number) => {
-    const directory = directories[path];
-    if (!directory || (directory.loading && directory.items.length === 0)) {
-      return (
-        <div className="files-tree-item files-tree-loading" style={{ paddingLeft: `${22 + depth * 14}px` }}>
-          <span className="file-icon">◇</span>
-          <span className="file-label">{t("fileTree.row.loading")}</span>
-        </div>
-      );
-    }
-
-    if (directory.error) {
-      return (
-        <div className="files-tree-error bkyd-error-notice" role="alert" style={{ marginLeft: `${22 + depth * 14}px` }}>
-          <span className="failure-summary">{failureSummary(directory.error)}</span>
-          <button type="button" className="button-with-icon bkyd-error-action" onClick={() => void loadDirectory(path)}>
-            {t("fileTree.retry")}
-          </button>
-        </div>
-      );
-    }
-
-    const visibleItems = nodeMatchesSearch
-      ? directory.items.filter(nodeMatchesSearch)
-      : directory.items;
-
-    if (directory.items.length === 0) {
-      return (
-        <div className="files-tree-item muted" style={{ paddingLeft: `${22 + depth * 14}px` }}>
-          <span className="file-icon">◇</span>
-          <span className="file-label">{t("fileTree.row.empty")}</span>
-        </div>
-      );
-    }
-
-    if (visibleItems.length === 0) {
-      return (
-        <div className="files-tree-item muted" style={{ paddingLeft: `${22 + depth * 14}px` }}>
-          <span className="file-icon">◇</span>
-          <span className="file-label">{t("fileTree.row.noMatches")}</span>
-        </div>
-      );
-    }
-
-    return (
-      <>
-        {visibleItems.map((node) => renderNode(node, depth))}
-        {directory.nextCursor ? (
-          <button
-            type="button"
-            className="files-tree-load-more"
-            style={{ marginLeft: `${22 + depth * 14}px` }}
-            disabled={directory.loading}
-            onClick={() => void loadDirectory(path, false, true)}
-          >
-            {directory.loading
-              ? t("fileTree.row.loadingNextPage")
-              : t("fileTree.row.loadMore", directory.items.length)}
-          </button>
-        ) : directory.truncated ? (
-          <div className="files-tree-note" style={{ marginLeft: `${22 + depth * 14}px` }}>
-            {t("fileTree.row.truncated")}
-          </div>
-        ) : null}
-      </>
-    );
-  };
 
   const dropTarget = useCallback((hit: Element) => {
     const tree = treeRef.current;
@@ -638,14 +603,55 @@ export default function WorkspaceFileTree({
   useLayoutEffect(() => {
     if (active && treeRef.current && roots) return registerFileDropTarget?.(treeRef.current, hit => !!dropTarget(hit));
   }, [active, roots, dropTarget, registerFileDropTarget]);
-  const allowFileDrop = (event: ReactDragEvent) => {
+  const handleTreeDrag = (event: ReactDragEvent<HTMLElement>, dropping: boolean) => {
+    const { dataTransfer, currentTarget } = event;
+    if (!dataTransfer.types.includes(TREE_DRAG)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    const drag = treeDrag(currentTarget.ownerDocument, dataTransfer, dropping);
+    const target = dropTarget(event.target as Element);
+    const copy = /Mac|iPhone|iPad/.test(navigator.platform) ? event.altKey : event.ctrlKey;
+    const previous = previousDrop.current;
+    const valid = drag && drag.type === "files" && drag.workspaceId === workspaceId && target
+      && drag.resources.every(item => resourceFileRootUri(item.path) === resourceFileRootUri(target.directory)
+        && !isTreePathInside(target.directory, item.path) && ["directory", "file"].includes(item.kind));
+    if (!dropping) {
+      announce(drag ? t("tree.drag", drag.resources.length,
+        t(valid ? copy ? "fileTree.menu.copy" : "tree.inside" : "tree.invalid")) : undefined);
+      previousDrop.current = valid ? target : undefined;
+      dataTransfer.dropEffect = valid ? copy ? "copy" : "move" : "none";
+      if (valid && target) {
+        setHighlight(target.directory);
+        internalDrop.over(event, target.directory,
+          target.snapshot?.directoryRevision && !expandedPaths.has(target.directory) ? target.directory : undefined);
+      } else { internalDrop.leave(); setHighlight(undefined); }
+      return true;
+    }
+    previousDrop.current = undefined;
+    clearInternalDrop();
+    endTreeDrag();
+    if (!valid || !target || !drag || previous?.row !== target.row || target.roots !== previous.roots
+      || previous.snapshot !== target.snapshot || previous.directory !== target.directory
+      || !internalDropHit(target.row, event)) {
+      onStatusChange(t("fileTree.status.invalidDrop"));
+      return true;
+    }
+    menu.runContextAction(t("fileTree.menu.pasteFailed"), () => menu.batch.place(
+      drag.resources.map(item => ({ ...item, uri: item.path })), copy ? "copy" : "move", target.directory));
+    return true;
+  };
+  const internalDropHit = (element: HTMLElement, event: ReactDragEvent) =>
+    element.contains((element.getRootNode() as Document | ShadowRoot).elementFromPoint(event.clientX, event.clientY));
+  const allowFileDrop = (event: ReactDragEvent<HTMLElement>) => {
+    if (handleTreeDrag(event, false)) return;
     previousDrop.current = event.dataTransfer.types.includes("Files") ? dropTarget(event.target as Element) : undefined;
     if (!previousDrop.current) return;
     event.preventDefault();
     event.stopPropagation();
     event.dataTransfer.dropEffect = "copy";
   };
-  const dropFiles = (event: ReactDragEvent) => {
+  const dropFiles = (event: ReactDragEvent<HTMLElement>) => {
+    if (handleTreeDrag(event, true)) return;
     const previous = previousDrop.current;
     previousDrop.current = undefined;
     if (!event.dataTransfer.types.includes("Files")) return;
@@ -653,7 +659,7 @@ export default function WorkspaceFileTree({
     event.stopPropagation();
     const current = dropTarget(event.target as Element);
     const files = Array.from(event.dataTransfer.files);
-    if (!current || current.row !== previous?.row || current.directory !== previous.directory ||
+    if (!current || !internalDropHit(current.row, event) || current.row !== previous?.row || current.directory !== previous.directory ||
         current.roots !== previous.roots || current.snapshot !== previous.snapshot || !files.length) {
       onStatusChange(t("fileTree.status.invalidDrop"));
       return;
@@ -669,8 +675,16 @@ export default function WorkspaceFileTree({
     node: WorkspaceFileNode,
     depth: number,
     expanded: boolean,
+    segment?: "first" | "next",
   ) => {
     const isDirectory = isExpandableFileTreeNode(node);
+    if (editing === node.path && treeRef.current) {
+      const source = treeRef.current;
+      return <TreeNameInput name={node.name} close={() => setEditing(undefined)} submit={value => menu.changeEntry({
+        treePath: node.path, uri: referenceForPath(node.path), label: node.name, kind: node.kind,
+        shortcutSource: null, source, anchor: source,
+      }, value)} />;
+    }
     const decoration = decorations?.get(node.path);
     const label = workspaceQuery && node.path.startsWith(ROOT_PATH + "/")
       ? decodeURIComponent(node.path.slice(ROOT_PATH.length + 1)) : node.name;
@@ -680,22 +694,37 @@ export default function WorkspaceFileTree({
         tooltipMode="list"
         tooltip={[pathLabel(node.path), decoration?.label].filter(Boolean).join("\n")}
         type="button"
-        ref={reveal?.path === node.path ? focusRevealedRow : undefined}
+        ref={element => { selection.mounted(element); if (reveal?.path === node.path) focusRevealedRow(element); }}
+        role="treeitem" aria-level={depth + 2} aria-selected={selection.selected.has(node.path)}
+        {...selection.bind(node.path)}
+        data-cut={cut?.workspaceId === workspaceId && cut?.sources.some(source => source.uri === node.path) || undefined}
+        data-tree-drop={highlight === node.path || undefined}
+        draggable={!!workspaceId && node.kind !== "symlink" && !!showFileTreeMenu}
+        onDragStart={event => {
+          if (!workspaceId) { event.preventDefault(); return; }
+          const chosen = selection.snapshot(node.path);
+          if (chosen.some(row => !row || row.node.kind === "symlink")) { event.preventDefault(); return; }
+          const resources = chosen.map(({ node }) => ({ path: node.path, kind: node.kind, label: node.name,
+            uri: qualifyFileUri(node.path, workspaceId) }));
+          beginTreeDrag(event.dataTransfer, event.currentTarget, { type: "files", workspaceId, resources,
+            valid: () => !!treeRef.current && activeRef.current && chosen.every(row => liveRows.current.get(row.key) === row.node) });
+          showTreeDragCount(event, resources.length);
+        }}
         className={`files-tree-item files-tree-row${isDirectory ? " directory" : ""}${activeFilePath === node.path ? " active" : ""}`}
         data-file-uri={node.path}
         aria-expanded={isDirectory ? expanded : undefined}
-        style={{ paddingLeft: `${8 + depth * 14}px` }}
+        style={{ paddingLeft: segment === "next" ? 0 : `${8 + depth * 14}px` }}
         aria-label={decoration ? `${label} · ${decoration.label}` : workspaceQuery ? label : undefined}
         onClick={(event) => { if (!searchWorkspace || event.detail < 2) handleNodeClick(node); }}
         onDoubleClick={searchWorkspace && !isDirectory ? () => handleNodeClick(node, true) : undefined}
         data-drop-directory={isDirectory ? node.path : parentFileTreePath(node.path)}
         {...contextMenuProps(node.path, node.name, node.kind)}
       >
-        <span
+        {segment !== "next" && <><span
           className={`codicon files-tree-chevron${isDirectory ? ` codicon-chevron-${expanded ? "down" : "right"}` : ""}`}
           aria-hidden="true"
         />
-        <span className={`file-icon ${node.kind}`}>{fileIcon(node)}</span>
+        <span className={`file-icon ${node.kind}`}>{fileIcon(node)}</span></>}
         <span className="file-label" style={decoration ? { color: decoration.color } : undefined}>{label}</span>
         {decoration ? <span className="files-tree-meta" style={{ color: decoration.color }} aria-hidden="true">{decoration.marker}</span> : node.kind === "file" ? (
           <span className="files-tree-meta">{formatByteSize(node.size)}</span>
@@ -704,23 +733,11 @@ export default function WorkspaceFileTree({
     );
   };
 
-  const renderNode = (node: WorkspaceFileNode, depth: number) => {
-    const isDirectory = isExpandableFileTreeNode(node);
-    const expanded = expandedPaths.has(node.path);
-    return (
-      <div className="files-tree-node" key={node.path}>
-        {renderNodeButton(node, depth, expanded)}
-        {isDirectory && expanded ? renderDirectory(node.path, depth + 1) : null}
-      </div>
-    );
-  };
-
-
-  const rootExpanded = Boolean(roots && expandedPaths.has(ROOT_PATH));
-  const filesystemRootExpanded = Boolean(roots && expandedPaths.has(FILESYSTEM_ROOT_PATH));
+  const displayExpanded = useMemo(() => internalDrop.expanded.size
+    ? new Set([...expandedPaths, ...internalDrop.expanded]) : expandedPaths, [expandedPaths, internalDrop.expanded]);
   const visibleRows = useMemo(() => roots ? buildVisibleFileTreeRows({
-    directories,
-    expandedPaths,
+    compact, directories,
+    expandedPaths: displayExpanded,
     shortcuts,
     searchQuery: searchWorkspace ? "" : searchQuery,
     searchMatcher: nodeMatchesSearch,
@@ -729,8 +746,8 @@ export default function WorkspaceFileTree({
     workspaceRootPath: ROOT_PATH,
     filesystemRootPath: FILESYSTEM_ROOT_PATH, filesystemLabel, revealedRoot,
   }) : [], [
-    directories,
-    expandedPaths,
+    compact, directories,
+    displayExpanded,
     rootLabel,
     searchQuery, searchWorkspace,
     nodeMatchesSearch,
@@ -738,10 +755,41 @@ export default function WorkspaceFileTree({
     workspaceRoot, ROOT_PATH, FILESYSTEM_ROOT_PATH, filesystemLabel, revealedRoot,
   ]);
   const virtualTree = useRef<VirtuosoHandle>(null);
+  const logicalRows = useMemo(() => {
+    let segment = 0;
+    const rows: { key: string; scope: string; segment: number; node: WorkspaceFileNode;
+      index: number; parent?: string; expanded?: boolean }[] = [];
+    const append = (node: WorkspaceFileNode, index: number, expanded?: boolean) => {
+      rows.push({ key: node.path, scope: JSON.stringify([workspaceId, resourceFileRootUri(node.path)]),
+        node, index, segment, parent: parentFileTreePath(node.path), expanded });
+    };
+    if (workspaceQuery) currentSearch?.nodes.forEach((node, index) => append(node, index));
+    else visibleRows.forEach((row, index) => {
+      if (row.kind === "node" && row.segments) row.segments.forEach(node => append(node, index, node !== row.node || row.expanded));
+      else if (row.kind === "node") append(row.node, index, row.node.kind === "directory" ? row.expanded : undefined);
+      else if (row.kind === "status" && !["empty", "no-match"].includes(row.status)) segment++;
+    });
+    return { rows, partial: segment > 0 || currentSearch?.limited };
+  }, [workspaceId, workspaceQuery, currentSearch, visibleRows]);
+  const selection = useResourceTreeSelection(logicalRows.rows, onStatusChange, {
+    partial: logicalRows.partial,
+    expand: row => handleNodeClick(row.node),
+    open: row => handleNodeClick(row.node),
+    cancel: () => {
+      if (highlight) { clearInternalDrop(); endTreeDrag(); return true; }
+      return cancelFileCut();
+    },
+    rename: row => {
+      if (showFileTreeMenu && row.node.kind !== "symlink") setEditing(row.key);
+    },
+    reveal: row => virtualTree.current?.scrollToIndex({ index: row.index, align: "center" }),
+  });
+  const liveRows = useRef(new Map<string, WorkspaceFileNode>());
+  liveRows.current = new Map(logicalRows.rows.map(row => [row.key, row.node]));
   const scrolledReveal = useRef<WorkspaceFileTreeReveal>();
   useEffect(() => {
     if (!reveal || locatedReveal !== reveal || scrolledReveal.current === reveal || !active || !virtualTree.current) return;
-    const index = visibleRows.findIndex(row => row.kind === "node" ? row.node.path === reveal.path
+    const index = visibleRows.findIndex(row => row.kind === "node" ? row.node.path === reveal.path || !!row.segments?.some(node => node.path === reveal.path)
       : row.kind === "root" && row.treePath === reveal.path);
     if (index >= 0) {
       scrolledReveal.current = reveal;
@@ -827,10 +875,10 @@ export default function WorkspaceFileTree({
           type="button"
           ref={reveal?.path === row.treePath ? focusRevealedRow : undefined}
           className={`files-tree-item root files-tree-row${activeFilePath === row.treePath ? " active" : ""}`}
-          data-file-uri={row.treePath}
+          data-file-uri={row.treePath} role="treeitem" aria-level={1}
           aria-expanded={row.expanded}
           onClick={() => toggleDirectory(row.treePath, row.title)}
-          data-drop-directory={row.treePath}
+          data-drop-directory={row.treePath} data-tree-drop={highlight === row.treePath || undefined}
           {...contextMenuProps(row.treePath, row.label, "directory", row.shortcutSource)}
         >
           <span
@@ -852,6 +900,12 @@ export default function WorkspaceFileTree({
       );
     }
     if (row.kind === "node") {
+      if (row.segments) return <div className="files-compact-chain">
+        {row.segments.map((node, index) => <span key={node.path}>
+          {index > 0 && <span aria-hidden="true">/</span>}
+          {renderNodeButton(node, row.depth, node !== row.node || row.expanded, index ? "next" : "first")}
+        </span>)}
+      </div>;
       return renderNodeButton(row.node, row.depth, row.expanded);
     }
     if (row.status === "error") {
@@ -1005,6 +1059,7 @@ export default function WorkspaceFileTree({
         </div>
       ) : null}
       {workspaceControls}
+      {menu.batch.feedback}
       {menu.pendingCreations.map((entry) => (
         <button type="button" className="files-tree-item files-tree-row muted" key={entry.clientRef}
           disabled={entry.state === "pending_local"}
@@ -1014,10 +1069,15 @@ export default function WorkspaceFileTree({
           <span className="files-tree-meta">{entry.state === "pending_local" ? t("fileTree.operation.waitingAcceptance") : t("fileTree.operation.acceptedWaitingCompletion")}</span>
         </button>
       ))}
-      <div ref={treeRef} className="files-tree-root" role="tree" aria-label={t("fileTree.ariaLabel")} aria-busy={fileTreeLoading}
+      <span className="tree-selection-status" aria-live="polite">{announcement || t("tree.count", selection.selected.size)}</span>
+      <div ref={treeRef} className="files-tree-root" role="tree" aria-label={t("fileTree.ariaLabel")} aria-busy={fileTreeLoading} aria-multiselectable="true"
         onDragOver={allowFileDrop} onDrop={dropFiles}
-        onDragLeave={event => { if (!event.relatedTarget || !("nodeType" in event.relatedTarget) || !event.currentTarget.contains(event.relatedTarget as Node)) previousDrop.current = undefined; }}>
-        {workspaceQuery ? currentSearch?.nodes.map(node =>
+        onDragLeave={event => { if (!event.relatedTarget || !("nodeType" in event.relatedTarget) || !event.currentTarget.contains(event.relatedTarget as Node)) {
+          previousDrop.current = undefined; clearInternalDrop();
+        } }}>
+        {!roots ? [rootLabel, filesystemLabel].map((label, index) =>
+          <button type="button" key={index} className="files-tree-item root files-tree-row" disabled>{label}</button>
+        ) : workspaceQuery ? currentSearch?.nodes.map(node =>
           <div className="files-tree-node" key={node.path}>{renderNodeButton(node, 0, false)}</div>
         ) : visibleRows.length > FILE_TREE_VIRTUALIZATION_THRESHOLD ? (
           <Virtuoso
@@ -1029,89 +1089,9 @@ export default function WorkspaceFileTree({
             itemContent={(_, row) => renderFlatRow(row)}
           />
         ) : (
-          <>
-        {shortcuts.map((shortcut) => {
-          const treePath = shortcut.path;
-          const expanded = expandedPaths.has(treePath);
-          return (
-            <div className="files-tree-shortcut" key={shortcut.path}>
-              <div className="files-tree-quick-row">
-                <TooltipButton
-                  tooltipMode="list"
-                  tooltip={pathLabel(shortcut.path)}
-                  type="button"
-                  ref={reveal?.path === treePath ? focusRevealedRow : undefined}
-                  className={`files-tree-item root files-tree-row files-tree-favorite-main${activeFilePath === treePath ? " active" : ""}`}
-                  data-file-uri={shortcut.path}
-                  aria-expanded={expanded}
-                  onClick={() => toggleDirectory(treePath, shortcut.path)}
-                  data-drop-directory={treePath}
-                  {...contextMenuProps(treePath, shortcut.label, "directory", shortcut.source)}
-                >
-                  <span
-                    className={`codicon files-tree-chevron codicon-chevron-${expanded ? "down" : "right"}`}
-                    aria-hidden="true"
-                  />
-                  <span className="codicon codicon-bookmark file-icon" aria-hidden="true" />
-                  <span className="file-label">{shortcut.label}</span>
-                  <span className="files-tree-shortcut-kind">{t(shortcut.source === "workspace" ? "fileTree.shortcut.workspace" : "fileTree.shortcut.session")}</span>
-                </TooltipButton>
-              </div>
-              {expanded ? renderDirectory(treePath, 0) : null}
-            </div>
-          );
-        })}
-        <TooltipButton
-          tooltipMode="list"
-          tooltip={rootLabel}
-          type="button"
-          ref={reveal?.path === ROOT_PATH ? focusRevealedRow : undefined}
-          className={`files-tree-item root files-tree-row${activeFilePath === ROOT_PATH ? " active" : ""}`}
-          data-file-uri={ROOT_PATH} data-drop-directory={ROOT_PATH}
-          disabled={!roots}
-          aria-expanded={rootExpanded}
-          onClick={() => toggleDirectory(
-            ROOT_PATH,
-            workspaceRoot || rootLabel,
-          )}
-          {...contextMenuProps(ROOT_PATH, rootLabel, "directory")}
-        >
-          <span
-            className={`codicon files-tree-chevron codicon-chevron-${rootExpanded ? "down" : "right"}`}
-            aria-hidden="true"
-          />
-          <span className="file-icon directory">▣</span>
-          <span className="file-label">{rootLabel}</span>
-        </TooltipButton>
-        {rootExpanded ? renderDirectory(ROOT_PATH, 0) : null}
-        <TooltipButton
-          tooltipMode="list"
-          tooltip={filesystemLabel}
-          type="button"
-          ref={reveal?.path === FILESYSTEM_ROOT_PATH ? focusRevealedRow : undefined}
-          className={`files-tree-item root files-tree-row${activeFilePath === FILESYSTEM_ROOT_PATH ? " active" : ""}`}
-          data-file-uri={FILESYSTEM_ROOT_PATH}
-          disabled={!roots}
-          aria-expanded={filesystemRootExpanded}
-          onClick={() => toggleDirectory(FILESYSTEM_ROOT_PATH, filesystemLabel)}
-          data-drop-directory={FILESYSTEM_ROOT_PATH}
-          {...contextMenuProps(FILESYSTEM_ROOT_PATH, filesystemLabel, "directory")}
-        >
-          <span
-            className={`codicon files-tree-chevron codicon-chevron-${filesystemRootExpanded ? "down" : "right"}`}
-            aria-hidden="true"
-          />
-          <span className="codicon codicon-file-directory file-icon directory" aria-hidden="true" />
-          <span className="file-label">{filesystemLabel}</span>
-        </TooltipButton>
-        {filesystemRootExpanded ? renderDirectory(FILESYSTEM_ROOT_PATH, 0) : null}
-        {revealedRoot ? <>
-          {renderFlatRow({ kind: "root", key: revealedRoot.path, treePath: revealedRoot.path,
-            label: revealedRoot.label, title: revealedRoot.label, icon: "filesystem", shortcutSource: null,
-            expanded: expandedPaths.has(revealedRoot.path) })}
-          {expandedPaths.has(revealedRoot.path) ? renderDirectory(revealedRoot.path, 0) : null}
-        </> : null}
-          </>
+          visibleRows.map(row => <div key={row.key} className={row.kind === "node" ? "files-tree-node" : undefined}>
+            {renderFlatRow(row)}
+          </div>)
         )}
       </div>
       <input
@@ -1130,6 +1110,7 @@ export default function WorkspaceFileTree({
         key={workspaceId ?? undefined}
         active={active}
         menu={menu}
+        compact={compact} toggleCompact={toggleCompact}
         shortcuts={shortcuts}
         shortcutControls={shortcutControls}
         showFileTreeMenu={showFileTreeMenu}

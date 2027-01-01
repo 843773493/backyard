@@ -309,6 +309,8 @@ message ConfigSourceDocumentDTO {
   // 选定来源实际父节点中的实体定义归属；不根据文件层级重算。
   repeated ConfigSourceOriginDTO source_inherited_origins = 26;
   repeated ConfiguredModelDTO voice_models = 27;
+  // 目标工作区当前可选的工具出口及能力，不含认证信息。
+  google.protobuf.Struct tool_network = 28;
 }
 
 message LlmCredentialInput {
@@ -722,6 +724,7 @@ message SessionCatalogNodeDTO {
   SessionDTO session = 12;
   google.protobuf.Timestamp archived_at = 13;
   optional string archive_parent_path = 14;
+  optional int64 sibling_position = 15;
 }
 
 message SessionCatalogPageDTO {
@@ -3636,6 +3639,9 @@ message StaleTurnCursorErrorDTO {
   int64 cursor_epoch = 3;
   int64 current_epoch = 4;
   string message = 5;
+  optional string reason = 6;
+  optional int64 cursor_history_view_revision = 7;
+  optional int64 current_history_view_revision = 8;
 }
 
 message StaleTurnReferenceErrorDTO {
@@ -4519,17 +4525,43 @@ message WorkspaceFileReferencesDTO {
   repeated string uris = 1;
 }
 
+message WorkspaceFilePlacement {
+  string source_path = 1;
+  string directory_path = 2;
+  string kind = 3;
+  string name = 4;
+  optional string expected_source_version = 5;
+}
+
+message WorkspaceFilePlacementRequest {
+  repeated WorkspaceFilePlacement items = 1;
+}
+
+message WorkspaceFilePlacementResult {
+  string source_path = 1;
+  string source_version = 2;
+  optional string conflict = 3;
+  string available_name = 4;
+}
+
+message WorkspaceFilePlacementPreview {
+  repeated WorkspaceFilePlacementResult items = 1;
+}
+
 message WorkspaceFileRelocationRequest {
   WorkspaceFileMutationIntentDTO intent = 1;
   string kind = 2;
   string source_path = 3;
   optional string name = 4;
+  optional string expected_source_version = 5;
 }
 
 message WorkspaceFileCopyRequest {
   string source_path = 1;
   optional string source_scope = 2;
   WorkspaceFileMutationIntentDTO intent = 3;
+  optional string name = 4;
+  optional string expected_source_version = 5;
 }
 
 message WorkspaceFileCreateRequest {
@@ -4593,6 +4625,7 @@ message WorkspaceFileOperationItemDTO {
   string kind = 2;
   string state = 3;
   optional string error = 4;
+  optional string published_version = 5;
 }
 
 message WorkspaceFileOperationReceiptDTO {

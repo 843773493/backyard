@@ -56,6 +56,38 @@ test("缺口页替换已读坏行，跨页去重并保留可用正文，换视�
   expect(upsertTurn(repaired, { ...original, source_view_revision: 2, history_gaps: [] }).turnsById.process.history_gaps).toEqual([]);
 });
 
+test("活动窗口换绑只暂留仍被选中的已读组，轮廓核对后释放，不继承旧游标", () => {
+  const counts = { tool_count: 0, reasoning_count: 1, subcall_count: 0 };
+  const activity_stats = { item_count: 1, counts, groups: { head: counts } };
+  const part: TurnResponseItem = { id: "head", kind: "reasoning", projection: "detail", text: "已读",
+    source: { item_id: "head", activity_group_item_id: "head", message_sequence: 11, logical_item_ordinal: 11 } };
+  const old = { ...detail("process", 1), execution_id: "exec", root_input_item_id: "input", status: "running" as const,
+    activity_stats, response_items: [part] };
+  const page = { thread_id: THREAD_ID, source_view_id: old.source_view_id, source_view_revision: 1,
+    projection_epoch: 1, items: [old], before_cursor: "old" };
+  const initial = applyTurnHistoryPage(createSessionTurnTimeline(SCOPE_KEY), page, "around");
+  const opened = applyHistoryFragment(initial, page, "tail");
+  const next = { ...old, response_items: [], revision: 2, source_view_revision: 2 };
+  const window = { ...page, source_view_revision: 2, items: [next], before_cursor: "next" };
+  const pending = applyTurnHistoryPage(opened, window, "around");
+  const record = pending.turnsById.process;
+  expect(record.response_items).toEqual([]);
+  expect(record.activityOutline).toBeUndefined();
+  expect(conversationFromTurn(record, THREAD_ID)).toMatchObject({
+    responseItems: [part], activityStats: { awaitingOutline: true, item_count: 1 },
+  });
+  expect(applyHistoryFragment(pending, page, "tail")).toBe(pending);
+  const confirmed = applyHistoryFragment(pending, { ...window, items: [{ ...next, response_items: [{ ...part, text: "已核对" }] }] }, "tail");
+  expect(confirmed.turnsById.process.handoffItems).toBeUndefined();
+  expect(confirmed.turnsById.process.response_items?.[0].text).toBe("已核对");
+  for (const change of [{ execution_id: "other" }, { root_input_item_id: "other" },
+    { activity_stats: { ...activity_stats, groups: {} } }, { status: "failed" as const },
+    { history_gaps: [{ item_id: "head", logical_item_ordinal: 11, reason: "invalid_record" }] }]) {
+    const replaced = applyTurnHistoryPage(opened, { ...window, items: [{ ...next, ...change }] }, "around");
+    expect(replaced.turnsById.process.handoffItems).toBeUndefined();
+  }
+});
+
 test("Item 片段与迟到轮廓保留其它正文和主游标，旧快照不能回写", () => {
   const part = (id: number, projection: "summary" | "detail"): TurnResponseItem => ({
     id: `item-${id}:part:0`, kind: "reasoning", projection, text: projection === "detail" ? `完整正文 ${id}` : "",

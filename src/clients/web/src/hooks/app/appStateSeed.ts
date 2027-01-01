@@ -56,7 +56,7 @@ export const INITIAL_APP_STATE: AppState = {
   currentGoalSessionId: null,
   currentGoalControlRevision: 0,
   currentGoalSyncVersion: 0,
-  sessionExecutionSyncError: null,
+  threadSyncIssues: {},
   goalLoading: false,
   goalError: null,
 };

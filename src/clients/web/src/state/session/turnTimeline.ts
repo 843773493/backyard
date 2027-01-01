@@ -10,9 +10,9 @@ import type {
   TurnResponseItem,
 } from "../../types/backend";
 import { mergeInternalExecutions, retainExecutionWindow, type InternalExecutionRecord } from "./internalExecutionHistory";
-import { compactTurnBodies, mergeHistoryGaps, mergeTurnFragment, readableHistoryParts, type ActivityOutline, type ActivityPageDirection } from "./turnBodyRetention";
+import { compactTurnBodies, retainVisibleActivity, mergeHistoryGaps, mergeTurnFragment, readableHistoryParts, type ActivityOutline, type ActivityPageDirection } from "./turnBodyRetention";
 
-export type TurnRecord = (TurnSummary | TurnDetail) & { bodyEvicted?: true; activityOutline?: ActivityOutline };
+export type TurnRecord = (TurnSummary | TurnDetail) & { bodyEvicted?: true; activityOutline?: ActivityOutline; handoffItems?: TurnResponseItem[] };
 export type TurnTimelinePhase = "idle" | "bootstrapping" | "ready" | "error";
 export type TurnProjectionState = NonNullable<
   SessionTurnBootstrap["projection_state"]
@@ -803,6 +803,15 @@ export function applyTurnHistoryPage(
   };
   const withSummaries = upsertTurns(pageTimeline, page.summaries ?? []);
   const next = upsertTurns(withSummaries, page.items);
+  if (direction !== "details" && next.turnsById !== timeline.turnsById) {
+    for (const { turn_id } of [...page.summaries ?? [], ...page.items]) {
+      const incoming = next.turnsById[turn_id];
+      const old = timeline.turnsById[turn_id];
+      if (!old || !incoming || old === incoming) continue;
+      const handoffItems = retainVisibleActivity(old, incoming);
+      if (handoffItems) next.turnsById[turn_id] = { ...incoming, handoffItems };
+    }
+  }
   const nextInternalExecutions = mergeInternalExecutions(next.internalExecutions, page.internal_executions ?? [], page);
   if (direction === "details") return { ...next, internalExecutions: nextInternalExecutions, error: null };
   const tail = next.turnsById[next.orderedTurnIds.at(-1) ?? ""];

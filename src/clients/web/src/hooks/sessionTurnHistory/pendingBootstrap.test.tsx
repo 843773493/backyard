@@ -201,7 +201,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
         await act(async () => { renderer.root.findByType("button").props.onClick(); await wait(30); });
         expect(requests).toHaveLength(2);
         const toggle = renderer.root.findByType("button");
-        expect(toggle.props["aria-description"]).toContain("耗时 1.00s");
+        expect(toggle.props["aria-description"]).toContain("耗时 1.0s");
         expect(toggle.props["aria-description"]).toContain("Item 1 项");
         expect(toggle.props["aria-busy"]).toBe(true);
         await act(async () => { resolveFull(full); await wait(40); });

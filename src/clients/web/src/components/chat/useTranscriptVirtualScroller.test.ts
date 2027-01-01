@@ -347,6 +347,24 @@ describe("语义节点导航与虚拟列表", () => {
     expect(h.scroller.scrollTop).toBe(48);
     expect(h.scrolls).toEqual([]);
   });
+  test("已停止滚动但仍在等待前页时，正文先行水合也保留阅读位置", async () => {
+    const pending = deferred();
+    const loadOlderMessages = mock(() => pending.promise);
+    const h = navigationHarness([turn("one", 1), turn("two", 2), turn("three", 3)], undefined, true,
+      undefined, { hasOlderMessages: true, loadOlderMessages });
+    h.settle();
+    h.scroller.mountedId = "two";
+    h.userScroll(40, "wheel");
+    h.userScroll(0, "wheel");
+    await act(async () => {
+      for (const listener of h.scroller.listeners.get("scrollend") ?? []) listener({deltaY: 0});
+    });
+    expect(loadOlderMessages).toHaveBeenCalledTimes(1);
+    h.heights.set("one", 270);
+    h.resize();
+    expect(h.scroller.scrollTop).toBe(120);
+    await act(async () => { pending.resolve(); });
+  });
   test("手动展开不改变跟随意图，返回同一 owner 仍恢复其阅读记录", () => {
     const items = [turn("one",1),turn("two",2),turn("three",3)];
     const h = navigationHarness(items);

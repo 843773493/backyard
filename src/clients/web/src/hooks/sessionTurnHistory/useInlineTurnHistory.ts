@@ -13,7 +13,8 @@ import { errorMessage } from "../../utils/errorMessage";
 import { useWorkspaceObservationState, registerWorkspaceObservation } from "../workspace/workspaceObservationLifecycle";
 import { handoffTranscriptHistory, observeTranscript } from "../session/useSessionMessageStream";
 import { TERMINAL_TURN_STATUSES } from "../../state/conversations/conversationMerge";
-import { isTerminalStatus, type MessageStreamState } from "../../state/messageStream/index";
+import type { ObservationFailure } from "../../api/stream/realtime";
+import { writeMessageStreamCache, type MessageStreamState } from "../../state/messageStream/index";
 import type { TranscriptHistoryVersion } from "../../api/stream/sessionMessageStream";
 
 export interface InlineTurnHistoryWindow {
@@ -61,8 +62,10 @@ export function useInlineTurnHistory({
   const observationWorkspace = workspaceId ? gatewayWorkspaceKey(workspaceOwnerFromKey(workspaceId)) : null;
   const observed = useWorkspaceObservationState(observationWorkspace);
   const enabled = visible && !observed.paused;
-  const [live, setLive] = useState<{ token: string; stream: MessageStreamState }>();
-  const stream = enabled && view === "history" && live?.token === selectionToken ? live.stream : undefined;
+  const [failure, setFailure] = useState<{ token: string; issue: ObservationFailure }>();
+  const streamFailure = enabled && view === "history" && failure?.token === selectionToken ? failure.issue : undefined;
+  const [live, setLive] = useState<{ token: string; streams: Map<string, MessageStreamState> }>();
+  const streams = enabled && view === "history" && live?.token === selectionToken ? live.streams : undefined;
   const readRef = useRef<AbortController | null>(null);
   const refreshAfterRead = useRef<(() => void) | null>(null);
   const snapshot = latestRef.current;
@@ -166,6 +169,7 @@ export function useInlineTurnHistory({
 
   useEffect(() => {
     setLive(undefined);
+    setFailure(undefined);
     if (!enabled || view !== "history" || !sessionId || !threadId || !key) return;
     const controller = new AbortController();
     const unregister = registerWorkspaceObservation(observationWorkspace, controller);
@@ -200,15 +204,23 @@ export function useInlineTurnHistory({
     const release = observeTranscript(apiPort, { workspaceRequestKey: workspaceId, sessionId, threadId }, {
       position: (version, initial) => {
         if (!current()) return;
-        if (initial && latestVersion) setLive(prior => prior?.stream.turnStreamId === version.active_turn_stream_id
-          || prior && isTerminalStatus(prior.stream.streamStatus) ? prior : undefined);
         const previous = latestVersion;
         latestVersion = version;
-        if (!version.active_turn_stream_id || version.active_turn_stream_id !== previous?.active_turn_stream_id
+        if (initial || !version.active_turn_stream_id || version.active_turn_stream_id !== previous?.active_turn_stream_id
           || version.projection_epoch !== previous?.projection_epoch) schedule();
       },
-      update: stream => { if (current()) setLive({ token: selectionToken, stream }); },
-      failure: error => { if (current()) update(key, prior => ({ ...prior, error })); },
+      update: stream => {
+        if (!current()) return;
+        setLive(prior => {
+          const next = writeMessageStreamCache(prior?.token === selectionToken ? prior.streams : new Map(),
+            stream.turnStreamId, stream);
+          // 仅保留当前流和本页仍在等历史接管的轮次，B 的到达不能提前清掉 A。
+          for (const [id, other] of next) if (id !== stream.turnStreamId && !latestRef.current.history?.items.some(
+            turn => turn.turn_id === other.turnId && turn.execution_id === other.executionId)) next.delete(id);
+          return { token: selectionToken, streams: next };
+        });
+      },
+      failure: issue => { if (current()) setFailure(issue ? { token: selectionToken, issue } : undefined); },
     });
     controller.signal.addEventListener("abort", release, { once: true });
     return () => {
@@ -226,14 +238,22 @@ export function useInlineTurnHistory({
   }, [enabled, threadId, read, view]);
 
   useEffect(() => {
-    if (!stream?.executionId || !sessionId || !threadId) return;
-    const settled = snapshot.history?.items.find(turn => turn.turn_id === stream.turnId && turn.execution_id === stream.executionId);
-    if (!settled?.source_view_id) return;
-    handoffTranscriptHistory(apiPort, { sessionId, threadId, workspaceRequestKey: workspaceId }, settled);
-    if (isTerminalStatus(stream.streamStatus) && TERMINAL_TURN_STATUSES.has(settled.status)) {
-      setLive(current => current?.stream === stream ? undefined : current);
+    if (!streams || !sessionId || !threadId) return;
+    for (const stream of streams.values()) {
+      if (!stream.executionId) continue;
+      const settled = snapshot.history?.items.find(turn => turn.turn_id === stream.turnId && turn.execution_id === stream.executionId);
+      if (!settled?.source_view_id) continue;
+      handoffTranscriptHistory(apiPort, { sessionId, threadId, workspaceRequestKey: workspaceId }, settled);
+      if (TERMINAL_TURN_STATUSES.has(settled.status)) {
+        setLive(current => {
+          if (current?.streams.get(stream.turnStreamId) !== stream) return current;
+          const remaining = new Map(current.streams);
+          remaining.delete(stream.turnStreamId);
+          return remaining.size ? { ...current, streams: remaining } : undefined;
+        });
+      }
     }
-  }, [apiPort, sessionId, snapshot.history, stream, threadId, workspaceId]);
+  }, [apiPort, sessionId, snapshot.history, streams, threadId, workspaceId]);
 
   useEffect(() => {
     if (snapshot.loading) return;
@@ -262,7 +282,7 @@ export function useInlineTurnHistory({
         response = await loadSessionHistory(apiPort, sessionId, query, workspaceId, signal, threadId);
       } catch (error) {
         if (signal.aborted || selectionTokenRef.current !== token) return;
-        if (!(error instanceof StaleTurnCursorHttpError)) throw error;
+        if (selection.committedItem || !(error instanceof StaleTurnCursorHttpError) || error.detail.session_id !== sessionId) throw error;
         await read(view);
         return;
       }
@@ -304,5 +324,5 @@ export function useInlineTurnHistory({
     if (key) update(key, prior => ({ ...prior, error: errorMessage(error) }));
   }, [key, update]);
 
-  return { read, cancelRead, loadProcessDetails, retainExecutionBodies, reportHistoryError, retainProcess, stream };
+  return { read, cancelRead, loadProcessDetails, retainExecutionBodies, reportHistoryError, retainProcess, streams, streamFailure };
 }

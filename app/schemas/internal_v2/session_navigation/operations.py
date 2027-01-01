@@ -97,6 +97,37 @@ NavigationPublicMutationKind = Literal[
 ]
 
 
+class NavigationMoveSource(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    node_id: str = Field(min_length=1)
+    parent_node_id: str | None
+    expected_revision: int = Field(ge=1)
+
+
+class NavigationPlacement(BaseModel):
+    """一条移动只持一个目标。恢复顺序与撤销也不拆分为单节点写入。"""
+
+    model_config = ConfigDict(extra="forbid")
+    sources: list[NavigationMoveSource] = Field(default_factory=list, max_length=200)
+    position: Literal["inside", "before", "after", "automatic", "undo"] = "inside"
+    anchor_node_id: str | None = None
+    undo_operation_id: str | None = None
+
+    @model_validator(mode="after")
+    def validate_placement(self) -> NavigationPlacement:
+        if (self.position in ("before", "after")) != (self.anchor_node_id is not None):
+            raise ValueError("只有前后插入必须提供同级锚点")
+        if (self.position == "undo") != (self.undo_operation_id is not None):
+            raise ValueError("撤销必须提供原操作 ID")
+        if self.undo_operation_id is not None:
+            validate_operation_id(self.undo_operation_id)
+        if bool(self.sources) != (self.position not in ("automatic", "undo")):
+            raise ValueError("移动必须有 1–200 个来源，恢复和撤销不接受额外来源")
+        if len({item.node_id for item in self.sources}) != len(self.sources):
+            raise ValueError("移动来源不能重复")
+        return self
+
+
 class NavigationMutationIntentDTO(BaseModel):
     """批量入队中的一个 typed 导航 intent。
 
@@ -117,6 +148,7 @@ class NavigationMutationIntentDTO(BaseModel):
     created_by_operation_id: str | None = None
     name: str | None = Field(default=None, min_length=1, max_length=200)
     parent_node_id: str | None = None
+    placement: NavigationPlacement | None = None
     recursive: bool = False
     depends_on: list[str] = Field(default_factory=list)
 
@@ -127,6 +159,18 @@ class NavigationMutationIntentDTO(BaseModel):
             validate_operation_id(dependency_id)
         if self.created_by_operation_id is not None:
             validate_operation_id(self.created_by_operation_id)
+        if self.placement is not None:
+            if self.kind != "move_node" or "parent_node_id" not in self.model_fields_set or self.recursive:
+                raise ValueError("目录放置必须显式指定移动目标")
+            if self.name is not None and self.placement.position != "inside":
+                raise ValueError("仅移入时可创建分组")
+            if self.placement.sources:
+                first = self.placement.sources[0]
+                if self.target_node_id != first.node_id or self.expected_revision != first.expected_revision:
+                    raise ValueError("目录操作目标及版本须与首个来源一致")
+            elif self.target_node_id is not None or self.expected_revision is not None or self.created_by_operation_id:
+                raise ValueError("恢复和撤销不能附加节点或指定依赖目标")
+            return self
         if self.kind == "create_folder":
             if self.name is None:
                 raise ValueError("create_folder 缺少 name")

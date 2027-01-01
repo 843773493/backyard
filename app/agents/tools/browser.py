@@ -77,6 +77,10 @@ def _check_url(url: str | None) -> None:
 
 
 class OpenBrowserPageInput(BaseModel, extra="forbid"):
+    network_profile: str | None = Field(
+        default=None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$",
+        description="网络出口 ID，省略用浏览器默认。用 read_settings 查询工具网络，已有页面不换线。",
+    )
     url: str = Field(
         description=(
             "要打开的完整 URL 或裸域名，按目标 Gateway 所在机器解析。"
@@ -185,6 +189,7 @@ def _browser_summary(
     browser_id = browser["browser_id"]
     uri = _browser_uri(context, browser_id)
     result = {
+        "network_profile": (browser.get("network_binding") or {}).get("profile", "native"),
         "uri": uri, "status": browser["status"], "resourceState": browser.get("resource_state"),
         "persistent": browser["persistent"], "retention_scope": browser["retention_scope"],
     }
@@ -364,7 +369,7 @@ def create_list_browser_page_tool(context: CustomToolFactoryContext) -> BaseTool
 
 def create_open_browser_page_tool(context: CustomToolFactoryContext) -> BaseTool:
     async def open_browser_page(
-        url: str, forceNew: bool = False, retention_scope: RetentionScope = "thread",
+        url: str, forceNew: bool = False, retention_scope: RetentionScope = "thread", network_profile: str | None = None,
     ) -> str:
         _check_url(url)
         stage = "discover"
@@ -374,6 +379,7 @@ def create_open_browser_page_tool(context: CustomToolFactoryContext) -> BaseTool
         promoted = False
         try:
             async with _browser_operation(context) as operations:
+                operations.select_network(network_profile)
                 browser = None if forceNew else await operations.reusable_browser()
                 reused = browser is not None
                 if browser is None:
@@ -411,7 +417,7 @@ def create_open_browser_page_tool(context: CustomToolFactoryContext) -> BaseTool
         metadata={"product_tool_contract": ("openBrowserPage", 1),
                   "ui": context.config_service.get_plugin_tool_ui("openBrowserPage", plugin_id="browser", service_id="http")},
         description=(
-            "打开 URL；默认复用当前 Thread 由 Agent 创建的普通浏览器并导航，不是只读发现。"
+            "打开 URL；默认复用当前 Thread 由 Agent 创建且网络出口匹配的普通浏览器并导航，不是只读发现。"
             "只查找请用 listBrowserPage；forceNew=true 强制新建。普通浏览器可跨轮复用。"
             "retention_scope=workspace 保留到工作区，不开启保活或原生 Chromium profile。"
             "返回页面身份，不自动读取正文；使用任务提供的地址，不猜测端口。"

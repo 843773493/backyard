@@ -52,6 +52,7 @@ class SessionCatalogNode:
     context_source_session_id: str | None
     updated_at: str | None
     archived_at: str | None = None
+    sibling_position: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

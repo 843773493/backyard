@@ -8,7 +8,7 @@ import {
 } from "../../api/workspaceFilesystem";
 import { HttpRequestError } from "../../api/http";
 import { streamWorkspaceFileEvents } from "../../api/stream/workspaceFileEvents";
-import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
+import { gatewayWorkspaceKey, workspaceRequestKey } from "../../api/workspaceIdentity";
 import type { WorkspaceFileOperationReceipt } from "../../types/backend";
 import type { StoredFileIntent, WorkspaceFileIntentStore } from "./intentStore";
 import { NAVIGATION_MUTATION_TERMINAL_STATES } from "../../api/session/sessionCatalogOperations";
@@ -54,14 +54,15 @@ async function sendWorkspaceFileIntent(port: number, record: StoredFileIntent,
           { name: command.name, kind: command.entryKind, intent: record.intent }, workspaceId);
       case "copy":
         return await copyWorkspaceFileEntry(port, record.directoryPath,
-          { source_path: command.sourcePath, source_scope: command.sourceScope, intent: record.intent }, workspaceId);
+          { source_path: command.sourcePath, source_scope: command.sourceScope, name: command.name,
+            expected_source_version: command.sourceVersion, intent: record.intent }, workspaceId);
       case "paste":
         return await pasteWorkspaceFileEntries(port, record.directoryPath,
           { source_paths: command.sourcePaths, intent: record.intent }, workspaceId);
       case "delete":
       case "move":
         return await relocateWorkspaceFileEntry(port, record.directoryPath, {
-          kind: command.kind, source_path: command.sourcePath,
+          kind: command.kind, source_path: command.sourcePath, expected_source_version: command.sourceVersion,
           ...(command.kind === "move" ? { name: command.name } : {}), intent: record.intent,
         }, workspaceId, signal);
       case "upload":
@@ -164,10 +165,12 @@ async function observeReceipt(
 
 export async function waitForWorkspaceFileOperation(port: number, record: StoredFileIntent,
   store: WorkspaceFileIntentStore, onReceipt?: (receipt: WorkspaceFileOperationReceipt) => void,
-  signal?: AbortSignal, workspaceId = gatewayWorkspaceKey(record.scope)): Promise<WorkspaceFileOperationReceipt> {
+  signal?: AbortSignal, workspaceId = gatewayWorkspaceKey(record.scope), observeOnly = false): Promise<WorkspaceFileOperationReceipt> {
+  if (record.gatewayConnectionId) workspaceId = workspaceRequestKey({ ...record.scope, gatewayConnectionId: record.gatewayConnectionId });
   const operationId = record.intent.client_operation_id;
-  return observeReceipt(port, record, operationId, workspaceId, async active => {
+  const recoverOrSend = async (active: AbortSignal) => {
     // 后台已受理的操作由自己的回执结算，无需重新执行前序。
+    if (observeOnly) return queryWorkspaceFileReceipt(port, record, operationId, workspaceId, active);
     const receipt = await findWorkspaceFileReceipt(port, record, workspaceId, active);
     if (receipt) return receipt;
     if (record.intent.depends_on.length) {
@@ -183,6 +186,13 @@ export async function waitForWorkspaceFileOperation(port: number, record: Stored
       }
     }
     return sendWorkspaceFileIntent(port, record, workspaceId, active);
+  };
+  return observeReceipt(port, record, operationId, workspaceId, active => {
+    // 两棵树或两个同源窗口会被同一条 IndexedDB 通知唤醒。只串行首查与受理，
+    // 后到者在锁内按原 ID 查到回执后，各自继续观察，不占用锁等待文件完成。
+    const locks = globalThis.navigator?.locks;
+    if (!locks || observeOnly) return recoverOrSend(active);
+    return locks.request("backyard.files." + operationId, { signal: active }, () => recoverOrSend(active));
   }, async receipt => {
     await store.accept(record, receipt);
     onReceipt?.(receipt);

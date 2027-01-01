@@ -6,7 +6,7 @@ import {
   useState,
 } from "react";
 import type { SetAppState } from "../contentViewLoaderTypes";
-import { loadSessionHistory, type LoadTurnDetails } from "../../api/session/sessionTurnHistory";
+import { retryThreadRecovery, loadSessionHistory, type LoadTurnDetails } from "../../api/session/sessionTurnHistory";
 import type { SessionTurnBootstrap } from "../../types/backend";
 import type { TranscriptHistoryVersion } from "../../api/stream/sessionMessageStream";
 import {
@@ -17,6 +17,7 @@ import {
   type SessionTurnTimeline,
 } from "../../state/session/turnTimeline";
 import type { ExecutionItemReference } from "../../state/session/internalExecutionHistory";
+import { t } from "../../../../shared/core/i18n/index.js";
 import { errorMessage } from "../../utils/errorMessage";
 import { useTurnBootstrap } from "./bootstrap";
 import { restoreExecutionItemBodies, useTurnDetailLoader } from "./details";
@@ -43,6 +44,7 @@ export function useSessionTurnHistory({
   getCurrentTimeline,
   reloadNonce,
   reconcileOnReload,
+  onAccessDenied,
   setState,
 }: {
   initialBootstrap?: Promise<SessionTurnBootstrap>;
@@ -57,9 +59,11 @@ export function useSessionTurnHistory({
   getCurrentTimeline: () => SessionTurnTimeline | null;
   reloadNonce: number;
   reconcileOnReload?: boolean;
+  onAccessDenied?: (error: Error) => void;
   setState: SetAppState;
 }) {
   const generationRef = useRef(0);
+  const recoveryAttempt = useRef<number>();
   const invalidatedTurnIdsRef = useRef(new Set<string>());
   const [manualReloadNonce, setManualReloadNonce] = useState(0);
   const refreshTurnHistory = useCallback((missingTurnIds: string[] = []) => {
@@ -105,6 +109,22 @@ export function useSessionTurnHistory({
   );
   const [confirmedWindow, confirmWindow] = useState<AbortSignal>();
   const windowReady = apiPort !== null && confirmedWindow === requestScopeController.signal;
+  // 写入资格仅由本轮 bootstrap 的明确阻断给出。任何写后结果都只能触发一次只读核对。
+  const retryRecovery = useCallback(async (generation: number, requireWrite: () => void) => {
+    const current = getCurrentTimeline();
+    if (apiPort === null || !sessionId || !threadId || !workspaceId || requestScopeController.signal.aborted
+      || !current?.recoveryError || current.generation !== generation || generationRef.current !== generation) return;
+    requireWrite();
+    if (recoveryAttempt.current === generation) return;
+    recoveryAttempt.current = generation;
+    try {
+      return await retryThreadRecovery(apiPort, sessionId, threadId, workspaceId);
+    } catch (error) {
+      throw new Error(t("thread.sync.recoveryUnknown", errorMessage(error)), { cause: error });
+    } finally {
+      if (!requestScopeController.signal.aborted && generationRef.current === generation) refreshTurnHistory();
+    }
+  }, [apiPort, sessionId, threadId, workspaceId, getCurrentTimeline, requestScopeController, refreshTurnHistory]);
   const refreshExecution = useCallback(async (executionId: string) => {
     if (apiPort === null || !sessionId || !sessionCacheKey || requestScopeController.signal.aborted) return;
     const generation = generationRef.current;
@@ -151,6 +171,12 @@ export function useSessionTurnHistory({
       : { direction: "tail", turns: 5 },
     workspaceId, requestScopeController.signal, threadId);
     if (requestScopeController.signal.aborted) return;
+    const latest = getCurrentTimeline();
+    if (!latest || latest.generation !== timeline.generation) return;
+    if (page.projection_epoch === position.projection_epoch && (page.source_view_revision ?? 0) < position.history_view_revision
+      && (latest.historyViewRevision ?? 0) < position.history_view_revision) {
+      throw new Error("历史读取尚未覆盖已确认的正文，请重新同步");
+    }
     setState(previous => {
       const current = previous.turnTimelinesByThreadScope.get(sessionCacheKey);
       if (!current || current.generation !== timeline.generation || requestScopeController.signal.aborted) return previous;
@@ -174,7 +200,7 @@ export function useSessionTurnHistory({
     requestSignal: requestScopeController.signal,
     setState,
     onMissingTurn: refreshTurnHistory,
-    refreshExecution,
+    onAccessDenied,
   });
   const loadTurnDetails = useCallback<LoadTurnDetails>(async (
     turnIds, requestIdentity, refreshAfterInFlight, include, toolCallIds, selection, beforeApply,
@@ -193,13 +219,13 @@ export function useSessionTurnHistory({
       beforeApply,
     );
   }, [loadTurnDetailsRaw]);
-  const executionBodyWindow = useRef<readonly string[]>([]);
+  const bodyWindow = useRef<readonly string[]>([]);
   const retainTurnBodies = useCallback(async (turnIds: string[], executionItems: ExecutionItemReference[] = []) => {
     if (!sessionCacheKey) return;
     const timeline = getCurrentTimeline();
     const missing = turnIds.filter(id => timeline?.turnsById[id]?.bodyEvicted);
     const itemIds = executionItems.map(item => item.itemId);
-    executionBodyWindow.current = itemIds;
+    bodyWindow.current = itemIds;
     setState(previous => {
       const current = previous.turnTimelinesByThreadScope.get(sessionCacheKey);
       if (!current) return previous;
@@ -211,16 +237,20 @@ export function useSessionTurnHistory({
         sessionCacheKey, { ...current, bodyWindowTurnIds: turnIds, bodyWindowExecutionItemIds: itemIds }) };
     });
     const generation = generationRef.current;
+    const currentWindow = () => !requestScopeController.signal.aborted && bodyWindow.current === itemIds
+      && generationRef.current === generation;
     try {
-      // 沿唯一详情 reader 分批补读，不生成分页游标，也不重载整个时间线。
+      // 快速滚动会改变驻留窗口。旧窗口不再发下一批，新窗口沿用已在途的详情读取。
       for (let index = 0; index < missing.length; index += 4) {
-        if (requestScopeController.signal.aborted) return;
-        await loadTurnDetails(missing.slice(index, index + 4));
+        if (!currentWindow()) return;
+        const latest = getCurrentTimeline();
+        const batch = missing.slice(index, index + 4).filter(id => latest?.turnsById[id]?.bodyEvicted);
+        if (batch.length) await loadTurnDetails(batch);
       }
       await restoreExecutionItemBodies(timeline?.internalExecutions ?? [], executionItems,
-        () => executionBodyWindow.current, requestScopeController.signal, loadTurnDetails);
+        () => currentWindow() ? itemIds : [], requestScopeController.signal, loadTurnDetails);
     } catch (error) {
-      if (!requestScopeController.signal.aborted) {
+      if (currentWindow()) {
         writeTurnLoadFailure(setState, sessionCacheKey, generation, errorMessage(error));
       }
     }
@@ -234,7 +264,6 @@ export function useSessionTurnHistory({
     generationRef,
     requestSignal: requestScopeController.signal,
     setState,
-    onMissingTurn: refreshTurnHistory,
   });
   useTurnBootstrap({
     initialBootstrap,
@@ -293,7 +322,7 @@ export function useSessionTurnHistory({
   const loadMoreContext = useContextNoticeLoader({ apiPort, sessionId, threadId, workspaceId, sessionCacheKey,
     getCurrentTimeline, generationRef, requestSignal: requestScopeController.signal, setState, refreshTurnHistory });
   return {
-    windowReady,
+    windowReady, retryRecovery,
     reconcileTranscriptHistory,
     refreshExecution,
     retainTurnBodies,

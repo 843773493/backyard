@@ -1,3 +1,5 @@
+import { equals } from '../../../../src/clients/workbench/upstream/src/vs/base/common/objects.js';
+import { mergeSourceDraft } from '../../../../src/clients/workbench/src/settings/sources/sourceMerge.js';
 import { readUserData } from '../../../../src/clients/workbench/src/settings/management/userDataDraft.js';
 import { definitionObject, definitionValue } from '../../../../src/clients/web/src/components/settings/configurationDefinition.js';
 import { t } from '../../../../src/clients/shared/core/i18n/index.js';
@@ -85,7 +87,7 @@ function evaluate(parsed, names, environment, classMembers, compilerOptions = {}
 
 const serviceIdentifier = () => (..._args) => {};
 const IConfigurationService = serviceIdentifier(), IPreferencesService = serviceIdentifier();
-const IInstantiationService = serviceIdentifier();
+const IInstantiationService = serviceIdentifier(), IFileService = serviceIdentifier();
 const windowSchemaReads = [];
 const configurationRegistry = { onDidSchemaChange: Event.None,
   getConfigurationProperties() { windowSchemaReads.push('window schema read'); return { 'window.only': { type: 'boolean' } }; } };
@@ -204,6 +206,7 @@ const { SettingsEditor2Input } = evaluate(await source('workbench/services/prefe
   EditorInput, Emitter, DisposableStore, ServiceCollection, URI, Schemas, isEqual, IPreferencesService,
   parseSettingsLocation, settingsEditorIdentity, ITargetSettingsContext, prepareSettingsPane: (...args) => prepareSettingsPane(...args),
   toDisposable, MutableDisposable, IInstantiationService, configSourceEditorUri, CancellationError, SaveReason,
+  IFileService, configSourceFiles: files => files.getProvider(),
   SettingsEditorIcon: { id: 'settings-editor-test' }, nls: { localize: (_key, text) => text },
 });
 const { SettingsEditor2InputSerializer } = evaluate(await source('workbench/contrib/preferences/browser/preferences.contribution.ts'),
@@ -684,6 +687,90 @@ async function settingsHeader(target) {
   return { element, header, quickCalls, surface: settingsHeaderSurfaces.at(-1), commandCount, text: element.textContent };
 }
 
+scenario('继承层变更只刷新预检基线；再次冲突或来源消失不写入', async () => {
+  const { sourceBaseline } = evaluate(await source('src/settings/sources/sourceOwner.ts', true), ['sourceBaseline'], {});
+  const { ConfigurationSourceFiles } = evaluate(await source('src/settings/sources/sourceEditor.ts', true), ['ConfigurationSourceFiles'],
+    { Disposable, HttpRequestError, equals, sourceBaseline, onConnectionInvalidated: () => () => {}, getErrorMessage: error => error.message,
+      configSourceEditorUri: () => 'resource' },
+    ['saveSource', 'reconcileDraft', 'checkDraft', 'acceptBaseline', 'pendingSubmission', 'draftBaseline', 'prepareEditor',
+      'preflight', 'inspectPlanModels', 'prepareDefinitionCopy', 'previewDefinitionSync']);
+  for (const state of ['observed', 'changed', 'again', 'removed', 'readonly', 'layer']) {
+    const original = { writable: true, file_digest: 'original', active_revision: 14, active_digest: 'active-14',
+      layer_revision: 4, layer_digest: 'original', jsonc: '{}' };
+    const latest = { ...original, writable: state !== 'readonly', active_revision: 16, active_digest: 'active-16',
+      layer_revision: state === 'layer' ? 5 : 4, file_digest: state === 'removed' ? null : 'original' };
+    const preflights = [], writes = [];
+    const owner = { target: {}, read: async () => latest,
+      intent: (source_key, jsonc, baseline) => ({ source_key, jsonc, ...baseline, idempotency_key: crypto.randomUUID() }),
+      preflight: async intent => {
+        preflights.push(intent);
+        if (intent.expected_active_revision !== latest.active_revision || state === 'again') throw new HttpRequestError(409, 'Conflict', 'CAS', '/preflight', 'test');
+        return { changed_paths: ['/mine'] };
+      },
+      save: async intent => {
+        writes.push(intent);
+        return { ...latest, jsonc: intent.jsonc, file_digest: 'saved', edit: { source_saved: true, file_digest: 'saved' } };
+      } };
+    const edit = { owner, sourceKey: 'workspace', baseline: sourceBaseline(original), document: original };
+    const files = Object.assign(Object.create(ConfigurationSourceFiles.prototype), {
+      edit: () => edit, edits: new Map([['resource', edit]]), models: { getModel: () => null }, changed: { fire() {} },
+      setSubmission: async (_resource, current, pending) => { current.submission = pending; },
+      update(_resource, item, document) { item.document = document; }, clearValidation() {}, showValidation() {}, reportSavedSource() {},
+    });
+    if (state === 'observed') {
+      // 模型复用时，显式重开得到的更新和事件回读一样有效，迟到的旧文档不应倒退版本。
+      files.prepareEditor(owner.target, edit.sourceKey, latest);
+      files.prepareEditor(owner.target, edit.sourceKey, original);
+      const baseline = edit.baseline;
+      const draft = '{"mine":1}';
+      owner.inspectPlanModels = (_source, _plan, intent) => intent;
+      owner.prepareDefinitionCopy = owner.previewDefinitionSync = intent => intent;
+      await files.preflight('resource', draft);
+      for (const intent of [preflights.pop(), await files.inspectPlanModels('resource', 'plan', draft),
+        files.prepareDefinitionCopy('resource', draft, 'provider', 'model', 'copy'), files.previewDefinitionSync('resource', draft, [])]) {
+        expect(intent).toMatchObject({ ...sourceBaseline(latest), jsonc: draft });
+      }
+      expect(await files.inspectPlanModels('resource', 'plan', undefined)).toBeUndefined();
+      expect(edit.baseline).toBe(baseline);
+      expect(baseline.expected_active_revision).toBe(14);
+      for (const patch of [{ file_digest: 'different' }, { layer_revision: 5 }, { layer_digest: 'other' },
+        { writable: false }, { active_revision: 12 }]) {
+        expect(files.draftBaseline(edit, { ...latest, ...patch })).toBe(baseline);
+      }
+      edit.submission = { key: 'unknown' };
+      expect(files.draftBaseline(edit)).toBe(baseline);
+      delete edit.submission;
+    }
+    const save = files.saveSource('resource', '{"mine":1}');
+    if (state === 'observed' || state === 'changed') {
+      await save;
+      expect(writes).toEqual([preflights.at(-1)]);
+      expect(writes[0].expected_active_revision).toBe(16);
+      expect(writes[0].jsonc).toBe('{"mine":1}');
+    } else {
+      await expect(save).rejects.toThrow('草稿已保留');
+      expect(writes).toHaveLength(0);
+      expect(edit.baseline.expected_active_revision).toBe(14);
+    }
+    expect(preflights).toHaveLength(['changed', 'again'].includes(state) ? 2 : 1);
+  }
+});
+
+scenario('同一来源三方合并保留独立修改，数组和删除冲突按完整字段选择', () => {
+  const base = '{"config_version":7,"removed":{"value":1},"a":[1]}';
+  const mine = '{"config_version":7,"a":[2],"new":{"mine":1}}';
+  const saved = '// 远端注释\n{"config_version":7,"removed":{"value":2},"a":[3],"new":{"theirs":2}}';
+  const merge = mergeSourceDraft(base, mine, saved);
+  expect(merge.conflicts.sort()).toEqual(['/a', '/removed']);
+  expect(parse(merge.resolve(true))).toEqual({ config_version: 7, a: [2], new: { mine: 1, theirs: 2 } });
+  expect(parse(merge.resolve(false))).toEqual({ config_version: 7, removed: { value: 2 }, a: [3], new: { mine: 1, theirs: 2 } });
+  expect(merge.resolve(true)).toContain('// 远端注释');
+  expect(mergeSourceDraft(base, mine, mine).conflicts).toEqual([]);
+  expect(mergeSourceDraft(base, '// 本地注释\n' + mine, saved)).toBeUndefined();
+  expect(mergeSourceDraft(base, mine, saved.replace('7', '8'))).toBeUndefined();
+  expect(mergeSourceDraft('{}', '{"a":1,"a":2}', '{}')).toBeUndefined();
+});
+
 scenario('分类和目标独立选择，不支持的分类不自动改来源；Gateway 与工作区不互相激活', async () => {
   const captures = [], opens = [], selections = [], errors = [];
   let finishReady, initialized = false;
@@ -691,6 +778,18 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
   const local = { gateway_id: 'gateway-entry', connection_kind: 'local', name: '本地' };
   const remote = { gateway_id: 'gateway-remote', gateway_connection_id: 'ssh-remote', connection_kind: 'remote_gateway', name: '远端' };
   const alternate = { ...remote, gateway_connection_id: 'ssh-alternate', name: '远端备用连接' };
+  const data = new Map();
+  const storage = { getObject: key => data.get(key), store: (key, value) => data.set(key, value) };
+  const shared = { gatewayRequestKey, StorageScope: { PROFILE: 0 }, StorageTarget: { MACHINE: 1 },
+    workspaceContext: { ensureReady: () => ready, subscribe: () => () => {}, getSnapshot: () => ({ gatewayId: local.gateway_id, workspaces: [
+      { gateway_id: local.gateway_id, workspace_id: 'local-workspace', name: '本地工作区' },
+      { gateway_id: remote.gateway_id, workspace_id: 'remote-workspace', name: '远端工作区' },
+    ] }) },
+    managementTargetDisplayName: target => target.name,
+    managementGateway: (_scope, id, route) => (id ?? route?.gateway_id) === remote.gateway_id ? { ...remote, ...route } : local,
+  };
+  const preferences = evaluate(await source('src/settings/scopePreference.ts', true),
+    ['key', 'preferredSettingsTarget', 'preferredScope', 'rememberScope'], shared);
   const { SettingsCategoryNavigation } = evaluate(await source('src/settings/navigation.ts', true), ['compactCategories', 'SettingsCategoryNavigation'], {
     gatewayRequestKey,
     Disposable, MutableDisposable, toDisposable, CancellationTokenSource, isCancellationError, CancellationError, ITargetSettingsContext, agentSharedGroups, clientSettingsSections, isLocalSettingsCategory, settingsCategories, settingsCategory, settingsGroupLabel, settingsSections, settingsSourceScope, workspaceLabels,
@@ -711,12 +810,7 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
       if (!initialized) throw new Error('Gateway 尚未初始化');
       return { signal: new AbortController().signal, token: CancellationToken.None, check() {}, dispose() {} };
     },
-    workspaceContext: { ensureReady: () => ready, subscribe: () => () => {}, getSnapshot: () => ({ gatewayId: local.gateway_id, workspaces: [
-      { gateway_id: local.gateway_id, workspace_id: 'local-workspace', name: '本地工作区' },
-      { gateway_id: remote.gateway_id, workspace_id: 'remote-workspace', name: '远端工作区' },
-    ] }) },
-    managementTargetDisplayName: target => target.name,
-    managementGateway: (_scope, id) => id === remote.gateway_id ? remote : local,
+    ...shared, ...preferences, IStorageService: serviceIdentifier(),
     managementWorkspace: (_scope, target) => ({ workspace_id: target.gateway_id === local.gateway_id ? 'local-workspace' : 'remote-workspace' }),
     selectManagementTarget: (...args) => selections.push(args),
     captureSettingsLocation: async (_parent, _token, target, scope) => {
@@ -729,7 +823,7 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
     return new SettingsCategoryNavigation(new HeaderElement(), new HeaderElement(), async () => {}, () => { changed++; },
       async (location, document, token) => { token.throwIfCancellationRequested?.(); opens.push({ location }); context.target = location ? { location,
         document: { layer: location.source_scope === 'workspace' ? 'workspace' : 'user', layers: [{ layer: 'user', writable: true }, { layer: 'workspace', writable: true }] }, groups: [] } : undefined; },
-      context, {}, {}, {}, { error: error => errors.push(error) }, {}, { setupDelayedHover: () => ({ dispose() {} }) }, { show: () => ({ done() {} }) });
+      context, {}, {}, {}, { error: error => errors.push(error) }, {}, { setupDelayedHover: () => ({ dispose() {} }) }, { show: () => ({ done() {} }) }, storage);
   };
   const pane = createPane(undefined);
   try {
@@ -786,6 +880,17 @@ scenario('分类和目标独立选择，不支持的分类不自动改来源；G
     expect(pane.selected).toBe('agents');
     expect(captures.at(-1)).toEqual({ target: remote, scope: { workspace_id: 'remote-workspace', source_key: undefined, source_scope: 'workspace' } });
     expect(selections.at(-1)).toEqual(['settings', remote, 'remote-workspace']);
+    const reopened = createPane(undefined);
+    try {
+      await reopened.openCategory('providers');
+      expect(reopened.currentTarget()).toEqual(remote);
+      expect(reopened.scopeCaption.textContent).toBe('远端工作区');
+      expect(captures.at(-1).scope.source_scope).toBe('workspace');
+      await reopened.selectTarget(alternate);
+      expect(captures.at(-1).scope.source_scope).toBe('default');
+      await reopened.selectTarget(remote);
+      expect(captures.at(-1).scope.workspace_id).toBe('remote-workspace');
+    } finally { reopened.dispose(); }
     const beforeUnsupported = captures.length;
     await pane.openCategory('connections');
     expect(pane.selected).toBe('connections');
@@ -1374,7 +1479,9 @@ scenario('source Input 通过原文本模型报告 dirty、显式 save 与 rever
   prepareSettingsPaneImplementation = async () => child;
   try {
     const context = { target: undefined };
-    const paneServices = { invokeFunction: fn => fn({ get: () => context }) };
+    const prepared = [];
+    f.provider.prepareEditor = (...args) => prepared.push(args);
+    const paneServices = { invokeFunction: fn => fn({ get: service => service === IFileService ? f.files : context }) };
     const parent = { createChild: services => { Object.assign(context, services.get(ITargetSettingsContext)); return paneServices; } };
     expect(await input.prepareEditorPane(parent, lifetime, CancellationToken.None)).toBe(paneServices);
     const model = await input.resolve(paneServices);
@@ -1394,7 +1501,9 @@ scenario('source Input 通过原文本模型报告 dirty、显式 save 与 rever
     expect(input.getTitle()).toBe(t('workbench.settings.editorName'));
     expect(input.location).toEqual(target);
     expect(input.isDirty()).toBe(true);
-    await input.selectSource(paneServices, target, undefined, CancellationToken.None);
+    const refreshed = { ...f.document, active_revision: 16 };
+    await input.selectSource(paneServices, target, refreshed, CancellationToken.None);
+    expect(prepared).toEqual([[target, target.source_key, refreshed]]);
     expect(context.target).toBe(targetSettings);
     expect(await input.resolve(paneServices)).toBe(model);
     expect(textModel.getValue()).toContain('"level": "debug"');

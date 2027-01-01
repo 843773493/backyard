@@ -427,12 +427,12 @@ async function runPageCase({
 }
 
 describe("Turn 历史分页 epoch 协调", () => {
-  test("Gateway 短暂网络切换后有限重试并清除瞬态错误", async () => {
+  test("Gateway 网络失败不在首读外层重试，用户重读才清除错误", async () => {
     const port = 9117;
     installWindow(port);
     let currentState = state();
     let historyRequests = 0;
-    let loadInitial: ((latestTurnId?: string) => Promise<void>) | null = null;
+    let loadInitial: (() => Promise<void>) | null = null;
     globalThis.fetch = Object.assign(
       async (...args: Parameters<typeof fetch>) => {
         const [input] = args;
@@ -477,7 +477,6 @@ describe("Turn 历史分页 epoch 协调", () => {
         setState: (update) => {
           currentState = typeof update === "function" ? update(currentState) : update;
         },
-        onMissingTurn: () => undefined,
       });
       return null;
     }
@@ -487,14 +486,16 @@ describe("Turn 历史分页 epoch 协调", () => {
       renderer = create(<Harness />);
     });
     await act(async () => {
-      await loadInitial!("job_latest");
+      await loadInitial!();
     });
 
+    expect(historyRequests).toBe(1);
+    expect(currentState.status).toContain("重试");
+    await act(async () => { await loadInitial!(); });
     const timeline = currentState.turnTimelinesByThreadScope.get(SCOPE_KEY);
     expect(historyRequests).toBe(2);
     expect(timeline?.loadingBefore).toBe(false);
     expect(timeline?.error).toBeNull();
-    expect(currentState.status).toBe("");
     renderer!.unmount();
   });
 
@@ -503,7 +504,7 @@ describe("Turn 历史分页 epoch 协调", () => {
     installWindow(port);
     let currentState = state();
     let requestBody: unknown = null;
-    let loadInitial: ((latestTurnId?: string) => Promise<void>) | null = null;
+    let loadInitial: (() => Promise<void>) | null = null;
     globalThis.fetch = Object.assign(
       async (...args: Parameters<typeof fetch>) => {
         const [input, init] = args;
@@ -545,7 +546,6 @@ describe("Turn 历史分页 epoch 协调", () => {
         setState: (update) => {
           currentState = typeof update === "function" ? update(currentState) : update;
         },
-        onMissingTurn: () => undefined,
       });
       return null;
     }
@@ -555,7 +555,7 @@ describe("Turn 历史分页 epoch 协调", () => {
       renderer = create(<Harness />);
     });
     await act(async () => {
-      await loadInitial!("job_latest");
+      await loadInitial!();
     });
 
     expect(requestBody).toEqual({ direction: "tail", turns: 5 });
@@ -589,8 +589,7 @@ describe("Turn 历史分页 epoch 协调", () => {
       turnsById: { [activeTurn.turn_id]: activeTurn },
     });
     let requestCount = 0;
-    let missingTurnIds: string[] = [];
-    let loadInitial: ((latestTurnId?: string) => Promise<void>) | null = null;
+    let loadInitial: (() => Promise<void>) | null = null;
     globalThis.fetch = Object.assign(
       async (...args: Parameters<typeof fetch>) => {
         const [input] = args;
@@ -642,9 +641,6 @@ describe("Turn 历史分页 epoch 协调", () => {
         setState: (update) => {
           currentState = typeof update === "function" ? update(currentState) : update;
         },
-        onMissingTurn: (turnIds) => {
-          missingTurnIds = turnIds;
-        },
       });
       return null;
     }
@@ -654,11 +650,11 @@ describe("Turn 历史分页 epoch 协调", () => {
       renderer = create(<Harness />);
     });
     await act(async () => {
-      await loadInitial!(activeTurn.turn_id);
+      await loadInitial!();
     });
 
     expect(requestCount).toBe(1);
-    expect(missingTurnIds).toEqual([]);
+    expect(currentState.status).toContain("已保留当前内容");
     expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.orderedTurnIds)
       .toEqual([activeTurn.turn_id]);
     expect(currentState.turnTimelinesByThreadScope.get(SCOPE_KEY)?.error).toBeNull();

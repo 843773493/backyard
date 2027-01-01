@@ -35,14 +35,13 @@ from app.core.session_catalog_store.contracts import (
     SessionCatalogNode,
     _validate_workspace_id,
 )
+from app.core.session_catalog_store.sibling_order import CHILD_ORDER
 from app.core.session_catalog_store.validators import (
     checked_session_path,
     validate_path_budget,
     validate_session_storage_identity,
     validate_storage_relative_locator,
 )
-
-_CATALOG_CHILD_ORDER = "kind != 'folder', catalog_casefold(display_name), node_id"
 
 # 根级 active session 直接可见；其它候选只有完整 active 祖先链到根才可见。
 # UNION 在损坏的环上收敛；孤儿/环与旧从根遍历行为一致，不成为列表成员。
@@ -136,7 +135,7 @@ class CatalogQueriesMixin:
             offset = page_offset(revision, total)
             rows = connection.execute(
                 f"SELECT {_NODE_COLUMNS} FROM nodes WHERE parent_node_id IS ? AND state = 'active' AND archived_at IS NULL "
-                f"ORDER BY {_CATALOG_CHILD_ORDER} LIMIT ? OFFSET ?",
+                f"ORDER BY {CHILD_ORDER} LIMIT ? OFFSET ?",
                 (parent_node_id, -1 if limit is None else limit, offset),
             ).fetchall()
             result = self._catalog_range_in(connection, revision, [self._node_from_row(row) for row in rows])
@@ -638,8 +637,8 @@ def catalog_node_insertion_index(connection: sqlite3.Connection, node: SessionCa
     return int(connection.execute(
         "SELECT COUNT(*) FROM nodes WHERE parent_node_id IS ? "
         "AND state = 'active' AND archived_at IS NULL "
-        f"AND ({_CATALOG_CHILD_ORDER}) < (?, catalog_casefold(?), ?)",
-        (node.parent_node_id, int(node.kind != "folder"), node.display_name, node.node_id),
+        f"AND ({CHILD_ORDER}) < (?, ?, catalog_casefold(?), ?)",
+        (node.parent_node_id, node.sibling_position or 0, int(node.kind != "folder"), node.display_name, node.node_id),
     ).fetchone()[0])
 
 

@@ -3357,3 +3357,129 @@ async def test_real_browser_default_navigation_keeps_user_form_and_rejects_repla
         assert await form(uri) == "unchanged"
     for target in expected:
         assert (await _delete(integration_client, target)).status_code == 200
+
+
+@pytest.fixture
+async def browser_network_targets():
+    requests = {"proxy": [], "direct": []}
+
+    async def respond(reader, writer, route):
+        try:
+            lines = await reader.readuntil(b"\r\n\r\n")
+            target = lines.split(b" ")[1].decode()
+            if lines.startswith(b"GET "):
+                requests[route].append(target)
+            body = f"<title>{route}</title><p>{route}</p>".encode()
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n" + body)
+            await writer.drain()
+        except asyncio.IncompleteReadError as error:
+            assert not error.partial
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    proxy = await asyncio.start_server(lambda r, w: respond(r, w, "proxy"), "127.0.0.1", 0)
+    direct = await asyncio.start_server(lambda r, w: respond(r, w, "direct"), "127.0.0.1", 0)
+    async with proxy, direct:
+        yield requests, f"http://127.0.0.1:{proxy.sockets[0].getsockname()[1]}", f"http://127.0.0.1:{direct.sockets[0].getsockname()[1]}"
+
+
+@pytest.mark.asyncio
+async def test_browser_network_binding_and_cold_wake(
+    browser_context: CustomToolFactoryContext, integration_client: httpx.AsyncClient,
+    integration_workspace_config_path: str, browser_network_targets, browser_plugin_artifacts: Path,
+) -> None:
+    requests, proxy, base = browser_network_targets
+    path = Path(integration_workspace_config_path)
+    config = json.loads(path.read_text(encoding="utf-8"))
+    service = browser_context.config_service
+    browser = browser_context.browser_resource_owner
+    start = create_open_browser_page_tool(browser_context)
+    navigate = create_navigate_page_tool(browser_context)
+    original = {"mode": "explicit", "url": proxy, "bypass": ["localhost"]}
+
+    async def configure(policy):
+        config.setdefault("profiles", {})["office"] = {"settings": {"network": {"proxy": policy}}}
+        config["settings"]["workspace"].setdefault("tooling", {})["network"] = {
+            "profiles": {"office": {"label": "办公代理", "config_ref": "#/profiles/office"}},
+            "defaults": {"openBrowserPage": "office"},
+        }
+        path.write_text(json.dumps(config), encoding="utf-8")
+        assert await service.reload()
+
+    await configure(original)
+    first = _json_tool_result(await start.ainvoke({"url": base + "/first"}))
+    assert first["network_profile"] == "office" and base + "/first" in requests["proxy"]
+    rid = _instance_id(first)
+    direct = _json_tool_result(await start.ainvoke({
+        "url": base + "/direct", "network_profile": "direct", "retention_scope": "workspace",
+    }))
+    assert not direct["reused"] and direct["network_profile"] == "direct" and "/direct" in requests["direct"]
+    assert (await browser.get_resource(rid))["retention_scope"] == "thread"
+    forced = _json_tool_result(await start.ainvoke({"url": base + "/forced", "network_profile": "direct", "forceNew": True}))
+    assert len({rid, _instance_id(direct), _instance_id(forced)}) == 3
+    bypass = _json_tool_result(await start.ainvoke({"url": base.replace("127.0.0.1", "localhost") + "/bypass"}))
+    assert bypass["reused"] and bypass["uri"] == first["uri"] and "/bypass" in requests["direct"]
+    await configure({"mode": "direct"})
+    changed = _json_tool_result(await start.ainvoke({"url": base + "/changed"}))
+    assert not changed["reused"] and "/changed" in requests["direct"]
+    await navigate.ainvoke({"uri": first["browser"]["uri"], "type": "new_tab", "url": base + "/old"})
+    assert base + "/old" in requests["proxy"]
+    with pytest.raises(ToolException, match="网络出口不可用"):
+        await start.ainvoke({"url": base + "/invalid", "network_profile": "missing"})
+
+    async def manage(action):
+        revision = (await browser.get_resource(rid))["owner_revision"]
+        return await integration_client.post(f"/api/v1/resources/{rid}/browser-operation",
+                                             json={"action": action, "expected_revision": revision})
+
+    for action in ("freeze", "discard"):
+        response = await manage(action)
+        assert response.status_code == 200, response.text
+    previous = requests["proxy"].count(base + "/old")
+    rejected = await manage("wake")
+    assert rejected.status_code == 409 and "browser_network_changed" in rejected.text, rejected.text
+    assert (await browser.get_resource(rid))["resource_state"] == "discarded"
+    assert requests["proxy"].count(base + "/old") == previous and "/old" not in requests["direct"]
+    await configure(original)
+    recovered = await manage("wake")
+    assert recovered.status_code == 200, recovered.text
+    assert requests["proxy"].count(base + "/old") == previous + 1
+    assert not any("invalid" in url for urls in requests.values() for url in urls)
+    (browser_plugin_artifacts / "network-routes.json").write_text(json.dumps(requests), encoding="utf-8")
+
+
+@pytest.mark.skipif(os.environ.get("BACKYARD_TEST_ISOLATED_SECRET_SERVICE") != "1", reason="需要隔离 Secret Service 和 Xtigervnc")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selection", ["office", "direct"])
+async def test_persistent_browser_network(
+    browser_context: CustomToolFactoryContext, integration_client: httpx.AsyncClient, selection: str,
+    integration_workspace_config_path: str, browser_network_targets,
+) -> None:
+    requests, proxy, base = browser_network_targets
+    path = Path(integration_workspace_config_path)
+    config = json.loads(path.read_text(encoding="utf-8"))
+    config.setdefault("profiles", {})["office"] = {"settings": {"network": {"proxy": {"mode": "explicit", "url": proxy}}}}
+    config["settings"]["workspace"].setdefault("tooling", {})["network"] = {
+        "profiles": {"office": {"label": "测试代理", "config_ref": "#/profiles/office"}},
+        "defaults": {"openBrowserPage": selection},
+    }
+    path.write_text(json.dumps(config), encoding="utf-8")
+    assert await browser_context.config_service.reload()
+    response = await integration_client.post("/api/v1/resources/browsers/persistent/open")
+    assert response.status_code == 200, response.text
+    resource = response.json()["data"]
+    assert resource["metadata"]["network_binding"]["profile"] == selection
+    rid = resource["resource_id"]
+    navigation = await integration_client.post(f"/api/v1/resources/{rid}/browser-operation", json={
+        "action": "navigate", "expected_revision": resource["owner_revision"],
+        "payload": {"type": "url", "url": base + "/persistent", "tab_id": resource["metadata"]["active_page_id"],
+                    "runtime_generation": resource["metadata"]["runtime_generation"]},
+    })
+    assert navigation.status_code == 200, navigation.text
+    assert (base + "/persistent" in requests["proxy"]) == (selection == "office")
+    assert ("/persistent" in requests["direct"]) == (selection == "direct")
+    opened = _json_tool_result(await create_open_browser_page_tool(browser_context).ainvoke({"url": base + "/agent"}))
+    assert _instance_id(opened) != rid and not opened["reused"]
+    stopped = await integration_client.post(f"/api/v1/resources/{rid}/stop", json={"expected_revision": resource["owner_revision"]})
+    assert stopped.status_code == 200, stopped.text

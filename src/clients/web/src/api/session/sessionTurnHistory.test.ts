@@ -43,13 +43,15 @@ afterEach(() => {
 });
 
 describe("Turn 历史 API client", () => {
-  test("定点重试只提交指定 Thread 的恢复操作", async () => {
+  test.each([true, false])("定点重试只提交指定 Thread 的恢复操作并保留 retried=%s", async retried => {
     let observed: { path: string; method: string; workspace: string | null } | undefined;
     installSessionApiFetchMock(({ path, method, init }) => {
       observed = { path, method, workspace: new Headers(init?.headers).get("X-Backyard-Workspace-Id") };
-      return apiResponse({ retried: true });
+      return apiResponse({ retried });
     });
-    await retryThreadRecovery(49_219, "ses_api", "thr_00000000000070008000000000000001", WORKSPACE_KEY);
+    const retry = () => retryThreadRecovery(49_219, "ses_api", "thr_00000000000070008000000000000001", WORKSPACE_KEY);
+    expect(await Promise.all([retry(), retry()])).toEqual([retried, retried]);
+    expect(businessRequests).toHaveLength(1);
     expect(observed).toEqual({
       path: "/api/v1/sessions/ses_api/threads/thr_00000000000070008000000000000001/recovery/retry",
       method: "POST", workspace: OWNER.workspaceId,

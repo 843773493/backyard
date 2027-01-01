@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState } from "react";
-import type { HistoryEvidencePage, ProgramCallEvidence, TranscriptHistoryVersionDTO } from "@backyard/protocol/json/workspace/v2/public";
+import type { HistoryEvidencePage, TranscriptHistoryVersionDTO } from "@backyard/protocol/json/workspace/v2/public";
 import { actionLabel } from "../../state/display/toolActivity";
-import { toolUiFromValue } from "../../state/messageStream/state";
+import { liveProgramRows, type ProgramRow } from "../../state/display/toolActivity";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { HttpRequestError, isTransientNetworkError, onWorkspaceAccessInvalidated } from "../../api/http";
 import { canReusePreview } from "../../api/gateway/connectionDirectory";
@@ -77,9 +77,8 @@ function useEvidence(owner: ProgramHistoryOwner | undefined, open: boolean, sequ
   return { ...current, invalidate, retry: () => setResult(undefined) };
 }
 
-type Row = Pick<ProgramCallEvidence, "sequence" | "tool_name" | "target" | "status" | "elapsed_ms" | "unavailable" | "ui">;
 
-function ChildCall({ row, owner, version, invalidate }: { row: Row; invalidate: (reason: string) => void; owner?: ProgramHistoryOwner; version?: TranscriptHistoryVersionDTO }) {
+function ChildCall({ row, owner, version, invalidate }: { row: ProgramRow; invalidate: (reason: string) => void; owner?: ProgramHistoryOwner; version?: TranscriptHistoryVersionDTO }) {
   const [open, setOpen] = useState(false);
   const detail = useEvidence(owner, open, row.sequence, version);
   const issue = detail.issue ?? detailIssue(row.unavailable ? "not_retained" : undefined);
@@ -107,18 +106,6 @@ function ChildCall({ row, owner, version, invalidate }: { row: Row; invalidate: 
     </div>
     {open && detail.page && <pre className="chat-tool-result-raw">{JSON.stringify(detail.page.program_calls[0], null, 2)}</pre>}
   </div>;
-}
-
-export function liveProgramRows(activities?: readonly MessageStreamActivity[], attempt?: string): Row[] {
-  const rows: Row[] = [];
-  if (attempt) for (const activity of activities ?? []) {
-    const detail = activity.detail;
-    if (activity.kind === "program.call" && detail?.attempt === attempt && typeof detail.sequence === "number"
-      && typeof detail.tool_name === "string" && typeof detail.state === "string") {
-      rows.push({sequence: detail.sequence, tool_name: detail.tool_name, status: detail.state, ui: toolUiFromValue(detail.ui)});
-    }
-  }
-  return rows;
 }
 
 export type CallDisplay = { summary?: string; status?: React.ReactNode; content?: React.ReactNode };

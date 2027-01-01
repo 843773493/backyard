@@ -21,7 +21,7 @@ from app.runtime.network_proxy import ProxyRoutes
 @pytest.fixture
 def tool_context() -> MagicMock:
     context = MagicMock()
-    context.config_service.resolve_workspace_proxy_routes = AsyncMock(return_value=ProxyRoutes(()))
+    context.config_service.resolve_web_tool_routes = AsyncMock(return_value=("workspace", ProxyRoutes(())))
     return context
 
 
@@ -73,7 +73,7 @@ def _hermetic_proxy_env(monkeypatch: pytest.MonkeyPatch):
 async def test_web_search_returns_structured_duckduckgo_results(
     monkeypatch: pytest.MonkeyPatch, tool_context: MagicMock,
 ) -> None:
-    def search(query: str, **kwargs: object) -> list[dict[str, str]]:
+    async def search(query: str, **kwargs: object) -> list[dict[str, str]]:
         assert query == "Python official website"
         assert kwargs["max_results"] == 2
         assert kwargs["routes"] == ProxyRoutes(())
@@ -97,6 +97,7 @@ async def test_web_search_returns_structured_duckduckgo_results(
     )
 
     assert result == {
+        "network_profile": "workspace",
         "query": "Python official website",
         "provider": "duckduckgo",
         "search_type": "text",
@@ -140,7 +141,7 @@ async def test_fetch_page_extracts_main_content_without_navigation() -> None:
     ) as client:
         result = await web_tools._fetch_page(
             client,
-            "https://example.com/docs",
+            "https://example.com/docs", "workspace",
         )
 
     assert result["title"] == "Example documentation"
@@ -167,7 +168,7 @@ async def test_fetch_page_rejects_binary_response() -> None:
         with pytest.raises(ToolException, match="只支持文本响应"):
             await web_tools._fetch_page(
                 client,
-                "https://example.com/image.png",
+                "https://example.com/image.png", "workspace",
             )
 
 
@@ -196,7 +197,7 @@ async def test_fetch_page_respects_http_and_html_encodings(
     async with httpx.AsyncClient(transport=httpx.MockTransport(
         lambda request: httpx.Response(200, headers={"content-type": header}, content=source),
     )) as client:
-        page = await web_tools._fetch_page(client, "https://example.com/docs")
+        page = await web_tools._fetch_page(client, "https://example.com/docs", "workspace")
     assert page["title"] == "安装指南"
     assert "中文文档安装步骤说明。" in str(page["content"])
 
@@ -224,7 +225,7 @@ async def test_fetch_page_total_deadline_closes_continuously_streaming_response(
         lambda request: httpx.Response(200, headers={"content-type": "text/plain"}, stream=stream),
     )) as client:
         with pytest.raises(ToolException, match="抓取网页失败") as caught:
-            await web_tools._fetch_page(client, "https://example.com/slow")
+            await web_tools._fetch_page(client, "https://example.com/slow", "workspace")
     assert isinstance(caught.value.__cause__, TimeoutError)
     assert stream.closed is True
     assert stream.produced < 100
@@ -300,7 +301,7 @@ async def test_web_dependency_failure_preserves_cause_without_publishing_native_
     dependency_error = httpx.ConnectError(str(native), request=httpx.Request("GET", url)) if tool_name == "fetch_webpage" else native
     observed: list[str] = []
 
-    def search(query: str, **_kwargs: object) -> list[dict[str, str]]:
+    async def search(query: str, **_kwargs: object) -> list[dict[str, str]]:
         observed.append(query)
         raise dependency_error
 

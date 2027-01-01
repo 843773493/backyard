@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { installPlugin } from '../../../support/plugin_package.mjs';
 import { selectPluginScope } from '../../../support/workbench/service_plugin_controls.mjs';
 import { writeFile } from 'node:fs/promises';
@@ -17,7 +18,8 @@ const discoveryRequest = request => {
 };
 let browser, page;
 try {
-  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
+  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true,
+    args: [`--remote-debugging-port=${input.cdpPort}`] });
   page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
   page.setDefaultTimeout(15_000);
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -32,7 +34,7 @@ try {
     if (!url.pathname.includes('/config/sources/')) return;
     const body = request.postData() ? JSON.parse(request.postData()) : undefined;
     const record = { path: url.pathname, query: url.search, gateway_id: body?.gateway_id, workspace_id: body?.workspace_id,
-      idempotency_key: body?.idempotency_key, jsonc_bytes: body?.jsonc?.length };
+      idempotency_key: body?.idempotency_key, expected_active_revision: body?.expected_active_revision, jsonc_bytes: body?.jsonc?.length };
     if (request.method() === 'PUT') result.writes.push(record);
     else if (request.method() === 'POST') result.preflights.push(record);
     else result.sourceReads.push(record);
@@ -107,6 +109,47 @@ try {
     await expect.poll(() => pendingDiscovery.size).toBe(0);
     await expect(quick.locator('[role="progressbar"]')).toHaveAttribute('aria-hidden', 'true');
   };
+  const contrast = async (name, selector) => {
+    await page.mouse.move(5, 5);
+    const check = spawnSync('bun', ['run', 'check:theme-contrast', '--', page.url(), '--cdp',
+      `http://127.0.0.1:${input.cdpPort}`, '--selector', selector], { encoding: 'utf8', timeout: 18000 });
+    await writeFile(`${input.artifacts}/contrast-${name}.log`, check.stdout + check.stderr);
+    await page.screenshot({ path: `${input.artifacts}/${name}.png` });
+    assert.equal(check.status, 0, check.stderr);
+    assert.match(check.stdout, /警告 0 项/);
+  };
+  result.phase = 'remember-settings-scope';
+  const settingsScope = page.locator('.settings-category-context:visible .settings-scope-button').last();
+  const owner = { gatewayId: active.gateway_id, workspaceId: active.workspace_id };
+  await command('backyard.settings.modelPlans', owner);
+  await expect(settingsScope).toHaveText('所有工作区');
+  await settingsScope.click();
+  await page.locator('.backyard-search-dropdown:visible').getByRole('option', { name: workspace.name, exact: true }).click();
+  await expect(settingsScope).toHaveText(workspace.name);
+  await command('workbench.action.closeAllEditors');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(page.getByTestId('workspace-navigation-root-drop-target')).toBeVisible({ timeout: 30_000 });
+  await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
+  await command('backyard.settings.agents', owner);
+  await expect(settingsScope).toHaveText(workspace.name);
+  await settingsScope.click();
+  await page.locator('.backyard-search-dropdown:visible').getByRole('option', { name: '所有工作区', exact: true }).click();
+  await expect(settingsScope).toHaveText('所有工作区');
+  await command('workbench.action.closeAllEditors');
+  await command('backyard.settings.modelsProviders', owner);
+  await expect(settingsScope).toHaveText('所有工作区');
+  for (const [theme, width] of [['Light Modern', 840], ['Dark Modern', 1500]]) {
+    await page.setViewportSize({ width, height: 950 });
+    const choosing = command('workbench.action.selectTheme');
+    await quick.locator('input').first().fill(theme);
+    await quick.locator('.monaco-list-row').filter({ hasText: theme }).first().click();
+    await choosing;
+    await contrast('scope-' + width, '.settings-category-context');
+  }
+  await command('workbench.action.closeAllEditors');
+  assert.equal(result.writes.length, 0);
+  result.scope_restored = true;
+
   result.phase = 'form-draft-recovery';
   await command('backyard.settings.openTarget', undefined, { source_key: 'gateway_mutable_override' });
   const form = page.locator('.settings-editor:visible').last();
@@ -118,6 +161,11 @@ try {
   await draftCheckbox.click();
   await expect(draftCheckbox).toHaveAttribute('aria-checked', draftValue);
   await expect(tab).toHaveClass(/\bdirty\b/);
+  const review = command('backyard.settings.rebaseSource');
+  await expect(modal).toContainText('以最新来源重新预检');
+  await modal.getByRole('button', { name: '取消', exact: true }).click();
+  await review;
+  await expect(draftCheckbox).toHaveAttribute('aria-checked', draftValue);
   const gatewayJsonTab = page.locator('.tabs-container .tab').filter({ hasText: 'gateway_mutable_override.jsonc' });
   // 跨过原生文件追踪器的 800ms 批处理窗口，再确认草稿只出现在设置页。
   await page.waitForTimeout(1000);
@@ -227,6 +275,15 @@ try {
   result.shared_user_source = { generation: sharedAfter.fanout.source_generation,
     fanout_id: sharedAfter.fanout.fanout_id, result: sharedResult.result, unchanged_notice_shown: true };
 
+  // 并发编辑者走真实预检和写入，原工作台仍持有自己的草稿和旧基线。
+  const concurrentSave = async (jsonc, document = workspaceDocument, path = workspacePath) => {
+    const external = { gateway_id: health.gateway_id, workspace_id: active.workspace_id, source_key: document.source_key,
+      jsonc, base_file_digest: document.file_digest, base_layer_revision: document.layer_revision,
+      base_layer_digest: document.layer_digest, expected_active_revision: document.active_revision,
+      expected_active_digest: document.active_digest, idempotency_key: randomUUID() };
+    await api(path + '/preflight', { method: 'POST', headers: workspaceHeaders, body: external });
+    await api(path, { method: 'PUT', headers: workspaceHeaders, body: external });
+  };
   result.phase = 'workspace-save-with-frozen-owner';
   await showSources(); await chooseSource('workspace_root_mutable_override', false, ['Alt']);
   await expect(page.locator('.editor-group-container')).toHaveCount(2);
@@ -238,7 +295,29 @@ try {
   // 焦点切换到 Gateway 设置再返回，原工作区文件的目标不随管理选择变化。
   await command('workbench.action.previousEditor');
   await command('workbench.action.nextEditor');
+  result.phase = 'inherited-active-revision';
+  const inheritedPath = '/api/v1/config/sources/workspace_local_mutable_override';
+  const inherited = await api(inheritedPath, { headers: workspaceHeaders });
+  const observed = page.waitForResponse(async response => {
+    if (response.request().method() !== 'GET' || new URL(response.url()).pathname !== workspacePath || !response.ok()) return false;
+    return (await response.json()).data.active_revision > workspaceDocument.active_revision;
+  });
+  const turns = inherited.source_effective.session_history.loading.initial.turns === 7 ? 6 : 7;
+  await concurrentSave(update(inherited.jsonc, ['settings', 'workspace', 'session_history', 'loading', 'initial', 'turns'], turns),
+    inherited, inheritedPath);
+  const refreshed = (await (await observed).json()).data;
+  assert.equal(refreshed.file_digest, workspaceDocument.file_digest);
+  assert.equal(refreshed.layer_revision, workspaceDocument.layer_revision);
+  assert.equal(refreshed.layer_digest, workspaceDocument.layer_digest);
+  await expect(tab).toHaveClass(/\bdirty\b/);
+  const preflightCount = result.preflights.length, writeCount = result.writes.length;
   await save();
+  assert.equal(result.preflights.length, preflightCount + 1, '已收到继承层更新时首次预检就应通过');
+  assert.equal(result.preflights.at(-1).expected_active_revision, refreshed.active_revision);
+  assert.equal(result.writes.length, writeCount + 1);
+  assert.equal(result.writes.at(-1).idempotency_key, result.preflights.at(-1).idempotency_key);
+  result.inherited_revision = { previous: workspaceDocument.active_revision, observed: refreshed.active_revision,
+    submitted: result.writes.at(-1).expected_active_revision };
   workspaceDocument = await api(workspacePath, { headers: workspaceHeaders });
   assert.equal(parse(workspaceDocument.jsonc).settings.workspace.default_agent, 'default');
   assert(workspaceDocument.jsonc.includes('// Workspace 来源注释'));
@@ -335,16 +414,36 @@ try {
   workspaceDocument = await api(workspacePath, { headers: workspaceHeaders });
   assert.equal(workspaceDocument.jsonc, validBeforeValidation);
 
+  result.phase = 'merge-independent-settings';
+  const retention = ['settings', 'workspace', 'logging', 'llm_requests', 'retention'];
+  await replace(update(workspaceDocument.jsonc, [...retention, 'max_records'], 17));
+  await concurrentSave(update(workspaceDocument.jsonc, [...retention, 'max_bytes'], 2097152));
+  const beforeMerge = result.writes.length;
+  await save();
+  assert.equal(result.writes.length, beforeMerge + 1);
+  workspaceDocument = await api(workspacePath, { headers: workspaceHeaders });
+  assert.deepEqual(parse(workspaceDocument.jsonc).settings.workspace.logging.llm_requests.retention, { max_records: 17, max_bytes: 2097152 });
+  assert(workspaceDocument.jsonc.includes('// Workspace 来源注释'));
+  result.phase = 'resolve-overlapping-settings';
+  await replace(update(workspaceDocument.jsonc, [...retention, 'max_records'], 18));
+  await concurrentSave(update(update(workspaceDocument.jsonc, [...retention, 'max_records'], 19), [...retention, 'max_bytes'], 3145728));
+  const beforeChoice = result.writes.length;
+  const resolveConflict = command('workbench.action.files.save');
+  await expect(modal).toContainText('/settings/workspace/logging/llm_requests/retention/max_records');
+  assert.equal(result.writes.length, beforeChoice);
+  await contrast('merge-dialog', '.monaco-dialog-box');
+  await modal.getByRole('button', { name: '保留我的修改', exact: true }).click();
+  await resolveConflict;
+  await expect(tab).not.toHaveClass(/\bdirty\b/);
+  assert.equal(result.writes.length, beforeChoice + 1);
+  workspaceDocument = await api(workspacePath, { headers: workspaceHeaders });
+  assert.deepEqual(parse(workspaceDocument.jsonc).settings.workspace.logging.llm_requests.retention, { max_records: 18, max_bytes: 3145728 });
+  result.merged_settings = true;
+
   result.phase = 'real-cas-conflict';
   const draft = workspaceDocument.jsonc + '\n// 冲突时必须保留的草稿\n';
   await replace(draft);
-  // 并发修改也经正式 source 入口，不能由测试预写文件或数据库制造保存成功。
-  const external = { gateway_id: health.gateway_id, workspace_id: active.workspace_id, source_key: workspaceDocument.source_key,
-    jsonc: workspaceDocument.jsonc + '\n// 另一编辑者已提交\n', base_file_digest: workspaceDocument.file_digest,
-    base_layer_revision: workspaceDocument.layer_revision, base_layer_digest: workspaceDocument.layer_digest,
-    expected_active_revision: workspaceDocument.active_revision, expected_active_digest: workspaceDocument.active_digest, idempotency_key: randomUUID() };
-  await api(workspacePath + '/preflight', { method: 'POST', headers: workspaceHeaders, body: external });
-  await api(workspacePath, { method: 'PUT', headers: workspaceHeaders, body: external });
+  await concurrentSave(workspaceDocument.jsonc + '\n// 另一编辑者已提交\n');
   // 原热退出备份须带上编辑时的 CAS；刷新不能把旧草稿换成最新来源基线。
   page.once('dialog', dialog => dialog.accept());
   await page.reload({ waitUntil: 'domcontentloaded' });

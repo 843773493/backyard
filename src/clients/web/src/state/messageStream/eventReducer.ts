@@ -92,12 +92,21 @@ export function applyMessageStreamEvent(
     return current;
   }
   if (event.type === "stream.snapshot") {
-    if (event.payload.snapshot_seq < current.lastEventSeq) return current;
+    if (event.payload.snapshot_seq < current.lastEventSeq
+      || isTerminalStatus(current.streamStatus) && !isTerminalStatus(event.payload.stream_status)) return current;
     const previous = current.historyHandoff;
     const next = event.payload.history_handoff;
     if (previous && event.payload.snapshot_seq === current.lastEventSeq && (!next
       || next.view_revision < previous.view_revision || next.snapshot_seq < previous.snapshot_seq
       || (next.view_revision === previous.view_revision && next.view_id !== previous.view_id))) return current;
+    // 同一水位的历史覆盖推进不重放临时正文或重启计时。缺口重建仍使用完整基线。
+    if (current.lastEventSeq > 0 && event.payload.snapshot_seq === current.lastEventSeq && next
+      && !current.requiresSnapshot && !current.pendingEvents.length
+      && event.payload.stream_status === current.streamStatus && event.payload.execution_id === current.executionId
+      && (!previous || next.view_revision > previous.view_revision || next.snapshot_seq > previous.snapshot_seq)) {
+      return { ...current, historyHandoff: next, connectionStatus: isTerminalStatus(current.streamStatus) ? "terminal" : "connected",
+        protocolError: null };
+    }
     return drainPendingEvents(applySnapshotState(current, event.payload, event));
   }
   if (current.requiresSnapshot || event.event_seq <= current.lastEventSeq) return current;
@@ -146,6 +155,7 @@ export function applyMessageStreamEvent(
       state.currentModelCallId = stringValue(payload.model_call_id) ?? event.model_call_id ?? null;
       state.currentAttempt = numberValue(payload.attempt) ?? state.currentAttempt;
       state.agentLoopStatus = "model_running";
+      state.failure = null;
       upsertModelCall(
         state,
         event.model_call_id && !payload.model_call_id
@@ -182,6 +192,8 @@ export function applyMessageStreamEvent(
       break;
     case "model.retrying":
       state.agentLoopStatus = "retrying";
+      state.failure = null;
+      state.activeState = null;
       state.blocks = state.blocks.map((block) => block.model_call_id === state.currentModelCallId
         ? { ...block, projection: "intermediate" } : block);
       break;

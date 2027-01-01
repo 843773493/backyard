@@ -8,6 +8,7 @@ import { writeTurnTimelineCache, type SessionTurnTimeline } from "../../state/se
 import { measureProcessBodies, releaseProcessBodies, type ProcessEviction } from "../../state/session/turnBodyRetention";
 import type { GatewayWorkspace, Session, WebUiSettings } from "../../types/backend";
 import { showsConversation } from "../../state/contentViews";
+import { ObservationInvalidatedError } from "../../api/stream/sharedObservation";
 import { AgentDirectory } from "../../api/workspaceDirectories";
 import { INITIAL_APP_STATE } from "../app/appStateSeed";
 import { cloneMaps } from "../../state/appStateMaps";
@@ -75,7 +76,8 @@ export function useThreadSessionRuntime({ owner, seed, active, editorVisible = a
   useEffect(() => {
     const agents = agentSnapshot.value ?? INITIAL_APP_STATE.agents;
     setRuntimeState(previous => previous.agents === agents ? previous : { ...previous, agents });
-    if (agentSnapshot.error) onError(agentSnapshot.error);
+    // 同一登记失效已由 Thread 选择订阅撤下受限内容并反馈，目录不再逐个弹窗。
+    if (agentSnapshot.error && !(agentSnapshot.error instanceof ObservationInvalidatedError)) onError(agentSnapshot.error);
   }, [agentSnapshot, onError]);
   const acceptSession = useCallback((session: Session) => {
     setRuntimeState(previous => replaceSessionMetadata(previous, session, requestKey));
@@ -183,6 +185,7 @@ export function useThreadSessionRuntime({ owner, seed, active, editorVisible = a
     threadHistoryCache.measureProcesses(bodyScope, releaseProcesses, measureProcessBodies(turns, timeline.internalExecutions));
   }, [bodyScope, releaseProcesses, timeline, retainsTranscript]);
   const history = useSessionTurnHistory({
+    onAccessDenied: availability.denyAccess,
     resumeLoadedWindow: true,
     retainsReadingWindow: retainsTranscript,
     readInitialAnchor,
@@ -191,7 +194,6 @@ export function useThreadSessionRuntime({ owner, seed, active, editorVisible = a
     reloadNonce: state.sessionHistoryReloadNonce,
     reconcileOnReload: state.sessionHistoryReconcileNonce === state.sessionHistoryReloadNonce, setState,
   });
-  const [streamReloadNonce, setStreamReloadNonce] = useState(0);
   const loadTerminalJobTurn = useSessionJobTurnLoader({
     state, loadTurnDetails: history.loadTurnDetails, latestStateRef,
     sessionCacheKey: scopeKey, setState,
@@ -203,13 +205,8 @@ export function useThreadSessionRuntime({ owner, seed, active, editorVisible = a
   });
   const refreshTurnInputs = useCallback((turnId: string) =>
     history.loadTurnDetails([turnId], null, true, ["user", "metadata"]), [history.loadTurnDetails]);
-  const execution = useSessionExecutionSnapshot({ active: active && threadExists, apiPort: 0, currentSessionId: owner.sessionId,
+  useSessionExecutionSnapshot({ active: active && threadExists, apiPort: 0, currentSessionId: owner.sessionId,
     currentThreadId: owner.threadId, currentThreadScopeKey: scopeKey, currentWorkspaceId: requestKey, setState, readState, refreshTurnInputs });
-  const refreshStatus = useCallback(() => {
-    history.refreshTurnHistory();
-    void execution.confirmExecutionSnapshot();
-    setStreamReloadNonce(value => value + 1);
-  }, [history.refreshTurnHistory, execution.confirmExecutionSnapshot]);
   const { abortCurrentStream } = useSessionEventStream({
     apiPort: transcriptVisible ? 0 : null, sessionId: owner.sessionId, threadId: owner.threadId,
     workspaceId: requestKey, observationWorkspaceId: owner.workspaceKey, workspaceRequestTarget: null, sessionCacheKey: scopeKey,
@@ -218,7 +215,6 @@ export function useThreadSessionRuntime({ owner, seed, active, editorVisible = a
     loadTerminalJobTurn, setState,
   });
   const composerPredictionEvent = useSessionMessageStream({
-    reloadNonce: streamReloadNonce,
     apiPort: transcriptVisible ? 0 : null, sessionId: owner.sessionId, threadId: owner.threadId,
     reconcileHistory: history.reconcileTranscriptHistory,
     historyReady: history.windowReady,
@@ -280,6 +276,6 @@ export function useThreadSessionRuntime({ owner, seed, active, editorVisible = a
   const conversations = useMemo(() => getConversationsForSession(owner.sessionId, state, scopeKey), [owner.sessionId, state, scopeKey]);
   return { state, availability, setArchived, acceptSession, setStatus, timeline, conversations, transcriptVisible, retainsTranscript, retainProcess: retainsTranscript ? retainProcess : null, composerPredictionEvent,
     composerValue: { ...composerValue, threadWrite: { reason: availability.write, require: requireWrite, submitReason: availability.submit, requireSubmit } },
-    history, actions, lifecycle, selectionIntentRef, content, traces, traceHistory, receivedEvents, scopeKey, refreshStatus,
+    history, actions, lifecycle, selectionIntentRef, content, traces, traceHistory, receivedEvents, scopeKey,
     persistentTasks: goal.persistentTasks };
 }

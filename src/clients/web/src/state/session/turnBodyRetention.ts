@@ -43,6 +43,7 @@ export function measureProcessBodies(turns: Iterable<TurnRecord | null | undefin
     if (!turn?.source_view_id || turn.source_view_revision == null) continue;
     const key = `turn:${turn.turn_id}`;
     record(key, turn.source_view_id, turn.source_view_revision, turn.response_items ?? []);
+    if (turn.handoffItems) record(key, turn.source_view_id, turn.source_view_revision, turn.handoffItems);
     for (const user of turn.user_messages ?? []) {
       const item = JSON.stringify([turn.source_view_id, turn.source_view_revision, user.supplement_item_id ?? user.message_id]);
       measure("fixed", { item }, user.message_id, user, "content" in user ? [user.content, user.attachments] : [user.preview]);
@@ -89,11 +90,29 @@ export function readableHistoryParts(parts: TurnResponseItem[], gaps: TurnHistor
   return parts.filter(part => part.kind === "context_notice" || !part.source.item_id || !missing.has(part.source.item_id));
 }
 
+/** 只借用新窗口仍明确选中的组，不把旧成员或游标交给新视图的读取逻辑。 */
+export function retainVisibleActivity(old: TurnRecord, incoming: TurnRecord) {
+  const stats = incoming.activity_stats;
+  if ((!old.activityOutline && !old.handoffItems) || incoming.activityOutline || !stats?.groups
+    || !old.execution_id || old.execution_id !== incoming.execution_id
+    || !old.root_input_item_id || old.root_input_item_id !== incoming.root_input_item_id
+    || old.history_gaps?.length || incoming.history_gaps?.length
+    || TERMINAL_TURN_STATUSES.has(incoming.status) || TERMINAL_TURN_STATUSES.has(old.status)
+    || (stats.item_count ?? 0) < (old.activity_stats?.item_count ?? 0)) return;
+  const received = new Set(incoming.response_items?.filter(part => part.projection === "detail").map(part => part.id));
+  const retained = (old.handoffItems ?? old.response_items)?.filter(part => {
+    const group = part.source.activity_group_item_id;
+    return group && stats.groups?.[group] && !received.has(part.id) && !part.bodyEvicted;
+  });
+  return retained?.length ? retained : undefined;
+}
+
 export function mergeTurnFragment(current: TurnRecord, detail: TurnRecord, page: TurnHistoryPage, direction?: ActivityPageDirection) {
   const history_gaps = mergeHistoryGaps(current.history_gaps, detail);
   const response_items = readableHistoryParts(mergeCanonicalItems(current.response_items ?? [], detail.response_items ?? []), history_gaps);
-  const window = direction ? keepActivityWindow(current.activityOutline, page, direction, detail, response_items)
-    : { response_items };
+  const window = direction
+    ? { ...keepActivityWindow(current.activityOutline, page, direction, detail, response_items), handoffItems: undefined }
+    : { response_items, handoffItems: history_gaps?.length ? undefined : current.handoffItems };
   const stats = detail.activity_stats;
   if (!stats?.counts || current.source_view_id !== detail.source_view_id
     || current.source_view_revision !== detail.source_view_revision) return { history_gaps, ...window };
@@ -196,11 +215,13 @@ export function releaseTurnProcess<Turn extends TurnRecord>(turn: Turn, processK
   const kept = releaseAll
     ? parts.filter(part => !part.source.item_id || part.kind === "context_notice" || part.final || part.kind === "final_text")
     : evictProcessParts(parts, turn.source_view_id, turn.source_view_revision, selected!);
-  if (!releaseAll && kept === parts) return turn;
-  if (releaseAll && !turn.activityOutline && kept.length === parts.length && !turn.thinking_blocks?.length
+  const handoffItems = releaseAll || !turn.handoffItems ? undefined
+    : evictProcessParts(turn.handoffItems, turn.source_view_id, turn.source_view_revision, selected!);
+  if (!releaseAll && kept === parts && handoffItems === turn.handoffItems) return turn;
+  if (releaseAll && !turn.handoffItems && !turn.activityOutline && kept.length === parts.length && !turn.thinking_blocks?.length
     && !("assistant_text" in turn && turn.assistant_text?.length)
     && !("items" in turn && turn.items?.length)) return turn;
-  return { ...turn, response_items: kept, ...(releaseAll ? { activityOutline: undefined } : {}), thinking_blocks: [],
+  return { ...turn, handoffItems, response_items: kept, ...(releaseAll ? { activityOutline: undefined } : {}), thinking_blocks: [],
     ...("assistant_text" in turn ? { assistant_text: [] } : {}), ...("items" in turn ? { items: [] } : {}) };
 }
 

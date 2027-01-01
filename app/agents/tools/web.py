@@ -29,7 +29,14 @@ SafeSearch = Literal["on", "moderate", "off"]
 SearchTimeRange = Literal["d", "w", "m", "y"]
 
 
-class WebSearchInput(BaseModel):
+class WebNetworkInput(BaseModel):
+    network_profile: str | None = Field(
+        default=None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$",
+        description="仅本次调用的网络出口 ID。省略用工具默认，可通过 read_settings 查询工具网络。",
+    )
+
+
+class WebSearchInput(WebNetworkInput):
     """DuckDuckGo Web 搜索参数。"""
 
     query: str = Field(min_length=1, description="搜索查询。")
@@ -49,7 +56,7 @@ class WebSearchInput(BaseModel):
     )
 
 
-class FetchWebPageInput(BaseModel):
+class FetchWebPageInput(WebNetworkInput):
     """批量抓取网页正文参数。"""
 
     model_config = ConfigDict(extra="forbid")
@@ -102,6 +109,7 @@ def _json(value: object) -> str:
 async def _fetch_page(
     client: httpx.AsyncClient,
     url: str,
+    selected: str,
 ) -> dict[str, object]:
     validated_url = _validated_web_url(url)
     try:
@@ -144,7 +152,7 @@ async def _fetch_page(
                 "download_truncated": download_truncated,
             }
     except (httpx.HTTPError, httpx.InvalidURL, TimeoutError) as error:
-        raise _web_failure(error, stage="web-fetch", label=f"抓取网页失败: url={validated_url}") from error
+        raise _web_failure(error, stage="web-fetch", label=f"抓取网页失败: url={validated_url}, network_profile={selected}") from error
 
 
 def create_web_search_tool(context: CustomToolFactoryContext) -> BaseTool:
@@ -157,21 +165,23 @@ def create_web_search_tool(context: CustomToolFactoryContext) -> BaseTool:
         region: str = "wt-wt",
         safesearch: SafeSearch = "moderate",
         time_range: SearchTimeRange | None = None,
+        network_profile: str | None = None,
     ) -> str:
         normalized_query = query.strip()
         if not normalized_query:
             raise ToolException("query 不能为空")
-        routes = await context.config_service.resolve_workspace_proxy_routes()
+        selected, routes = await context.config_service.resolve_web_tool_routes("web_search", network_profile)
         try:
-            results = await asyncio.to_thread(
-                search_web, normalized_query, routes=routes, max_results=max_results,
+            results = await search_web(
+                normalized_query, routes=routes, max_results=max_results,
                 search_type=search_type, region=region, safesearch=safesearch, time_range=time_range,
             )
         except (WebSearchError, httpx.HTTPError, OSError) as error:
-            raise _web_failure(error, stage="web-search", label=f"DuckDuckGo 搜索失败: query={normalized_query!r}") from error
+            raise _web_failure(error, stage="web-search", label=f"DuckDuckGo 搜索失败: query={normalized_query!r}, network_profile={selected}") from error
         return _json(
             {
                 "query": normalized_query,
+                "network_profile": selected,
                 "provider": "duckduckgo",
                 "search_type": search_type,
                 "content_is_untrusted": True,
@@ -197,11 +207,12 @@ def create_fetch_webpage_tool(context: CustomToolFactoryContext) -> BaseTool:
     async def fetch_webpage(
         urls: list[str],
         max_chars_per_page: int = 6_000,
+        network_profile: str | None = None,
     ) -> str:
         binding = context.invocation_context.thread_binding
         if binding is None:
             raise RuntimeError("网页抓取缺少精确 ThreadRuntimeBinding")
-        routes = await context.config_service.resolve_workspace_proxy_routes()
+        selected, routes = await context.config_service.resolve_web_tool_routes("fetch_webpage", network_profile)
         verify = httpx.create_ssl_context(trust_env=True)
         async with httpx.AsyncClient(
             trust_env=False,
@@ -211,7 +222,7 @@ def create_fetch_webpage_tool(context: CustomToolFactoryContext) -> BaseTool:
             timeout=httpx.Timeout(_FETCH_TIMEOUT_SECONDS),
             headers={"User-Agent": "Backyard-WebFetch/1.0"},
         ) as client:
-            tasks = [asyncio.create_task(_fetch_page(client, url)) for url in urls]
+            tasks = [asyncio.create_task(_fetch_page(client, url, selected)) for url in urls]
             try:
                 pages = await asyncio.gather(*tasks)
             except BaseException:
@@ -242,7 +253,7 @@ def create_fetch_webpage_tool(context: CustomToolFactoryContext) -> BaseTool:
             })
             previews.append(f"### 页面 {index + 1} 预览\n{content[:max_chars_per_page]}")
         # output 沿用统一 ToolOutputMiddleware 的结构化预览，来源和正文 URI 不随预览截断。
-        return _json({"content_is_untrusted": True, "pages": results, "output": "\n\n".join(previews)})
+        return _json({"network_profile": selected, "content_is_untrusted": True, "pages": results, "output": "\n\n".join(previews)})
 
     return StructuredTool.from_function(
         coroutine=fetch_webpage,

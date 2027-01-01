@@ -204,9 +204,21 @@ class ConfigGraph:
         path = ("workspace", "llm", "providers", provider_id, "models", model_id, "config_ref")
         return self._selected_node(scope, path)
 
+    def resolve_tool_network(self, profile_id: str) -> ResolvedNode:
+        """仅解析登记的网络引用，不要求该节点同时具有模型连接参数。"""
+        scope = self.resolve_scope()
+        path = ("workspace", "tooling", "network", "profiles", profile_id, "config_ref")
+        location = self._selected_location(scope, path)
+        return self._resolve(location)
+
     def _selected_node(self, scope: ResolvedNode, path: tuple[str, ...]) -> ResolvedNode:
+        result = self._resolve(self._selected_location(scope, path))
+        self._validate_node(result, "options")
+        return result
+
+    def _selected_location(self, scope: ResolvedNode, path: tuple[str, ...]) -> NodeLocation:
         if self.domain != "workspace":
-            raise ValueError("仅 Workspace 配置域包含模型节点")
+            raise ValueError("仅 Workspace 配置域支持此配置引用")
         reference: ConfigValue = scope.settings
         for key in path:
             if not isinstance(reference, Mapping) or key not in reference:
@@ -216,7 +228,7 @@ class ConfigGraph:
             raise TypeError("config_ref 必须为非空字符串")
         origin = scope.origins.locate(path)
         declaration = next(node.location for node in scope.chain if node.node_id == origin.node_id)
-        return self.resolve_reference(reference, declared_at=declaration)
+        return self._reference_location(reference, declaration)
 
     def resolve_reference(self, reference: str, *, declared_at: NodeLocation) -> ResolvedNode:
         self.resolve_scope()

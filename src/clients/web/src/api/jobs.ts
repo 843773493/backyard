@@ -10,21 +10,24 @@ import type {
 import { requestJson, unwrapApiData, workspaceHeader } from "./http";
 import { browserUuid } from "../utils/browserUuid";
 import type { PendingRequestList } from '../types/backend';
-import { consumeRealtimeSubscription } from './stream/realtime';
-import { defineRealtimeEvent, type RealtimeFrame } from "../../../../shared/realtime.js";
+import { requestConnection } from "./gateway/connectionDirectory";
+import { consumeRealtimeSubscription, observationFailure, type ObservationFailure } from './stream/realtime';
+import { RealtimeProtocolError, defineRealtimeEvent, type RealtimeFrame } from "../../../../shared/realtime.js";
 import { validateThreadExecutionControlDTO, validatePendingRequestListDTO } from '../../../../shared/sseRuntimeValidators.js';
 
 const AGENT_STATE_TIMEOUT_MS = 10000;
 
 interface ExecutionObserver {
+  failure?: (issue?: ObservationFailure) => void;
   control?: (snapshot: ThreadExecutionControlDTO) => void;
   pending?: (snapshot: PendingRequestList) => void;
   disconnected?: () => void;
 }
 
 const observeExecution = sharedObservation<ExecutionObserver, {
-  control?: ThreadExecutionControlDTO; pending?: PendingRequestList;
+  control?: ThreadExecutionControlDTO; pending?: PendingRequestList; failure?: ObservationFailure;
 }>(() => ({}), (state, listener) => {
+  if (state.failure) listener.failure?.(state.failure);
   if (state.control) listener.control?.(state.control);
   if (state.pending) listener.pending?.(state.pending);
 });
@@ -33,34 +36,63 @@ const observeExecution = sharedObservation<ExecutionObserver, {
 export function observeThreadExecution(port: number, workspaceId: string, sessionId: string, threadId: string,
   callbacks: ExecutionObserver, signal: AbortSignal): Promise<void> {
   const key = JSON.stringify([port, workspaceId, sessionId, threadId]);
-  return observeExecution(key, callbacks, signal, (sourceSignal, state, notify) => {
+  const headers = workspaceHeader(workspaceId);
+  const target = requestConnection(new Headers(headers));
+  return observeExecution(key, callbacks, signal, async (sourceSignal, state, notify) => {
+    const invalidate = () => {
+      state.control = state.pending = undefined;
+      notify(observer => observer.disconnected?.());
+    };
+    const report = (issue?: ObservationFailure) => {
+      state.failure = issue;
+      notify(observer => observer.failure?.(issue));
+    };
+    const confirm = () => {
+      if (state.failure && state.control && state.pending) report();
+    };
     const decode = (data: unknown, frame: RealtimeFrame) => {
       const value = data;
       const valid = frame.event === 'control' ? validateThreadExecutionControlDTO(value)
         : validatePendingRequestListDTO(value);
-      if (!valid) throw new Error('Thread 执行事件不符合公开合同');
+      if (!valid) throw new RealtimeProtocolError('Thread 执行事件不符合公开合同');
       const owner = value as { session_id: string; thread_id: string };
-      if (owner.session_id !== sessionId || owner.thread_id !== threadId) throw new Error('Thread 执行事件归属不匹配');
+      if (owner.session_id !== sessionId || owner.thread_id !== threadId) throw new RealtimeProtocolError('Thread 执行事件归属不匹配');
       return value;
     };
     const query = new URLSearchParams({ session_id: sessionId, thread_id: threadId });
-    return consumeRealtimeSubscription(port, () => ({ path: `/api/v1/jobs/control/events?${query}`, headers: workspaceHeader(workspaceId) }), {
-      signal: sourceSignal, onDisconnected: () => {
-        state.control = undefined;
-        state.pending = undefined;
-        notify(observer => observer.disconnected?.());
-      }, events: {
+    const observe = () => consumeRealtimeSubscription(port, () => ({ path: `/api/v1/jobs/control/events?${query}`, headers }), {
+      signal: sourceSignal, onDisconnected: invalidate, events: {
         control: defineRealtimeEvent(decode, value => {
           const control = state.control = value as ThreadExecutionControlDTO;
           notify(observer => observer.control?.(control));
+          confirm();
         }),
         pending: defineRealtimeEvent(decode, value => {
           const pending = state.pending = value as PendingRequestList;
           notify(observer => observer.pending?.(pending));
+          confirm();
         }),
       },
     });
-  });
+    while (!sourceSignal.aborted) {
+      try { return await observe(); }
+      catch (error) {
+        if (sourceSignal.aborted) return;
+        invalidate();
+        // 传输已停止。只接受一次显式唤醒，原控制和队列消费者继续共享同一观察。
+        await new Promise<void>(resolve => {
+          const finish = () => { sourceSignal.removeEventListener("abort", finish); resolve(); };
+          const failure = observationFailure(error, () => {
+            if (sourceSignal.aborted || state.failure !== failure) return;
+            report({ ...failure, retry: undefined, recovering: true });
+            finish();
+          });
+          sourceSignal.addEventListener("abort", finish, { once: true });
+          report(failure);
+        });
+      }
+    }
+  }, target ? { port, target } : undefined);
 }
 
 export type ExecutionControlAction = "pause" | "resume" | "interrupt" | "stop";

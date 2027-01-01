@@ -31,6 +31,7 @@ from tests.support.communication.cases import (
 from tests.support.communication.cases import (
     communication_triad as communication_triad,  # noqa: PLC0414 - 独立 Gateway 与真实 SSH 路由
 )
+from tests.support.developer_tools import enable_developer_tools_plugins
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
     close_gateway_process,
@@ -58,7 +59,11 @@ async def _browse(case, fixture: dict, artifacts: Path) -> dict:
     executable = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium") or shutil.which("chromium-browser")
     assert executable, "未注册目录 Web 验证需要 Chromium"
     script = "gateway_directory_selection.mjs" if fixture.get("directory_selection") else "native_directory_browser.mjs"
-    process = await asyncio.to_thread(subprocess.run, ["bun",
+    if fixture.get("tree_interactions"):
+        script = "tree_interactions.mjs"
+    if fixture.get("action_entrypoints"):
+        script = "tree_actions.mjs"
+    process = await asyncio.to_thread(subprocess.run, ["node" if fixture.get("native") else "bun",
         "tests/integration/clients/web/workspace_files/" + script],
         env={**os.environ, "BACKYARD_BROWSER_BASE_URL": str(case.client.base_url),
              "BACKYARD_BROWSER_FIXTURE": json.dumps({**fixture, "cookies": [
@@ -71,6 +76,48 @@ async def _browse(case, fixture: dict, artifacts: Path) -> dict:
     (artifacts / "playwright.log").write_text(process.stdout + process.stderr)
     assert process.returncode == 0, process.stdout + process.stderr
     return json.loads(result_path.read_text())
+
+
+@pytest.mark.parametrize("communication_case", [{"resources": True}], indirect=True, ids=["terminal"])
+@pytest.mark.asyncio
+async def test_tree_interactions(communication_case, request):
+    case = communication_case
+    root = case.workspace / "00-tree"
+    target = root / "target"
+    target.mkdir(parents=True)
+    (root / "chain" / "one" / "two").mkdir(parents=True)
+    for i in range(540):
+        (root / f"row-{i:03d}.txt").write_text(f"tree-fixture-{i}", encoding="utf-8")
+    sessions = [await create_session(case.client, f"00 Tree {name}") for name in ("A", "B", "C", "D", "E")]
+    result = await _browse(case, {"tree_interactions": True, "sessions": sessions, "terminal": True,
+        "cdp_port": integration_ports_for_file(Path(request.node.path)).port(22)},
+        case.artifacts / f"run-{os.getpid()}/trees")
+    assert result["errors"] == []
+    assert result["phase"] == "complete"
+    for i in range(3):
+        assert (target / f"row-{i:03d}.txt").read_text() == f"tree-fixture-{i}"
+        assert (root / f"row-{i:03d}.txt").read_text() == f"tree-fixture-{i}"
+        assert (target / f"row-{i:03d} (2).txt").read_text() == f"tree-fixture-{i}"
+    assert len(list(target.iterdir())) == 6
+    assert (root / "row-003.txt").read_text() == "tree-fixture-3"
+
+
+@pytest.mark.asyncio
+async def test_tree_action_entrypoints(communication_case):
+    case = communication_case
+    folder = case.workspace / "entry-tree"
+    (folder / "chain" / "one" / "two").mkdir(parents=True)
+    (folder / "target").mkdir()
+    (folder / "note.txt").write_text("original", encoding="utf-8")
+    (folder / "second.txt").write_text("second", encoding="utf-8")
+    sessions = [await create_session(case.client, f"Action {name}") for name in ("A", "B", "C")]
+    result = await _browse(case, {"action_entrypoints": True, "sessions": sessions,
+        "native": bool(os.getenv("BACKYARD_TEST_TREE_ELECTRON_APP"))},
+        case.artifacts / f"run-{os.getpid()}/actions")
+    assert result["phase"] == "complete"
+    assert result["errors"] == []
+    assert (folder / "note.txt").read_text() == "original"
+    assert not (folder / "target" / "note.txt").exists()
 
 
 def _registry(workspace: Path) -> list[tuple]:
@@ -451,3 +498,42 @@ async def test_file_tree_reactivation(file_tree_measurements, communication_case
         assert sorted(row["path"] for row in sample["lists"]) == [root, file_uri_child(root, folder.name)]
         assert all(row["scans"] == 1 for row in sample["lists"])
     assert summary["p95_ms"] <= 500 and summary["max_ms"] <= 1500, summary
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("communication_triad", [{"browser_plugin_nodes": ("b",)}], indirect=True)
+async def test_tree_actions_keep_remote_owner(communication_triad, prepared_developer_tools_package):
+    source, target = (communication_triad.nodes[name] for name in ("a", "b"))
+    await enable_developer_tools_plugins(
+        target.client, gateway_id=target.gateway_id, workspace_id=target.workspace_id,
+        package_version=prepared_developer_tools_package.name, plugin_ids=("terminal",),
+    )
+    for node, name in ((source, "local"), (target, "remote")):
+        folder = node.workspace / "same-tree"
+        folder.mkdir()
+        (folder / f"tree-needle-{name}.txt").write_text(name)
+    (target.workspace / "tree-needle-outside.txt").write_text("outside")
+    headers = {"X-Backyard-Gateway-Connection-Id": "rgw_c3_b",
+               "X-Backyard-Target-Gateway-Id": target.gateway_id, "X-Backyard-Workspace-Id": target.workspace_id}
+    owner = {"gateway_id": target.gateway_id, "workspace_id": target.workspace_id}
+    roots = await source.client.get("/api/v1/workspace/files/roots", headers=headers)
+    uri = file_uri_child(roots.raise_for_status().json()["data"]["workspace_uri"], "same-tree")
+    search = await source.client.post("/api/gateway/search/agent", headers=headers, json={
+        "scope": {"mode": "origin", "origin": owner},
+        "queries": [{"category": "file", "operation": "name", "query": "tree-needle", "match_mode": "fuzzy",
+                     "file_targets": [{"owner": owner, "target": {"uri": uri, "search_options": {"include_globs": ["*.txt"]}}}]}],
+    })
+    assert search.status_code == 200 and "tree-needle-remote.txt" in search.text, search.text
+    assert "tree-needle-outside" not in search.text and "tree-needle-local" not in search.text
+    response = await source.client.post("/api/v1/resources/terminals", headers=headers,
+                                        json={"retention_scope": "workspace", "cwd_relative": uri})
+    assert response.is_success, response.text
+    terminal = response.json()["data"]
+    try:
+        assert terminal["workspace_id"] == target.workspace_id
+        assert terminal["metadata"]["cwd_relative"] == "same-tree"
+        assert response.json()["request_id"] == response.headers["x-request-id"]
+    finally:
+        closed = await target.client.post(f"/api/v1/resources/{terminal['resource_id']}/delete",
+                                          json={"expected_revision": terminal["owner_revision"]})
+        closed.raise_for_status()

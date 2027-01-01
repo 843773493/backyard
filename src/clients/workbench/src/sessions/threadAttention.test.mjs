@@ -115,3 +115,24 @@ test('多路重放、断连、删除和 Profile 切换只影响各自的未读�
     expect(messages).toHaveLength(4);
   } finally { listener.dispose(); threadAttention.removeUnread(); }
 });
+
+test('批量已读一次发布，保留其它会话、同名远端及后到的回复', () => {
+  threadAttention.removeUnread();
+  const second = { ...main, sessionId: 'second' };
+  const third = { ...main, sessionId: 'third' };
+  for (const owner of [main, child, second, third, other]) activity(owner, 'reply_ready');
+  const counts = [];
+  const stop = threadAttention.subscribe(() => counts.push(threadAttention.activity().unread.size));
+  try {
+    threadAttention.removeUnread(gatewayWorkspaceKey(main), [main.sessionId, second.sessionId]);
+    expect(counts).toEqual([2]);
+    for (const owner of [main, second]) expect(threadAttention.unreadThreads(owner)).toBeUndefined();
+    for (const owner of [third, other]) expect(threadAttention.unreadThreads(owner)).toEqual(new Set(['main']));
+    activity(child, 'reply_ready', undefined, 'after');
+    expect(counts).toEqual([2, 3]);
+    expect(threadAttention.unreadThreads(main)).toEqual(new Set(['child']));
+  } finally {
+    stop();
+    threadAttention.removeUnread();
+  }
+});

@@ -1,47 +1,62 @@
 import { t } from "../../../../../shared/core/i18n/index.js";
 import { workspaceOwnerFromKey } from "../../../api/workspaceIdentity";
-import { decodeFileTreePath } from "../../../api";
 import { copyTextToClipboard } from "../../../utils/clipboard";
-import type { FileTreeContextMenuTarget } from "./useWorkspaceFileTreeContextMenu";
+import type { FileSource } from "./useFileBatch";
 
 const formats = ["x-special/gnome-copied-files", "text/uri-list", "text/plain"];
-
-// 同一窗口的两个文件树共享操作身份。只有本次系统读取匹配才能使用它。
-let entry: { uri: string; label: string; location: ReturnType<typeof decodeFileTreePath>; workspaceId: string | null; cut?: string } | undefined;
+let entry: { text: string; sources: readonly FileSource[]; workspaceId: string | null; cut?: string } | undefined;
+const listeners = new Set<() => void>();
+function setClipboard(value: typeof entry) {
+  entry = value;
+  listeners.forEach(listener => listener());
+}
+export function observeFileClipboard(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+export function currentCut() { return entry?.cut ? entry : undefined; }
+export function cancelFileCut() {
+  if (!currentCut()) return false;
+  setClipboard(undefined);
+  return true;
+}
 
 export function matchFileClipboard(text: string, html: string) {
-  if (entry?.uri !== text) entry = undefined;
-  if (entry?.cut && !html.includes(entry.cut)) {
-    throw new Error(t("fileTree.clipboard.cutExpired"));
+  if (entry && entry.text !== text.replaceAll("\r\n", "\n")) setClipboard(undefined);
+  const original = entry;
+  if (original?.cut) {
+    // 浏览器可包裹 HTML 片段，标记与整份有序文本必须属于同一个节点。一次读取即消费。
+    setClipboard(undefined);
+    const fragment = new DOMParser().parseFromString(html, "text/html").body;
+    const marker = fragment.querySelector("span[id]");
+    if (marker?.id !== original.cut || marker.textContent !== original.text || fragment.textContent?.trim() !== original.text) {
+      throw new Error(t("fileTree.clipboard.cutExpired"));
+    }
   }
-  return entry;
+  return original;
 }
 
-export function finishFileMove(cut: string) {
-  if (entry?.cut === cut) entry = undefined;
+export function qualifyFileUri(uri: string, workspaceId: string | null) {
+  return workspaceId && uri.startsWith("backyard://workspace/") && uri.includes("/resources/files/root/")
+    ? `backyard://${workspaceOwnerFromKey(workspaceId).gatewayId}/${uri.slice("backyard://".length)}` : uri;
 }
 
-export async function writeFileClipboard(target: FileTreeContextMenuTarget, workspaceId: string | null, move: boolean) {
-  const uri = workspaceId && target.uri.startsWith("backyard://workspace/")
-    && target.uri.includes("/resources/files/root/")
-    ? `backyard://${workspaceOwnerFromKey(workspaceId).gatewayId}/${target.uri.slice("backyard://".length)}`
-    : target.uri;
-  const location = decodeFileTreePath(target.treePath);
-  // 纯文本链接可被用户再次复制。只有同一次剪切写入的标记仍在时才允许移动。
+export async function writeFileClipboard(sources: readonly FileSource[], workspaceId: string | null, move: boolean) {
+  const text = sources.map(source => qualifyFileUri(source.uri, workspaceId)).join("\n");
   const cut = move ? crypto.randomUUID() : undefined;
   if (cut) {
     if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") throw new Error(t("fileTree.clipboard.cutUnavailable"));
     const span = document.createElement("span");
     span.id = cut;
-    span.textContent = uri;
+    span.textContent = text;
     await navigator.clipboard.write([new ClipboardItem({
-      "text/plain": new Blob([uri], { type: "text/plain" }),
+      "text/plain": new Blob([text], { type: "text/plain" }),
       "text/html": new Blob([span.outerHTML], { type: "text/html" }),
     })]);
   } else {
-    await copyTextToClipboard(uri);
+    await copyTextToClipboard(text);
   }
-  entry = { uri, label: target.label, location, workspaceId, cut };
+  setClipboard({ text, sources, workspaceId, cut });
 }
 
 // 粘贴事件的数据只能同步提取。右键操作同样只使用本次系统读取，不使用上次复制的文本。

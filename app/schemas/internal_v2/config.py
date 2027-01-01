@@ -216,6 +216,7 @@ class ConfigSourceValues(BaseModel):
     source_effective: dict[str, object]
     source_inherited: dict[str, object]
     active_origins: list[ConfigSourceOriginDTO]
+    tool_network: dict[str, object] = Field(default_factory=dict)
     status: ConfigReloadStatusDTO
 
 

@@ -16,6 +16,8 @@ import WarmConfirmProvider from "../shell/WarmConfirmProvider";
 import type { AppState } from "../../types/frontend";
 import type { Agent, SessionGoal } from "../../types/backend";
 import Composer from "./Composer";
+import { ThreadSystemNotices } from "./ThreadSystemNotices";
+import WarmActionDialog from "../overlays/WarmActionDialog";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
 import { flushComposerPersistence, installComposerTestGlobals, settleComposerDraftReads } from "./composerTestFixtures";
 import type { ComposerTasks } from "./ComposerTaskList";
@@ -199,10 +201,41 @@ describe("Composer 切换类动作失败必须可见", () => {
     }
   });
 
+  test("重试确认打开后执行被替换，滞留的确认回调不能重试原轮或下一轮", async () => {
+    installComposerEnvironment();
+    const calls: string[] = [];
+    const view = (id: string) => <ThreadSystemNotices notices={[{ id, kind:"execution", message:"执行丢失" }]}
+      onDismiss={() => {}} retryExecution={{noticeId:id, run:async () => { calls.push(id); }}} />;
+    let renderer!: ReactTestRenderer;
+    act(() => { renderer = create(view("A")); });
+    try {
+      act(() => renderer.root.findAllByType("button").find(button => button.children.includes("重试本轮"))!.props.onClick());
+      const submit = renderer.root.findByType(WarmActionDialog).props.onConfirm;
+      act(() => renderer.update(view("B")));
+      expect(renderer.root.findAllByType(WarmActionDialog)).toHaveLength(0);
+      await submit("");
+      expect(calls).toHaveLength(0);
+    } finally { act(() => renderer.unmount()); }
+  });
+
+  test("重新同步只调用原来源，不能把执行观察失败转发给历史", () => {
+    installComposerEnvironment();
+    const state = appState([agent("default")]);
+    const calls: string[] = [];
+    state.threadSyncIssues = { execution: { id: "failure", category: "stopped", message: "执行观察停止", retry: () => calls.push("execution") } };
+    const renderer = mountComposer(state, baseActions({ refreshTurnHistory: () => calls.push("history") }));
+    try {
+      act(() => renderer.root.findByProps({ "data-status-section": "system" }).props.onClick());
+      act(() => renderer.root.findByProps({ "data-status-panel": "system" }).findAllByType("button")
+        .find(button => button.children.includes("重新同步"))!.props.onClick());
+      expect(calls).toEqual(["execution"]);
+    } finally { act(() => renderer.unmount()); }
+  });
+
   test("执行同步失败在状态栏可见，原始诊断仍进入输出", () => {
     installComposerEnvironment();
     const state = appState([agent("default")]);
-    state.sessionExecutionSyncError = "工作区连接已断开";
+    state.threadSyncIssues = { execution: { id: "failure", category: "stopped", message: "工作区连接已断开" } };
     const messages: string[] = [];
     const renderer = mountComposer(state, baseActions(), message => messages.push(message));
     expect(messages.some(message => message.includes("工作区连接已断开"))).toBe(true);

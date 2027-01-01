@@ -169,7 +169,7 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
             create=lambda record: self._transport.create_browser(
                 browser_id=record.resource_id, owner_revision=record.owner_revision,
                 title=title, url=url, viewport=viewport, device_profile=device_profile,
-                device_orientation=device_orientation,
+                device_orientation=device_orientation, network=operation.network,
                 **({"persistent": True} if persistent else {}),
             ),
         )

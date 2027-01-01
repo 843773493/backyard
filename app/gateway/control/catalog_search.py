@@ -60,7 +60,7 @@ class _CatalogSnapshot:
         children: dict[str | None, list[SessionCatalogNodeDTO]] = {}
         for node in self.nodes_by_id.values():
             children.setdefault(node.parent_node_id, []).append(node)
-        return {parent: tuple(node.node_id for node in sorted(nodes, key=lambda node: (node.kind != "folder", node.name.casefold(), node.node_id)))
+        return {parent: tuple(node.node_id for node in sorted(nodes, key=lambda node: (node.sibling_position or 0, node.kind != "folder", node.name.casefold(), node.node_id)))
                 for parent, nodes in children.items()}
 
     @cached_property

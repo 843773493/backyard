@@ -128,6 +128,7 @@ class WorkspaceFileMutationIntentDTO(BaseModel):
 
 
 class WorkspaceFileOperationItemDTO(BaseModel):
+    published_version: str | None = None
     path: WorkspaceFileURI
     kind: Literal["file", "directory"]
     state: Literal["pending", "published", "conflict", "unverified"]

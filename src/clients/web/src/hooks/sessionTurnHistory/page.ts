@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
-import { HttpRequestError, isTransientNetworkError } from "../../api/http";
+import { isTransientNetworkError } from "../../api/http";
 import {
+  historyReadSignal,
   loadSessionHistory,
   StaleTurnCursorHttpError,
   StaleTurnReferenceHttpError,
@@ -22,7 +23,6 @@ import {
   preserveTimelineAfterTransientNetworkFailure,
   timelineForScope,
   type TurnScopeLoaderProps,
-  waitForDelayAborted,
   writeTurnLoadFailure,
   writeTransientNetworkPreserved,
 } from "./turnLoadSupport";
@@ -32,7 +32,6 @@ export type InitialHistoryAnchor = Pick<TurnHistoryLoadRequestPayload, "anchor_t
 
 const INITIAL_HISTORY_TURNS = 5;
 const CURSOR_HISTORY_TURNS = 3;
-const INITIAL_HISTORY_RETRY_DELAYS_MS = [100, 250, 500, 1000, 2000] as const;
 
 function pageCursor(
   timeline: SessionTurnTimeline,
@@ -66,16 +65,6 @@ function isLoading(
   return direction === "before" ? timeline.loadingBefore : timeline.loadingAfter;
 }
 
-function isInitialHistoryRetryableError(error: unknown): boolean {
-  if (error instanceof StaleTurnCursorHttpError) {
-    return true;
-  }
-  if (error instanceof StaleTurnReferenceHttpError) return false;
-  if (isTransientNetworkError(error)) return true;
-  return error instanceof HttpRequestError
-    && (error.status === 404 || error.status === 409);
-}
-
 export function useInitialTurnLoader({
   apiPort,
   sessionId,
@@ -85,9 +74,8 @@ export function useInitialTurnLoader({
   generationRef,
   requestSignal,
   setState,
-  onMissingTurn,
-}: TurnScopeLoaderProps) {
-  return useCallback(async (latestTurnId?: string, readingAnchor?: InitialHistoryAnchor) => {
+}: Omit<TurnScopeLoaderProps, "onMissingTurn">) {
+  return useCallback(async (readingAnchor?: InitialHistoryAnchor, signal = historyReadSignal(requestSignal)) => {
     if (apiPort === null || !sessionId || !sessionCacheKey || requestSignal.aborted) return;
     const targetGeneration = generationRef.current;
     setState((previous) => {
@@ -108,42 +96,10 @@ export function useInitialTurnLoader({
     });
 
     try {
-      let page: Awaited<ReturnType<typeof loadSessionHistory>> | null = null;
-      for (
-        let attempt = 0;
-        attempt <= INITIAL_HISTORY_RETRY_DELAYS_MS.length;
-        attempt += 1
-      ) {
-        try {
-          page = await loadSessionHistory(
-            apiPort,
-            sessionId,
-            readingAnchor
-              // 恢复范围须容纳尾部首读能展示的后续内容，避免锚点被短窗口的底部钳住。
-              ? { direction: "around", ...readingAnchor, before_turns: CURSOR_HISTORY_TURNS, after_turns: INITIAL_HISTORY_TURNS }
-              : { direction: "tail", turns: INITIAL_HISTORY_TURNS },
-            workspaceId,
-            requestSignal,
-            threadId,
-          );
-          break;
-        } catch (error) {
-          if (
-            !isInitialHistoryRetryableError(error)
-            || attempt >= INITIAL_HISTORY_RETRY_DELAYS_MS.length
-          ) {
-            throw error;
-          }
-          const shouldContinue = await waitForDelayAborted(
-            INITIAL_HISTORY_RETRY_DELAYS_MS[attempt],
-            requestSignal,
-          );
-          if (!shouldContinue) return;
-        }
-      }
-      if (page === null) {
-        throw new Error("Turn 首次历史请求未返回结果");
-      }
+      // 尾页和定位没有可推进的旧游标。网络重试归传输，不能反复提交失效的锚点。
+      const page = await loadSessionHistory(apiPort, sessionId, readingAnchor
+        ? { direction: "around", ...readingAnchor, before_turns: CURSOR_HISTORY_TURNS, after_turns: INITIAL_HISTORY_TURNS }
+        : { direction: "tail", turns: INITIAL_HISTORY_TURNS }, workspaceId, signal, threadId);
       if (requestSignal.aborted || generationRef.current !== targetGeneration) return;
       setState((previous) => {
         const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
@@ -202,29 +158,6 @@ export function useInitialTurnLoader({
         });
         return;
       }
-      if (error instanceof StaleTurnCursorHttpError) {
-        setState((previous) => {
-          const timeline = timelineForScope(
-            previous.turnTimelinesByThreadScope,
-            sessionCacheKey,
-          );
-          if (timeline.generation !== targetGeneration) return previous;
-          return {
-            ...previous,
-            turnTimelinesByThreadScope: writeTurnTimelineCache(
-              previous.turnTimelinesByThreadScope,
-              sessionCacheKey,
-              {
-                ...timeline,
-                loadingBefore: false,
-                error: null,
-              },
-            ),
-            status: "Turn 历史正在提交，已保留当前回合，稍后重试",
-          };
-        });
-        return;
-      }
       if (error instanceof StaleTurnReferenceHttpError) {
         // stale_turn_reference 表示旧缓存位置已失效，不是写锁。
         // bootstrap 会在发送/刷新后重建时间线，不能重复请求同一个旧位置。
@@ -245,40 +178,13 @@ export function useInitialTurnLoader({
                 error: null,
               },
             ),
-            status: "历史位置已失效，正在使用最新上下文重新加载",
-          };
-        });
-        return;
-      }
-      if (error instanceof HttpRequestError && error.status === 409) {
-        setState((previous) => {
-          const timeline = timelineForScope(
-            previous.turnTimelinesByThreadScope,
-            sessionCacheKey,
-          );
-          if (timeline.generation !== targetGeneration) return previous;
-          return {
-            ...previous,
-            turnTimelinesByThreadScope: writeTurnTimelineCache(
-              previous.turnTimelinesByThreadScope,
-              sessionCacheKey,
-              {
-                ...timeline,
-                loadingBefore: false,
-                error: null,
-              },
-            ),
-            status: "Turn 历史正在提交，已保留当前回合，稍后重试",
+            status: "历史位置已失效，已保留当前内容，请重新同步",
           };
         });
         return;
       }
       if (isTransientNetworkError(error)) {
         writeTransientNetworkPreserved(setState, sessionCacheKey, targetGeneration);
-        return;
-      }
-      if (error instanceof HttpRequestError && error.status === 404 && latestTurnId) {
-        onMissingTurn([latestTurnId]);
         return;
       }
       const message = errorMessage(error);
@@ -288,7 +194,6 @@ export function useInitialTurnLoader({
   }, [
     apiPort,
     generationRef,
-    onMissingTurn,
     requestSignal,
     sessionCacheKey,
     sessionId,
@@ -521,7 +426,7 @@ export function useAroundTurnLoader({
     activeRequestRef.current?.abort();
     const controller = new AbortController();
     activeRequestRef.current = controller;
-    const signal = AbortSignal.any([requestSignal, controller.signal, ...(navigationSignal ? [navigationSignal] : [])]);
+    const signal = historyReadSignal(AbortSignal.any([requestSignal, controller.signal, ...(navigationSignal ? [navigationSignal] : [])]));
     const isCurrentRequest = () => activeRequestRef.current === controller
       && generationRef.current === targetGeneration
       && getCurrentTimeline()?.threadId === currentTimeline.threadId;

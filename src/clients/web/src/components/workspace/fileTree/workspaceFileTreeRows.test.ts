@@ -244,3 +244,25 @@ describe("符号链接与损坏目录结构的边界", () => {
       .toHaveLength(2);
   });
 });
+
+test("紧凑链只合并已展开且完整的单子目录，新增兄弟或过滤时按原 URI 拆分", () => {
+  const first = { ...node("src", workspaceRootUri + "/src"), kind: "directory" };
+  const child = { ...node("lib", first.path + "/lib"), kind: "directory" };
+  const last = { ...node("app", child.path + "/app"), kind: "directory" };
+  const directories = { [workspaceRootUri]: directory([first]),
+    [first.path]: { ...directory([child]), directoryRevision: 1 },
+    [child.path]: { ...directory([last]), directoryRevision: 2 } };
+  const expandedPaths = new Set([workspaceRootUri, first.path, child.path]);
+  const rows = (searchQuery = "") => buildVisibleFileTreeRows(rowOptions({
+    compact: true, directories, expandedPaths, searchQuery,
+  })).filter(row => row.kind === "node");
+  expect(rows()[0].segments).toEqual([first, child, last]);
+  expect(rows("app")).toHaveLength(3);
+  for (const changes of [{ nextCursor: "page" }, { truncated: true }, { loading: true },
+    { items: [last, node("x", child.path + "/x")] }, { items: [{ ...last, kind: "symlink" }] }]) {
+    directories[child.path] = { ...directory([last]), directoryRevision: 3, ...changes };
+    expect(rows()[0].segments).toEqual([first, child]);
+  }
+  expandedPaths.delete(first.path);
+  expect(rows()[0].segments).toBeUndefined();
+});

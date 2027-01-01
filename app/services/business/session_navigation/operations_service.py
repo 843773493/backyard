@@ -605,7 +605,7 @@ class SessionCatalogOperationsService:
             queue_seq=record.queue_seq,
             kind=record.kind,
             state=record.state,
-            created_node_id=record.result_node_id or record.reserved_node_id,
+            created_node_id=record.reserved_node_id or record.result_node_id,
             committed_catalog_revision=record.committed_catalog_revision,
             error_code=record.error_code,
             error_detail=record.error_detail,

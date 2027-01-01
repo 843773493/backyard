@@ -39,6 +39,7 @@ export interface CatalogOutboxPartition {
 
 /** 用户操作同步建立的意图；字段是后端 wire intent 的客户端侧前置形态。 */
 export interface CatalogOutboxIntent {
+  placement?: SessionCatalogOperationIntent["placement"];
   kind: NavigationMutationKind;
   /** rename/move/delete 的稳定目标 node；create_folder 不允许给。 */
   targetNodeId?: string | null;
@@ -59,6 +60,7 @@ export interface CatalogOutboxOptions {
 }
 
 export interface CatalogOutboxOperation {
+  placement?: SessionCatalogOperationIntent["placement"];
   client_operation_id: string;
   /** 仅用于派发和对账；重试同一操作时保留发起连接。 */
   gateway_connection_id?: string;
@@ -233,6 +235,12 @@ export function addCatalogOutboxIntent(
     if (!intent.name) {
       throw new Error("create_folder 必须给出非空 name");
     }
+  } else if (intent.kind === "move_node" && intent.placement) {
+    const { sources, position } = intent.placement;
+    const organizing = position === "automatic" || position === "undo";
+    if (sources.length > 200 || (sources.length === 0) !== organizing) throw new Error("每次移动限 1–200 项");
+    if (sources.length && (sources[0].node_id !== intent.targetNodeId
+      || sources[0].expected_revision !== options.expectedRevision)) throw new Error("移动来源与目录版本不一致");
   } else {
     if (!intent.targetNodeId) {
       throw new Error(`${intent.kind} 必须给出 target_node_id`);
@@ -248,6 +256,7 @@ export function addCatalogOutboxIntent(
     ...(options.gatewayConnectionId ? { gateway_connection_id: options.gatewayConnectionId } : {}),
     client_sequence: null,
     kind: intent.kind,
+    ...(intent.placement ? { placement: structuredClone(intent.placement) } : {}),
     target_node_id: intent.targetNodeId ?? null,
     parent_node_id: intent.parentNodeId ?? null,
     created_by_operation_id: createdBy,
@@ -479,6 +488,7 @@ export function catalogOutboxBatchToIntents(
       base_catalog_revision: operation.base_catalog_revision,
       depends_on: operation.depends_on.filter((dependencyId) => batchIds.has(dependencyId)),
     };
+    if (operation.placement) intent.placement = operation.placement;
     if (operation.expected_revision !== null) intent.expected_revision = operation.expected_revision;
     if (operation.target_node_id !== null) intent.target_node_id = operation.target_node_id;
     if (operation.created_by_operation_id !== null) {

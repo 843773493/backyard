@@ -234,7 +234,7 @@ async def test_web_dependency_failure_keeps_native_diagnostics_out_of_execution_
     failing = True
     observed: list[str] = []
 
-    def search(query: str, **_kwargs: object) -> list[dict[str, str]]:
+    async def search(query: str, **_kwargs: object) -> list[dict[str, str]]:
         observed.append(query)
         if failing:
             raise dependency_error

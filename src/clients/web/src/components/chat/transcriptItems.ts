@@ -1,11 +1,11 @@
 import type { ConversationView } from "../../types/frontend";
 import { conversationTurnKey } from "../../state/session/turnIdentity";
-import { responseItemsToTimelineItems } from "../../state/timeline/responseItems";
+import { contextNoticeGroups } from "../../state/timeline/responseItems";
 import type { TurnHistoryGap, TurnResponseItem } from "../../types/backend";
 import type { InternalExecutionRecord } from "../../state/session/internalExecutionHistory";
 import { activityGroupNode, contextAnchorReference, contextNode, encodeNode, itemPresentationNode,
   nodeKey, processHeading, readingAnchorAt, responseNode, responseNodeMembers, type ReadingAnchor, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
-import { buildRenderGroups, historyGapRuns, responseItemsForConversation, type RenderGroup } from "../../state/timeline/chatResponseGroups";
+import { conversationGroups, executionGroups, executionOutcome, historyGapRuns, type RenderGroup } from "../../state/timeline/chatResponseGroups";
 import type { TimelineItem } from "../../state/timeline/timelineTypes";
 import type { TurnItemNavigation } from "../../api/session/sessionTurnHistory";
 
@@ -24,6 +24,7 @@ export type ChatTranscriptItem =
       executionId: string;
       itemId: string;
       parts: InternalExecutionRecord["response_items"];
+      outcome?: ReturnType<typeof executionOutcome>;
       historyGaps?: TurnHistoryGap[];
       bodyEvicted: boolean;
       firstSegment: boolean;
@@ -89,9 +90,8 @@ function transcriptRowNode(item: ChatTranscriptItem, key: TranscriptNodeKey): Tr
   const encoded = encodeNode(key);
   if (item.kind === "execution_response" && item.parts.some(part => part.bodyEvicted &&
     encodeNode(responseNode(part)) === encoded)) return key;
-  const conversation = item.kind === "turn" ? item.conversation : undefined;
-  const groups = buildRenderGroups(conversation ? responseItemsForConversation(conversation) : responseItemsToTimelineItems(parts),
-    conversation, item.kind === "execution_response" ? item.historyGaps : conversation?.historyGaps);
+  const groups = item.kind === "turn" ? conversationGroups(item.conversation)
+    : item.kind === "execution_response" ? executionGroups(item) : [];
   for (const group of groups) {
     if (group.kind === "supplemental" || group.kind === "history_gap") continue;
     if (group.kind === "work" && encodeNode(activityGroupNode(group)) === encoded) return key;
@@ -260,13 +260,13 @@ export function chatTranscriptItems(
         key: `gap:${execution.execution_id}:${gap.item_id}`, executionId: execution.execution_id, gap },
         ordinal: gap.logical_item_ordinal ?? firstOrdinal });
     }
-    for (const event of responseItemsToTimelineItems(execution.response_items)) {
-      if (event.kind !== "context_event") continue;
+    for (const event of contextNoticeGroups(execution.response_items, "before_model_call")) {
       orderedHistory.push({ item: { kind: "context_event", key: event.id, notices: event.notices },
         ordinal: logicalItemOrdinal(event.position.context_anchor_ordinal, "context_notice.anchor_ordinal"),
         callOrder: event.position.context_call_order });
     }
     if (includeExecutionResponses) {
+      const outcome = executionOutcome(execution);
       const partsByItem = new Map<string, InternalExecutionRecord["response_items"]>();
       for (const part of execution.response_items) {
         if (part.kind === "context_notice") continue;
@@ -277,7 +277,7 @@ export function chatTranscriptItems(
         partsByItem.set(itemId, parts);
       }
       for (const [itemId, parts] of partsByItem) {
-        orderedHistory.push({ item: { kind: "execution_response", key: `response:${parts[0].source.process_segment_item_id ?? itemId}`,
+        orderedHistory.push({ item: { kind: "execution_response", outcome, key: `response:${parts[0].source.process_segment_item_id ?? itemId}`,
           executionId: execution.execution_id, itemId: parts[0].source.process_segment_item_id ?? itemId, parts,
           bodyEvicted: parts.some(part => part.bodyEvicted), firstSegment: false },
           ordinal: logicalItemOrdinal(parts[0].source.logical_item_ordinal, "response_part.logical_item_ordinal") });

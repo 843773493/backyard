@@ -362,7 +362,8 @@ export class SourceSettings extends Disposable {
       if (!this.location.workspace_id && path.length === 8 && path.slice(0, 3).join('.') === 'plugins.configuration.values'
         && path.slice(5).join('.') === 'channels.accounts.entries') return;
       // 代理作为整体由「网络」页编辑。
-      if (path.length === 2 && path[0] === 'network' && path[1] === 'proxy') return;
+      if (path.length === 2 && ((path[0] === 'network' && path[1] === 'proxy')
+        || (path[0] === 'tooling' && path[1] === 'network'))) return;
       if (typeof schema.$ref === 'string' && schema.$ref.startsWith('#/')) schema = { ...object(at(schemaRoot, schema.$ref.slice(2).split('/').map(part => part.replace(/~1/g, '/').replace(/~0/g, '~')))), ...schema };
       const properties = object(schema.properties);
       if (schema.writeOnly !== true && Object.keys(properties).length) {

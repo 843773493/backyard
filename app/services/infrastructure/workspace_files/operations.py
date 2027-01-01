@@ -23,6 +23,10 @@ from app.core.workspace_upload_paths import upload_staging_root
 from app.schemas.internal_v2.session_navigation.operations import (
     NAVIGATION_MUTATION_TERMINAL_STATES,
 )
+from app.schemas.internal_v2.workspace import (
+    WorkspaceFilePlacement,
+    WorkspaceFilePlacementResult,
+)
 from app.schemas.internal_v2.workspace_file_operations import (
     WorkspaceDirectoryKeyDTO,
     WorkspaceFileMutationIntentDTO,
@@ -136,7 +140,7 @@ class WorkspaceFileOperations:
         elif (error := task.exception()) is not None:
             self.worker_state, self.worker_error = "failed", failure_detail(
                 error, stage="workspace-file-worker",
-                label=f"{type(error).__name__}: workspace_id={self.workspace_id}",
+                label=f"{type(error).__name__}: workspace_id={self.workspace_id}", include_reason=False,
             )
         self._ready.set()
 
@@ -385,7 +389,12 @@ class WorkspaceFileOperations:
                     raise WorkspaceFileOperationConflictError("同主机复制的已授权来源在受理前发生变化")
                 if not source.name or (native_io_path(source).is_dir() and target.is_relative_to(source)):
                     raise ValueError(f"不能把目录复制到自身内部或复制文件系统根: {uri}")
-                entries.append({"relative_path": source.name, "kind": proof["manifest"]["kind"],
+                if data.get("expected_source_version") is not None:
+                    if file_uri_root(uri) != key.root:
+                        raise ForbiddenError("跨根复制请使用显式文件传输")
+                    self._check_source_version(self._relocation_identity(native_io_path(source).lstat()), data["expected_source_version"])
+                name = self._validate_name(data["name"]) if data.get("name") else source.name
+                entries.append({"relative_path": name, "kind": proof["manifest"]["kind"],
                                 "source": {"uri": uri}, "source_proof": proof})
         elif kind == "upload":
             transfer = data["transfer"]
@@ -438,8 +447,56 @@ class WorkspaceFileOperations:
             payload["transfer"] = data["transfer"]
         return payload
 
+    def preview_placement(self, items: list[WorkspaceFilePlacement]) -> list[WorkspaceFilePlacementResult]:
+        """只读核对目标端名称和原件。建议名不是预留，最终发布仍排他占名。"""
+        self.require_ready()
+        reserved: set[Path] = set()
+        results = []
+        with self.paths.access(*(value for item in items for value in (item.source_path, item.directory_path))):
+            for item in items:
+                target, display = self.paths.resolve(item.directory_path, reject_symlink=True, for_write=True)
+                if not native_io_path(target).is_dir():
+                    raise NotADirectoryError(display)
+                key = self.directory_key_for_uri(display)
+                entry = self._prepare_relocation(item.kind, key, target, item.model_dump())
+                name = entry["name"]
+                destination = target / name
+                self.paths.require_access(destination, root_uri=display, for_write=True)
+                conflict = None
+                if item.kind != "delete":
+                    if destination in reserved:
+                        conflict = "batch"
+                    else:
+                        try:
+                            mode = native_io_path(destination).lstat().st_mode
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            conflict = "file" if stat.S_ISREG(mode) else "directory" if stat.S_ISDIR(mode) else "other"
+                    if conflict:
+                        suffix = destination.suffix if entry["kind"] == "file" else ""
+                        stem = name.removesuffix(suffix)
+                        for index in range(2, 10002):
+                            name = self._validate_name(f"{stem} ({index}){suffix}")
+                            destination = target / name
+                            if destination not in reserved and not os.path.lexists(native_io_path(destination)):
+                                break
+                        else:
+                            raise WorkspaceFileOperationConflictError("找不到可用的副本名称")
+                    reserved.add(destination)
+                results.append(WorkspaceFilePlacementResult(source_path=item.source_path, source_version=digest(entry["proof"]),
+                                                           conflict=conflict, available_name=name))
+        return results
+
+    @staticmethod
+    def _check_source_version(proof: list[int], expected: str | None) -> None:
+        if expected is not None and digest(proof) != expected:
+            raise WorkspaceFileOperationConflictError("原文件或目录在确认后已变化，请重新选择")
+
     def _prepare_relocation(self, kind: str, key: WorkspaceDirectoryKeyDTO, target: Path, data: dict) -> dict:
-        source, uri = self.paths.resolve(data["source_path"], allow_empty=False, reject_symlink=True, for_write=True)
+        source, uri = self.paths.resolve(data["source_path"], allow_empty=False, reject_symlink=True, for_write=kind != "copy")
+        if file_uri_root(uri) != key.root:
+            raise ForbiddenError("不能跨授权根整理文件，请使用显式文件传输")
         parsed = parse_resource_uri(uri)
         if (parsed.kind != "files" or len(parsed.tail_segments) == 1 or parse_resource_uri(key.root).kind != "files"
                 or self.workspace.is_relative_to(source) or self.is_staging_change(source) or self.is_staging_change(target)):
@@ -450,8 +507,9 @@ class WorkspaceFileOperations:
         if target.is_relative_to(source):
             raise ValueError("不能移动文件夹到自身或其子目录")
         proof = self._relocation_source(source)
+        self._check_source_version(proof, data.get("expected_source_version"))
         return {"uri": uri, "parent": parent_uri, "proof": proof,
-                "name": self._validate_name(data["name"]) if kind == "move" else source.name,
+                "name": self._validate_name(data["name"]) if kind != "delete" else source.name,
                 "kind": "directory" if stat.S_ISDIR(proof[2]) else "file"}
 
     def _relocation_source(self, source: Path) -> list[int]:
@@ -727,6 +785,11 @@ class WorkspaceFileOperations:
                     step["state"] = "publishing"
                     self.store.save_steps(record, steps)
                     publish_step(source, target, entry["kind"])
+                    if not deleting:
+                        # 仅在本次发布时签发撤销依据。崩溃后不能将后来的改写认作当时的版本。
+                        published = self._relocation_identity(native_io_path(target).lstat())
+                        if published[:5] == relocation["proof"][:5]:
+                            step["published_version"] = digest(published)
             if not has_original(target):
                 raise FileEffectUnverifiedError(f"无法核实原条目的移动结果: {source_uri}")
             if source.parent != target.parent:
@@ -762,8 +825,8 @@ class WorkspaceFileOperations:
     def _error_detail(record: FileOperationRecord, error: BaseException) -> str:
         message = (str(error) if isinstance(error, WorkspaceFileOperationConflictError) else
                    f"{type(error).__name__}: operation_id={record.operation_id}, target={record.payload['target']}, errno={getattr(error, 'errno', None)}")
-        if "transfer" in record.payload and isinstance(error, (OSError, FileEffectUnverifiedError)):
-            # 传输回执会发给联邦观察端。系统路径和私有暂存位置只进入目标 Backend 日志。
+        if isinstance(error, (OSError, FileEffectUnverifiedError)):
+            # 持久回执使用目标 URI，系统路径和私有暂存位置只进入目标 Backend 日志。
             return report_failure(error, detail=message)
         return failure_detail(error, stage="workspace-file-operation", label=message)
 
@@ -773,6 +836,7 @@ class WorkspaceFileOperations:
                  "state": "published" if index < len(steps) and steps[index]["state"] == "published" else
                  "unverified" if unverified and index < len(steps) and steps[index]["state"] == "publishing" else
                  "conflict" if index < len(steps) and steps[index]["state"] == "conflict" else "pending",
+                 "published_version": None if index >= len(steps) else steps[index].get("published_version"),
                  "error": None if index >= len(steps) else steps[index].get("error")}
                 for index, entry in enumerate(record.payload["entries"])]
         if not record.payload.get("transfer", {}).get("retry_path"):

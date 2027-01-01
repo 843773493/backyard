@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ChannelBindingTarget, ChannelDeliveryDTO, ChannelGatewayTarget } from '@backyard/protocol/json/gateway/v2/channels';
 import { t } from '../../../../../../shared/core/i18n/index.js';
+import type { ObservationFailure } from '../../../../api/stream/realtime.js';
 import { observeThreadExecution } from '../../../../api/jobs.js';
 import { queryMessageSubmission } from '../../../../api/session/sessionMessages.js';
 import { workspaceRequestKey } from '../../../../api/workspaceIdentity.js';
@@ -15,7 +16,9 @@ function ThreadReceipt({ owner, operationId, connectionId }: {
 }) {
   const [receipt, setReceipt] = useState<ComposerInputAccepted | null>();
   const [error, setError] = useState<string>();
-  const [retry, setRetry] = useState(0);
+  const retry = useRef<() => Promise<void>>();
+  const [failure, setFailure] = useState<ObservationFailure>();
+  const [disconnected, setDisconnected] = useState(false);
   const workspaceKey = workspaceRequestKey({ ...owner, gateway_connection_id: connectionId });
   const { session_id: sessionId, thread_id: threadId } = owner;
   useEffect(() => {
@@ -25,6 +28,7 @@ function ThreadReceipt({ owner, operationId, connectionId }: {
     const failed = (cause: unknown) => { if (!signal.aborted) setError(errorMessage(cause)); };
     // 控制和队列事件只触发原操作对账，不从队列消失或其他执行的终态推断结果。
     const refresh = async () => {
+      if (signal.aborted) return;
       if (reading) { changed = true; return; }
       reading = true;
       do {
@@ -40,13 +44,17 @@ function ThreadReceipt({ owner, operationId, connectionId }: {
       } while (changed && !signal.aborted);
       reading = false;
     };
+    retry.current = refresh;
     void observeThreadExecution(0, workspaceKey, sessionId, threadId, {
-      control: refresh, pending: refresh, disconnected: () => setError(t('channels.receiptDisconnected')),
+      control: () => { setDisconnected(false); void refresh(); }, pending: refresh,
+      disconnected: () => setDisconnected(true), failure: setFailure,
     }, signal).catch(failed);
     return () => controller.abort();
-  }, [workspaceKey, sessionId, threadId, operationId, retry]);
+  }, [workspaceKey, sessionId, threadId, operationId]);
   return <>
-    {error && <PanelFeedback message={error} retry={() => setRetry(value => value + 1)} />}
+    {failure ? <PanelFeedback message={failure.message} retry={failure.retry} />
+      : disconnected && <span>{t('channels.receiptDisconnected')}</span>}
+    {error && <PanelFeedback message={error} retry={() => void retry.current?.()} />}
     {!receipt ? !error && <span>{t(receipt === null ? 'channels.unknown' : 'channels.loading')}</span> :
       <dl data-receipt-operation={operationId}>
         <dt>{t('channels.inbound')}</dt><dd>{channelState('accepted')} · {taskLabel(receipt.disposition)}</dd>
@@ -80,6 +88,6 @@ export default function ChannelDelivery({ delivery, target, onOpenThread }: {
       </dd></>}
     </dl>
     {open && inbound && owner && ['accepted', 'unknown'].includes(delivery.status) &&
-      <ThreadReceipt owner={owner} operationId={delivery.operation_id} connectionId={target.gateway_connection_id} />}
+      <ThreadReceipt key={JSON.stringify([owner, target.gateway_connection_id, delivery.operation_id])} owner={owner} operationId={delivery.operation_id} connectionId={target.gateway_connection_id} />}
   </details>;
 }

@@ -279,6 +279,7 @@ class ConfigSourceEditMixin:
             "source_effective": redact_source_payload(project_workspace_plugin_versions(source_effective)),
             "source_inherited": redact_source_payload(inherited_payload),
             "active_origins": snapshot.source_origins(),
+            "tool_network": snapshot.tool_network_summary(),
             "status": status,
         }
         if values_only:
@@ -417,8 +418,8 @@ class ConfigSourceEditMixin:
             raise ConfigConflictError("编辑后来源已不在实际父链中，拒绝写入退役来源")
         # 按实际生效的连接核对目的地。未变更的绑定不阻塞其他设置，模型覆盖和间接引用同样核对。
         active = service.get_active_snapshot()
-        previous = service.resolve_configured_models(active.graph, active.read_only)
-        for identity, node in service.resolve_configured_models(candidate.graph, candidate.read_only).items():
+        previous = service.prepare_workspace_connections(active.graph, active.read_only)
+        for identity, node in service.prepare_workspace_connections(candidate.graph, candidate.read_only).items():
             options = node.settings["model_options"]
             if not options.get("auth") or options["endpoint"].rstrip("/") == CHATGPT_TEMPLATE[0]:
                 continue
@@ -527,7 +528,7 @@ class ConfigSourceEditMixin:
             raise ValueError("请选择实际声明工作区设置的配置来源")
         graph = saved.at_scope(scope)
         # 目录和选择共用同一组依赖，包含父链外由 config_ref 引用的文件。
-        service.resolve_configured_models(graph, graph.resolve_scope().settings["workspace"])
+        service.prepare_workspace_connections(graph, graph.resolve_scope().settings["workspace"])
         paths = {node.location.path for node in graph.nodes}
         revision = config_revision({uri: graph.dependencies[path].digest for uri, path in graph.source_locations.items()
                                     if path in paths})

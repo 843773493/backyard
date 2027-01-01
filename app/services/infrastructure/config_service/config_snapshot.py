@@ -103,7 +103,7 @@ class ConfigSnapshotMixin:
             runtime_override=runtime["document"]["settings"]["workspace"]["ui"] if runtime else {},
         )
         settings = thaw(graph.resolve_scope().settings)
-        service.resolve_configured_models(graph, settings["workspace"])
+        service.prepare_workspace_connections(graph, settings["workspace"])
         service._resolve_source_declarations(graph, validate=True)
         config = {**settings["workspace"], "network": settings["network"], "config_version": WORKSPACE_CONFIG_VERSION}
         details = tuple(replace(item, uri=uri, layer_digest=inline.digest) if item is source else item

@@ -1,5 +1,5 @@
 import { t } from '../../../../shared/core/i18n/index.js';
-import { nullableGatewayWorkspaceKey } from "../../api/workspaceIdentity";
+import { workspaceRequestKey, nullableGatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { searchCatalogView, type CatalogSearchView } from "../../api/gateway/catalogSearch";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -26,6 +26,7 @@ import type {
 import {
   buildCatalogProjection,
   projectCatalogBranch,
+  confirmedNodeToProjected,
   projectCatalogBreadcrumb,
   projectPendingCatalogChildren,
   type CatalogProjectedNode,
@@ -177,26 +178,6 @@ function branchFailureState(
   };
 }
 
-function projectConfirmedNode(node: SessionCatalogNode): CatalogProjectedNode {
-  return {
-    node_id: node.node_id,
-    kind: node.kind,
-    name: node.name,
-    parent_node_id: node.parent_node_id ?? null,
-    session_id: node.session_id ?? null,
-    folder_id: node.folder_id ?? null,
-    has_children: node.has_children,
-    node_revision: node.node_revision,
-    state: node.state,
-    created_at: node.created_at ?? null,
-    updated_at: node.updated_at ?? null,
-    session: node.session ?? null,
-    pending_state: null,
-    pending_operation_id: null,
-    client_ref: null,
-  };
-}
-
 export function useSessionResourceExplorer({
   apiPort,
   workspaces,
@@ -212,7 +193,7 @@ export function useSessionResourceExplorer({
   sessionCatalogOutboxSnapshot,
 }: {
   apiPort: number;
-  workspaces: readonly GatewayWorkspaceRequestTarget[];
+  workspaces: readonly (GatewayWorkspaceRequestTarget & { status?: string })[];
   activeWorkspaceId: string | null;
   searchOpen: boolean;
   searchQuery: string;
@@ -378,13 +359,13 @@ export function useSessionResourceExplorer({
   const submitCatalogIntent = useCallback(async (
     workspaceId: string,
     intent: CatalogOutboxIntent,
-    options: { expectedRevision?: number | null },
+    options: { expectedRevision?: number | null; baseRevision?: number },
   ) => {
     if (!sessionCatalogOutboxRuntime) {
       throw new Error(t('navigation.catalog.authNotReadyEdit'));
     }
     await openCatalogOutbox(workspaceId);
-    const baseCatalogRevision = await catalogRevisionFor(workspaceId);
+    const baseCatalogRevision = options.baseRevision ?? await catalogRevisionFor(workspaceId);
     const intentOptions = {
       baseCatalogRevision,
       ...(options.expectedRevision === undefined
@@ -812,6 +793,7 @@ export function useSessionResourceExplorer({
       }
       if (operation.kind === "move_node") {
         parentNodeIds.add(operation.parent_node_id);
+        for (const source of operation.placement?.sources ?? []) parentNodeIds.add(source.parent_node_id);
       }
     }
     const hasTerminalOutboxOperation = terminalOperations.length > 0;
@@ -1201,17 +1183,20 @@ export function useSessionResourceExplorer({
     });
   }, []);
 
+  const undoPlacement = useRef<{ route: string; workspaceId: string; operationId: string; revision: number; parents: (string | null)[] }>();
   const trackCatalogIntent = useCallback((
     workspaceId: string,
     handle: Awaited<ReturnType<SessionCatalogOutboxRuntime["openWorkspace"]>>,
     operationId: string,
     parentNodeIds: Array<string | null>,
+    onCommit?: (revision: number) => void,
   ) => {
     if (!sessionCatalogOutboxRuntime) return;
     void (async () => {
       let terminalError: unknown = null;
       try {
         const receipt = await sessionCatalogOutboxRuntime.waitForTerminal(handle, operationId);
+        if (receipt.state === "committed" && receipt.committed_catalog_revision !== null) onCommit?.(receipt.committed_catalog_revision);
         const confirmed = sessionCatalogOutboxRuntime.confirmedRevision?.(handle.workspaceTarget);
         if (confirmed != null && receipt.committed_catalog_revision !== null
           && confirmed >= receipt.committed_catalog_revision) return;
@@ -1313,11 +1298,12 @@ export function useSessionResourceExplorer({
     publishNavigation(requestId, next);
   }, [apiPort, publishNavigation]);
 
-  const renameSessionFolder = useCallback(async (
+  const renameCatalogNode = useCallback(async (
     workspaceId: string,
     folderId: string,
     name: string,
     parentFolderId?: string | null,
+    waitForConfirmation = false,
   ) => {
     const node = confirmedNodeFor(workspaceId, folderId);
     const result = await submitCatalogIntent(workspaceId, {
@@ -1326,39 +1312,17 @@ export function useSessionResourceExplorer({
       name,
     }, { expectedRevision: node.node_revision });
     if ("handle" in result) {
-      trackCatalogIntent(workspaceId, result.handle, result.operationId, [parentFolderId ?? null]);
+      if (waitForConfirmation) {
+        await sessionCatalogOutboxRuntime!.waitForTerminal(result.handle, result.operationId);
+      } else trackCatalogIntent(workspaceId, result.handle, result.operationId, [parentFolderId ?? null]);
     }
-  }, [confirmedNodeFor, submitCatalogIntent, trackCatalogIntent]);
-
-  const moveSessionFolder = useCallback(async (
-    workspaceId: string,
-    folderId: string,
-    parentFolderId?: string | null,
-    previousParentId?: string | null,
-  ) => {
-    const node = confirmedNodeFor(workspaceId, folderId);
-    const handle = await openCatalogOutbox(workspaceId);
-    const parent = catalogOutboxParentCreation(handle.driver.current(), parentFolderId ?? null);
-    const result = await submitCatalogIntent(workspaceId, {
-      kind: "move_node",
-      targetNodeId: folderId,
-      parentNodeId: parent ? parent.parentNodeId : parentFolderId ?? null,
-      parentCreatedByOperationId: parent?.createdBy,
-    }, { expectedRevision: node.node_revision });
-    if ("handle" in result) {
-      trackCatalogIntent(
-        workspaceId,
-        result.handle,
-        result.operationId,
-        [previousParentId ?? null, parentFolderId ?? null],
-      );
-    }
-  }, [confirmedNodeFor, openCatalogOutbox, submitCatalogIntent, trackCatalogIntent]);
+  }, [confirmedNodeFor, submitCatalogIntent, trackCatalogIntent, sessionCatalogOutboxRuntime]);
 
   const deleteSessionFolder = useCallback(async (
     workspaceId: string,
     folderId: string,
     parentFolderId?: string | null,
+    expectedRevision?: number,
   ) => {
     let deletedCurrentSession = false;
     const outboxRuntime = sessionCatalogOutboxRuntime;
@@ -1367,6 +1331,7 @@ export function useSessionResourceExplorer({
     }
     const handle = await openCatalogOutbox(workspaceId);
     const node = confirmedNodeFor(workspaceId, folderId);
+    if (expectedRevision != null && node.node_revision !== expectedRevision) throw new Error(t("tree.changed"));
     if (workspaceId === currentSessionWorkspaceId && currentSessionId) {
       const breadcrumb = await getSessionCatalogBreadcrumb(
         apiPort,
@@ -1444,55 +1409,56 @@ export function useSessionResourceExplorer({
     workspaceRequestTarget,
   ]);
 
-  const moveCatalogNode = useCallback(async (
-    workspaceId: string,
-    nodeId: string,
+  const canUndoPlacement = useCallback((workspaceId: string) => {
+    const undo = undoPlacement.current;
+    return !!undo && undo.workspaceId === workspaceId && undo.route === workspaceRequestKey(workspaceRequestTarget(workspaceId))
+      && undo.revision === catalogReadVersionFor(workspaceId).minimumCatalogRevision;
+  }, [catalogReadVersionFor, workspaceRequestTarget]);
+
+  const placeCatalogNodes = useCallback(async (
+    workspaceId: string, sources: readonly { nodeId: string; parentNodeId: string | null; revision?: number }[],
     parentNodeId: string | null,
-    previousParentNodeId: string | null,
+    position: NonNullable<CatalogOutboxIntent["placement"]>["position"] = "inside",
+    anchor?: string, name?: string, baseRevision?: number,
   ) => {
-    const node = confirmedNodeFor(workspaceId, nodeId);
+    const target = workspaceRequestTarget(workspaceId);
+    if (target.status && target.status !== "ready") throw new Error(t('workbench.sessionAction.workspaceUnavailable', target.status));
+    if (sources.length > 200) throw new Error(t("tree.limit"));
+    if (position === "inside" && !name && sources.every(item => item.parentNodeId === parentNodeId)) {
+      throw new Error(t("tree.noChange"));
+    }
+    const undo = position === "undo" ? undoPlacement.current : undefined;
+    if (position === "undo" && !canUndoPlacement(workspaceId)) {
+      throw new Error(t("tree.undoUnavailable"));
+    }
+    const frozen = sources.map(source => {
+      const node = confirmedNodeFor(workspaceId, source.nodeId);
+      if ((node.parent_node_id ?? null) !== source.parentNodeId
+        || (source.revision !== undefined && source.revision !== node.node_revision)) {
+        throw new Error(t("navigation.catalog.nodeRevisionConflict", source.nodeId));
+      }
+      return { node_id: node.node_id, parent_node_id: source.parentNodeId, expected_revision: node.node_revision };
+    });
     const handle = await openCatalogOutbox(workspaceId);
     const parent = catalogOutboxParentCreation(handle.driver.current(), parentNodeId);
     const result = await submitCatalogIntent(workspaceId, {
-      kind: "move_node",
-      targetNodeId: nodeId,
+      kind: "move_node", targetNodeId: frozen[0]?.node_id, name,
       parentNodeId: parent ? parent.parentNodeId : parentNodeId,
       parentCreatedByOperationId: parent?.createdBy,
-    }, { expectedRevision: node.node_revision });
-    if ("handle" in result) {
-      trackCatalogIntent(
-        workspaceId,
-        result.handle,
-        result.operationId,
-        [previousParentNodeId, parentNodeId],
-      );
-    }
-  }, [confirmedNodeFor, openCatalogOutbox, submitCatalogIntent, trackCatalogIntent]);
+      placement: { sources: frozen, position, anchor_node_id: anchor, undo_operation_id: undo?.operationId },
+    }, { expectedRevision: frozen[0]?.expected_revision, baseRevision: undo?.revision ?? baseRevision });
+    const parents = undo?.parents ?? [...new Set([parentNodeId, ...frozen.map(item => item.parent_node_id)])];
+    trackCatalogIntent(workspaceId, result.handle, result.operationId, parents, revision => {
+      if ((undoPlacement.current?.revision ?? 0) > revision && undoPlacement.current?.workspaceId === workspaceId) return;
+      undoPlacement.current = undo ? undefined : { route: workspaceRequestKey(target), workspaceId, operationId: result.operationId, revision, parents };
+    });
+  }, [canUndoPlacement, workspaceRequestTarget, confirmedNodeFor, openCatalogOutbox, submitCatalogIntent, trackCatalogIntent]);
 
-  const assignSessionFolder = useCallback(async (
-    workspaceId: string,
-    sessionId: string,
-    folderId?: string | null,
-    previousParentId?: string | null,
-  ) => {
-    const node = confirmedNodeFor(workspaceId, sessionId);
-    const handle = await openCatalogOutbox(workspaceId);
-    const parent = catalogOutboxParentCreation(handle.driver.current(), folderId ?? null);
-    const result = await submitCatalogIntent(workspaceId, {
-      kind: "move_node",
-      targetNodeId: node.node_id,
-      parentNodeId: parent ? parent.parentNodeId : folderId ?? null,
-      parentCreatedByOperationId: parent?.createdBy,
-    }, { expectedRevision: node.node_revision });
-    if ("handle" in result) {
-      trackCatalogIntent(
-        workspaceId,
-        result.handle,
-        result.operationId,
-        [previousParentId ?? null, folderId ?? null],
-      );
-    }
-  }, [confirmedNodeFor, openCatalogOutbox, submitCatalogIntent, trackCatalogIntent]);
+  const moveCatalogNode = useCallback((
+    workspaceId: string, nodeId: string, parentNodeId: string | null = null, previousParentId?: string | null,
+  ) => placeCatalogNodes(workspaceId, [{ nodeId, parentNodeId: previousParentId === undefined
+    ? confirmedNodeFor(workspaceId, nodeId).parent_node_id ?? null : previousParentId }], parentNodeId),
+  [confirmedNodeFor, placeCatalogNodes]);
 
   const projectedBranches = useMemo(() => {
     const confirmedByWorkspace = new Map<string, Map<string, SessionCatalogNode>>();
@@ -1543,7 +1509,7 @@ export function useSessionResourceExplorer({
       }
       projected.set(key, {
         ...branch,
-        items: branch.items.map(projectConfirmedNode),
+        items: branch.items.map(confirmedNodeToProjected),
         pending_node_ids: [],
         locally_removed_node_ids: [],
       });
@@ -1716,6 +1682,7 @@ export function useSessionResourceExplorer({
   ]);
 
   return useMemo(() => ({
+    workspaceRequestTarget,
     navigation,
     navigationError,
     revealError,
@@ -1736,30 +1703,31 @@ export function useSessionResourceExplorer({
     renameWorkspaceFolder,
     placeWorkspaceNode,
     deleteWorkspaceFolder,
-    renameSessionFolder,
-    moveSessionFolder,
+    renameCatalogNode,
+    placeCatalogNodes,
+    canUndoPlacement,
     deleteSessionFolder,
     moveCatalogNode,
     reconcileCatalogBranches,
-    assignSessionFolder,
   }), [
     projectedBranches,
+    workspaceRequestTarget,
     createSessionFolder,
     createWorkspaceFolder,
     deleteSessionFolder,
     deleteWorkspaceFolder,
-    assignSessionFolder,
     expandedIds,
     loadBranch,
     navigation,
     navigationError,
     revealError,
     placeWorkspaceNode,
-    moveSessionFolder,
+    placeCatalogNodes,
+    canUndoPlacement,
     moveCatalogNode,
     refreshNavigation,
     refreshResourceTree,
-    renameSessionFolder,
+    renameCatalogNode,
     renameWorkspaceFolder,
     revealSearchResult,
     reconcileCatalogBranches,

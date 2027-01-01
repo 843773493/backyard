@@ -47,6 +47,7 @@ async def test_settings_source_editor_preserves_owner_and_draft(
     configuration = commentjson.loads(config_path.read_text(encoding="utf-8"))
     clear_test_provider_api_keys(configuration)
     configuration["extends"] = "user:workspace_local"
+    configuration["settings"]["workspace"].pop("session_history", None)  # 由共享来源提供，验证继承层变更。
     configuration["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = f"http://127.0.0.1:{ports.port(20)}"
     config_path.write_text(json.dumps(configuration, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     package_path = context.artifacts_dir / "source-settings-package.zip"
@@ -69,13 +70,13 @@ async def test_settings_source_editor_preserves_owner_and_draft(
         result_path = context.artifacts_dir / "settings-source-editor.json"
         environment = os.environ | {
             "BACKYARD_SETTINGS_SOURCE_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{gateway.port}",
-                "artifacts": str(context.artifacts_dir), "resultPath": str(result_path), "packagePath": str(package_path)}),
+                "cdpPort": ports.port(21), "artifacts": str(context.artifacts_dir), "resultPath": str(result_path), "packagePath": str(package_path)}),
             "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
         }
         command = ["node", "tests/integration/clients/web/settings_source_editor.mjs"]
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             run = await asyncio.to_thread(subprocess.run, command,
-                cwd=Path.cwd(), env=environment | temporary, capture_output=True, text=True, timeout=210, check=False)
+                cwd=Path.cwd(), env=environment | temporary, capture_output=True, text=True, timeout=270, check=False)
         (context.artifacts_dir / "browser.stdout.raw").write_text(run.stdout, encoding="utf-8")
         (context.artifacts_dir / "browser.stderr.raw").write_text(run.stderr, encoding="utf-8")
         (context.artifacts_dir / "browser-process.json").write_text(json.dumps({"exit_code": run.returncode,
@@ -83,6 +84,9 @@ async def test_settings_source_editor_preserves_owner_and_draft(
         assert run.returncode == 0, f"真实设置来源 UI 失败：\n{run.stdout}\n{run.stderr}\n{result_path}"
         result = json.loads(result_path.read_text(encoding="utf-8"))
         assert result["phase"] == "complete" and not result["pageErrors"]
+        revision = result["inherited_revision"]
+        assert revision["previous"] < revision["observed"] == revision["submitted"]
+        assert result["merged_settings"] and result["scope_restored"]
         assert result["gateway_saved"] and result["workspace_saved"]
         assert result["shared_user_source"]["unchanged_notice_shown"]
         assert result["shared_user_source"]["result"] == "unchanged"

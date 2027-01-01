@@ -40,7 +40,8 @@ class BrowserRequestError(ResourceRequestError):
         self.path = path
         self.status = status
         self.payload = payload
-        if method == "POST" and path == "/api/browsers" and isinstance(payload, dict):
+        self.is_creation = method == "POST" and path in {"/api/browsers", "/api/browsers/network-v1"}
+        if self.is_creation and isinstance(payload, dict):
             self.creation_receipt = payload.get("creation_receipt")
         self.code = payload.get("code") if isinstance(payload, dict) else None
         self.retryable = (
@@ -87,10 +88,12 @@ class BrowserRequestError(ResourceRequestError):
 class BrowserTransport(ResourceTransport, Protocol):
     def changes(self) -> AsyncIterator[ResourceChanges]: ...
 
+    def browser_network(self, profile: str | None) -> ResourceSnapshot | None: ...
+
     async def create_browser(
         self, *, browser_id: str, owner_revision: int, title: str, url: str,
         viewport: dict[str, int] | None = None, device_profile: str | None = None,
-        device_orientation: str | None = None, persistent: bool = False,
+        device_orientation: str | None = None, persistent: bool = False, network: ResourceSnapshot | None = None,
     ) -> ResourceSnapshot: ...
 
     async def perform(

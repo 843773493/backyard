@@ -38,6 +38,8 @@ const CHECKPOINT_SCAN_BATCH_SIZE = 64;
 export const SCREENSHOT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 function browserRecordsVersion(browsers) {
+  // 旧宿主必须在恢复页面前拒绝含显式网络绑定的资源。
+  if (browsers.some(record => record?.network !== undefined)) return 4;
   // 纯普通 Browser 仍使用原格式。首次写入持久资料的运行记录时，
   // 旧插件必须在恢复和清理前拒绝整份快照，不能把它当普通 Browser 改写。
   return browsers.some(record => record?.persistent === true) ? 3 : 2;

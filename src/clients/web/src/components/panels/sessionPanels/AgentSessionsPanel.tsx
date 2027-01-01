@@ -50,6 +50,7 @@ export interface SessionNavigationActions extends SessionResourceExplorerActions
 }
 
 interface AgentSessionsPanelProps {
+  catalogActions?: import("../../agentSessions/CatalogSelection").CatalogActions;
   onActionsChange: (actions?: SessionNavigationActions) => void;
   catalogReveal?: CatalogRevealRequest;
   apiPort: number;
@@ -87,7 +88,6 @@ interface AgentSessionsPanelProps {
     workspaceId: string,
     parentWorkspaceId: string | null,
   ) => Promise<void>;
-  onRefreshWorkspaceSessions: (workspaceId: string) => Promise<void>;
   onRemoveWorkspace: (workspaceId: string, workspaceName: string) => void;
   onAddWorkspace: (payload: AddManagedGatewayWorkspaceRequest) => Promise<void>;
   onOpenGatewayControl: () => void;
@@ -148,7 +148,7 @@ export default function AgentSessionsPanel({
   onDeleteSession,
   onSetSessionParent,
   onForkSessionContext,
-  onBindChannel, onArchiveSession, onOpenArchivedSessions,
+  catalogActions, onBindChannel, onArchiveSession, onOpenArchivedSessions,
   onStatusChange,
   onError,
   onOpenDiagnostic,
@@ -160,7 +160,6 @@ export default function AgentSessionsPanel({
   workspaceSwitching,
   onActivateWorkspace,
   onSetWorkspaceParent,
-  onRefreshWorkspaceSessions,
   onRemoveWorkspace,
   onAddWorkspace,
   onOpenGatewayControl,
@@ -307,10 +306,12 @@ export default function AgentSessionsPanel({
     workspaceId: string,
     x: number,
     y: number,
+    organize?: () => void,
+    sort?: () => void,
   ) => {
     setWorkspaceContextMenu(null);
     setContextMenu({
-      sessionId: session.session_id,
+      organize, sort, sessionId: session.session_id,
       workspaceId,
       title: session.title || '',
       parentSessionId: session.parent_session_id ?? null,
@@ -318,10 +319,10 @@ export default function AgentSessionsPanel({
       y,
     });
   };
-  const openWorkspaceMenu = (workspace: GatewayWorkspace & { gateway_connection_id?: string }, x: number, y: number) => {
+  const openWorkspaceMenu = (workspace: GatewayWorkspace & { gateway_connection_id?: string }, x: number, y: number, sort?: () => void) => {
     setContextMenu(null);
     setWorkspaceContextMenu({
-      workspaceId: gatewayWorkspaceKey(workspace),
+      sort, workspaceId: gatewayWorkspaceKey(workspace),
       gatewayConnectionId: workspace.gateway_connection_id,
       name: workspace.name,
       removable: workspace.removable && !workspace.system_default,
@@ -391,7 +392,6 @@ export default function AgentSessionsPanel({
               removingWorkspaceIds={removingGatewayWorkspaceIds}
               onActivateWorkspace={onActivateWorkspace}
               onSetWorkspaceParent={onSetWorkspaceParent}
-              onRefreshWorkspaceSessions={onRefreshWorkspaceSessions}
               onCreateCatalogSession={createCatalogSession}
               onSessionFolderDeleted={onSessionFolderDeleted}
               catalogRefreshVersions={catalogRefreshVersions}
@@ -403,7 +403,7 @@ export default function AgentSessionsPanel({
               onStatusChange={onStatusChange}
               onOpenDiagnostic={onOpenDiagnostic}
               onOpenWorkspaceMenu={openWorkspaceMenu}
-              onOpenSessionMenu={openSessionMenu}
+              onOpenSessionMenu={openSessionMenu} catalogActions={catalogActions}
               runningSessionKeys={runningSessionKeys}
               unreadSessionKeys={unreadSessionKeys}
               onRequestAddWorkspace={openWorkspaceAdd}
@@ -489,7 +489,7 @@ export default function AgentSessionsPanel({
           ) : null}
         </div>
         <AgentSessionsContextMenus
-          sessionMenu={contextMenu}
+          sessionMenu={contextMenu} markRead={catalogActions?.markRead}
           workspaceMenu={workspaceContextMenu}
           onCloseSessionMenu={() => setContextMenu(null)}
           onCloseWorkspaceMenu={() => setWorkspaceContextMenu(null)}

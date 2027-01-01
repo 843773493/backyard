@@ -61,7 +61,9 @@ def _require_owner(physical: Path, owner_marker: str) -> None:
     marker = physical / "owner.json"
     if (physical.is_symlink() or not marker.is_file()
             or marker.is_symlink() or marker.read_text(encoding="utf-8") != owner_marker):
-        raise ReceptionConflictError(f"私有接收目录的归属证明失效: {physical}")
+        error = ReceptionConflictError(f"私有接收目录的归属证明失效: {physical.name}")
+        error.add_note(f"接收目录: {physical}")
+        raise error
 
 
 def remove_private_reception(root: Path, owner_marker: str) -> None:

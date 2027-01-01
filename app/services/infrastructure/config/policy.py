@@ -267,6 +267,8 @@ def workspace_config_policy() -> ConfigPolicyRegistry:
         rules=(
             ConfigPolicyRule("/network", "next_job", "next_job"),
             ConfigPolicyRule("/network/**", "next_job", "next_job"),
+            ConfigPolicyRule("/tooling/network", "next_job", "next_job"),
+            ConfigPolicyRule("/tooling/network/**", "next_job", "next_job"),
             ConfigPolicyRule("/logging/llm_requests/retention/**", "immediate_read", "current"),
             ConfigPolicyRule("/runtime/workspace/git/realtime_worktrees", "immediate_read", "current"),
             ConfigPolicyRule("/runtime/workspace/git/realtime_worktrees/**", "immediate_read", "current"),

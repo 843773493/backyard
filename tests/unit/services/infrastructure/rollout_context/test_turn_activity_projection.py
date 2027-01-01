@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from time import perf_counter
 
 import pytest
@@ -191,7 +191,7 @@ def test_standalone_internal_reasoning_identity_does_not_require_message_project
     assert detailed.id == part.id and detailed.text == "独立思考正文"
 
 
-@pytest.mark.parametrize("runtime_carriers", [False, True])
+@pytest.mark.parametrize("runtime_carriers", [False, True, "overlap"])
 def test_internal_tool_failure_survives_summary_and_detail_without_execution_timing(
     source_seal_case, monkeypatch, runtime_carriers,
 ):
@@ -246,6 +246,15 @@ def test_internal_tool_failure_survives_summary_and_detail_without_execution_tim
                      "tool_invocation_id": "internal-tool-invocation", "tool_attempt_id": "internal-tool-attempt"},
         )
         items = (visible_call, call, visible_result, result)
+        if runtime_carriers == "overlap":
+            def thought(key, micros):
+                return CanonicalItemRecord.create(
+                    item_sequence=1, item_id=key, semantic_kind="reasoning", payload_kind="text",
+                    status="completed", producer_ref={"producer_kind": "provider", "producer_id": model_call_id},
+                    payload=key, created_at=(stamp + timedelta(microseconds=micros)).isoformat(),
+                    projection_identity=ItemProjectionIdentity(model_call_id=model_call_id, block_id=key, block_index=1),
+                )
+            items = (visible_call, visible_result, call, thought("late", 1491675), thought("next", 1510000), result)
     saver.converge_execution(owner.session_id, thread_id=owner.thread_id, turn_id=None,
         execution_id=admission.execution_id, outcome="completed", turn_status=None, items=items)
     with (session_thread_owner_scope(MutationIntentOwner(owner.session_id, owner.thread_id), langgraph_thread_id=owner.thread_id),
@@ -261,6 +270,14 @@ def test_internal_tool_failure_survives_summary_and_detail_without_execution_tim
         execution_id=admission.execution_id, include=["internal", "tool_summary"],
     ))
     projected = summary.internal_executions[0].response_items
+    if runtime_carriers == "overlap":
+        assert [part.source.elapsed_ms for part in projected[2:]] == [0, 10]
+        last = cold.load_history(owner.session_id, owner.thread_id, TurnHistoryLoadRequest(
+            execution_id=admission.execution_id, item_ids=["next"], include=["internal", "reasoning_summary"],
+            source_view_id=summary.source_view_id, source_view_revision=summary.source_view_revision,
+        )).internal_executions[0].response_items
+        assert last[0].source.elapsed_ms == 10
+        projected = projected[:2]
     assert [part.kind for part in projected] == ["tool_call", "tool_result"]
     assert [part.source.item_id for part in projected] == [visible_call.item_id, visible_result.item_id]
     assert all(part.tool_outcome == "failure" and part.tool_execution is None for part in projected)
@@ -270,7 +287,7 @@ def test_internal_tool_failure_survives_summary_and_detail_without_execution_tim
         execution_id=admission.execution_id, include=["internal", "tool_call", "tool_result"],
         source_view_id=summary.source_view_id, source_view_revision=summary.source_view_revision,
     )).internal_executions[0].response_items
-    assert [part.tool_outcome for part in detail] == ["failure", "failure"]
+    assert [part.tool_outcome for part in detail if part.kind in {"tool_call", "tool_result"}] == ["failure", "failure"]
     assert detail[0].arguments == '{"path": "A"}' and detail[1].result == "文件不存在"
     if runtime_carriers:
         with pytest.raises(ValueError, match="不属于当前可见历史或已被替代"):
@@ -279,6 +296,75 @@ def test_internal_tool_failure_survives_summary_and_detail_without_execution_tim
                 include=["internal", "tool_call"], source_view_id=summary.source_view_id,
                 source_view_revision=summary.source_view_revision,
             ))
+
+
+def test_concurrent_activity_keeps_model_order_and_scope_across_pages(source_seal_case, monkeypatch):
+    from app.services.infrastructure.rollout_history import paging
+
+    saver, owner = source_seal_case.saver, source_seal_case.owner
+    admission = saver.execution_admission(owner.session_id, thread_id=owner.thread_id,
+        execution_id=source_seal_case.accepted["initial_execution_id"])
+    start = datetime.now(UTC)
+    codec = LangChainMessageCodec()
+
+    def encode(message, model, micros):
+        return codec.items_for_message(message, item_sequence=1, message_id=message.id, turn_id=admission.turn_id,
+            execution_id=admission.execution_id, model_call_id=model,
+            timestamp=(start + timedelta(microseconds=micros)).astimezone(
+                timezone(timedelta(hours=8)) if micros == 91675 else UTC,
+            ).isoformat())
+
+    def result(model, key, micros):
+        return encode(ToolMessage(id=f"result-{model}-{key}", content=f"result-{model}-{key}",
+                                  name="read", tool_call_id=key), model, micros)
+
+    accumulator = CanonicalBlockAccumulator(turn_id=admission.turn_id, execution_id=admission.execution_id,
+        producer_id="model-one", model_call_id="model-one")
+    scoped = "model-one:tool-call:A"
+    accumulator.accept({"block_id": scoped, "carrier_type": "tool_call", "tool_call_id": scoped,
+                        "name": "read", "args": {"path": "A"}})
+    stream, = accumulator.finalize(first_item_sequence=1)
+    calls = [{"id": key, "name": "read", "args": {"path": key}} for key in ("A", "B")]
+    response = encode(AIMessage(id="complete-one", content=[{"type": "reasoning", "reasoning": "先分析"}],
+                                tool_calls=calls), "model-one", 91675)
+    items = (
+        replace(stream, created_at=(start + timedelta(milliseconds=50)).isoformat()),
+        *result("model-one", "A", 100000), *response, *result("model-one", "B", 110000),
+        *encode(AIMessage(id="complete-two", content="", tool_calls=calls[1:]), "model-two", 120000),
+        *result("model-two", "B", 130000),
+    )
+    with (session_thread_owner_scope(MutationIntentOwner(owner.session_id, owner.thread_id), langgraph_thread_id=owner.thread_id),
+          execution_admission_scope(admission, langgraph_thread_id=owner.thread_id)):
+        saver.append_items(owner.session_id, items, thread_id=owner.thread_id)
+
+    def read(**params):
+        return saver.load_history(owner.session_id, owner.thread_id, TurnHistoryLoadRequest(**params))
+
+    summary = read()
+    binding = {"turn_ids": [admission.turn_id], "source_view_id": summary.source_view_id,
+               "source_view_revision": summary.source_view_revision}
+    full = read(**binding, include=["activity_outline"]).items[0]
+    parts = full.response_items
+    assert [part.kind for part in parts] == [
+        "reasoning", "tool_call", "tool_result", "tool_call", "tool_result", "tool_call", "tool_result",
+    ]
+    assert [part.source.elapsed_ms for part in parts[1:]] == [0, 8, 0, 10, 10, 10]
+    assert full.activity_stats.counts.tool_count == 3
+    assert full.activity_stats.item_count == 7
+    assert len({part.source.logical_item_ordinal for part in parts}) == 7
+    monkeypatch.setattr(paging, "_ACTIVITY_OUTLINE_ITEM_LIMIT", 2)
+    page = read(**binding, include=["activity_outline"])
+    seen = list(page.items[0].response_items)
+    while page.before_cursor:
+        page = read(direction="before", cursor=page.before_cursor)
+        seen[:0] = page.items[0].response_items
+    assert seen == list(parts)
+    for part in parts:
+        item = part.source.item_id
+        around = read(**binding, direction="around", anchor_item_id=item, include=["activity_outline"])
+        assert part in around.items[0].response_items
+        detail = read(**binding, item_ids=[item], include=["tool_call", "tool_result", "reasoning_detail"])
+        assert detail.items[0].response_items[0].source == part.source
 
 
 def test_parallel_tool_history_keeps_committed_outcomes(tmp_path, session_bundle_factory, monkeypatch):
@@ -522,6 +608,26 @@ def test_encrypted_presence_is_not_counted_or_used_as_elapsed_predecessor(member
     assert projection["activity_stats"]["item_count"] == 0
     assert projection["activity_stats"]["first_item_sequence"] is projection["activity_stats"]["last_item_sequence"] is None
     assert [item["item_id"] for item in projection["activity_items"]] == [encrypted.item_id]
+
+
+def test_cold_history_rejects_corrupt_activity_member(membership_projection_case):
+    from sqlite3 import IntegrityError
+
+    case, admission, items = membership_projection_case
+    storage = case.saver._storage.storage
+    before = case.saver.load_history(admission.session_id, admission.thread_id, TurnHistoryLoadRequest())
+    with storage._connect(admission.thread_id, session_id=admission.session_id) as connection:
+        # 索引的 UTC 微秒列在写入时即拒绝无时区记录。
+        with pytest.raises(IntegrityError, match="created_at_utc_us"):
+            connection.execute("UPDATE item_catalog SET created_at=? WHERE item_id=?",
+                               ("2026-07-01T00:00:00", items[-1].item_id))
+        connection.execute("UPDATE item_catalog SET projection_manifest_json="
+                           "json_set(projection_manifest_json, '$.version',999) WHERE item_id=?", (items[-1].item_id,))
+    with RolloutCheckpointSaver(storage.sessions_dir) as cold, pytest.raises(ValueError, match="manifest 字段缺失或含未知字段"):
+        cold.load_history(admission.session_id, admission.thread_id, TurnHistoryLoadRequest(
+            include=["activity_outline"], turn_ids=[admission.turn_id], source_view_id=before.source_view_id,
+            source_view_revision=before.source_view_revision,
+        ))
 
 
 @pytest.mark.parametrize("membership_projection_case", [(-1, 0), (2, 1), (2, 1.999999)], indirect=True)

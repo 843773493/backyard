@@ -299,7 +299,7 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
       clearTimeout(timer);
     };
   }, [canAlign, fail, navigation, scheduleAnchorAlignment, viewportAnchored, visible]);
-  React.useEffect(()=>{
+  React.useLayoutEffect(()=>{
     if(!messageNavigation||historyLoading||handledMessage.current===messageNavigation)return;
     handledMessage.current=messageNavigation;
     if("semantic_kind" in messageNavigation)navigateToTurn(messageNavigation.turn_id??"",false,undefined,undefined,messageNavigation);

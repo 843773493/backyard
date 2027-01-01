@@ -1,5 +1,6 @@
 import { useRealtimeSocket } from "../../../../../../tests/harness/js/realtime-socket";
 useRealtimeSocket();
+import type { ObservationFailure } from "../../api/stream/realtime";
 import { HttpRequestError } from "../../api/http";
 import { afterEach, describe, expect, jest, mock, spyOn, test } from "bun:test";
 import React from "react";
@@ -328,9 +329,28 @@ async function flushReconnectRounds(
 }
 
 describe("useSessionMessageStream 有界重连", () => {
+  test("正文拒绝在首帧前仍可观察，首帧后不伪报耗尽", async () => {
+    const open = spyOn(messageStreamApi, "streamThreadTranscript").mockImplementation(async (_port, owner, options) => {
+      if (owner.sessionId === "visible") options.onEvent(streamEvent("denied", owner.sessionId, "turn", 1, "stream.opened", {}));
+      throw new HttpRequestError(403, "Forbidden", "拒绝", "/stream", null);
+    });
+    const states: string[] = [];
+    const failures: unknown[] = [];
+    const stops = ["empty", "visible"].map(sessionId => observeTranscript(49750, {
+      sessionId, threadId: "thr_00000000400070008000000000000002", workspaceRequestKey: WORKSPACE_KEY,
+    }, { update: state => states.push(state.connectionStatus), failure: issue => failures.push(issue) }));
+    try {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(states).not.toContain("retry_exhausted");
+      expect(failures).toHaveLength(2);
+      expect(failures[0]).toMatchObject({ category: "denied" });
+    } finally { for (const stop of stops) stop(); open.mockRestore(); }
+  });
+
   test("按不同 Thread 限制页面观察，共享和释放原观察不占新名额", async () => {
     const open = spyOn(messageStreamApi, "streamThreadTranscript").mockResolvedValue(undefined);
-    const failure = mock((_message: string) => {});
+    const failure = mock((_issue?: ObservationFailure) => {});
     const watch = (id: number) => observeTranscript(49_759, {
       sessionId: "ses_page_budget", threadId: `thr_${id}`, workspaceRequestKey: WORKSPACE_KEY,
     }, { failure });
@@ -340,11 +360,16 @@ describe("useSessionMessageStream 有界重连", () => {
       await Promise.resolve();
       expect(open).toHaveBeenCalledTimes(16);
       expect(failure).toHaveBeenCalledTimes(1);
-      expect(failure.mock.calls[0][0]).toContain("页面");
+      const issue = failure.mock.calls[0][0]!;
+      expect(issue.message).toContain("页面");
+      issue.retry!();
       stops[1]();
-      stops.push(watch(16));
+      issue.retry!();
       await Promise.resolve();
       expect(open).toHaveBeenCalledTimes(17);
+      open.mock.calls[16][2].onHistoryVersion({projection_epoch: 1, history_view_revision: 0,
+        active_turn_stream_id: null, stream_epoch: null});
+      expect(failure.mock.calls.at(-1)).toEqual([undefined]);
     } finally {
       for (const stop of stops) stop();
     }
@@ -460,7 +485,7 @@ describe("useSessionMessageStream 有界重连", () => {
     const errors: string[] = [];
     const stop = observeTranscript(port, { sessionId, threadId, workspaceRequestKey: WORKSPACE_KEY }, {
       update: state => updates.push(state),
-      failure: error => errors.push(error),
+      failure: error => { if (error) errors.push(error.message); },
     });
     try {
       const until = Date.now() + 4_000;
@@ -500,47 +525,41 @@ describe("useSessionMessageStream 有界重连", () => {
     expect(signals[0]!.aborted).toBe(true);
   });
 
-  test("标签页仍观察正文时，显式重新同步也只重建一次共享订阅", async () => {
-    installGatewayTestWindow(49_760);
-    const sessionId = "ses_reload_status";
-    const threadId = "thr_00000000400070008000000000000002";
-    const sessionCacheKey = JSON.stringify([WORKSPACE_KEY, sessionId, threadId]);
-    const mirror = createAppStateMirror(minimalState());
-    mirror.current().sessionsByWorkspace.set(WORKSPACE_KEY, [
-      { session_id: sessionId, thread_id: "thr_00000000400070008000000000000002" } as NonNullable<AppState["currentSession"]>,
-    ]);
-    const signals: AbortSignal[] = [];
+  test("两端同一首帧故障只唤醒一次，发起者关闭后剩余视图仍接收后续正文", async () => {
+    const owner = { sessionId: "ses_shared", threadId: "thr_00000000400070008000000000000002", workspaceRequestKey: WORKSPACE_KEY };
+    const calls: Parameters<typeof messageStreamApi.streamThreadTranscript>[2][] = [];
     spyOn(messageStreamApi, "streamThreadTranscript").mockImplementation(async (_port, _owner, options) => {
-      signals.push(options.signal);
-      options.onEvent(streamEvent("strm_shared_scope", sessionId, "turn_shared_scope", 1, "stream.opened", {}));
-      options.onEvent(streamEvent("strm_shared_scope", sessionId, "turn_shared_scope", 2, "model.started", { model_call_id: "call_shared_scope" }));
-      await new Promise<void>(resolve => options!.signal!.addEventListener("abort", () => resolve(), { once: true }));
+      calls.push(options);
+      if (calls.length === 1) throw new Error("停止");
+      await new Promise<void>(resolve => options.signal.addEventListener("abort", () => resolve(), { once: true }));
     });
-    function Harness({ reloadNonce }: { reloadNonce: number }) {
-      useSessionMessageStream({ apiPort: 49_760, sessionId, threadId,
-        workspaceId: WORKSPACE_KEY, sessionCacheKey,
-        setState: mirror.setState, reconcileHistory, reloadNonce });
-      return null;
-    }
-    let renderer!: ReactTestRenderer;
-    const releaseTab = observeTranscript(49_760, { sessionId, threadId, workspaceRequestKey: WORKSPACE_KEY }, { update: () => {} });
+    const issues: (ObservationFailure | undefined)[] = [];
+    const updates: number[] = [];
+    const a = observeTranscript(49760, owner, { failure: issue => issues.push(issue) });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const b = observeTranscript(49760, owner, { failure: issue => issues.push(issue), update: state => updates.push(state.lastEventSeq) });
     try {
-      await act(async () => { renderer = create(<Harness reloadNonce={0} />); await new Promise(resolve => setTimeout(resolve, 150)); });
-      expect(signals).toHaveLength(1);
-      expect(streamOf(mirror)?.sessionCacheKey).toBe(sessionCacheKey);
-      expect(streamOf(mirror)?.currentModelCallId).toBe("call_shared_scope");
-      await act(async () => { renderer.update(<Harness reloadNonce={1} />); await new Promise(resolve => setTimeout(resolve, 150)); });
-      expect(signals).toHaveLength(2);
-      expect(signals[0]!.aborted).toBe(true);
-      expect(signals[1]!.aborted).toBe(false);
-      await act(async () => { renderer.update(<Harness reloadNonce={1} />); await new Promise(resolve => setTimeout(resolve, 150)); });
-      expect(signals).toHaveLength(2);
-      act(() => renderer.unmount());
-      expect(signals[1]!.aborted).toBe(false);
-    } finally {
-      releaseTab();
-    }
-    expect(signals[1]!.aborted).toBe(true);
+      expect(issues[0]).toBe(issues[1]);
+      const retry = issues[0]!.retry!;
+      retry(); retry(); a();
+      await Promise.resolve();
+      expect(calls).toHaveLength(2);
+      expect(calls[0].signal.aborted).toBe(true);
+      const position = { projection_epoch: 1, history_view_revision: 1, active_turn_stream_id: "strm_shared", stream_epoch: "epoch" };
+      calls[1].onHistoryVersion(position);
+      expect(issues.at(-1)?.recovering).toBe(true);
+      const opened = streamEvent("shared", owner.sessionId, "turn", 1, "stream.opened", {});
+      calls[0].onEvent(opened);
+      expect(updates).toEqual([]);
+      calls[1].onEvent(opened);
+      calls[1].onEvent(streamEvent("shared", owner.sessionId, "turn", 2, "model.started", {model_call_id: "call"}));
+      expect(updates).toEqual([1, 2]);
+      expect(issues.at(-1)).toBeUndefined();
+      retry();
+      expect(calls).toHaveLength(2);
+      expect(calls[1].signal.aborted).toBe(false);
+    } finally { b(); }
+    expect(calls[1].signal.aborted).toBe(true);
   });
 
   test("child 列表切到同 Session ID 的另一 Gateway 时，新 render 不暴露旧 owner 列表", async () => {
@@ -1248,7 +1267,8 @@ test("换代首个权威快照可回退水位并撤下未提交尾文，同轮�
     observe.onEvent(snapshot(8, "旧尾文"));
     for (const seq of [6, 6, 8]) {
       observe.onDisconnected(new Error("工作区重连"));
-      version.stream_epoch += "a";
+      if (seq === 8) version.projection_epoch++;
+      else version.stream_epoch += "a";
       observe.onHistoryVersion({ ...version });
       expect(observe.cursor()).toBeNull();
       expect(streamOf(mirror)).toBeUndefined();
@@ -1272,6 +1292,13 @@ test("换代首个权威快照可回退水位并撤下未提交尾文，同轮�
     observe.onHistoryVersion({ ...version });
     observe.onEvent(snapshot(11, "中间"));
     expect(observe.cursor()?.afterSeq).toBe(12);
+    expect(streamOf(mirror)?.blocks[0]?.text).toBe("中间尾");
+    const covered = snapshot(12, "同水位旧正文");
+    if (covered.type !== "stream.snapshot") throw new Error("缺少快照");
+    covered.payload.history_handoff = {view_id:"new", view_revision:20, snapshot_seq:12,
+      item_count:4, tool_count:1, reasoning_count:1, subcall_count:0};
+    observe.onEvent(covered);
+    expect(streamOf(mirror)?.historyHandoff?.view_revision).toBe(20);
     expect(streamOf(mirror)?.blocks[0]?.text).toBe("中间尾");
     observe.onDisconnected(new Error("工作区换代"));
     observe.onHistoryVersion({ ...version, active_turn_stream_id: null, stream_epoch: null });

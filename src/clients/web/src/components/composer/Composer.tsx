@@ -80,7 +80,7 @@ function Composer({ threadId, onControlChange, onDraftReady, onReplayTurn, statu
   historyReadBlocked?: boolean;
   predictionEvent?: string;
   tabMovesFocus?: () => boolean;
-  status?: Omit<ThreadStatusBarProps, "submission" | "syncError" | "activeJobId" | "queueEditAction" | "revealQueueOperationId"> }) {
+  status?: Omit<ThreadStatusBarProps, "submission" | "syncIssues" | "activeJobId" | "queueEditAction" | "revealQueueOperationId"> }) {
   const readOnly = status?.availability?.kind === "archived";
   const reportDiagnostic = useContext(ComposerDiagnosticsContext);
   const preferences = useContext(ComposerUserPreferencesContext);
@@ -258,9 +258,9 @@ function Composer({ threadId, onControlChange, onDraftReady, onReplayTurn, statu
   const pausedTurn = control?.execution_id && control.pause_id
     ? observedConversations?.find(item => item.executionId === control.execution_id) : undefined;
   const pauseText = pauseDescription(control, pausedTurn);
-  useEffect(() => { if (executionControls.error) reportDiagnostic(executionControls.error); }, [executionControls.error, reportDiagnostic]);
+  useEffect(() => { if (executionControls.command) reportDiagnostic(executionControls.command.message); }, [executionControls.command, reportDiagnostic]);
   const refreshExecutionControls = () => {
-    if (!backendBlocked) void executionControls.refresh().catch(() => {});
+    if (!backendBlocked) void executionControls.refresh();
   };
 
   useEffect(() => {
@@ -843,8 +843,9 @@ function Composer({ threadId, onControlChange, onDraftReady, onReplayTurn, statu
                 run: () => onReplayTurn(turnId, "retry_failed"),
               } : undefined;
             const feedback = composerNotice?.scope === currentThreadScopeKey ? composerNotice.notice : undefined;
-            const controlFailure: ThreadSystemNotice | undefined = executionControls.error ? {
-              id: `execution-control:${executionControls.error}`, kind: "execution-control", message: executionControls.error,
+            const controlFailure: ThreadSystemNotice | undefined = executionControls.command ? {
+              id: executionControls.command.id, kind: "execution-control", message: executionControls.command.message,
+              diagnostic: executionControls.command.diagnostic,
             } : undefined;
             const inputFailure: ThreadSystemNotice | undefined = currentComposerFailure ? {
               id: "composer-operation", kind: "composer-operation", message: currentComposerFailure.message,
@@ -912,7 +913,11 @@ function Composer({ threadId, onControlChange, onDraftReady, onReplayTurn, statu
                 }),
               }}
               active={status?.active ?? true} activeJobId={state.currentActiveJobId}
-              syncError={accessDenied ? null : state.sessionExecutionSyncError} submission={viewOnly ? undefined : submission}
+              syncIssues={accessDenied ? undefined : {
+                ...state.threadSyncIssues,
+                ...(executionControls.subscription && { execution: executionControls.subscription }),
+                ...(executionControls.query && { control: executionControls.query }),
+              }} submission={viewOnly ? undefined : submission}
               onQuoteQuestion={!statusBlocked && !selectionLocked && !pendingDraft && !composing && editor ? async markdown => {
                 const quote = markdown.trimEnd().split(/\r\n?|\n/).map(line => `> ${line}`).join("\n") + "\n\n";
                 if (composerDraftExceedsLimit(input ? `${input}\n${quote}` : quote)) throw new Error(t("composer.draft.tooLong"));
@@ -923,7 +928,6 @@ function Composer({ threadId, onControlChange, onDraftReady, onReplayTurn, statu
                 element?.setSelectionRange(element.value.length, element.value.length);
               } : undefined}
               onFocusComposer={() => textareaRef.current?.focus({ preventScroll: true })}
-              onRetrySync={refreshTurnHistory}
               systemNotices={accessDenied ? undefined : historyOnly ? {
                 ...historicalNotice,
                 notices: inputFailure ? [inputFailure] : undefined,
@@ -932,7 +936,6 @@ function Composer({ threadId, onControlChange, onDraftReady, onReplayTurn, statu
                 notices: latestNotice ? [latestNotice] : undefined,
               } : {
                 ...status?.systemNotices, notices, retryExecution,
-                onRefreshExecution: backendBlocked ? undefined : refreshExecutionControls,
                 onInspectContext: currentSessionId && !backendBlocked ? status?.systemNotices?.onInspectContext : undefined,
                 onPickModel: backendBlocked ? undefined : selection.pickModelForNotice }} />;
           }} />

@@ -46,7 +46,7 @@ def capture_files(tmp_path: Path) -> CaptureFiles:
         source_session_id="ses_00000000400070008000000000000001", source_thread_id="thr_00000000400070008000000000000001",
         target_session_id="ses_00000000400070008000000000000002", target_thread_id="thr_00000000400070008000000000000002",
         snapshot_id=identifier, snapshot_relative_locator=fork_source_capture_relative_locator(identifier),
-        fork_id="fork-test", materialization_id="materialization-test", request_json="{}", preimage_hash="preimage",
+        fork_id="fork-test", materialization_id="materialization-test", request_json='{"mode":"full_rollout_copy"}', preimage_hash="preimage",
         state="preparing", snapshot_sha256=None, marker_sha256=None, abort_reason=None,
     )
     root = capture.capture_directory(sessions, record)

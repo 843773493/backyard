@@ -1,3 +1,5 @@
+import { FileTreeOptions, FileTreePreferenceContext, type FileTreePreferences } from '../../../web/src/components/workspace/fileTree/FileTreePreferences.js';
+import { fileTreePreferences } from './treeActions.js';
 import PanelFeedback from '../../../web/src/components/feedback/PanelFeedback.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { createElement, useMemo } from 'react';
@@ -26,7 +28,7 @@ import { registerFileDropTarget } from '../resources/fileDrop.js';
 import { showFileTreeMenu } from '../resources/fileOpenMenu.js';
 import { IWorkspaceBrowser } from './browseWorkspace.js';
 import { gitFileTreeDecorations } from './gitDecorations.js';
-import { withWorkspaceFileConnection, workspaceFileUri, workspaceFileEditorInput, workspaceFileSource } from './workspaceFiles.js';
+import { workspaceFileUri, workspaceFileEditorInput, workspaceFileSource } from './workspaceFiles.js';
 import workspaceStyles from '../../../web/src/styles/workspace/workspaceDialogs.css?text';
 import fileTreeStyles from '../../../web/src/styles/workspace/fileTree.css?text';
 import layoutStyles from '../../../web/src/styles/foundation/workbenchLayout.css?text';
@@ -55,6 +57,7 @@ function BrowseFiles({ browser, visible, decorateGit, activeFile, reveal, pick, 
       <span>{targetLabel ?? t('workbench.files.selectWorkspace')}</span>
       <span className="codicon codicon-chevron-down" aria-hidden="true" />
     </TooltipButton>
+    <FileTreeOptions />
     {gitError && <PanelFeedback message={gitError} retry={() => browser.retry(selectedKey)} />}
   </div>;
   if (!target || target.starting || !selectedKey || !requestKey || selectionError) return <div className="browse-workspace-files">{control}
@@ -74,6 +77,7 @@ function BrowseFiles({ browser, visible, decorateGit, activeFile, reveal, pick, 
 
 export class WorkspaceFilesView extends ViewPane {
   private surface?: ReactSurface;
+  private readonly preferences: FileTreePreferences;
   private readonly observation = this._register(new MutableDisposable());
   private reveal?: { ownerKey: string; path: string; missing: () => void };
 
@@ -98,6 +102,7 @@ export class WorkspaceFilesView extends ViewPane {
     @INotificationService private readonly notifications: INotificationService,
   ) {
     super({ ...options, minimumBodySize: 220 }, keybindings, menus, workbenchConfiguration, contexts, views, services, opener, theme, hover);
+    this.preferences = services.invokeFunction(fileTreePreferences);
     this._register(this.onDidChangeBodyVisibility(visible => this.observe(visible)));
     this._register(browser.onDidChange(() => this.renderTree()));
     this._register(workbenchConfiguration.onDidChangeConfiguration(event => {
@@ -133,7 +138,7 @@ export class WorkspaceFilesView extends ViewPane {
     const owner = target && { ...gatewayWorkspaceOwner(target), gatewayConnectionId: this.browser.state.gatewayConnectionId };
     const editor = this.editors.activeEditor?.resource;
     const current = editor?.scheme === 'backyard-file' && workspaceFileSource(editor);
-    this.surface?.render(createElement(BrowseFiles, {
+    this.surface?.render(<FileTreePreferenceContext.Provider value={this.preferences}>{createElement(BrowseFiles, {
       reportStatus: this.reportStatus,
       browser: this.browser, visible: this.isBodyVisible(),
       decorateGit: this.workbenchConfiguration.getValue<boolean>('git.decorations.enabled') !== false,
@@ -144,7 +149,7 @@ export class WorkspaceFilesView extends ViewPane {
         const root = resourceFileRootUri(path);
         if (!owner || !root) return this.notifications.error(t('workbench.fileMenu.rootMissing'));
         const group = this.groups.activeGroup.id;
-        void workspaceFileEditorInput({ resource: withWorkspaceFileConnection(workspaceFileUri(owner, path, root), owner.gatewayConnectionId), options: { pinned, sourceGroup: group } }, this.resolver)
+        void workspaceFileEditorInput({ resource: workspaceFileUri(owner, path, root), options: { pinned, sourceGroup: group } }, this.resolver)
           .then(input => { if (this.groups.getGroup(group)) return this.editors.openEditor(input, group); })
           .catch(error => this.notifications.error(error));
       },
@@ -152,7 +157,7 @@ export class WorkspaceFilesView extends ViewPane {
         if (!owner) throw new Error(t('workbench.fileMenu.rootMissing'));
         return showFileTreeMenu(request, owner, this.menus, this.editors, this.groups, this.services, this.groups.activeGroup);
       },
-    }));
+    })}</FileTreePreferenceContext.Provider>);
   }
 
   override focus(): void { super.focus(); this.surface?.focus('.files-tree-search input'); }

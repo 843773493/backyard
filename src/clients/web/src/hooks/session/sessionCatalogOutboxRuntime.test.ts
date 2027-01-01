@@ -1,5 +1,6 @@
 import { useRealtimeSocket } from "../../../../../../tests/harness/js/realtime-socket";
 import * as catalogStreams from "../../api/session/sessionCatalogOperations";
+import { ObservationInvalidatedError } from "../../api/stream/sharedObservation";
 import { RealtimeConnectionExhaustedError } from "../../api/stream/realtime";
 import { observeSessionCatalogChanges } from "../sessionEventStream/sessionCatalogObservation";
 useRealtimeSocket();
@@ -1022,6 +1023,12 @@ describe("navigation 事件的真实 runtime 消费", () => {
       expect(errors).toEqual([]);
       expect(await runtime.openWorkspace(sibling)).toBe(siblingHandle);
       expect(observations).toHaveLength(3);
+      observations[2].options.onError(new ObservationInvalidatedError());
+      expect(observations[2].options.signal.aborted).toBe(true);
+      expect(errors).toEqual([]);
+      observations[0].options.onError(new Error("读取异常"));
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain("读取异常");
     } finally {
       resume();
       runtime.dispose();

@@ -358,6 +358,7 @@ class SessionCatalogReadService:
             folder_id=node.node_id if node.kind == "folder" else None,
             has_children=node.node_id in visible_parent_ids_with_children,
             node_revision=node.node_revision,
+            sibling_position=node.sibling_position,
             state=node.state,
             created_at=(
                 session.created_at
@@ -396,6 +397,7 @@ class SessionCatalogReadService:
             folder_id=node.node_id if node.kind == "folder" else None,
             has_children=node.node_id in visible_parent_ids_with_children,
             node_revision=node.node_revision,
+            sibling_position=node.sibling_position,
             state=node.state,
             created_at=(
                 session_projection.created_at

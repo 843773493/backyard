@@ -31,7 +31,8 @@ _V14_NODE_COLUMNS = (
     "session_kind, context_source_session_id, updated_at"
 )
 
-_NODE_COLUMNS = _V14_NODE_COLUMNS + ", archived_at"
+_NODE_COLUMNS = _V14_NODE_COLUMNS + ", archived_at, sibling_position"
+_SIBLING_ORDER_DDL = load_sql(__package__, "migrations/v17_sqlite_to_v18_sqlite.sql")
 _NODES_ARCHIVE_COLUMN_DDL = load_sql(__package__, "migrations/nodes_archive_column.sql")
 _IDX_NODES_ARCHIVED_DDL = load_sql(__package__, "migrations/idx_nodes_archived.sql")
 _IDX_NAVIGATION_ARCHIVE_TARGET_DDL = load_sql(__package__, "migrations/idx_navigation_archive_target.sql")

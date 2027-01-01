@@ -317,6 +317,8 @@ export interface ConfigSourceDocumentDTO {
   /** 选定来源实际父节点中的实体定义归属；不根据文件层级重算。 */
   source_inherited_origins: ConfigSourceOriginDTO[];
   voice_models: ConfiguredModelDTO[];
+  /** 目标工作区当前可选的工具出口及能力，不含认证信息。 */
+  tool_network: { [key: string]: any } | undefined;
 }
 
 export interface ConfigSourceDocumentDTO_SourceBaselineEntry {
@@ -784,6 +786,7 @@ export interface SessionCatalogNodeDTO {
   session: SessionDTO | undefined;
   archived_at: string | undefined;
   archive_parent_path?: string | undefined;
+  sibling_position?: number | undefined;
 }
 
 export interface SessionCatalogPageDTO {
@@ -3705,6 +3708,9 @@ export interface StaleTurnCursorErrorDTO {
   cursor_epoch: number;
   current_epoch: number;
   message: string;
+  reason?: string | undefined;
+  cursor_history_view_revision?: number | undefined;
+  current_history_view_revision?: number | undefined;
 }
 
 export interface StaleTurnReferenceErrorDTO {
@@ -4638,17 +4644,43 @@ export interface WorkspaceFileReferencesDTO {
   uris: string[];
 }
 
+export interface WorkspaceFilePlacement {
+  source_path: string;
+  directory_path: string;
+  kind: string;
+  name: string;
+  expected_source_version?: string | undefined;
+}
+
+export interface WorkspaceFilePlacementRequest {
+  items: WorkspaceFilePlacement[];
+}
+
+export interface WorkspaceFilePlacementResult {
+  source_path: string;
+  source_version: string;
+  conflict?: string | undefined;
+  available_name: string;
+}
+
+export interface WorkspaceFilePlacementPreview {
+  items: WorkspaceFilePlacementResult[];
+}
+
 export interface WorkspaceFileRelocationRequest {
   intent: WorkspaceFileMutationIntentDTO | undefined;
   kind: string;
   source_path: string;
   name?: string | undefined;
+  expected_source_version?: string | undefined;
 }
 
 export interface WorkspaceFileCopyRequest {
   source_path: string;
   source_scope?: string | undefined;
   intent: WorkspaceFileMutationIntentDTO | undefined;
+  name?: string | undefined;
+  expected_source_version?: string | undefined;
 }
 
 export interface WorkspaceFileCreateRequest {
@@ -4712,6 +4744,7 @@ export interface WorkspaceFileOperationItemDTO {
   kind: string;
   state: string;
   error?: string | undefined;
+  published_version?: string | undefined;
 }
 
 export interface WorkspaceFileOperationReceiptDTO {
@@ -7300,6 +7333,7 @@ function createBaseConfigSourceDocumentDTO(): ConfigSourceDocumentDTO {
     nodes: [],
     source_inherited_origins: [],
     voice_models: [],
+    tool_network: undefined,
   };
 }
 
@@ -7358,6 +7392,7 @@ export const ConfigSourceDocumentDTO: MessageFns<ConfigSourceDocumentDTO> = {
       voice_models: globalThis.Array.isArray(object?.voice_models)
         ? object.voice_models.map((e: any) => ConfiguredModelDTO.fromJSON(e))
         : [],
+      tool_network: isObject(object.tool_network) ? object.tool_network : undefined,
     };
   },
 
@@ -7450,6 +7485,9 @@ export const ConfigSourceDocumentDTO: MessageFns<ConfigSourceDocumentDTO> = {
     if (message.voice_models?.length) {
       obj.voice_models = message.voice_models.map((e) => ConfiguredModelDTO.toJSON(e));
     }
+    if (message.tool_network !== undefined) {
+      obj.tool_network = message.tool_network;
+    }
     return obj;
   },
 
@@ -7501,6 +7539,7 @@ export const ConfigSourceDocumentDTO: MessageFns<ConfigSourceDocumentDTO> = {
     message.source_inherited_origins =
       object.source_inherited_origins?.map((e) => ConfigSourceOriginDTO.fromPartial(e)) || [];
     message.voice_models = object.voice_models?.map((e) => ConfiguredModelDTO.fromPartial(e)) || [];
+    message.tool_network = object.tool_network ?? undefined;
     return message;
   },
 };
@@ -10827,6 +10866,7 @@ function createBaseSessionCatalogNodeDTO(): SessionCatalogNodeDTO {
     session: undefined,
     archived_at: undefined,
     archive_parent_path: undefined,
+    sibling_position: undefined,
   };
 }
 
@@ -10849,6 +10889,7 @@ export const SessionCatalogNodeDTO: MessageFns<SessionCatalogNodeDTO> = {
       archive_parent_path: isSet(object.archive_parent_path)
         ? globalThis.String(object.archive_parent_path)
         : undefined,
+      sibling_position: isSet(object.sibling_position) ? globalThis.Number(object.sibling_position) : undefined,
     };
   },
 
@@ -10896,6 +10937,9 @@ export const SessionCatalogNodeDTO: MessageFns<SessionCatalogNodeDTO> = {
     if (message.archive_parent_path !== undefined) {
       obj.archive_parent_path = message.archive_parent_path;
     }
+    if (message.sibling_position !== undefined) {
+      obj.sibling_position = Math.round(message.sibling_position);
+    }
     return obj;
   },
 
@@ -10920,6 +10964,7 @@ export const SessionCatalogNodeDTO: MessageFns<SessionCatalogNodeDTO> = {
       : undefined;
     message.archived_at = object.archived_at ?? undefined;
     message.archive_parent_path = object.archive_parent_path ?? undefined;
+    message.sibling_position = object.sibling_position ?? undefined;
     return message;
   },
 };
@@ -29765,7 +29810,16 @@ export const ThreadSelectionUpdateRequest: MessageFns<ThreadSelectionUpdateReque
 };
 
 function createBaseStaleTurnCursorErrorDTO(): StaleTurnCursorErrorDTO {
-  return { code: undefined, session_id: "", cursor_epoch: 0, current_epoch: 0, message: "" };
+  return {
+    code: undefined,
+    session_id: "",
+    cursor_epoch: 0,
+    current_epoch: 0,
+    message: "",
+    reason: undefined,
+    cursor_history_view_revision: undefined,
+    current_history_view_revision: undefined,
+  };
 }
 
 export const StaleTurnCursorErrorDTO: MessageFns<StaleTurnCursorErrorDTO> = {
@@ -29776,6 +29830,13 @@ export const StaleTurnCursorErrorDTO: MessageFns<StaleTurnCursorErrorDTO> = {
       cursor_epoch: isSet(object.cursor_epoch) ? globalThis.Number(object.cursor_epoch) : 0,
       current_epoch: isSet(object.current_epoch) ? globalThis.Number(object.current_epoch) : 0,
       message: isSet(object.message) ? globalThis.String(object.message) : "",
+      reason: isSet(object.reason) ? globalThis.String(object.reason) : undefined,
+      cursor_history_view_revision: isSet(object.cursor_history_view_revision)
+        ? globalThis.Number(object.cursor_history_view_revision)
+        : undefined,
+      current_history_view_revision: isSet(object.current_history_view_revision)
+        ? globalThis.Number(object.current_history_view_revision)
+        : undefined,
     };
   },
 
@@ -29796,6 +29857,15 @@ export const StaleTurnCursorErrorDTO: MessageFns<StaleTurnCursorErrorDTO> = {
     if (message.message !== "") {
       obj.message = message.message;
     }
+    if (message.reason !== undefined) {
+      obj.reason = message.reason;
+    }
+    if (message.cursor_history_view_revision !== undefined) {
+      obj.cursor_history_view_revision = Math.round(message.cursor_history_view_revision);
+    }
+    if (message.current_history_view_revision !== undefined) {
+      obj.current_history_view_revision = Math.round(message.current_history_view_revision);
+    }
     return obj;
   },
 
@@ -29809,6 +29879,9 @@ export const StaleTurnCursorErrorDTO: MessageFns<StaleTurnCursorErrorDTO> = {
     message.cursor_epoch = object.cursor_epoch ?? 0;
     message.current_epoch = object.current_epoch ?? 0;
     message.message = object.message ?? "";
+    message.reason = object.reason ?? undefined;
+    message.cursor_history_view_revision = object.cursor_history_view_revision ?? undefined;
+    message.current_history_view_revision = object.current_history_view_revision ?? undefined;
     return message;
   },
 };
@@ -35205,8 +35278,169 @@ export const WorkspaceFileReferencesDTO: MessageFns<WorkspaceFileReferencesDTO> 
   },
 };
 
+function createBaseWorkspaceFilePlacement(): WorkspaceFilePlacement {
+  return { source_path: "", directory_path: "", kind: "", name: "", expected_source_version: undefined };
+}
+
+export const WorkspaceFilePlacement: MessageFns<WorkspaceFilePlacement> = {
+  fromJSON(object: any): WorkspaceFilePlacement {
+    return {
+      source_path: isSet(object.source_path) ? globalThis.String(object.source_path) : "",
+      directory_path: isSet(object.directory_path) ? globalThis.String(object.directory_path) : "",
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
+      name: isSet(object.name) ? globalThis.String(object.name) : "",
+      expected_source_version: isSet(object.expected_source_version)
+        ? globalThis.String(object.expected_source_version)
+        : undefined,
+    };
+  },
+
+  toJSON(message: WorkspaceFilePlacement): unknown {
+    const obj: any = {};
+    if (message.source_path !== "") {
+      obj.source_path = message.source_path;
+    }
+    if (message.directory_path !== "") {
+      obj.directory_path = message.directory_path;
+    }
+    if (message.kind !== "") {
+      obj.kind = message.kind;
+    }
+    if (message.name !== "") {
+      obj.name = message.name;
+    }
+    if (message.expected_source_version !== undefined) {
+      obj.expected_source_version = message.expected_source_version;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceFilePlacement>, I>>(base?: I): WorkspaceFilePlacement {
+    return WorkspaceFilePlacement.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceFilePlacement>, I>>(object: I): WorkspaceFilePlacement {
+    const message = createBaseWorkspaceFilePlacement();
+    message.source_path = object.source_path ?? "";
+    message.directory_path = object.directory_path ?? "";
+    message.kind = object.kind ?? "";
+    message.name = object.name ?? "";
+    message.expected_source_version = object.expected_source_version ?? undefined;
+    return message;
+  },
+};
+
+function createBaseWorkspaceFilePlacementRequest(): WorkspaceFilePlacementRequest {
+  return { items: [] };
+}
+
+export const WorkspaceFilePlacementRequest: MessageFns<WorkspaceFilePlacementRequest> = {
+  fromJSON(object: any): WorkspaceFilePlacementRequest {
+    return {
+      items: globalThis.Array.isArray(object?.items)
+        ? object.items.map((e: any) => WorkspaceFilePlacement.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: WorkspaceFilePlacementRequest): unknown {
+    const obj: any = {};
+    if (message.items?.length) {
+      obj.items = message.items.map((e) => WorkspaceFilePlacement.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceFilePlacementRequest>, I>>(base?: I): WorkspaceFilePlacementRequest {
+    return WorkspaceFilePlacementRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceFilePlacementRequest>, I>>(
+    object: I,
+  ): WorkspaceFilePlacementRequest {
+    const message = createBaseWorkspaceFilePlacementRequest();
+    message.items = object.items?.map((e) => WorkspaceFilePlacement.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseWorkspaceFilePlacementResult(): WorkspaceFilePlacementResult {
+  return { source_path: "", source_version: "", conflict: undefined, available_name: "" };
+}
+
+export const WorkspaceFilePlacementResult: MessageFns<WorkspaceFilePlacementResult> = {
+  fromJSON(object: any): WorkspaceFilePlacementResult {
+    return {
+      source_path: isSet(object.source_path) ? globalThis.String(object.source_path) : "",
+      source_version: isSet(object.source_version) ? globalThis.String(object.source_version) : "",
+      conflict: isSet(object.conflict) ? globalThis.String(object.conflict) : undefined,
+      available_name: isSet(object.available_name) ? globalThis.String(object.available_name) : "",
+    };
+  },
+
+  toJSON(message: WorkspaceFilePlacementResult): unknown {
+    const obj: any = {};
+    if (message.source_path !== "") {
+      obj.source_path = message.source_path;
+    }
+    if (message.source_version !== "") {
+      obj.source_version = message.source_version;
+    }
+    if (message.conflict !== undefined) {
+      obj.conflict = message.conflict;
+    }
+    if (message.available_name !== "") {
+      obj.available_name = message.available_name;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceFilePlacementResult>, I>>(base?: I): WorkspaceFilePlacementResult {
+    return WorkspaceFilePlacementResult.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceFilePlacementResult>, I>>(object: I): WorkspaceFilePlacementResult {
+    const message = createBaseWorkspaceFilePlacementResult();
+    message.source_path = object.source_path ?? "";
+    message.source_version = object.source_version ?? "";
+    message.conflict = object.conflict ?? undefined;
+    message.available_name = object.available_name ?? "";
+    return message;
+  },
+};
+
+function createBaseWorkspaceFilePlacementPreview(): WorkspaceFilePlacementPreview {
+  return { items: [] };
+}
+
+export const WorkspaceFilePlacementPreview: MessageFns<WorkspaceFilePlacementPreview> = {
+  fromJSON(object: any): WorkspaceFilePlacementPreview {
+    return {
+      items: globalThis.Array.isArray(object?.items)
+        ? object.items.map((e: any) => WorkspaceFilePlacementResult.fromJSON(e))
+        : [],
+    };
+  },
+
+  toJSON(message: WorkspaceFilePlacementPreview): unknown {
+    const obj: any = {};
+    if (message.items?.length) {
+      obj.items = message.items.map((e) => WorkspaceFilePlacementResult.toJSON(e));
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceFilePlacementPreview>, I>>(base?: I): WorkspaceFilePlacementPreview {
+    return WorkspaceFilePlacementPreview.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceFilePlacementPreview>, I>>(
+    object: I,
+  ): WorkspaceFilePlacementPreview {
+    const message = createBaseWorkspaceFilePlacementPreview();
+    message.items = object.items?.map((e) => WorkspaceFilePlacementResult.fromPartial(e)) || [];
+    return message;
+  },
+};
+
 function createBaseWorkspaceFileRelocationRequest(): WorkspaceFileRelocationRequest {
-  return { intent: undefined, kind: "", source_path: "", name: undefined };
+  return { intent: undefined, kind: "", source_path: "", name: undefined, expected_source_version: undefined };
 }
 
 export const WorkspaceFileRelocationRequest: MessageFns<WorkspaceFileRelocationRequest> = {
@@ -35216,6 +35450,9 @@ export const WorkspaceFileRelocationRequest: MessageFns<WorkspaceFileRelocationR
       kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
       source_path: isSet(object.source_path) ? globalThis.String(object.source_path) : "",
       name: isSet(object.name) ? globalThis.String(object.name) : undefined,
+      expected_source_version: isSet(object.expected_source_version)
+        ? globalThis.String(object.expected_source_version)
+        : undefined,
     };
   },
 
@@ -35233,6 +35470,9 @@ export const WorkspaceFileRelocationRequest: MessageFns<WorkspaceFileRelocationR
     if (message.name !== undefined) {
       obj.name = message.name;
     }
+    if (message.expected_source_version !== undefined) {
+      obj.expected_source_version = message.expected_source_version;
+    }
     return obj;
   },
 
@@ -35249,12 +35489,19 @@ export const WorkspaceFileRelocationRequest: MessageFns<WorkspaceFileRelocationR
     message.kind = object.kind ?? "";
     message.source_path = object.source_path ?? "";
     message.name = object.name ?? undefined;
+    message.expected_source_version = object.expected_source_version ?? undefined;
     return message;
   },
 };
 
 function createBaseWorkspaceFileCopyRequest(): WorkspaceFileCopyRequest {
-  return { source_path: "", source_scope: undefined, intent: undefined };
+  return {
+    source_path: "",
+    source_scope: undefined,
+    intent: undefined,
+    name: undefined,
+    expected_source_version: undefined,
+  };
 }
 
 export const WorkspaceFileCopyRequest: MessageFns<WorkspaceFileCopyRequest> = {
@@ -35263,6 +35510,10 @@ export const WorkspaceFileCopyRequest: MessageFns<WorkspaceFileCopyRequest> = {
       source_path: isSet(object.source_path) ? globalThis.String(object.source_path) : "",
       source_scope: isSet(object.source_scope) ? globalThis.String(object.source_scope) : undefined,
       intent: isSet(object.intent) ? WorkspaceFileMutationIntentDTO.fromJSON(object.intent) : undefined,
+      name: isSet(object.name) ? globalThis.String(object.name) : undefined,
+      expected_source_version: isSet(object.expected_source_version)
+        ? globalThis.String(object.expected_source_version)
+        : undefined,
     };
   },
 
@@ -35277,6 +35528,12 @@ export const WorkspaceFileCopyRequest: MessageFns<WorkspaceFileCopyRequest> = {
     if (message.intent !== undefined) {
       obj.intent = WorkspaceFileMutationIntentDTO.toJSON(message.intent);
     }
+    if (message.name !== undefined) {
+      obj.name = message.name;
+    }
+    if (message.expected_source_version !== undefined) {
+      obj.expected_source_version = message.expected_source_version;
+    }
     return obj;
   },
 
@@ -35290,6 +35547,8 @@ export const WorkspaceFileCopyRequest: MessageFns<WorkspaceFileCopyRequest> = {
     message.intent = (object.intent !== undefined && object.intent !== null)
       ? WorkspaceFileMutationIntentDTO.fromPartial(object.intent)
       : undefined;
+    message.name = object.name ?? undefined;
+    message.expected_source_version = object.expected_source_version ?? undefined;
     return message;
   },
 };
@@ -35683,7 +35942,7 @@ export const WorkspaceFileMutationIntentDTO: MessageFns<WorkspaceFileMutationInt
 };
 
 function createBaseWorkspaceFileOperationItemDTO(): WorkspaceFileOperationItemDTO {
-  return { path: "", kind: "", state: "", error: undefined };
+  return { path: "", kind: "", state: "", error: undefined, published_version: undefined };
 }
 
 export const WorkspaceFileOperationItemDTO: MessageFns<WorkspaceFileOperationItemDTO> = {
@@ -35693,6 +35952,7 @@ export const WorkspaceFileOperationItemDTO: MessageFns<WorkspaceFileOperationIte
       kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
       state: isSet(object.state) ? globalThis.String(object.state) : "",
       error: isSet(object.error) ? globalThis.String(object.error) : undefined,
+      published_version: isSet(object.published_version) ? globalThis.String(object.published_version) : undefined,
     };
   },
 
@@ -35710,6 +35970,9 @@ export const WorkspaceFileOperationItemDTO: MessageFns<WorkspaceFileOperationIte
     if (message.error !== undefined) {
       obj.error = message.error;
     }
+    if (message.published_version !== undefined) {
+      obj.published_version = message.published_version;
+    }
     return obj;
   },
 
@@ -35724,6 +35987,7 @@ export const WorkspaceFileOperationItemDTO: MessageFns<WorkspaceFileOperationIte
     message.kind = object.kind ?? "";
     message.state = object.state ?? "";
     message.error = object.error ?? undefined;
+    message.published_version = object.published_version ?? undefined;
     return message;
   },
 };

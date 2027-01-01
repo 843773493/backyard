@@ -552,7 +552,7 @@ def _workspace_dependencies(
             workspace = scope.settings["workspace"]
             if transfer_legacy_skills and thaw(workspace["resources"]["skill_sources"]["bundled_groups"]) != _FROZEN_0_0_65_SKILL_DEFAULT:
                 raise ValueError(f"Workspace bundled_groups 未继承迁移值，需要用户决定，保留原件: {path}")
-            service.resolve_configured_models(graph, workspace)
+            service.prepare_workspace_connections(graph, workspace)
             service._resolve_source_declarations(graph, validate=False)
             if any((source_input := known.get(source) or found.get(source)) is not None and source_input.config_version == 6
                    for source in graph.source_locations.values()):

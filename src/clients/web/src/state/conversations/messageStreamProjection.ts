@@ -88,7 +88,12 @@ function historyMatches(historical: readonly TurnResponseItem[], live: readonly 
 /** 历史真正交付同一块的正文后，实时侧只留下可按原来源补读的定位。 */
 export function releaseHistoricalBlocks(stream: MessageStreamState, turn: TurnRecord): MessageStreamState {
   if (!stream.executionId || stream.executionId !== turn.execution_id || !turn.source_view_id
-    || turn.source_view_revision == null || !turn.response_items?.length
+    || turn.source_view_revision == null) return stream;
+  if (stream.handoffItems && (turn.history_gaps?.length || turn.activityOutline
+    && turn.source_view_revision >= (stream.historyHandoff?.view_revision ?? 0))) {
+    stream = { ...stream, handoffItems: undefined };
+  }
+  if (!turn.response_items?.length
     || !stream.blocks.some(block => block.status === "completed" && !block.historySource)) return stream;
   const live = liveProjection(stream);
   const match = historyMatches(turn.response_items, live);
@@ -154,13 +159,16 @@ function messageStreamActivityStats(
     return { duration_ms: null, ...history, item_count: Math.max(history?.item_count ?? 0, visible) };
   }
 
+  // 旧历史窗口只帮助匹配身份。新增量只来自当前流，历史中缺少 fork_point 的工具不再重复相加。
+  const active = liveProjection(stream);
+  const canonical = historyMatches(conversation.responseItems ?? [], active);
   const baseline = historyCurrent ? history!.counts! : transferred!;
   const counts = { tool_count: baseline.tool_count, reasoning_count: baseline.reasoning_count, subcall_count: baseline.subcall_count };
   let itemCount = historyCurrent ? history!.item_count : transferred!.item_count;
   // 声明先移交时，活跃结果仍与它属于同一行。只有整对释放后才进入流的累计数。
   const closed = new Set<string>();
   if (!historyCurrent) {
-    for (const part of parts) {
+    for (const part of active) {
       if (part.kind === "tool_result" && part.tool_call_id && part.source.item_id && part.status !== "running"
           && part.source.fork_point && part.source.fork_point.view_revision <= transferred!.view_revision) {
         closed.add(modelToolAssociationKey(part) ?? part.tool_call_id);
@@ -169,12 +177,12 @@ function messageStreamActivityStats(
   }
   const pending = new Set<string>();
   const represented = new Set<string>();
-  for (const part of parts) {
+  for (const part of active) {
     if (!ACTIVITY_PART_KINDS.has(part.kind) || part.kind === "reasoning_encrypted") continue;
     const key = part.tool_call_id && (modelToolAssociationKey(part) ?? part.tool_call_id);
     const point = part.source.fork_point;
     const covered = historyCurrent
-      ? part.source.activity_group_item_id || point && point.view_revision <= (conversation.sourceViewRevision ?? -1)
+      ? canonical(part)?.source.activity_group_item_id || part.source.activity_group_item_id || point && point.view_revision <= (conversation.sourceViewRevision ?? -1)
       : part.source.item_id && (!key || closed.has(key));
     if (covered) {
       if (key) represented.add(key);
@@ -236,8 +244,16 @@ export function applyMessageStreamProjection(
     const terminalTurn = conversation.turnStatus
       && TERMINAL_TURN_STATUSES.has(conversation.turnStatus);
     const startedAt = stream.startedAt ?? conversation.turnStartedAt;
-    const responseItems = joinResponses(conversation, liveProjection(stream), stream);
+    const live = liveProjection(stream);
+    const pending = stream.handoffItems && !conversation.historyGaps?.length && !terminalTurn
+      && (!conversation.activityOutline || (conversation.sourceViewRevision ?? -1) < (stream.historyHandoff?.view_revision ?? 0));
+    const responseItems = joinResponses(conversation, pending ? [...stream.handoffItems!, ...live] : live, stream);
     const activityStats = messageStreamActivityStats(conversation, stream, responseItems);
+    if (pending) {
+      // 旧组的成员和新组的统计不能拼接。轮廓到达后同一帧切回权威成员和分组数。
+      activityStats.awaitingOutline = true;
+      activityStats.groups = undefined;
+    }
     const started = new Set(stream.toolExecutions.map(tool => tool.tool_call_id));
     const messageStream = {
       waitingToolCount: stream.requiresSnapshot || stream.pendingEvents.length ? undefined
@@ -252,6 +268,7 @@ export function applyMessageStreamProjection(
       protocolError: stream.protocolError,
       recovery: stream.recovery,
       activeState: stream.activeState,
+      agentLoopStatus: stream.agentLoopStatus,
       currentModelCallId: stream.currentModelCallId,
       modelCalls: stream.modelCalls,
       activities: stream.activities,

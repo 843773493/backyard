@@ -123,13 +123,13 @@ export const threadAttention = {
     }
     publishActivity();
   },
-  removeUnread(workspace?: string, sessionId?: string): void {
+  removeUnread(workspace?: string, sessionId?: string | readonly string[]): void {
     const prefix = workspace && sessionScopeKeyPrefix(workspace);
-    const exact = sessionId && sessionScopeKey(workspace, sessionId);
+    const exact = sessionId && new Set((typeof sessionId === "string" ? [sessionId] : sessionId).map(id => sessionScopeKey(workspace, id)));
     if (!workspace) replies.clear();
     let removed = false;
     for (const scope of new Set([...sessionReplies.keys(), ...unreadThreads.keys()])) {
-      if (exact ? scope !== exact : prefix && !scope.startsWith(prefix)) continue;
+      if (exact ? !exact.has(scope) : prefix && !scope.startsWith(prefix)) continue;
       sessionReplies.delete(scope);
       unreadThreads.delete(scope);
       removed = true;

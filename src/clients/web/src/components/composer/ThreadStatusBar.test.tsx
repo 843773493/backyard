@@ -550,10 +550,10 @@ test("运行阶段不生成入口，已确认的执行同步失败归入提示",
   expect(renderer.toJSON()).toBeNull();
   act(() => renderer.update(view({ ...props(), timeline: { ...props().timeline!, restoredFromCache: true } })));
   expect(renderer.toJSON()).toBeNull();
-  act(() => renderer.update(view({ ...props(), syncError: "HTTP 503 原始错误" })));
+  act(() => renderer.update(view({ ...props(), syncIssues: {execution: {id: "stopped", category: "stopped", message: "HTTP 503 原始错误"}} })));
   expect(renderer.root.findByProps({ "data-status-section": "system" }).props["aria-label"]).toBe("提示 1");
-  expect(panel(renderer, "system").findByType("strong").children).toContain("执行同步失败");
-  expect(messages).toEqual(["同步失败: HTTP 503 原始错误"]);
+  expect(panel(renderer, "system").findByType("strong").children).toContain("执行控制与队列同步失败");
+  expect(messages).toEqual(["执行控制与队列同步失败: HTTP 503 原始错误"]);
   act(() => renderer.unmount());
 });
 
@@ -619,12 +619,31 @@ test("编辑器反馈在系统提示内显示，关闭一条反馈后仍可显�
   act(() => renderer.unmount());
 });
 
+test("同文案分来源，关闭当前发生不写业务确认，诊断编号更新不复现，新发生仍可见", () => {
+  const retry = mock(() => {});
+  const issue = { id:"a", category:"stopped" as const, message:"连接已关闭", retry };
+  const view = (id: string, diagnostic: string, execution = true) => <ThreadStatusBar {...props()}
+    syncIssues={{transcript:{...issue,id,diagnostic}, ...(execution && {execution:issue})}} />;
+  let renderer!: ReactTestRenderer;
+  act(() => { renderer = create(view("a", "request_id=first")); });
+  click(renderer, "system");
+  const titles = () => panel(renderer, "system").findAllByType("strong").map(node => node.children.join(""));
+  expect(titles()).toEqual(["会话正文同步失败", "执行控制与队列同步失败"]);
+  act(() => panel(renderer, "system").findAllByProps({"aria-label":"关闭提示"})[0].props.onClick());
+  act(() => renderer.update(view("a", "request_id=second")));
+  expect(titles()).toEqual(["执行控制与队列同步失败"]);
+  act(() => renderer.update(view("b", "request_id=third", false)));
+  expect(titles()).toEqual(["会话正文同步失败"]);
+  expect(retry).not.toHaveBeenCalled();
+  act(() => renderer.unmount());
+});
+
 test("执行控制失败可重新读取状态，并在恢复后重新报告同一故障", () => {
   let refreshed = 0;
   let renderer!: ReactTestRenderer;
-  const notice = { id: "execution-control", kind: "execution-control", message: "执行控制不可用" } as const;
+  const notice = { id: "execution-control", kind: "execution-control", message: "执行控制不可用", onRetry: () => refreshed++ } as const;
   const view = (failed: boolean) => <ThreadStatusBar {...props()}
-    systemNotices={{ notices: failed ? [notice] : [], onRefreshExecution: () => refreshed++ }} />;
+    systemNotices={{ notices: failed ? [notice] : [] }} />;
   act(() => { renderer = create(view(true)); });
   click(renderer, "system");
   const refresh = panel(renderer, "system").findAllByType("button").find(button => button.children.includes("重新同步"));
@@ -643,7 +662,7 @@ test("已有队列同步出错不改变条目、展开状态或消息内容", ()
   const messages: string[] = [];
   const report = (message: string) => messages.push(message);
   const view = (syncError?: string) => <ComposerDiagnosticsContext.Provider value={report}>
-    <ThreadStatusBar {...props()} conversations={[queued]} syncError={syncError} />
+    <ThreadStatusBar {...props()} conversations={[queued]} syncIssues={syncError ? {queue: {id: "read", category: "stopped", message: syncError}} : undefined} />
   </ComposerDiagnosticsContext.Provider>;
   act(() => { renderer = create(view()); });
   const before = renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"];

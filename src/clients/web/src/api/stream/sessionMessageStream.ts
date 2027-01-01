@@ -1,4 +1,4 @@
-import { defineRealtimeEvent, RealtimeDisconnectedError } from "../../../../../shared/realtime.js";
+import { defineRealtimeEvent, RealtimeDisconnectedError, RealtimeProtocolError } from "../../../../../shared/realtime.js";
 import { validateTranscriptContextNoticesDTO, validateTranscriptPositionDTO, validateTranscriptSettledDTO, validateTranscriptSnapshotReferenceDTO } from "../../../../../shared/sseRuntimeValidators.js";
 import { HttpRequestError, isTransientNetworkError, requestJson, unwrapApiData, workspaceHeader } from "../http";
 import type { APIResponse } from "../../types/backend";
@@ -56,14 +56,14 @@ export async function streamThreadTranscript(
     events: {
       "transcript.history_version": defineRealtimeEvent(data => {
         if (!validateTranscriptPositionDTO(data)) {
-          throw new Error("Thread 正文历史版本无效");
+          throw new RealtimeProtocolError("Thread 正文历史版本无效");
         }
         const position = data as TranscriptHistoryVersion;
         if (!Number.isSafeInteger(position.projection_epoch) || !Number.isSafeInteger(position.history_view_revision)) {
-          throw new Error("Thread 正文历史版本越界");
+          throw new RealtimeProtocolError("Thread 正文历史版本越界");
         }
         if ((position.active_turn_stream_id === null) !== (position.stream_epoch === null)) {
-          throw new Error("Thread 正文流与展示代必须同时存在");
+          throw new RealtimeProtocolError("Thread 正文流与展示代必须同时存在");
         }
         return position;
       }, next => {
@@ -72,11 +72,11 @@ export async function streamThreadTranscript(
         options.onHistoryVersion(next);
       }),
       "transcript.context_notices": defineRealtimeEvent(data => {
-        if (!validateTranscriptContextNoticesDTO(data)) throw new Error("Thread 上下文标记无效");
+        if (!validateTranscriptContextNoticesDTO(data)) throw new RealtimeProtocolError("Thread 上下文标记无效");
         return data as TranscriptContextNotices;
       }, notices => { pendingNotices = notices; }),
       "transcript.settled": defineRealtimeEvent(data => {
-        if (!validateTranscriptSettledDTO(data)) throw new Error("Thread 调度收敛记录无效");
+        if (!validateTranscriptSettledDTO(data)) throw new RealtimeProtocolError("Thread 调度收敛记录无效");
         return data as { job_id: string; prediction_event_id?: string | null };
       }, data => data.prediction_event_id
         ? options.onSettled(data.job_id, data.prediction_event_id)
@@ -84,7 +84,7 @@ export async function streamThreadTranscript(
       "transcript.snapshot_reference": defineRealtimeEvent((data, frame) => {
         const ref = data as { turn_id: string; turn_stream_id: string; stream_epoch: string; event_seq: number; job_id?: string | null };
         if (!validateTranscriptSnapshotReferenceDTO(data) || !Number.isSafeInteger(ref.event_seq)
-          || frame.id !== String(ref.event_seq)) throw new Error("Thread 正文快照引用无效");
+          || frame.id !== String(ref.event_seq)) throw new RealtimeProtocolError("Thread 正文快照引用无效");
         if (ref.stream_epoch !== position?.stream_epoch || ref.turn_stream_id !== position.active_turn_stream_id) {
           throw new RealtimeDisconnectedError("Thread 正文快照引用已换代");
         }
@@ -93,7 +93,7 @@ export async function streamThreadTranscript(
         const notices = pendingNotices;
         pendingNotices = undefined;
         if (notices && (notices.turn_id !== ref.turn_id || notices.turn_stream_id !== ref.turn_stream_id
-          || notices.event_seq !== ref.event_seq)) throw new Error("Thread 上下文标记与正文快照引用不一致");
+          || notices.event_seq !== ref.event_seq)) throw new RealtimeProtocolError("Thread 上下文标记与正文快照引用不一致");
         const query = new URLSearchParams({ thread_id: owner.threadId, turn_stream_id: ref.turn_stream_id, stream_epoch: ref.stream_epoch, transcript: "true" });
         const path = `/api/v1/sessions/${encodeURIComponent(owner.sessionId)}/turns/${encodeURIComponent(ref.turn_id)}/message-stream/snapshot?${query}`;
         let data: Record<string, unknown>;
@@ -103,7 +103,10 @@ export async function streamThreadTranscript(
           }));
         } catch (error) {
           if (signal.aborted) return;
-          if (isTransientNetworkError(error) || error instanceof HttpRequestError && (error.status === 404 || error.status === 410)) {
+          const gone = error instanceof HttpRequestError && error.status === 410 && isRecord(error.detail)
+            && error.detail.turn_stream_id === ref.turn_stream_id
+            && (error.detail.code === "message_stream_epoch_gone" || error.detail.code === "message_stream_expired");
+          if (gone || isTransientNetworkError(error)) {
             throw new RealtimeDisconnectedError("Thread 正文快照已失效或暂不可达，需要重新确认当前流", { cause: error, path });
           }
           throw error;
@@ -116,7 +119,7 @@ export async function streamThreadTranscript(
         if (session_id !== owner.sessionId || thread_id !== owner.threadId
           || turn_id !== ref.turn_id || turn_stream_id !== ref.turn_stream_id
           || typeof payload.snapshot_seq !== "number" || payload.snapshot_seq < ref.event_seq) {
-          throw new Error("Thread 正文快照与已观测的流身份或水位不一致");
+          throw new RealtimeProtocolError("Thread 正文快照与已观测的流身份或水位不一致");
         }
         const snapshot = validateMessageStreamSnapshotPayload(payload);
         options.onEvent({
@@ -132,7 +135,7 @@ export async function streamThreadTranscript(
         }
         if (event.session_id !== owner.sessionId || event.thread_id !== owner.threadId
           || frame.event !== event.type || frame.id !== String(event.event_seq)) {
-          throw new Error("Thread 正文事件归属或序号与信封不一致");
+          throw new RealtimeProtocolError("Thread 正文事件归属或序号与信封不一致");
         }
         return event;
       }, event => {
@@ -140,7 +143,7 @@ export async function streamThreadTranscript(
         pendingNotices = undefined;
         if (notices && (notices.turn_id !== event.turn_id || notices.turn_stream_id !== event.turn_stream_id || notices.event_seq !== event.event_seq
           || event.type !== "model.started" && event.type !== "stream.snapshot")) {
-          throw new Error("Thread 上下文标记与正文续点不一致");
+          throw new RealtimeProtocolError("Thread 上下文标记与正文续点不一致");
         }
         options.onEvent(event, notices);
       }),
@@ -149,7 +152,7 @@ export async function streamThreadTranscript(
 }
 
 function validateMessageStreamEvent(value: unknown): MessageStreamEvent {
-  if (!isRecord(value)) throw new Error("消息流事件必须是对象");
+  if (!isRecord(value)) throw new RealtimeProtocolError("消息流事件必须是对象");
   const eventId = stringValue(value.event_id);
   const sessionId = stringValue(value.session_id);
   const threadId = stringValue(value.thread_id);
@@ -158,12 +161,12 @@ function validateMessageStreamEvent(value: unknown): MessageStreamEvent {
   const type = stringValue(value.type);
   const eventSeq = value.event_seq;
   if (!eventId || !sessionId || !threadId || !turnId || !streamId || !type || !isMessageStreamEventType(type)) {
-    throw new Error("消息流事件缺少合法的信封字段");
+    throw new RealtimeProtocolError("消息流事件缺少合法的信封字段");
   }
   if (typeof eventSeq !== "number" || !Number.isSafeInteger(eventSeq) || eventSeq < 0) {
-    throw new Error("消息流 event_seq 必须是非负整数");
+    throw new RealtimeProtocolError("消息流 event_seq 必须是非负整数");
   }
-  if (!isRecord(value.payload)) throw new Error("消息流 payload 必须是对象");
+  if (!isRecord(value.payload)) throw new RealtimeProtocolError("消息流 payload 必须是对象");
   for (const field of [
     "model_call_id",
     "block_id",
@@ -177,15 +180,15 @@ function validateMessageStreamEvent(value: unknown): MessageStreamEvent {
     const envelopeValue = value[field];
     const payloadValue = value.payload[field];
     if (envelopeValue !== undefined && envelopeValue !== null && !stringValue(envelopeValue)) {
-      throw new Error(`消息流 ${field} 信封身份必须是非空字符串`);
+      throw new RealtimeProtocolError(`消息流 ${field} 信封身份必须是非空字符串`);
     }
     if (payloadValue !== undefined && payloadValue !== null && !stringValue(payloadValue)) {
-      throw new Error(`消息流 ${field} payload 身份必须是非空字符串`);
+      throw new RealtimeProtocolError(`消息流 ${field} payload 身份必须是非空字符串`);
     }
     const envelopeId = stringValue(envelopeValue);
     const payloadId = stringValue(payloadValue);
     if (envelopeId && payloadId && envelopeId !== payloadId) {
-      throw new Error(`消息流 ${field} 信封与 payload 身份不一致`);
+      throw new RealtimeProtocolError(`消息流 ${field} 信封与 payload 身份不一致`);
     }
   }
   const envelope = {
@@ -210,7 +213,7 @@ function validateMessageStreamEvent(value: unknown): MessageStreamEvent {
   if (type === "stream.snapshot") {
     const snapshot = validateMessageStreamSnapshotPayload(value.payload);
     if (snapshot.snapshot_seq !== eventSeq) {
-      throw new Error("消息流 snapshot_seq 必须与事件 event_seq 一致");
+      throw new RealtimeProtocolError("消息流 snapshot_seq 必须与事件 event_seq 一致");
     }
     return { ...envelope, type, payload: snapshot };
   }

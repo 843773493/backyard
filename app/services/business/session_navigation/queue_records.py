@@ -202,8 +202,8 @@ def compute_intent_preimage_hash(intent: NavigationQueueCommand) -> str:
     """规范化 intent 参数并计算 preimage hash（同 key 异 preimage 冲突的判据）。
 
     只纳入会影响业务结果的规范化字段；``client_operation_id`` 本身与
-    ``client_sequence``、``base_catalog_revision`` 不参与 preimage（重试时
-    客户端可能给出新的快照修订，但意图未变）。
+    ``client_sequence`` 不参与 preimage。放置操作依赖原锚点与拓扑，冻结目录版本；
+    其它操作重试时允许给出新的快照修订。
     """
     if isinstance(intent, AutoSessionTitleCommand):
         payload = {
@@ -225,6 +225,9 @@ def compute_intent_preimage_hash(intent: NavigationQueueCommand) -> str:
             "recursive": intent.recursive,
             "depends_on": sorted(intent.depends_on),
         }
+        if intent.placement is not None:
+            payload["placement"] = intent.placement.model_dump()
+            payload["base_catalog_revision"] = intent.base_catalog_revision
     if intent.kind in ("archive_session", "restore_session"):
         payload["expected_revision"] = intent.expected_revision
     encoded = json.dumps(
@@ -246,6 +249,8 @@ def _params_json(intent: NavigationQueueCommand) -> str:
         "parent_node_id": intent.parent_node_id,
         "recursive": intent.recursive,
     }
+    if isinstance(intent, NavigationMutationIntentDTO) and intent.placement is not None:
+        params["placement"] = intent.placement.model_dump()
     if isinstance(intent, AutoSessionTitleCommand):
         params["expected_title"] = intent.expected_title
         params["expected_title_source"] = intent.expected_title_source

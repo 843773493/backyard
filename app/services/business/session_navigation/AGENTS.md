@@ -59,6 +59,7 @@ catalog revision
 
 - 本业务owner只消费core catalog已初始化并校验的队列结构，不保留补建函数、SQL副本或第二schema标记。
 - operation栈装配在worker启动前，以queue唯一行投影核全部保留intent的原始typed参数、镜像身份、workspace归属及既有preimage；正常查询/重放/worker也消费同一投影，不按当前nodes重建历史或改变hash字段集。
+- 单个及多个来源使用 move_node。执行器在一次目录事务内校验全部来源、锚点和父链，提交回执并通知受影响的分支。已确认的逆操作只对原操作身份及未被推进的版本有效，未知结果先对账。
 - 普通操作和自动标题在原入队事务提交后唤醒同一 worker；通知仅缩短空闲等待，worker 仍按持久队列 FIFO 执行并定期检查，不把通知当作接受或完成事实。
 
 - 权威 SQLite catalog 保存稳定 ID、显示名、导航父链和 Session 冻结 locator；Folder 无物理目录或 manifest，`session.json` 只保存不可变创建 metadata。

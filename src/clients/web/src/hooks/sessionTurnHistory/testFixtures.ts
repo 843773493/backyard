@@ -158,7 +158,7 @@ export function appState(): AppState {
     turnTimelinesByThreadScope: new Map(),
     sessionHistoryReloadNonce: 0,
     status: "",
-    sessionExecutionSyncError: null,
+    threadSyncIssues: {},
   } as AppState;
 }
 

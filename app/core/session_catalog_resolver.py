@@ -101,6 +101,7 @@ class SessionCatalogFolderProjection:
     # catalog 权威 state：active=已提交可见；deleting=逻辑删除中（读路径按语义
     # 将其从目录树暂时隐藏，但保留 state 让前端区分 pending 与 committed）。
     state: Literal["active", "deleting"] = "active"
+    sibling_position: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +124,7 @@ class SessionCatalogSessionProjection:
     archived_at: str | None = None
     parent_session_id: str | None = None
     state: Literal["active", "deleting"] = "active"
+    sibling_position: int | None = None
 
 
 SessionCatalogNodeProjection: TypeAlias = (
@@ -257,6 +259,7 @@ class SessionCatalogPathResolver:
                 parent_node_id=node.parent_node_id,
                 name=node.display_name,
                 node_revision=node.revision,
+                sibling_position=node.sibling_position,
                 state=node.state,
             )
         if node.storage_relative_locator is None:
@@ -288,6 +291,7 @@ class SessionCatalogPathResolver:
             name=node.display_name,
             title_source=node.title_source,
             node_revision=node.revision,
+            sibling_position=node.sibling_position,
             created_at=created_at,
             updated_at=datetime.fromisoformat(node.updated_at),
             storage_relative_path=node.storage_relative_locator[len("sessions/"):],

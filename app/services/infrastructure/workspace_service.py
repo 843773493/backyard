@@ -479,10 +479,14 @@ class WorkspaceService:
 
     async def copy_file_entry(self, *, directory_path: str, scope: WorkspaceFileScope,
                               source_path: str, source_scope: WorkspaceFileScope,
+                              name: str | None = None, expected_source_version: str | None = None,
                               intent: WorkspaceFileMutationIntentDTO, actor: str) -> WorkspaceFileOperationReceiptDTO:
         return await self.file_operations.enqueue(kind="copy", directory_path=directory_path, scope=scope,
                                                   intent=intent, actor=actor,
-                                                  data={"source_path": source_path, "source_scope": source_scope})
+                                                  data={"source_path": source_path, "source_scope": source_scope,
+                                                        **({"name": name} if name is not None else {}),
+                                                        **({"expected_source_version": expected_source_version}
+                                                           if expected_source_version is not None else {})})
 
     def prepare_file_download(
         self,

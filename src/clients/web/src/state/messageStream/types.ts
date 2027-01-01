@@ -156,6 +156,9 @@ export interface MessageStreamState {
   turnId: string;
   turnStreamId: string;
   streamEpoch?: string;
+  projectionEpoch?: number;
+  /** 仅供绘制的交接窗口，不回放为事件，也不参与活动和计数。 */
+  handoffItems?: TurnResponseItem[];
   historyHandoff?: MessageStreamSnapshot["history_handoff"];
   executionId?: string;
   startedAt?: string;

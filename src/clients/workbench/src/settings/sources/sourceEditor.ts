@@ -27,6 +27,8 @@ import type { GatewayRequestTarget } from '../../../../web/src/api/workspaceIden
 import type { PluginConfigurationSchemasDTO } from '@backyard/protocol/json/gateway/v2/service_plugin';
 import type { ConfigDefinitionSyncRequest } from '@backyard/protocol/json/workspace/v2/public';
 import { ConfigurationSourceOwner, sourceBaseline, sourceStatus, sourceFailure, type SourceDocument, type SourceBaseline } from './sourceOwner.js';
+import { equals } from '../../../upstream/src/vs/base/common/objects.js';
+import { mergeSourceDraft } from './sourceMerge.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 
 export const configSourceScheme = 'backyard-config-source';
@@ -56,6 +58,7 @@ interface SchemaStream {
 interface SourceEdit extends ConfigSourceBackup {
   owner: ConfigurationSourceOwner;
   sourceKey: string;
+  baseJsonc?: string;
   submission?: SourceSubmission;
   saving?: boolean;
   document?: SourceDocument;
@@ -77,7 +80,8 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
   private readonly changed = this._register(new Emitter<URI>());
   readonly onDidChangeSource = this.changed.event;
   constructor(private readonly dialogs: IDialogService, private readonly notifications: INotificationService,
-    private readonly storage: IStorageService, private readonly models: IModelService, private readonly markers: IMarkerService) { super(); }
+    private readonly storage: IStorageService, private readonly models: IModelService, private readonly markers: IMarkerService,
+    private readonly commands: ICommandService) { super(); }
 
   private submissionStorageKey(resource: URI): string { return 'backyard.configurationSource.submission:' + resource.toString(); }
   /** 只保存原提交的查询身份；不保存请求正文、密码或客户端秘密摘要。 */
@@ -89,21 +93,28 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
   }
   isSaving(resource: URI): boolean { return !!this.edit(resource).saving; }
   pendingSubmission(resource: URI): string | undefined { return this.edit(resource).submission?.key; }
+  /** 草稿的文件和层版本保持冻结。继承配置变化时，仅本次请求采用已观察到的新版 active。 */
+  private draftBaseline(edit: SourceEdit, document = edit.document): SourceBaseline {
+    const { baseline } = edit;
+    if (!baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
+    if (!document?.writable || edit.submission || baseline.base_file_digest !== document.file_digest
+      || baseline.base_layer_revision !== document.layer_revision || baseline.base_layer_digest !== document.layer_digest
+      || document.active_revision == null || baseline.expected_active_revision == null
+      || document.active_revision <= baseline.expected_active_revision) return baseline;
+    return sourceBaseline(document);
+  }
   async inspectPlanModels(resource: URI, planId: string, jsonc: string | undefined, signal?: AbortSignal) {
     const edit = this.edit(resource);
-    if (jsonc === undefined) return edit.owner.inspectPlanModels(edit.sourceKey, planId, undefined, signal);
-    if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
-    return edit.owner.inspectPlanModels(edit.sourceKey, planId, edit.owner.intent(edit.sourceKey, jsonc, edit.baseline), signal);
+    const intent = jsonc === undefined ? undefined : edit.owner.intent(edit.sourceKey, jsonc, this.draftBaseline(edit));
+    return edit.owner.inspectPlanModels(edit.sourceKey, planId, intent, signal);
   }
   prepareDefinitionCopy(resource: URI, jsonc: string, providerId: string, modelId: string | undefined, name: string, signal: AbortSignal) {
     const edit = this.edit(resource);
-    if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
-    return edit.owner.prepareDefinitionCopy(edit.owner.intent(edit.sourceKey, jsonc, edit.baseline), providerId, modelId, name, signal);
+    return edit.owner.prepareDefinitionCopy(edit.owner.intent(edit.sourceKey, jsonc, this.draftBaseline(edit)), providerId, modelId, name, signal);
   }
   previewDefinitionSync(resource: URI, jsonc: string, definitions: ConfigDefinitionSyncRequest['definitions'], signal: AbortSignal) {
     const edit = this.edit(resource);
-    if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
-    return edit.owner.previewDefinitionSync(edit.owner.intent(edit.sourceKey, jsonc, edit.baseline), definitions, signal);
+    return edit.owner.previewDefinitionSync(edit.owner.intent(edit.sourceKey, jsonc, this.draftBaseline(edit)), definitions, signal);
   }
   private checkDraft(resource: URI, edit: SourceEdit, owner: ConfigurationSourceOwner, baseline: SourceBaseline | undefined,
     model: ITextModel | null, version: number | undefined): void {
@@ -114,7 +125,6 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
   }
   async preflight(resource: URI, jsonc: string, signal?: AbortSignal, modelRef?: { provider_id: string; model_id?: string }) {
     const edit = this.edit(resource);
-    if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
     const model = this.models.getModel(resource), version = model?.getVersionId();
     const { owner, baseline } = edit;
     const route = new AbortController();
@@ -122,7 +132,7 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     const active = signal ? AbortSignal.any([signal, route.signal]) : route.signal;
     try {
       active.throwIfAborted();
-      const result = await owner.preflight(owner.intent(edit.sourceKey, jsonc, baseline), active, modelRef);
+      const result = await owner.preflight(owner.intent(edit.sourceKey, jsonc, this.draftBaseline(edit)), active, modelRef);
       active.throwIfAborted();
       this.checkDraft(resource, edit, owner, baseline, model, version);
       this.clearValidation(resource);
@@ -188,6 +198,11 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     if (!edit.document) {
       edit.initial = document;
       this.update(resource, edit, document);
+    } else if (edit.document.file_digest === document.file_digest
+      && (document.active_revision ?? 0) > (edit.document.active_revision ?? 0)) {
+      // 切回已打开的来源时，目录回读可能比事件更早到达。保留文本模型和撤销历史。
+      if (edit.initial) edit.initial = document;
+      this.update(resource, edit, document);
     }
     return resource;
   }
@@ -221,9 +236,13 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     check.schedule(0);
     return lifetime;
   }
+  private acceptBaseline(edit: SourceEdit, document: SourceDocument): void {
+    edit.baseline = sourceBaseline(document);
+    edit.baseJsonc = document.jsonc;
+  }
   acceptResolvedBaseline(resource: URI): void {
     if (this.schemaDocument(resource)) return;
-    this.edit(resource).baseline = sourceBaseline(this.currentDocument(resource));
+    this.acceptBaseline(this.edit(resource), this.currentDocument(resource));
   }
   observeConfigurationSchemas(resource: URI, owner: ConfigurationSourceOwner, observer: SchemaObserver): IDisposable {
     const edit = this.edit(resource);
@@ -273,7 +292,8 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     const edit = this.edit(resource);
     edit.baseline = backup?.baseline;
     // 原文本备份只恢复草稿和 CAS；先取得来源声明，再创建模型供相对 schema 与表单消费。
-    await this.document(resource);
+    const document = await this.document(resource);
+    edit.baseJsonc = edit.baseline && edit.baseline.base_file_digest === document.file_digest ? document.jsonc : undefined;
   }
   private update(resource: URI, edit: SourceEdit, document: SourceDocument): SourceDocument {
     if (edit.document?.file_digest !== document.file_digest) edit.modifiedAt = Math.max(Date.now(), (edit.modifiedAt ?? 0) + 1);
@@ -315,7 +335,7 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     edit.initial = undefined;
     this.update(resource, edit, document);
     // 比较已保存版本也会读文件；只有文本模型真正接受来源时才更新已有草稿的基线。
-    if (!this.models.getModel(resource)) edit.baseline = sourceBaseline(document);
+    if (!this.models.getModel(resource)) this.acceptBaseline(edit, document);
     return VSBuffer.fromString(document.jsonc).buffer;
   }
   async query(resource: URI, { acknowledge = false } = {}): Promise<SourceDocument> {
@@ -360,6 +380,30 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     if (options.append || options.atomic) throw new Error(t('settings.editor.appendUnsupported'));
     await this.saveSource(resource, VSBuffer.wrap(content).toString());
   }
+  private async reconcileDraft(resource: URI, edit: SourceEdit, draft: string, latest: SourceDocument): Promise<string> {
+    const original = edit.baseline!.base_file_digest;
+    if (!latest.writable || (original && !latest.file_digest)) throw new Error(t('settings.editor.sourceUnavailable'));
+    if (original === latest.file_digest) return draft;
+    const merge = edit.baseJsonc !== undefined ? mergeSourceDraft(edit.baseJsonc, draft, latest.jsonc) : undefined;
+    let keepMine = true;
+    if (merge?.conflicts.length) {
+      const { result } = await this.dialogs.prompt({
+        type: 'warning', message: t('settings.editor.overlappingChanges'),
+        detail: t('settings.editor.overlappingDetail', merge.conflicts.join('\n')),
+        buttons: [
+          { label: t('settings.editor.keepMine'), run: () => 'mine' },
+          { label: t('settings.editor.useTheirs'), run: () => 'latest' },
+          { label: t('settings.editor.compareWithSaved'), run: () => 'compare' },
+        ], cancelButton: true,
+      });
+      if (result === 'compare') await this.commands.executeCommand(COMPARE_WITH_SAVED_COMMAND_ID, resource);
+      if (result !== 'mine' && result !== 'latest') throw new Error(t('settings.editor.mergeCancelled'));
+      keepMine = result === 'mine';
+    }
+    const merged = merge?.resolve(keepMine);
+    if (merged === undefined) throw new Error(t('settings.editor.manualMerge'));
+    return merged;
+  }
   private async saveSource(resource: URI, jsonc: string): Promise<void> {
     // 每次操作捕获原路由；显式重选连接只影响后续操作，资源目标始终来自 URI。
     const edit = this.edit(resource), owner = edit.owner;
@@ -382,9 +426,9 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
         edit.document = document;
       }
       if (!document.writable) throw createFileSystemProviderError(t('settings.editor.selectedReadOnly'), FileSystemProviderErrorCode.NoPermissions);
-      if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
       const baseline = edit.baseline;
-      const intent = owner.intent(edit.sourceKey, jsonc, baseline);
+      const submitted = this.draftBaseline(edit);
+      let intent = owner.intent(edit.sourceKey, jsonc, submitted);
       const checkDraft = () => {
         route.signal.throwIfAborted();
         this.checkDraft(resource, edit, owner, baseline, model, version);
@@ -394,7 +438,23 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
       let saved: SourceDocument;
       try {
         checkDraft();
-        const preflight = await owner.preflight(intent, route.signal);
+        // 只在写入前重做一次预检。PUT 一旦发出就只能按原提交身份对账。
+        let preflight;
+        try {
+          preflight = await owner.preflight(intent, route.signal);
+        } catch (error) {
+          if (!(error instanceof HttpRequestError) || error.status !== 409) throw error;
+          checkDraft();
+          const latest = await owner.read(edit.sourceKey, undefined, route.signal);
+          checkDraft();
+          const current = submitted.base_file_digest === latest.file_digest
+            ? this.draftBaseline(edit, latest) : sourceBaseline(latest);
+          if (equals(current, submitted) || current === baseline) throw error;
+          const merged = await this.reconcileDraft(resource, edit, jsonc, latest);
+          checkDraft();
+          intent = owner.intent(edit.sourceKey, merged, current);
+          preflight = await owner.preflight(intent, route.signal);
+        }
         checkDraft();
         unchanged = preflight.changed_paths.length === 0;
         await this.setSubmission(resource, edit, { key: intent.idempotency_key, gatewayConnectionId: owner.target.gateway_connection_id });
@@ -408,7 +468,7 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
           }
           checkDraft();
         }
-        this.showValidation(resource, jsonc, model, version, error);
+        this.showValidation(resource, intent.jsonc, model, version, error);
         // PUT 的网络或服务端错误可能已经提交；只沿原键查询，后续保存也不能换键重放。
         const uncertain = writing && !isDefinitiveHttpRejection(error);
         if (writing && !uncertain) await this.setSubmission(resource, edit);
@@ -431,8 +491,10 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
       }
       // 文件回读是用户的对照依据，不自动将并发修改采用为当前草稿的基线。
       if (receipt.file_digest !== saved.file_digest) throw new Error(t('settings.editor.savedThenChanged'));
-      if (model === this.models.getModel(resource) && version === model?.getVersionId()) this.clearValidation(resource);
-      edit.baseline = sourceBaseline(saved);
+      const sameDraft = model === this.models.getModel(resource) && version === model?.getVersionId();
+      if (sameDraft) this.clearValidation(resource);
+      // 合并结果尚未进入用户继续编辑的草稿，不能让下次保存误删并发字段。
+      if (sameDraft || intent.jsonc === jsonc) this.acceptBaseline(edit, saved);
       this.reportSavedSource(saved, { unchanged });
     } finally { release(); edit.saving = false; this.changed.fire(resource); }
   }
@@ -442,13 +504,14 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     const { owner, baseline } = edit;
     const model = this.models.getModel(resource), version = model?.getVersionId();
     const latest = await owner.read(edit.sourceKey);
+    if (!latest.writable || (baseline?.base_file_digest && !latest.file_digest)) throw new Error(t('settings.editor.sourceUnavailable'));
     const accepted = await this.dialogs.confirm({ type: 'warning', message: t('settings.editor.confirmRebase'), primaryButton: t('settings.editor.useLatestBaseline'),
       detail: t('settings.editor.rebaseDetail', sourceStatus(latest)) });
     if (!accepted.confirmed) return;
     this.checkDraft(resource, edit, owner, baseline, model, version);
     if (edit.submission) throw new Error(t('settings.editor.unresolvedNoPreflight'));
     if (edit.saving) throw new Error(t('configuration.entities.saveInProgress'));
-    edit.baseline = sourceBaseline(latest); this.update(resource, edit, latest);
+    this.acceptBaseline(edit, latest); this.update(resource, edit, latest);
     this.notifications.info(t('settings.editor.rebaseCompleted'));
   }
   private observeSource(resource: URI, edit: SourceEdit, users: number) {
@@ -509,7 +572,7 @@ class ConfigurationSourceEditors extends Disposable {
     @ITextFileService textFiles: ITextFileService, @ILabelService labels: ILabelService, @IMarkerService markers: IMarkerService,
     @ICommandService commands: ICommandService) {
     super();
-    const provider = this._register(new ConfigurationSourceFiles(dialogs, notifications, storage, models, markers));
+    const provider = this._register(new ConfigurationSourceFiles(dialogs, notifications, storage, models, markers, commands));
     this._register(files.registerProvider(configSourceScheme, provider));
     // 显示根与资源身份分离；沿用原标签服务刷新 Tab、悬停和面包屑，不改 URI 或保存归属。
     const labelChanged = this._register(new Emitter<void>());

@@ -9,12 +9,12 @@ import { INITIAL_APP_STATE } from "../app/appStateSeed";
 import { cloneMaps } from "../../state/appStateMaps";
 import { apiSuccessResponse, installGatewayFetch, restoreGatewayTestEnvironment,
   TEST_GATEWAY_WORKSPACE_KEY as workspace } from "../../tests/fixtures/session/gatewayEnvironment";
-import { useSessionExecutionSnapshot } from "./useSessionExecutionSnapshot";
+import { pendingSnapshotReader, useSessionExecutionSnapshot } from "./useSessionExecutionSnapshot";
 
 useRealtimeSocket();
 let renderer: ReactTestRenderer | undefined;
 let state = INITIAL_APP_STATE;
-let controller: ReturnType<typeof useSessionExecutionSnapshot>;
+let confirmPending: ReturnType<typeof pendingSnapshotReader>;
 const key = JSON.stringify([workspace, "session", "child"]);
 const readState = () => state;
 const refreshTurnInputs = async () => undefined;
@@ -24,7 +24,9 @@ function Probe({ active = true, timeline, onRefresh = refreshTurnInputs }: { act
       archived_at: undefined,
       created_at: "2026-11-15T00:00:00Z", updated_at: "2026-11-15T00:00:00Z" } }));
   state = view;
-  controller = useSessionExecutionSnapshot({ active, apiPort: 8111, currentSessionId: "session", currentThreadId: "child",
+  const [read] = useState(() => pendingSnapshotReader(8111, workspace, "session", "child", key, new AbortController().signal, setState));
+  confirmPending = read;
+  useSessionExecutionSnapshot({ active, apiPort: 8111, currentSessionId: "session", currentThreadId: "child",
     currentThreadScopeKey: key, currentWorkspaceId: workspace, setState, readState, refreshTurnInputs: onRefresh });
   return null;
 }
@@ -36,6 +38,25 @@ async function until(check: () => boolean): Promise<void> {
   }
   throw new Error("执行摘要未收到权威状态");
 }
+
+test("执行观察失败后，成功读回队列不解除原来源错误", async () => {
+  const snapshot = { session_id: "session", thread_id: "child", active_job_id: "job-child", requests: [], snapshot_version: 1 };
+  const requests: string[] = [];
+  installGatewayFetch(({ path }) => {
+    requests.push(path);
+    if (path.endsWith("/control/events")) return new Response("denied", { status: 403 });
+    return apiSuccessResponse(snapshot);
+  });
+  await act(async () => { renderer = create(<Probe />); await new Promise(resolve => setTimeout(resolve, 30)); });
+  const before = state.threadSyncIssues.execution;
+  expect(before).toBeTruthy();
+  await act(async () => { await confirmPending(); });
+  expect(state.threadSyncIssues.execution).toBe(before);
+  expect(state.activeJobIdsByThreadScope.get(key)).toBe("job-child");
+  expect(requests).toEqual(["/api/v1/jobs/control/events", "/api/v1/sessions/session/pending-requests"]);
+  expect(state.threadSyncIssues?.execution?.message).toBeTruthy();
+  expect(state.threadSyncIssues?.execution?.retry).toBeUndefined();
+});
 
 test("执行摘要消费实时队列；显式确认才补读，停用仅释放订阅", async () => {
   const snapshot = { session_id: "session", thread_id: "child", active_job_id: "job-child", requests: [], snapshot_version: 1 };
@@ -58,7 +79,7 @@ test("执行摘要消费实时队列；显式确认才补读，停用仅释放�
   await until(() => !state.activeJobIdsByThreadScope.has(key));
   expect(requests).toHaveLength(1);
   snapshot.snapshot_version = 3;
-  await act(async () => { await controller.confirmExecutionSnapshot(); });
+  await act(async () => { await confirmPending(); });
   expect(requests).toEqual(["/api/v1/jobs/control/events", "/api/v1/sessions/session/pending-requests"]);
   await act(async () => { renderer!.update(<Probe active={false} />); });
   await until(() => cancelled === 1);
@@ -98,6 +119,6 @@ test("待采用输入离开权威快照后刷新原 Turn，乱序快照不复活
   await act(async () => { publish("pending", applied); publish("pending", pending); publish("pending", applied); });
   await until(() => refreshes.length === 2);
   expect(state.pendingConversations.get(key)?.some(row => row.pendingSteering)).toBeFalsy();
-  expect(state.sessionExecutionSyncError).toBeNull();
+  expect(state.threadSyncIssues.execution).toBeUndefined();
   expect(refreshes).toEqual(["turn", "turn"]);
 });

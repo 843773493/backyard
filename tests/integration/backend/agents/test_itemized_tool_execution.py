@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
+from datetime import datetime, timedelta
+from itertools import pairwise
 from threading import Event
 from time import monotonic
 from uuid import uuid4
@@ -614,6 +616,57 @@ async def test_shell_writes_only_once_before_second_declaration(communication_ca
         captured = json.loads((case.replay.artifacts / (calls[1] + ".json")).read_text())
         assert captured["identity"]["session_id"] == session and captured["identity"]["thread_id"] == thread
         _verify(captured["request"], 1, "success")
+        # 首项在第二项声明前完成。完整响应再次携带声明，冷读仍须沿原调用归并。
+        async def history(*, cold=False):
+            url = f"{root}/threads/{thread}/history"
+            summary = await case.client.post(url, json={"direction": "tail", "turns": 1})
+            assert summary.status_code == 200, summary.text
+            view = summary.json()["data"]
+            response = await case.client.post(url, json={
+                "direction": "tail", "turn_ids": [opened["turn_id"]], "include": ["activity_outline"],
+                "source_view_id": view["source_view_id"], "source_view_revision": view["source_view_revision"],
+            })
+            assert response.status_code == 200, response.text
+            pages = [response.json()["data"]]
+            while cursor := pages[0]["before_cursor"]:
+                assert len(pages) < 4
+                older = await case.client.post(url, json={"direction": "before", "cursor": cursor})
+                assert older.status_code == 200, older.text
+                pages.insert(0, older.json()["data"])
+            # 重启后使用原生后端的默认页长。
+            assert len(pages) == (1 if cold else 3)
+            for previous, current in pairwise(pages):
+                newer = await case.client.post(url, json={"direction": "after", "cursor": previous["after_cursor"]})
+                assert newer.status_code == 200, newer.text
+                assert newer.json()["data"]["items"][0]["response_items"] == current["items"][0]["response_items"]
+            tools = []
+            for page in pages:
+                turn, = page["items"]
+                assert turn["activity_stats"]["counts"]["tool_count"] == 2
+                tools.extend(part for part in turn["response_items"] if part["kind"] in {"tool_call", "tool_result"})
+            assert len(tools) == 4
+            first, result, second, _ = [part["source"] for part in tools]
+            assert datetime.fromisoformat(result["created_at"]) - datetime.fromisoformat(first["created_at"]) == timedelta(microseconds=8325)
+            assert second["elapsed_ms"] == 0
+            detail = await case.client.post(url, json={
+                "turn_ids": [opened["turn_id"]], "include": ["tool_call", "tool_result"],
+                "source_view_id": view["source_view_id"], "source_view_revision": view["source_view_revision"],
+                "item_ids": [part["source"]["item_id"] for part in tools],
+            })
+            assert detail.status_code == 200, detail.text
+            assert [item["source"] for item in detail.json()["data"]["items"][0]["response_items"]] == [
+                part["source"] for part in tools
+            ]
+            for suffix in ("first", "second"):
+                pair = [part for part in tools if part["tool_call_id"].endswith(f"call-1-{suffix}")]
+                assert [part["kind"] for part in pair] == ["tool_call", "tool_result"]
+            return [(part["id"], part["source"]["logical_item_ordinal"], part["source"]["elapsed_ms"]) for part in tools]
+
+        baseline = await history()
+        assert await history() == baseline
+        await case.hard_restart()
+        assert await history(cold=True) == baseline
+        case.record("shell-history", baseline)
     assert marker.read_text().splitlines() == ["once"]
     assert [e["operation_id"] for e in control.events if e["phase"] == "model.request_received"] == calls
     case.record("shell-finished", control.events)

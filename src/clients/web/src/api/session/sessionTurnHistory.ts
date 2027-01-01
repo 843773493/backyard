@@ -17,6 +17,11 @@ import {
 } from "../http";
 
 const SESSION_TURN_HISTORY_TIMEOUT_MS = 10_000;
+
+/** 同一次读取的等待、视图重绑和后续页共用原请求期限。 */
+export function historyReadSignal(signal: AbortSignal) {
+  return AbortSignal.any([signal, AbortSignal.timeout(SESSION_TURN_HISTORY_TIMEOUT_MS)]);
+}
 type FrozenHistoryRead<T> = { controller: AbortController; promise: Promise<T>; readers: number };
 const frozenHistoryReads = new Map<string, FrozenHistoryRead<TurnHistoryPage>>();
 const programReads = new Map<string, FrozenHistoryRead<HistoryEvidencePage>>();
@@ -164,14 +169,25 @@ export async function getSessionTurnBootstrap(
   }
 }
 
-export async function retryThreadRecovery(
+// 分屏共享本次在途写入，各视图仍按自己的生命周期读取恢复状态。
+const recoveryRequests = new Map<string, Promise<boolean>>();
+export function retryThreadRecovery(
   port: number, sessionId: string, threadId: string, workspaceId?: string | null,
-): Promise<void> {
-  await requestJson<APIResponse<{ retried: boolean }>>(
+): Promise<boolean> {
+  const key = JSON.stringify([port, workspaceId, sessionId, threadId]);
+  const existing = recoveryRequests.get(key);
+  if (existing) return existing;
+  const request = requestJson<APIResponse<{ retried: boolean }>>(
     port,
     `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/recovery/retry`,
     { method: "POST", headers: workspaceHeader(workspaceId) },
-  );
+  ).then(response => {
+    const result = unwrapApiData(response);
+    if (typeof result.retried !== "boolean") throw new Error("后台恢复回执缺少 retried");
+    return result.retried;
+  }).finally(() => recoveryRequests.delete(key));
+  recoveryRequests.set(key, request);
+  return request;
 }
 
 export async function loadSessionHistory(

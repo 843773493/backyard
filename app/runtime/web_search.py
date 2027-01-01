@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
-from contextlib import ExitStack
+from contextlib import AsyncExitStack
+from functools import partial
 
 import httpx
+from anyio.from_thread import BlockingPortal
 
 from app.runtime.network_proxy import ProxyRoutes
 
@@ -14,7 +17,16 @@ class WebSearchError(RuntimeError):
     """搜索服务未能返回结果。"""
 
 
-class _SearchHTTPClient(httpx.Client):
+class _SearchHTTPClient:
+    """同步引擎的请求回到本次调用的事件循环，取消时一起关闭。"""
+
+    def __init__(self, portal: BlockingPortal, http: httpx.AsyncClient) -> None:
+        self.portal = portal
+        self.http = http
+
+    def request(self, *args, **kwargs) -> httpx.Response:
+        return self.portal.call(partial(self.http.request, *args, **kwargs))
+
     @property
     def client(self) -> _SearchHTTPClient:
         return self
@@ -22,10 +34,10 @@ class _SearchHTTPClient(httpx.Client):
     def set_cookies(self, url: str, cookies: Mapping[str, str] | None) -> None:
         host = httpx.URL(url if "://" in url else "https://" + url).host
         for name, value in (cookies or {}).items():
-            self.cookies.set(name, value, domain=host)
+            self.http.cookies.set(name, value, domain=host)
 
 
-def search_web(
+async def search_web(
     query: str, *, routes: ProxyRoutes, max_results: int, search_type: str,
     region: str, safesearch: str, time_range: str | None,
 ) -> list[dict[str, str]]:
@@ -41,16 +53,16 @@ def search_web(
             # 不采用 SDK 跨实例的可选远程结果缓存，避免借用其他 owner 的网络客户端。
             return None
 
-    verify = httpx.create_ssl_context(trust_env=True)
-    with ExitStack() as stack:
+    verify = await asyncio.to_thread(httpx.create_ssl_context, trust_env=True)
+    async with AsyncExitStack() as stack, BlockingPortal() as portal:
         search = WorkspaceSearch()
         for engine_type in set(ENGINES[search_type].values()):
             duckduckgo_text = issubclass(engine_type, Duckduckgo)
             headers = engine_type.headers if duckduckgo_text else engine_type.headers_update
-            client = stack.enter_context(_SearchHTTPClient(
+            client = await stack.enter_async_context(httpx.AsyncClient(
                 trust_env=False, verify=verify, timeout=search._timeout,
                 follow_redirects=not duckduckgo_text, headers=headers,
-                mounts=routes.sync_mounts(verify=verify),
+                mounts=routes.async_mounts(verify=verify),
             ))
 
             class BoundEngine(engine_type):
@@ -58,13 +70,16 @@ def search_web(
                     self.http_client = http_client
                     self.results = []
 
-            search._engines_cache[engine_type] = BoundEngine(client)
+            search._engines_cache[engine_type] = BoundEngine(_SearchHTTPClient(portal, client))
+        failure = None
         try:
-            results = (search.text if search_type == "text" else search.news)(
-                query, region=region, safesearch=safesearch, timelimit=time_range, max_results=max_results,
+            results = await asyncio.to_thread(
+                search.text if search_type == "text" else search.news, query, region=region, safesearch=safesearch, timelimit=time_range, max_results=max_results,
             )
         except DDGSException as error:
-            raise WebSearchError(str(error)) from error
+            failure = error
+    if failure is not None:
+        raise WebSearchError(str(failure)) from failure
     return [{"title": result["title"], "url": result["href" if search_type == "text" else "url"],
              "snippet": result["body"],
              **({"date": result["date"], "source": result["source"]} if search_type == "news" else {})}

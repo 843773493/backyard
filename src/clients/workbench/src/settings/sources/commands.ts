@@ -20,8 +20,12 @@ import { IEditorService, ACTIVE_GROUP, SIDE_GROUP } from '../../../upstream/src/
 import { IEditorGroupsService } from '../../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
 import type { ISettingsEditorOptions } from '../../../upstream/src/vs/workbench/services/preferences/common/preferences.js';
 import { openConfigurationSourceCommand, type ConfigurationSourceOpenRequest, type TargetSettingsLocation } from '../scope.js';
-import { ConfigurationSourceOwner, sourceEditorChoice, sourceStatus, workspaceSourceInfo } from './sourceOwner.js';
-import { configSourceFiles, configSourceScheme } from './sourceEditor.js';
+import { ConfigurationSourceOwner, sourceEditorChoice, sourceStatus, sourceDocumentPath, workspaceSourceInfo, type SourceDocument } from './sourceOwner.js';
+import { ActiveEditorDirtyContext } from '../../../upstream/src/vs/workbench/common/contextkeys.js';
+import { Schemas } from '../../../upstream/src/vs/base/common/network.js';
+import { preferredSettingsTarget, preferredScope } from '../scopePreference.js';
+import { definitionValue } from '../../../../web/src/components/settings/configurationDefinition.js';
+import { configSourceFiles, configSourceScheme, configSourceEditorUri } from './sourceEditor.js';
 import { t } from '../../../../shared/core/i18n/index.js';
 import actionTitles from '../../../../shared/core/i18n/actionTitles.en.json';
 import type { ConfigSourceLayer } from '../../../../web/src/types/protocol.js';
@@ -174,14 +178,18 @@ for (const operation of ['sourceStatus', 'rebaseSource'] as const) registerActio
     const title = operation === 'sourceStatus'
       ? commandTitle('workbench.settings.inspectSourceStatus')
       : commandTitle('workbench.settings.rebaseSourceDraft');
+    const when = ContextKeyExpr.or(ContextKeyExpr.equals('resourceScheme', configSourceScheme),
+      operation === 'rebaseSource' ? ContextKeyExpr.and(ActiveEditorDirtyContext, ContextKeyExpr.equals('resourceScheme', Schemas.vscodeSettings)) : undefined);
     super({ id: `backyard.settings.${operation}`, title,
     category: { value: t('workbench.settings.openPluginParametersCategory'), original: actionTitles['workbench.settings.openPluginParametersCategory'] }, f1: true,
-    precondition: ContextKeyExpr.equals('resourceScheme', configSourceScheme),
-    menu: { id: MenuId.EditorTitle, when: ContextKeyExpr.equals('resourceScheme', configSourceScheme), group: 'navigation', order: operation === 'sourceStatus' ? 0 : 1 } });
+    precondition: when,
+    menu: { id: MenuId.EditorTitle, when, group: operation === 'sourceStatus' ? 'navigation' : 'configuration' } });
   }
   async run(accessor: ServicesAccessor): Promise<void> {
     const files = accessor.get(IFileService), editors = accessor.get(IEditorService), quickInput = accessor.get(IQuickInputService);
-    const resource = editors.activeEditor?.resource;
+    const editor = editors.activeEditor;
+    const location = editor instanceof SettingsEditor2Input ? editor.currentSettingsLocation(accessor.get(IEditorGroupsService).activeGroup.id) : undefined;
+    const resource = location ? configSourceEditorUri(location, location.source_key) : editor?.resource;
     if (resource?.scheme !== configSourceScheme) throw new Error(t('workbench.settings.selectSource'));
     const provider = configSourceFiles(files);
     if (operation === 'rebaseSource') { await provider.rebase(resource); return; }
@@ -241,19 +249,42 @@ for (const kind of ['providers', 'agents', 'modelPlans', 'voice'] as const) regi
     const frozen = location && 'source_key' in location ? parseSettingsLocation(location) : undefined;
     if (frozen && !frozen.workspace_id) throw new Error(t('configuration.entities.workspaceRequired'));
     const explicitOwner = location && 'workspaceId' in location ? { ...location } : undefined;
+    const storage = accessor.get(IStorageService), dialogs = accessor.get(IDialogService);
     await workspaceContext.ensureReady();
-    const management = managementGateway('settings', explicitOwner?.gatewayId);
-    const target = frozen ?? { ...management, gateway_connection_id: explicitOwner?.gatewayConnectionId ?? management.gateway_connection_id };
+    const target = frozen ?? (explicitOwner ? { ...managementGateway('settings', explicitOwner.gatewayId),
+      gateway_connection_id: explicitOwner.gatewayConnectionId } : preferredSettingsTarget(storage));
     const lifecycle = createManagementTargetLifecycle(t('workbench.settings.reopenSource'));
     try {
-      // 全局入口直接进入后端默认来源；精确来源和会话入口保持原归属。
-      const workspace = frozen?.workspace_id ? frozen : explicitOwner ? { workspace_id: explicitOwner.workspaceId }
-        : managementWorkspace('settings', target);
-      if (!workspace) throw new Error(t('plugins.noWorkspaces'));
-      const captured = await captureSettingsLocation(parent, lifecycle.token, target, { workspace_id: workspace.workspace_id,
-        source_key: frozen?.source_key, source_scope: explicitOwner ? 'workspace' : 'default' });
+      const preference = frozen ? undefined : preferredScope(storage, target, true);
+      // 会话只指定访问路径，不把它的活动工作区当作用户选中的写入层。
+      const workspaceId = frozen?.workspace_id ?? preference?.workspaceId ?? explicitOwner?.workspaceId
+        ?? managementWorkspace('settings', target).workspace_id;
+      let captured = await captureSettingsLocation(parent, lifecycle.token, target, { workspace_id: workspaceId,
+        source_key: frozen?.source_key, source_scope: preference?.scope ?? 'default' });
       lifecycle.check();
       if (!captured) return;
+      if (explicitOwner && definitionId && kind !== 'voice') {
+        const path = kind === 'agents' ? ['agents', definitionId] : kind === 'modelPlans' ? ['llm', 'model_plans', definitionId]
+          : ['llm', 'providers', definitionId, ...(definitionModelId ? ['models', definitionModelId] : [])];
+        const hasDefinition = (document: SourceDocument) => 'workspace_id' in document &&
+          (definitionValue(document.source_inherited, path) !== undefined
+            || !!findNodeAtLocation(parseTree(document.jsonc), sourceDocumentPath(document, path)));
+        if (!hasDefinition(captured.document) || preference?.workspaceId && workspaceId !== explicitOwner.workspaceId) {
+          if (captured.document.layer === 'workspace' && workspaceId === explicitOwner.workspaceId) {
+            throw new Error(t('settings.editor.definitionMissing', definitionId));
+          }
+          const project = await captureSettingsLocation(parent, lifecycle.token, target, {
+            workspace_id: explicitOwner.workspaceId, source_scope: 'workspace' });
+          lifecycle.check();
+          if (!project || !hasDefinition(project.document)) throw new Error(t('settings.editor.definitionMissing', definitionId));
+          const workspace = requireGatewayWorkspaceRequestTarget(workspaceContext.getSnapshot().workspaces, explicitOwner);
+          const choice = await dialogs.confirm({ message: t('settings.editor.switchForDefinition', definitionId, workspace.name),
+            primaryButton: t('settings.editor.openProjectDefinition') });
+          lifecycle.check();
+          if (!choice.confirmed) return;
+          captured = project;
+        }
+      }
       if (!groups.getGroup(groupId)) throw new Error(t('workbench.settings.originGroupClosed'));
       const options: ISettingsEditorOptions & DefinitionEditorOptions & SettingsSourceSelection = { pinned: true, sourceGroup: groupId,
         forceReload: true, settingsSource: captured,

@@ -5,6 +5,8 @@ import { IEditorGroupsService } from '../../../upstream/src/vs/workbench/service
 import { INotificationService } from '../../../upstream/src/vs/platform/notification/common/notification.js';
 import { IStorageService } from '../../../upstream/src/vs/platform/storage/common/storage.js';
 import { ICommandService } from '../../../upstream/src/vs/platform/commands/common/commands.js';
+import { ThreadInput } from '../threadInput.js';
+import { ThreadPane } from '../threadPane.js';
 import { NavigationSurface } from './navigationView.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import type { WorkspaceActionHandlers } from '../../search/workspaceActions.js';
@@ -65,7 +67,14 @@ export class SessionNavigation extends ViewPane {
   }
   revealFolder(target: GatewayWorkspaceRequestTarget, nodeId: string, focus: boolean): Promise<void> {
     if (!this.surface) throw new Error(t('quickAccess.sessionNavigationUnavailable'));
-    return this.surface.revealFolder(target, nodeId, focus);
+    return this.surface.revealNode(target, nodeId, focus);
+  }
+  locate(editor: ThreadInput, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    if (!this.surface) throw new Error(t('quickAccess.sessionNavigationUnavailable'));
+    const { gatewayId, workspaceId, gatewayConnectionId, sessionId } = editor.owner;
+    return this.surface.revealNode({ gateway_id: gatewayId, workspace_id: workspaceId,
+      gateway_connection_id: gatewayConnectionId }, sessionId, true, undefined, signal);
   }
 }
 
@@ -85,6 +94,35 @@ export class ArchivedSessionsPane extends ViewPane {
     this.mount?.querySelector<HTMLElement>('select, input, button')?.focus();
   }
 }
+
+registerAction2(class extends Action2 {
+  constructor() {
+    super({ id: 'backyard.sessions.locate', f1: true, icon: Codicon.target,
+      title: { value: t('tree.locate'), original: 'Reveal Current Session' },
+      precondition: ContextKeyExpr.equals('activeEditor', ThreadPane.ID),
+      menu: { id: MenuId.ViewTitle, when: ContextKeyExpr.equals('view', 'backyard.sessions'), group: 'navigation', order: 3 },
+    });
+  }
+  async run(accessor: ServicesAccessor): Promise<void> {
+    const editors = accessor.get(IEditorService);
+    const editor = editors.activeEditor;
+    if (!(editor instanceof ThreadInput)) throw new Error(t('workbench.composer.openRecipientFirst'));
+    const pending = new AbortController();
+    const cancel = () => pending.abort(new Error(t('navigation.catalog.revealSuperseded')));
+    const change = editors.onDidActiveEditorChange(cancel);
+    const route = ThreadInput.onDidChangeRoute(input => { if (input === editor) cancel(); });
+    try {
+      const view = await accessor.get(IViewsService).openView<SessionNavigation>('backyard.sessions', false);
+      if (!view) throw new Error(t('workbench.workspaceAction.navigationUnavailable'));
+      await view.locate(editor, pending.signal);
+    } catch (error) {
+      if (!pending.signal.aborted) throw error;
+    } finally {
+      change.dispose();
+      route.dispose();
+    }
+  }
+});
 
 const navigationActions = [
   ['createSession', 'navigation.sessions.new', Codicon.newFile, null],

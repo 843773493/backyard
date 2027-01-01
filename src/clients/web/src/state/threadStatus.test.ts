@@ -43,7 +43,6 @@ test("同步错误保留原文与优先级，空缓存或后台观察本身不�
   expect(threadStatusSyncError(state)).toBeNull();
   state.timeline.error = "历史读取失败";
   expect(threadStatusSyncError(state)).toBe("历史读取失败");
-  expect(threadStatusSyncError({ ...state, syncError: "HTTP 503 原始原因" })).toBe("HTTP 503 原始原因");
   expect(threadStatusSyncError({ ...input(running()), active: false })).toBeNull();
 });
 

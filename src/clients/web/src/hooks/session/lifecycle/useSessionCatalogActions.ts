@@ -87,7 +87,7 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
 
   const setSessionArchived = useCallback(async (
     workspaceId: string, sessionId: string, archived: boolean,
-    observed?: { catalogRevision: number; nodeRevision: number },
+    observed?: { catalogRevision?: number; nodeRevision: number },
   ) => {
     const ownerKey = gatewayWorkspaceKey(workspaceOwnerFromKey(workspaceId));
     if (requireThreadAction && (requireThreadAction("archive").session_id !== sessionId
@@ -95,16 +95,19 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
       || ownerKey !== gatewayWorkspaceKey(workspaceOwnerFromKey(currentSessionGatewayWorkspaceId)))) {
       throw new Error("归档目标与当前会话归属不一致");
     }
-    if (!observed) {
-      const breadcrumb = await getSessionCatalogBreadcrumb(apiPort, workspaceRequestTarget(workspaceId), sessionId);
+    if (observed?.catalogRevision === undefined) {
+      const breadcrumb = await getSessionCatalogBreadcrumb(apiPort, workspaceRequestTarget(workspaceId), sessionId, { requireCurrent: true });
       const node = breadcrumb.items.find(item => item.node_id === sessionId);
       if (!node || node.kind !== "session") throw new Error(t('navigation.catalog.sessionNodeNotFound', sessionId));
+      if (observed && node.node_revision !== observed.nodeRevision) {
+        throw new Error(t("tree.staleRevision", node.name, observed.nodeRevision, node.node_revision));
+      }
       observed = { catalogRevision: breadcrumb.catalog_revision, nodeRevision: node.node_revision };
     }
     requireThreadAction?.("archive");
     await commitCatalogMutation(workspaceId, {
       kind: archived ? "archive_session" : "restore_session", targetNodeId: sessionId,
-    }, observed.catalogRevision, observed.nodeRevision);
+    }, observed.catalogRevision!, observed.nodeRevision);
     invalidateWorkspaceSessionListSnapshot(apiPort, ownerKey);
   }, [apiPort, workspaceRequestTarget, commitCatalogMutation, requireThreadAction, currentSessionGatewayWorkspaceId]);
 
@@ -212,6 +215,9 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
           workspaceId,
           {
             kind: "move_node",
+            placement: { position: "inside", sources: [{
+              node_id: node.node_id, parent_node_id: node.parent_node_id ?? null, expected_revision: node.node_revision,
+            }] },
             targetNodeId: node.node_id,
             parentNodeId: parentSessionId,
           },
@@ -237,7 +243,7 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
   );
 
   const deleteSession = useCallback(
-    async (sessionId: string, workspaceId?: string | null) => {
+    async (sessionId: string, workspaceId?: string | null, expectedRevision?: number) => {
       const workspaceIdForRequest =
         workspaceId ?? currentSessionGatewayWorkspaceId ?? activeGatewayWorkspaceId;
       let catalogRefreshFailure: unknown = null;
@@ -250,12 +256,14 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
           apiPort,
           workspaceRequestTarget(workspaceIdForRequest),
           sessionId,
+          { requireCurrent: true },
         );
         const nodeIndex = breadcrumb.items.findIndex((item) => item.node_id === sessionId);
         const node = breadcrumb.items[nodeIndex];
         if (!node || node.kind !== "session" || node.session_id !== sessionId) {
           throw new Error(t('navigation.catalog.sessionNodeNotFound', sessionId));
         }
+        if (expectedRevision !== undefined && node.node_revision !== expectedRevision) throw new Error(t("tree.changed"));
         const parentNodeId = nodeIndex > 0
           ? breadcrumb.items[nodeIndex - 1]!.node_id
           : null;

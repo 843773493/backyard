@@ -155,16 +155,16 @@ registerAction2(class extends Action2 {
     super({ id: 'backyard.terminal.newInActiveWorkspace', title: { value: t('bottom.terminal.create'), original: 'New Interactive Terminal' } });
   }
 
-  async run(accessor: ServicesAccessor): Promise<void> {
+  async run(accessor: ServicesAccessor, folder?: { owner: WorkspaceRouteOwner; uri: string }): Promise<void> {
     const editors = accessor.get(IEditorService);
     const commands = accessor.get(ICommandService);
     const origin = editors.activeEditor;
     const snapshot = workspaceContext.getSnapshot();
     if (snapshot.loading || !snapshot.gatewayId) await workspaceContext.ensureReady();
-    const owner = captureSearchOwner(editors, origin ?? null);
+    const owner = folder?.owner ?? captureSearchOwner(editors, origin ?? null);
     const lifetime = createManagementTargetLifecycle(t('workbench.resource.accessChanged'));
     try {
-      const resource = await createWorkspaceTerminal(0, workspaceRequestKey(owner), null, 'workspace');
+      const resource = await createWorkspaceTerminal(0, workspaceRequestKey(owner), null, 'workspace', folder?.uri);
       lifetime.check();
       await commands.executeCommand(resourceFocusCommand, { owner, resource });
     } finally { lifetime.dispose(); }

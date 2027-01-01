@@ -19,9 +19,12 @@ import { isEditorCommandsContext } from '../../upstream/src/vs/workbench/common/
 import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
 import { HtmlPreviewInput } from './htmlPreview.js';
 import { isHtmlFileReference, resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
-import type { WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
-import { withWorkspaceFileConnection, workspaceFileUri } from '../workspace/workspaceFiles.js';
+import { previewWorkspaceFilePlacements } from '../../../web/src/api/workspaceFilesystem.js';
+import { parentFileTreePath } from '../../../web/src/components/workspace/fileTree/workspaceFileTreePaths.js';
+import { workspaceRequestKey, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { workspaceFileUri } from '../workspace/workspaceFiles.js';
 import { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
+import type { ComposerResourceTarget } from '../sessions/composerActions.js';
 import { ATTACH_RESOURCE_URI, COPY_RESOURCE_URI } from './resourceActions.js';
 
 const htmlActions = [
@@ -57,9 +60,27 @@ for (const { id, key, side, icon } of htmlActions) {
 /** 工作区文件操作和原生编辑器操作使用同一个 Workbench 菜单。 */
 export function showFileTreeMenu(request: FileTreeMenuRequest, owner: WorkspaceRouteOwner,
   menus: IContextMenuService, editors: IEditorService, groups: IEditorGroupsService,
-  instantiation: IInstantiationService, group: IEditorGroup): () => void {
+  instantiation: IInstantiationService, group: IEditorGroup, recipient: ComposerResourceTarget | null = null): () => void {
   const { path, kind, anchor, source, onHide } = request;
-  const editorActions = fileEditorActions(path, kind === 'directory', owner, editors, groups, instantiation, group);
+  const sources = request.sources ?? [{ uri: path, kind }];
+  const resources = sources.map(item => workspaceFileUri(owner, item.uri, resourceFileRootUri(item.uri)!));
+  const check = () => {
+    request.check?.();
+    if (!groups.getGroup(group.id)) throw new Error(t('quickAccess.resource.invokingGroupClosed'));
+  };
+  const editorActions = sources.length === 1
+    ? fileEditorActions(path, kind === 'directory', owner, editors, instantiation, group, check) : [];
+  editorActions.push(
+    toAction({ id: COPY_RESOURCE_URI, label: t('fileTree.menu.copyResourceLink'),
+      run: () => instantiation.invokeFunction(accessor => accessor.get(ICommandService).executeCommand(COPY_RESOURCE_URI, resources)) }),
+    toAction({ id: ATTACH_RESOURCE_URI, label: t('workbench.resource.attachToChat'), run: () => {
+      return instantiation.invokeFunction(accessor => accessor.get(ICommandService)
+        .executeCommand(ATTACH_RESOURCE_URI, resources, undefined, recipient, check));
+    } }),
+  );
+  if (sources.every(item => item.kind === 'file')) {
+    editorActions.push(...comparisonActions(owner, sources.map(item => item.uri), editors, group, check));
+  }
   const fileActions = request.groups.map(items => items.map(action => toAction({
     ...action, id: `backyard.fileTree.${action.id}`,
   })));
@@ -86,24 +107,63 @@ export function showFileTreeMenu(request: FileTreeMenuRequest, owner: WorkspaceR
   };
 }
 
-function fileEditorActions(path: string, directory: boolean, owner: WorkspaceRouteOwner, editors: IEditorService, groups: IEditorGroupsService,
-  instantiation: IInstantiationService, group: IEditorGroup) {
+type ComparisonFile = { owner: WorkspaceRouteOwner; path: string; version?: string };
+let comparison: ComparisonFile | undefined;
+
+async function checkComparison({ owner, path, version }: ComparisonFile) {
+  const [result] = await previewWorkspaceFilePlacements(0, workspaceRequestKey(owner), [{
+    source_path: path, directory_path: parentFileTreePath(path), name: decodeURIComponent(path.split('/').at(-1)!),
+    kind: 'copy', expected_source_version: version,
+  }]);
+  return result.source_version;
+}
+
+function comparisonActions(owner: WorkspaceRouteOwner, paths: string[], editors: IEditorService, group: IEditorGroup, check?: () => void) {
+  const compare = async (left: ComparisonFile, right: ComparisonFile) => {
+    check?.();
+    await Promise.all([checkComparison(left), checkComparison(right)]);
+    check?.();
+    const input = (item: ComparisonFile) => ({ resource: workspaceFileUri(item.owner, item.path, resourceFileRootUri(item.path)!) });
+    await editors.openEditor({ original: input(left), modified: input(right), options: { pinned: true } }, group);
+  };
+  const current = { owner, path: paths[0] };
+  if (paths.length === 2) return [toAction({ id: 'backyard.files.compare', label: t('tree.compare'),
+    run: () => compare(current, { owner, path: paths[1] }) })];
+  if (paths.length !== 1) return [];
+  const left = comparison;
+  return [toAction({ id: 'backyard.files.selectForCompare', label: t('tree.compareSelect'), run: async () => {
+    check?.();
+    const version = await checkComparison(current);
+    check?.();
+    comparison = { ...current, version };
+  } }), ...(left ? [toAction({ id: 'backyard.files.compareWith', label: t('tree.compareWith'), run: () => compare(left, current) })] : [])];
+}
+
+function fileEditorActions(path: string, directory: boolean, owner: WorkspaceRouteOwner, editors: IEditorService,
+  instantiation: IInstantiationService, group: IEditorGroup, check: () => void) {
   const root = resourceFileRootUri(path);
   if (!root) throw new Error(t('workbench.fileMenu.rootMissing'));
   const resource = workspaceFileUri(owner, path, root);
   const open = (options: IEditorOptions, targetGroup = ACTIVE_GROUP) => {
-    if (!groups.getGroup(group.id)) throw new Error(t('quickAccess.resource.invokingGroupClosed'));
-    return editors.openEditor({ resource: withWorkspaceFileConnection(resource, owner.gatewayConnectionId), options: { ...options, sourceGroup: group.id } }, targetGroup);
+    check();
+    return editors.openEditor({ resource, options: { ...options, sourceGroup: group.id } }, targetGroup);
   };
-  const command = (id: string, label: string) => toAction({ id, label,
-    run: () => instantiation.invokeFunction(accessor => accessor.get(ICommandService).executeCommand(id, resource)),
-  });
-  const copyLink = command(COPY_RESOURCE_URI, t('fileTree.menu.copyResourceLink'));
-  if (directory) return [copyLink];
-  return Separator.join([
+  const invoke = (id: string, ...args: unknown[]) => {
+    check();
+    return instantiation.invokeFunction(accessor => accessor.get(ICommandService).executeCommand(id, ...args));
+  };
+  if (directory) return [
+    toAction({ id: 'backyard.files.searchFolder', label: t('tree.searchFolder'), run: () => invoke('search.action.openNewEditor', {
+        query: '', triggerSearch: false, scope: { version: 1, kind: 'workspace', workspaces: [{
+          ...owner, rootUri: root, folderUri: path === root ? undefined : path, label: decodeURIComponent(path.split('/').at(-1)!),
+        }] },
+      }) }),
+    toAction({ id: 'backyard.files.terminal', label: t('tree.terminal'),
+      run: () => invoke('backyard.terminal.newInActiveWorkspace', { owner, uri: path }) }),
+  ];
+  return [
     ...(isHtmlFileReference(path) ? htmlActions.map(({ id, key }) => toAction({
-      id, label: t(key), run: () => instantiation.invokeFunction(accessor => accessor.get(ICommandService)
-        .executeCommand(id, resource, { groupId: group.id })),
+      id, label: t(key), run: () => invoke(id, resource, { groupId: group.id }),
     })) : []),
     toAction({ id: 'backyard.file.open', label: t('workbench.fileMenu.open'), run: () => open({ pinned: true }) }),
     toAction({ id: 'backyard.file.preview', label: t('workbench.fileMenu.preview'), run: () => open({ pinned: false }) }),
@@ -114,8 +174,5 @@ function fileEditorActions(path: string, directory: boolean, owner: WorkspaceRou
       const options = await instantiation.createInstance(OpenWithEditorPicker).pick({ resource });
       if (options) await open({ ...options, pinned: true });
     } }),
-  ], [
-    copyLink,
-    command(ATTACH_RESOURCE_URI, t('workbench.resource.attachToChat')),
-  ]);
+  ];
 }

@@ -1,3 +1,4 @@
+import { TERMINAL_TURN_STATUSES } from "../conversations/conversationMerge";
 import { t } from "../../../../shared/core/i18n/index.js";
 import type { ConversationView } from "../../types/frontend";
 import type { TurnHistoryGap } from "../../types/backend";
@@ -38,7 +39,7 @@ export function turnBoundaryStatus(conversation: ConversationView): TurnBoundary
   if (conversation.turnStatus === "cancelled") return { kind: "cancelled", icon: "codicon-debug-stop", title: t("chat.status.cancelled") };
   // 工具 attempt 的失败留在工具行；整轮状态只取权威终态。
   const failure = historical ? conversation.turnFailure : stream?.failure;
-  if (conversation.turnStatus === "timed_out" || failure?.code === "job_timeout") {
+  if (conversation.turnStatus === "timed_out" || failure?.code === "job_timeout" && (conversation.turnStatus === "failed" || stream?.streamStatus === "failed")) {
     return { kind: "turn-timed-out", icon: "codicon-watch", title: t("chat.status.timedOut"),
       detail: failure?.message ?? t("chat.status.noDetails"), role: "alert" };
   }
@@ -50,13 +51,42 @@ export function turnBoundaryStatus(conversation: ConversationView): TurnBoundary
     detail: failure?.message ?? t(historical ? "chat.status.noDetails" : "chat.status.noFailureDetail"), role: "alert" };
 }
 
-export function responseItemsForConversation(conversation: ConversationView): TimelineItem[] {
+// 不可变的视图对象持有原成员。定位和正文共享同一次配对，退出视图后不延长正文寿命。
+const groupsByView = new WeakMap<object, { members: ConversationView["responseItems"] | readonly import("../../types/backend").TurnResponseItem[]; groups: RenderGroup[] }>();
+
+export function conversationGroups(conversation: ConversationView): RenderGroup[] {
+  const existing = groupsByView.get(conversation);
+  if (existing && existing.members === conversation.responseItems) return existing.groups;
   const terminalCancellation = conversation.turnStatus === "cancelled" || conversation.messageStream?.streamStatus === "interrupted";
-  return responseItemsToTimelineItems(conversation.responseItems ?? [], {
+  const groups = buildRenderGroups(responseItemsToTimelineItems(conversation.responseItems ?? [], {
     terminalFailure: !terminalCancellation && (conversation.turnStatus === "failed" || conversation.turnStatus === "timed_out" || (!conversation.turnStatus && conversation.status === "error")),
     terminalCancellation,
     modelCalls: conversation.messageStream?.modelCalls,
-  });
+  }), conversation);
+  groupsByView.set(conversation, {members: conversation.responseItems, groups});
+  return groups;
+}
+
+export function executionOutcome(execution: Pick<import("../session/internalExecutionHistory").InternalExecutionRecord,
+  "terminal_commit_id" | "status" | "failure">) {
+  const settled = execution.terminal_commit_id != null;
+  const interrupted = execution.status === "interrupted" || execution.status === "cancelled";
+  const uncertain = execution.status === "execution_lost" || execution.status === "unknown";
+  const failed = execution.status === "failed" || Boolean(execution.failure);
+  return { settled, interrupted, uncertain, failed,
+    terminalFailure: settled && !interrupted && (failed || uncertain),
+    terminalCancellation: settled && interrupted };
+}
+
+export function executionGroups(segment: {
+  parts: readonly import("../../types/backend").TurnResponseItem[];
+  outcome?: ReturnType<typeof executionOutcome>; historyGaps?: import("../../types/backend").TurnHistoryGap[];
+}) {
+  const existing = groupsByView.get(segment);
+  if (existing && existing.members === segment.parts) return existing.groups;
+  const groups = buildRenderGroups(responseItemsToTimelineItems(segment.parts, segment.outcome), undefined, segment.historyGaps);
+  groupsByView.set(segment, {members: segment.parts, groups});
+  return groups;
 }
 
 /** 只在同一历史范围内合并连续缺口，无法定位的记录共用一条范围提示。 */
@@ -148,4 +178,73 @@ export function buildRenderGroups(items: TimelineItem[], conversation?: Conversa
     }
   }
   return groups;
+}
+
+export function isFinalResponse(group: RenderGroup | undefined): boolean {
+  return group?.kind === "response" && group.item.kind === "aggregated_text" &&
+    group.item.responseSources?.some(part => part.final || part.kind === "final_text") === true;
+}
+
+export function processPresentation(groups: RenderGroup[], stats: Partial<NonNullable<ConversationView["activityStats"]>> | undefined, open: boolean) {
+  // 只把连续位于末尾的最终响应留在折叠外，避免把中途正文挪过后续活动。
+  let finalStart = groups.length;
+  while (finalStart > 0 && (isFinalResponse(groups[finalStart - 1]) || groups[finalStart - 1].kind === "history_gap")) finalStart--;
+  const processGroups = groups.slice(0, finalStart);
+  // 同一个历史组可能被新补充消息分开。此时无法给两段各套一次完整组计数。
+  const groupCounts = new Map<string, NonNullable<ConversationView["activityStats"]>["counts"]>();
+  for (const group of processGroups) {
+    if (group.kind !== "work") continue;
+    const key = group.items[0]?.responseSources?.[0]?.source.activity_group_item_id;
+    if (key) groupCounts.set(key, groupCounts.has(key) ? undefined : stats?.groups?.[key]);
+  }
+  const imageGroups = new Map<string, string[]>();
+  let latestImageGroup: string | undefined;
+  if (open) {
+    for (const group of processGroups) {
+      if (group.kind !== "work") continue;
+      const ids = readImageItemIds(group.items);
+      if (!ids.length) continue;
+      imageGroups.set(group.id, ids);
+      latestImageGroup = group.id;
+    }
+  }
+  const itemCount = stats?.item_count != null
+    ? stats.item_count + processGroups.filter(group => group.kind === "supplemental").length
+    : undefined;
+  return { processGroups, finalGroups: groups.slice(finalStart), groupCounts, imageGroups, latestImageGroup, itemCount };
+}
+
+/** 只由整轮边界决定折叠，单次模型请求失败或重试不结算整轮。 */
+export function turnPresentation(conversation: ConversationView, groups: RenderGroup[], blocked: boolean) {
+  const boundaryStatus = turnBoundaryStatus(conversation);
+  const turnStatus = conversation.turnStatus ?? "";
+  const succeeded = turnStatus === "completed" || turnStatus === "succeeded";
+  const hasFinal = isFinalResponse(groups.findLast(group => group.kind !== "history_gap"));
+  const streamCompleted = conversation.messageStream?.streamStatus === "completed";
+  // 有最终回答时等权威正文到达，再同时显示成功和折叠过程。
+  const settled = Boolean(boundaryStatus || blocked)
+    || (!turnStatus || succeeded) && streamCompleted
+      && (conversation.messageStream?.terminalOutcome !== "completed" || hasFinal)
+    || TERMINAL_TURN_STATUSES.has(turnStatus) && (!succeeded || conversation.displayMode === "history" || hasFinal);
+  const terminalActivities = settled ? conversation.messageStream?.activities?.filter(activity =>
+    activity.kind !== "program.call" && (activity.status === "completed" || activity.status === "failed" || activity.status === "unknown")) : undefined;
+  const stream = conversation.messageStream;
+  const itemStatus = stream?.connectionStatus !== "connected" || stream.recovery
+    ? t("chat.activity.connectionUnconfirmed")
+    : stream.streamStatus === "interrupting" ? t("chat.activity.stopping") : undefined;
+  const itemRunning = !settled && !itemStatus && stream?.streamStatus === "open";
+  const status = boundaryStatus ?? (blocked
+    ? { title: t("chat.status.turnFailed"), icon: "codicon-error", kind: "turn-failed" }
+    : itemRunning && stream.agentLoopStatus === "retrying"
+      ? { title: t("chat.activity.retrying"), icon: "codicon-refresh", kind: "retrying" } : null);
+  const root = conversation.rootLogicalItemOrdinal;
+  let openingCount = 0;
+  for (const group of groups) {
+    if (group.kind === "history_gap" && group.user || root != null && group.kind === "response"
+      && group.item.kind === "context_event" && group.item.position.context_anchor_ordinal === root + 1) openingCount++;
+    else break;
+  }
+  // 后继执行开始时，原轮可能已转为历史容器，仍由该轮自己的流提供已读成员。
+  const historyOnly = conversation.displayMode === "history" && (!stream || settled);
+  return { settled, terminalActivities, itemStatus, itemRunning, status, openingCount, historyOnly };
 }

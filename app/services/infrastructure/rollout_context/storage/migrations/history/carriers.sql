@@ -19,18 +19,7 @@
             WHERE json_extract(projection_manifest_json, '$.projection_identity.projection_message_id') IS NOT NULL
         )
 ), carriers AS MATERIALIZED (
-    SELECT :view_id AS view_id, membership.logical_item_ordinal,
-        item.item_id, item.item_sequence, item.projection_manifest_json,
-        json_extract(item.projection_manifest_json, '$.projection_identity') AS identity,
-        COALESCE(
-            json_extract(item.projection_manifest_json, '$.projection_identity.model_call_id'),
-            (SELECT json_extract(relation.value, '$.target_model_call_id')
-             FROM json_each(item.projection_manifest_json, '$.provenance_relations') AS relation
-             WHERE json_extract(relation.value, '$.relation') = 'replaces'
-                AND json_extract(relation.value, '$.target_kind') = 'projection_message'
-                AND json_extract(relation.value, '$.target_model_call_id') IS NOT NULL
-             LIMIT 1)
-        ) AS part_scope
+{carrier_fields}
     FROM (SELECT item_id FROM page_candidates UNION SELECT item_id FROM replacement_items) AS selected
     CROSS JOIN item_catalog AS item ON item.item_id = selected.item_id
     CROSS JOIN executions AS execution ON execution.execution_id = item.execution_id

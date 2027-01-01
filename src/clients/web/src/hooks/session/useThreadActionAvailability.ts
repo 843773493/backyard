@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
+import { ObservationInvalidatedError } from "../../api/stream/sharedObservation";
 import { HttpRequestError } from "../../api/http";
 import { revokeSessionDirectories } from "./useSessionDirectory";
 import { observeThreadSelection } from "../../api/session/sessions";
@@ -66,6 +67,13 @@ export function useThreadActionAvailability({
     committed.current = { scope, selection: selected, cachedHistory };
   });
 
+  const denyAccess = useCallback((error: Error) => {
+    if (!workspaceKey || !sessionId || !scope.signal || scope.signal.aborted || scope.status === "denied") return;
+    revokeSessionDirectories({ port: apiPort, workspaceId: workspaceKey, sessionId }, String(error));
+    scope.status = "denied";
+    setDeniedOwner(owner);
+    onError(String(error));
+  }, [apiPort, workspaceKey, sessionId, scope, owner, onError]);
   useLayoutEffect(() => {
     scope.status = "checking";
     scope.frame = null;
@@ -79,7 +87,7 @@ export function useThreadActionAvailability({
       setVersion(version => version + 1);
     };
     void observeThreadSelection(apiPort, workspaceKey, sessionId, threadId, controller.signal, incoming => {
-      if (controller.signal.aborted || incoming.session_id !== sessionId || incoming.thread_id !== threadId) return;
+      if (controller.signal.aborted || scope.status === "denied" || incoming.session_id !== sessionId || incoming.thread_id !== threadId) return;
       const rendered = committed.current?.scope === scope ? committed.current.selection : null;
       const current = scope.frame ? mergeThreadSelection(rendered, scope.frame) : rendered;
       applySelection?.(incoming);
@@ -91,17 +99,15 @@ export function useThreadActionAvailability({
       }
     }, () => publish("disconnected")).catch(error => {
       if (!controller.signal.aborted) {
-        const denied = error instanceof HttpRequestError && (error.status === 401 || error.status === 403);
-        if (denied) {
-          revokeSessionDirectories({ port: apiPort, workspaceId: workspaceKey, sessionId }, String(error));
-          setDeniedOwner(owner);
-        }
-        publish(denied ? "denied" : "failed");
+        const denied = error instanceof ObservationInvalidatedError
+          || error instanceof HttpRequestError && (error.status === 401 || error.status === 403);
+        if (denied) return denyAccess(error);
+        publish("failed");
         onError(String(error));
       }
     });
     return () => controller.abort();
-  }, [scope, active, apiPort, workspaceKey, sessionId, threadId, owner, applySelection, onError]);
+  }, [scope, active, apiPort, workspaceKey, sessionId, threadId, owner, applySelection, onError, denyAccess]);
 
   const latestSelection = (current: ThreadSelectionDTO | null) =>
     scope.frame ? mergeThreadSelection(current, scope.frame) : current;
@@ -117,6 +123,7 @@ export function useThreadActionAvailability({
   return {
     ...describe(scope.status, latestSelection(selected), cachedHistory),
     accessDenied: deniedOwner === owner,
+    denyAccess,
     requireAction,
     retry: () => {
       if (!scope.signal || scope.signal.aborted) return;

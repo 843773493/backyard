@@ -14,7 +14,6 @@ import psutil
 import pytest
 from backyard_process_runtime import bounded_command_args
 
-from app.gateway.federation.ports import principal_ref_for_gateway
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.performance.report import distribution
 from tests.harness.python.run_context import TestRunContext
@@ -164,9 +163,6 @@ async def test_cross_end_state_sync_through_two_gateways(
                 environment["BACKYARD_SYNC_WORKSPACE"] = source.workspace_id
             if recovery or scope == "archive_route" and os.getenv("BACKYARD_TEST_ARCHIVE_THEME_CONTRAST") == "1":
                 environment["BACKYARD_SYNC_CHROMIUM_CDP_PORT"] = str(integration_service_ports.port("archive-theme-cdp"))
-            if scope == "composer_notices":
-                environment["BACKYARD_SYNC_NATIVE_URL"] = f"http://127.0.0.1:{target.gateway.port}"
-                environment["BACKYARD_SYNC_ENTRY_PRINCIPAL"] = principal_ref_for_gateway(source.gateway_id)
             command = [
                 *bounded_command_args(context.project_root),
                 "--memory-limit-kb", "4194304", "--timeout-seconds", "360" if scope in {"archive", "file_route", "transcript", "connection_recovery"} else "240", "--",
@@ -226,7 +222,7 @@ async def test_cross_end_state_sync_through_two_gateways(
             if scope == "composer_notices":
                 evidence = result["composerNotices"]
                 assert evidence["confirmedRequestId"] and evidence["archivedAndRestored"]
-                assert evidence["revokedRead"] == evidence["revokedWrite"] == 403
+                assert evidence["injectedSelectionStatus"] == 403 and evidence["blockedWrites"] == []
                 assert evidence["revokedObservation"] and evidence["survivingObservation"]
                 assert evidence["recoveredWithoutReopeningDetail"]
             if scope == "archive_route":

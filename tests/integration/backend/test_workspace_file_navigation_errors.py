@@ -49,7 +49,17 @@ from tests.support.workspaces import prepare_default_test_workspace
 
 
 @pytest.fixture
-async def file_case(request: pytest.FixtureRequest, integration_workspace_root_path: str):
+async def file_case(request: pytest.FixtureRequest, integration_workspace_root_path: str, monkeypatch: pytest.MonkeyPatch):
+    # 诊断出口只向日志发送已脱敏的字符串。在实际格式化入口核对异常身份，不要求日志携带原始堆栈。
+    diagnostics: list[BaseException] = []
+    format_diagnostic = failures.format_failure_diagnostic
+
+    def capture(error, **kwargs):
+        if "max_bytes" in kwargs:
+            diagnostics.append(error)
+        return format_diagnostic(error, **kwargs)
+
+    monkeypatch.setattr(failures, "format_failure_diagnostic", capture)
     context = TestRunContext.from_test_file(Path(__file__)).prepare()
     # 每个场景重建完整模板，不能让前一场景的外部目录观察要求下一场景恢复其绑定。
     root = prepare_default_test_workspace(
@@ -81,7 +91,7 @@ async def file_case(request: pytest.FixtureRequest, integration_workspace_root_p
                                      headers={"X-Backyard-Navigation-Actor": "local"}) as client:
             listed = await client.get("/api/v1/workspace/files", params={"path": str(directory)})
             assert listed.status_code == 200, listed.text
-            yield SimpleNamespace(root=root, directory=directory, service=service, client=client,
+            yield SimpleNamespace(root=root, directory=directory, service=service, client=client, diagnostics=diagnostics,
                                   listing=listed.json()["data"], artifacts=context.artifacts_dir)
     finally:
         await service.file_operations.stop()
@@ -92,7 +102,7 @@ async def file_case(request: pytest.FixtureRequest, integration_workspace_root_p
 def file_rows(case):
     with closing(sqlite3.connect(case.root / ".bkyd/navigation/workspace-files.sqlite")) as db:
         return {name: db.execute(f"SELECT * FROM {name}").fetchall()
-                for name in ("owner", "directories", "operations", "events")}
+                for name in ("owner", "directories", "operations")}
 
 
 @pytest.mark.skipif(os.name == "nt", reason="真实符号链接循环在 POSIX 目标验收")
@@ -143,12 +153,11 @@ def native_control_sink(file_case, request: pytest.FixtureRequest):
         return
     blocked = file_case.root / "blocked-native-control-log"
     blocked.write_bytes(b"keep obstruction")
-    errors: list[BaseException] = []
+    errors = file_case.diagnostics
 
     class FailingHandler(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
-            if record.exc_info and record.exc_info[1] is not None:
-                errors.append(record.exc_info[1])
+            assert record.exc_info is None and record.getMessage()
             with (blocked / "service.log").open("a", encoding="utf-8"):
                 pass
 
@@ -284,7 +293,7 @@ async def test_directory_native_messages_keep_location_and_original_listing_surv
             assert str(case.directory) in body["detail"] and original.strerror in body["detail"]
             assert type(original).__name__ in body["detail"] and f"errno={number}" in body["detail"]
             assert "stage=目录扫描" in body["detail"] and case.listing["path"] in body["detail"]
-            assert any(record.exc_info and record.exc_info[1] is original for record in caplog.records)
+            assert original in case.diagnostics and type(original).__name__ in caplog.text
             assert file_rows(case) == before
             evidence.append(body)
     assert "private-strerror" in caplog.text and str(case.directory) in caplog.text
@@ -424,7 +433,7 @@ async def test_text_preflight_uses_shared_error_and_creates_nothing_until_retry(
     assert not receipt["files"]
     assert original.strerror is not None
     assert str(target) in receipt["error"] and original.strerror in receipt["error"]
-    assert any(record.exc_info and record.exc_info[1] is original for record in caplog.records)
+    assert original in case.diagnostics and type(original).__name__ in caplog.text
     assert str(target) in caplog.text and "private-strerror" in caplog.text
     assert file_rows(case) == before and not target.exists()
     saved = await case.client.post("/api/v1/resources/text-mutations", json=payload)
@@ -454,13 +463,12 @@ async def test_operation_log_failure_preserves_settlement_effect_and_fifo(
     later_snapshot = listed.json()["data"]
     entered, release = Event(), Event()
     execute, publish = owner._execute, operations.publish_step
-    errors: list[BaseException] = []
+    errors = case.diagnostics
     publication_targets: list[Path] = []
 
     class FailingHandler(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
-            assert record.exc_info is not None and record.exc_info[1] is not None
-            errors.append(record.exc_info[1])
+            assert record.exc_info is None and record.getMessage()
             with (blocked_log / "service.log").open("a", encoding="utf-8"):
                 pass
 
@@ -593,12 +601,11 @@ async def test_file_access_log_failure_preserves_original_result_and_retry(
     blocked_log = case.root / "blocked-file-access-log"
     blocked_log.write_bytes(b"keep obstruction")
     original = FileNotFoundError(errno.ENOENT, f"private-strerror: {target}", str(target))
-    errors: list[BaseException] = []
+    errors = file_case.diagnostics
 
     class FailingHandler(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
-            assert record.exc_info is not None and record.exc_info[1] is not None
-            errors.append(record.exc_info[1])
+            assert record.exc_info is None and record.getMessage()
             with (blocked_log / "service.log").open("a", encoding="utf-8"):
                 pass
 
@@ -717,8 +724,8 @@ async def test_real_native_file_failure_keeps_target_reason_and_same_request_ret
     detail = body["message"] if fault == "permission" else body["detail"]
     assert body["request_id"] == failed.headers["X-Request-ID"] == headers["X-Request-ID"]
     if native_control_sink is None:
-        original, = [record.exc_info[1] for record in caplog.records if record.exc_info
-                     and isinstance(record.exc_info[1], OSError) and record.exc_info[1].filename == str(target)]
+        original, = [error for error in case.diagnostics if isinstance(error, OSError) and error.filename == str(target)]
+        assert type(original).__name__ in caplog.text
     else:
         original, = native_control_sink.errors
         assert "diagnostic_sink_error=NotADirectoryError" in detail
@@ -765,8 +772,7 @@ async def test_real_listing_cannot_publish_a_reference_damaged_after_constructio
     assert body["request_id"] == failed.headers["X-Request-ID"] == "req-file-publication"
     assert "PydanticSerializationError" in body["message"]
     assert native not in failed.text and "file-publication" not in body["message"]
-    assert any(record.exc_info and type(record.exc_info[1]).__name__ == "PydanticSerializationError"
-               for record in caplog.records)
+    assert "PydanticSerializationError" in caplog.text and all(record.exc_info is None for record in caplog.records)
     assert file_rows(case) == before
     restored = await case.client.get("/api/v1/workspace/files", params={"path": case.listing["path"]})
     assert restored.status_code == 200 and restored.json()["data"] == case.listing
@@ -789,7 +795,7 @@ async def test_file_relocation_route_preserves_inode_and_publishes_both_director
     moved_uri = root_uri + "/target/renamed"
     source_inode = folder.stat().st_ino
 
-    async def change(kind, source, directory, name=None):
+    async def change(kind, source, directory, name=None, version=None):
         listing = (await case.client.get("/api/v1/workspace/files", params={"path": directory})).json()["data"]
         operation_id = "op_" + uuid4().hex
         query = {"path": directory}
@@ -797,6 +803,8 @@ async def test_file_relocation_route_preserves_inode_and_publishes_both_director
             "directory_key": listing["directory_key"], "client_operation_id": operation_id, "client_sequence": 1,
             "expected_directory_revision": listing["directory_revision"],
         }}
+        if version:
+            body["expected_source_version"] = version
         route = "/api/v1/workspace/files/relocations"
         accepted = await case.client.post(route, params=query, json=body)
         assert accepted.status_code == 202, accepted.text
@@ -824,7 +832,63 @@ async def test_file_relocation_route_preserves_inode_and_publishes_both_director
     renamed = destination / "renamed"
     assert renamed.stat().st_ino == source_inode
     assert (renamed / "content.txt").read_text(encoding="utf-8") == "original"
+    # 整组撤销的预检和真正的逆操作共用发布时的原件身份。
+    version = moved["items"][0]["published_version"]
+    preview = "/api/v1/workspace/files/placements/preview"
+    undo = {"kind": "move", "source_path": moved_uri, "directory_path": root_uri,
+            "name": "original", "expected_source_version": version}
+    folder.mkdir()
+    occupied = await case.client.post(preview, json={"items": [undo]})
+    assert occupied.json()["data"]["items"][0]["conflict"] == "directory", occupied.text
+    folder.rmdir()
+    assert (await case.client.post(preview, json={"items": [undo]})).json()["data"]["items"][0]["source_version"] == version
+    await change("move", moved_uri, root_uri, "original", version)
+    assert folder.stat().st_ino == source_inode
+    await change("move", original_uri, root_uri + "/target", "renamed")
+    (renamed / "changed.txt").touch()
+    assert (await case.client.post(preview, json={"items": [undo]})).status_code == 409
     deleted = await change("delete", moved_uri, root_uri + "/target")
     assert deleted["items"][0]["path"] == moved_uri
     assert not renamed.exists()
     assert deleted["snapshots"][0]["items"] == []
+
+
+async def test_file_placement_freezes_names_and_versions(file_case):
+    case = file_case
+    root = case.listing["path"]
+    preview = "/api/v1/workspace/files/placements/preview"
+    second = case.directory / "other.txt"
+    second.write_text("second", encoding="utf-8")
+    items = [{"kind": "copy", "source_path": f"{root}/{name}", "directory_path": root, "name": "seed.txt"}
+             for name in ("seed.txt", "other.txt")]
+    response = await case.client.post(preview, json={"items": items})
+    assert response.status_code == 200, response.text
+    first, other = response.json()["data"]["items"]
+    assert first["conflict"] == other["conflict"] == "file"
+    assert [first["available_name"], other["available_name"]] == ["seed (2).txt", "seed (3).txt"]
+    batch = await case.client.post(preview, json={"items": [dict(item, name="new") for item in items]})
+    assert [item["conflict"] for item in batch.json()["data"]["items"]] == [None, "batch"]
+    assert (await case.client.post(preview, json={"items": items * 51})).status_code == 422
+    second.write_text("changed", encoding="utf-8")
+
+    async def copy(item):
+        listing = (await case.client.get("/api/v1/workspace/files", params={"path": root})).json()["data"]
+        return await case.client.post("/api/v1/workspace/files/copy", params={"path": root}, json={
+            "source_path": item["source_path"], "name": item["available_name"], "expected_source_version": item["source_version"],
+            "intent": {"directory_key": listing["directory_key"], "client_operation_id": "op_" + uuid4().hex,
+                       "client_sequence": 1, "expected_directory_revision": listing["directory_revision"]},
+        })
+
+    assert (await copy(other)).status_code == 409
+    occupied = case.directory / first["available_name"]
+    occupied.write_bytes(b"taken")
+    assert (await copy(first)).status_code == 409
+    assert occupied.read_bytes() == b"taken"
+    occupied.unlink()
+    accepted = await copy(first)
+    assert accepted.status_code == 202, accepted.text
+    async with asyncio.timeout(5):
+        while not occupied.exists():
+            await asyncio.sleep(0.01)
+    assert occupied.read_bytes() == (case.directory / "seed.txt").read_bytes()
+    assert not (case.directory / other["available_name"]).exists()

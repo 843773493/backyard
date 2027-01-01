@@ -1,3 +1,4 @@
+import { observationFailure } from '../../../web/src/api/stream/realtime.js';
 import { HttpRequestError } from '../../../web/src/api/http.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import {
@@ -79,9 +80,15 @@ export class WorkspaceMcpCatalog {
       },
     }).catch(error => {
       if (!controller.signal.aborted) {
-        this.observation = undefined;
-        this.operationsObserved = false; this.snapshot = { ...this.snapshot, error }; this.changed();
+        // changed 会同步重算订阅需求。保留已停止的观察，直到显式刷新成功或视图重新打开。
+        controller.abort();
+        this.operationsObserved = false;
         this.baseline?.reject(error); this.baseline = undefined;
+        if (observationFailure(error).category === 'denied') {
+          ++this.generation;
+          this.snapshot = { operations: [], error };
+        } else this.snapshot = { ...this.snapshot, error };
+        this.changed();
       }
     });
   }
@@ -106,7 +113,7 @@ export class WorkspaceMcpCatalog {
   get isBusy(): boolean { return this.busy; }
 
   readForSearch(): Promise<void> {
-    if (!this.observation || this.snapshot.error) return this.refresh();
+    if (!this.observation || this.observation.signal.aborted || this.snapshot.error) return this.refresh();
     if (this.operationsObserved) return Promise.resolve();
     this.baseline ??= Promise.withResolvers<void>();
     return this.baseline.promise;
@@ -130,6 +137,7 @@ export class WorkspaceMcpCatalog {
         getMcpCatalog(0, this.target, { refresh, signal: this.controller.signal }), listMcpOperations(0, this.target, this.controller.signal),
       ]);
       if (generation !== this.generation || this.controller.signal.aborted) return;
+      if (refresh && this.observation?.signal.aborted) this.observation = undefined;
       this.snapshot = { catalog, operations, actionError: this.snapshot.actionError };
       this.changed();
     } catch (error) {

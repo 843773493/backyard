@@ -31,7 +31,6 @@ from app.services.infrastructure.config.state import (
     prepare_config_for_persistence,
     restore_environment_secret_references,
 )
-from configs.inheritance.values import thaw
 from configs.network import ExplicitProxy, NetworkSettings
 
 if TYPE_CHECKING:
@@ -371,13 +370,20 @@ class ConfigPublicMixin:
 
     async def resolve_workspace_proxy_routes(self, *, snapshot: ConfigSnapshot | None = None) -> ProxyRoutes:
         """当前或指定候选的默认出口；实际网络只交给原消费者创建和释放。"""
-        graph = (snapshot if snapshot is not None else self._require_snapshot()).graph
-        network = thaw(graph.resolve_scope().settings["network"])
-        credentials = await self.prepare_llm_credentials([{"network": network}])
-        proxy = NetworkSettings.model_validate(network).proxy
-        password = (credentials[proxy.auth.password.removeprefix("secret:")].value.get_secret_value()
-                    if isinstance(proxy, ExplicitProxy) and proxy.auth is not None else None)
-        return ProxyRoutes.from_configuration(proxy, environment=graph.proxy_environment, password=password)
+        return await self._proxy_routes(snapshot if snapshot is not None else self._require_snapshot(), "workspace")
+
+    async def resolve_web_tool_routes(self, tool: str, profile: str | None) -> tuple[str, ProxyRoutes]:
+        snapshot = self.get_active_snapshot()
+        selected = snapshot.select_tool_network(tool, profile)
+        return selected, await self._proxy_routes(snapshot, selected)
+
+    async def _proxy_routes(self, snapshot: ConfigSnapshot, selected: str) -> ProxyRoutes:
+        proxy = snapshot.tool_proxies[selected]
+        password = None
+        if isinstance(proxy, ExplicitProxy) and proxy.auth is not None:
+            credentials = await self.prepare_llm_credentials([{"network": {"proxy": proxy.model_dump()}}])
+            password = credentials[proxy.auth.password.removeprefix("secret:")].value.get_secret_value()
+        return ProxyRoutes.from_configuration(proxy, environment=snapshot.graph.proxy_environment, password=password)
 
     def development_test_tools_enabled(self) -> bool:
         config = self.get_snapshot().read_only

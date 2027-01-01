@@ -347,3 +347,84 @@ button.files-tree-item:hover {
 .files-tree-item.muted {
   padding-left: 18px;
 }
+
+:is(.session-resource-row.current-session, .files-tree-row.active):not([data-selected]) {
+  background: transparent;
+  box-shadow: inset 3px 0 var(--bkyd-focus-border);
+  color: inherit;
+}
+
+:is(.session-resource-row, button.files-tree-row)[data-selected] {
+  background: var(--bkyd-active-selection-background);
+  color: var(--bkyd-active-selection-foreground);
+}
+
+:is(.session-resource-row, .files-tree-row)[data-focused]:focus-within {
+  outline: 1px solid var(--bkyd-focus-border);
+  outline-offset: -1px;
+}
+
+.tree-selection-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.tree-drag-count {
+  position: fixed;
+  inset: 0 auto auto 0;
+  z-index: 1;
+  pointer-events: none;
+  min-width: 24px;
+  height: 24px;
+  line-height: 24px;
+  text-align: center;
+  font-weight: 600;
+  border-radius: 12px;
+  background: var(--bkyd-button-background);
+  color: var(--bkyd-button-foreground);
+}
+
+.tree-name-input {
+  flex: 1;
+  min-width: 0;
+  color: var(--bkyd-error-foreground);
+}
+
+.tree-name-input input {
+  box-sizing: border-box;
+  width: 100%;
+  background: var(--bkyd-input-background);
+  color: var(--bkyd-input-foreground);
+  border: 1px solid var(--bkyd-focus-border);
+}
+
+.files-tree-row[data-tree-drop] {
+  outline: 1px solid var(--bkyd-focus-border);
+  outline-offset: -1px;
+  background: var(--bkyd-hover-background);
+}
+.files-tree-row[data-cut] .file-label { text-decoration: underline dashed; }
+.tree-file-results {
+  min-inline-size: 0;
+  max-block-size: 12em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding-inline: 6px;
+  font-size: var(--bkyd-font-size-small);
+  color: var(--bkyd-text-primary);
+}
+.tree-file-results summary { cursor: pointer; }
+
+.files-compact-chain, .files-compact-chain > span {
+  display: flex;
+  align-items: center;
+  min-inline-size: 0;
+  color: var(--bkyd-text-muted);
+}
+.files-compact-chain .files-tree-row {
+  padding-inline-end: 2px;
+  inline-size: auto;
+}

@@ -140,7 +140,10 @@ try {
   };
 
   const scenario = process.env.BACKYARD_ACTIVITY_SCENARIO;
-  if (scenario === "defaults") {
+  if (scenario === "network") {
+    const { verifyToolNetwork } = await import('./tool_network.mjs');
+    await verifyToolNetwork({ page, send, evidence, command, owner, sourceRead, extension, checkThemes, artifact });
+  } else if (scenario === "defaults") {
     for (const [scope, identity, value] of [
       ["gateway", "/logging/runtime/pretty", false],
       ["workspace", "/logging/llm_requests/retention/max_records", 3],

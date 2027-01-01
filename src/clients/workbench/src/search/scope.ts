@@ -5,12 +5,12 @@ import { isEqual, isEqualOrParent } from '../../upstream/src/vs/base/common/reso
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import { IWorkspaceContextService, IWorkspaceFolderData, IWorkspaceFoldersChangeEvent, IWorkspaceFoldersWillChangeEvent, Workspace, WorkspaceFolder, WorkbenchMode, WorkbenchState } from '../../upstream/src/vs/platform/workspace/common/workspace.js';
 import type { IFolderQuery } from '../../upstream/src/vs/workbench/services/search/common/search.js';
-import { gatewayWorkspaceKey, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
-import { workspaceFileSource, workspaceFileUri } from '../workspace/workspaceFiles.js';
+import { gatewayWorkspaceKey, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
+import { workspaceFileConnection, workspaceFileSource, workspaceFileUri } from '../workspace/workspaceFiles.js';
 
 export interface SearchScope {
   version: 1;
-  workspaces: readonly (WorkspaceOwner & { rootUri: string; label: string })[];
+  workspaces: readonly (WorkspaceRouteOwner & { rootUri: string; folderUri?: string; label: string })[];
 }
 
 /** 仅投影这次搜索的目录，不改变整个 Workbench 的虚拟工作区或存储身份。 */
@@ -36,7 +36,7 @@ export class SearchWorkspaceContext implements IWorkspaceContextService {
   private project(scope: SearchScope): Workspace {
     if (scope.version !== 1) throw new Error(t('quickAccess.search.unsupportedScopeVersion'));
     const folders = scope.workspaces.map((target, index) => {
-      const uri = workspaceFileUri(target, target.rootUri, target.rootUri);
+      const uri = workspaceFileUri(target, target.folderUri ?? target.rootUri, target.rootUri);
       return new WorkspaceFolder({ uri, name: target.label, index }, { name: target.label, path: uri.path });
     });
     return new Workspace(JSON.stringify(folders.map(folder => folder.uri.toString())), folders, true, null, () => false);
@@ -93,7 +93,7 @@ export function scopeQueryOptions<T extends { extraFileResources?: URI[]; change
 export function assertSearchFolders(context: IWorkspaceContextService, folders: readonly IFolderQuery[]): void {
   if (!(context instanceof SearchWorkspaceContext)) return;
   if (folders.some(folder => !context.scope.workspaces.some(target => isEqualOrParent(folder.folder,
-    workspaceFileUri(target, target.rootUri, target.rootUri))))) throw new Error(t('quickAccess.search.folderOutsideScope'));
+    workspaceFileUri(target, target.folderUri ?? target.rootUri, target.rootUri))))) throw new Error(t('quickAccess.search.folderOutsideScope'));
 }
 
 export function scopedSearch(context: IWorkspaceContextService): boolean { return context instanceof SearchWorkspaceContext; }
@@ -109,8 +109,9 @@ export function scopeFromQuery(query: { folderQueries: readonly IFolderQuery[] }
   for (const folder of query.folderQueries) {
     const source = workspaceFileSource(folder.folder);
     const target = { gatewayId: source.gatewayId, workspaceId: source.workspaceId, rootUri: source.root,
-      label: folder.folderName ?? source.workspaceId };
-    targets.set(JSON.stringify([gatewayWorkspaceKey(target), target.rootUri]), target);
+      ...(source.path === source.root ? {} : { folderUri: source.path }),
+      gatewayConnectionId: workspaceFileConnection(source, folder.folder), label: folder.folderName ?? source.workspaceId };
+    targets.set(JSON.stringify([gatewayWorkspaceKey(target), target.rootUri, source.path]), target);
   }
   return { version: 1, workspaces: [...targets.values()] };
 }

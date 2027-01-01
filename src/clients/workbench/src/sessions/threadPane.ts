@@ -175,7 +175,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
     this.root.dataset.threadId = input.owner.threadId; this.root.dataset.sessionId = input.owner.sessionId;
     this.root.dataset.workspaceId = input.owner.workspaceId;
     this.conversation = new ThreadEditorSurface(this.root, input, this.editorService, this.isVisible(), request => showFileTreeMenu(request, input.owner,
-      this.menus, this.editorService, this.editorGroupService, this.instantiationService, this.group), this.notifications, this.commands, workspaces, this.instantiationService, this.group.id,
+      this.menus, this.editorService, this.editorGroupService, this.instantiationService, this.group, { pane: this, target: this.threadTarget }), this.notifications, this.commands, workspaces, this.instantiationService, this.group.id,
       (anchor, browse) => this.chooseThread(input, anchor, browse), this.onSelectionChange, options?.backyardSession, presentation, viewState.disclosures, viewState.processAnchors);
     this.applyLocation({ ...options, viewState });
   }

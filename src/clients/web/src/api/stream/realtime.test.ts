@@ -710,6 +710,7 @@ test('稳定窗口从订阅建立后计时，响应头前等待不能重置预�
   }, controller.signal).catch((error: unknown) => { outcome = error; });
   await flushMicrotasks();
   for (const [attempt, delay] of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, undefined].entries()) {
+    await flushMicrotasks();
     jest.advanceTimersByTime(31_000);
     await flushMicrotasks();
     if (attempt < 6) {
@@ -1035,6 +1036,37 @@ test('管理目录结束只保留已确认的本机只读订阅，显式撤权�
   }
 });
 
+test('已握手的独立订阅在原连接登记被替换时立即结束，不向同名新登记续订', async () => {
+  const port = 49419, lifetime = new AbortController(), reader = new AbortController();
+  const target = { gateway_id: 'target', gateway_connection_id: 'selected', workspace_id: 'workspace' };
+  const mirror = observeConnectionDirectory(port, () => {}, lifetime.signal);
+  const publish = (sequence: number, registration_id: string) => mirror.publish({
+    instance_id: 'entry', sequence, revision: sequence, local_gateway_id: 'local',
+    items: [{ ...target, registration_id, connection_kind: 'remote_gateway', name: 'selected',
+      status: 'connected', generation: sequence, attempt: 0, actions: [] }],
+  });
+  let opened = 0;
+  backend(() => new Response(new ReadableStream()));
+  publish(1, 'original');
+  const result = consumeRealtimeSubscription(port, () => ({ path: '/events', headers: workspaceHeader(target) }),
+    { signal: reader.signal, events: {}, onConnected: () => { opened++; } }).catch(error => error);
+  try {
+    await until(() => opened === 1);
+    publish(2, 'original');
+    await flushMicrotasks();
+    publish(3, 'replacement');
+    await flushMicrotasks();
+    expect(await Promise.race([result, Promise.resolve(null)])).toBeInstanceOf(Error);
+    expect((await result).message).toContain('目标或授权已变化');
+    expect(opened).toBe(1);
+  } finally {
+    reader.abort();
+    lifetime.abort();
+    await result;
+    invalidateGatewayToken(port);
+  }
+});
+
 test('共享观察取凭据时断线，同一登记的隧道恢复只发送一次', async () => {
   const port = 49404, lifetime = new AbortController(), credential = Promise.withResolvers<Response>();
   const view = new AbortController();
@@ -1351,4 +1383,84 @@ test('入口确认等待后归还握手名额，恢复按原订阅身份重新�
     first.abort();
     await Promise.all(work);
   }
+});
+
+test("父连接等待超过稳定窗口，上一代迟到的失败不重置也不扣单项最后一次预算", async () => {
+  jest.useFakeTimers();
+  const lifetime = new AbortController();
+  backend(() => new Response(new ReadableStream()));
+  const healthy = consumeRealtimeSubscription(49402, () => ({ path: "/healthy" }), { events: {}, signal: lifetime.signal, idleTimeoutMs: 150_000 });
+  await flushMicrotasks();
+  const url = String(RealtimeTestSocket.sockets[0]!.url);
+  let sentCount = 0, failure: unknown;
+  let stale = false;
+  const oldReader = Promise.withResolvers<void>();
+  const busy = runWithRealtimeReconnect(async (mark, sent) => {
+    if (sentCount === 6 && !stale) {
+      stale = true;
+      await oldReader.promise;
+      throw new RealtimeDisconnectedError("旧握手失效");
+    }
+    sent();
+    sentCount++;
+    mark();
+    throw new RealtimeDisconnectedError("单项断开");
+  }, lifetime.signal, { url }).catch(error => { failure = error; });
+  try {
+    await flushMicrotasks();
+    for (const delay of [1000, 2000, 4000, 8000, 16000]) {
+      jest.advanceTimersByTime(delay);
+      await flushMicrotasks();
+    }
+    expect(sentCount).toBe(6);
+    RealtimeTestSocket.sockets[0]!.close();
+    await flushMicrotasks();
+    jest.advanceTimersByTime(1000);
+    await flushMicrotasks();
+    expect(stale).toBe(true);
+    RealtimeTestSocket.sockets[1]!.close();
+    await flushMicrotasks();
+    jest.advanceTimersByTime(31_000);
+    await flushMicrotasks();
+    expect(sentCount).toBe(6);
+    oldReader.resolve();
+    await flushMicrotasks();
+    expect(sentCount).toBe(7);
+    expect(failure).toBeInstanceOf(RealtimeConnectionExhaustedError);
+  } finally { oldReader.resolve(); lifetime.abort(); await Promise.all([busy, healthy]); }
+});
+
+test("执行观察停止后控制和队列共享唤醒，只收到控制帧仍待确认队列", async () => {
+  const workspace = gatewayWorkspaceKey({ gatewayId: "gateway-test", workspaceId: "00000000-0000-4000-8000-000000000001" });
+  const a = new AbortController(), b = new AbortController();
+  let requests = 0, emit!: (event: string, data: unknown) => void;
+  backend(() => {
+    if (++requests === 1) return Response.json({ detail: "已停止" }, { status: 500 });
+    return new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      emit = (event, data) => controller.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event, id: null, data }) + "\n"));
+    } }), { headers: { "Content-Type": "application/x-ndjson" } });
+  });
+  const issues: (import("./realtime").ObservationFailure | undefined)[] = [];
+  const seen: string[] = [];
+  const observe = (signal: AbortSignal) => observeThreadExecution(49962, workspace, "session", "thread", {
+    control: () => seen.push("control"), pending: () => seen.push("pending"), failure: issue => issues.push(issue),
+  }, signal);
+  const first = observe(a.signal), second = observe(b.signal);
+  try {
+    await until(() => issues.length === 2);
+    expect(issues[0]).toBe(issues[1]);
+    const retry = issues[0]!.retry!;
+    retry(); retry(); a.abort();
+    await until(() => requests === 2);
+    const owner = { session_id: "session", thread_id: "thread" };
+    emit("control", { ...owner, state: "running", job_id: "job", turn_id: "turn", execution_id: "exec", advancement_paused: false, can_resume: false });
+    await until(() => seen.length === 1);
+    expect(issues.at(-1)?.recovering).toBe(true);
+    emit("pending", { ...owner, active_job_id: "job", requests: [], snapshot_version: 1 });
+    await until(() => seen.length === 2);
+    expect(issues.at(-1)).toBeUndefined();
+    retry();
+    expect(requests).toBe(2);
+    expect(seen).toEqual(["control", "pending"]);
+  } finally { a.abort(); b.abort(); await Promise.all([first, second]); }
 });

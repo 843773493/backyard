@@ -19,7 +19,7 @@
 - 会话 Goal 控制器只把 `hooks/persistentTasks/useTaskGoal` 的后端镜像投影至 AppState；读写、版本处理与恢复共用该 hook，不另建 Goal 轮询或 Trace 同步源。
 - 执行队列快照确认归 `useSessionExecutionSnapshot`，在初始化、重新订阅和可见性恢复时读取，与 Goal 生命周期解耦。
 - 会话生命周期动作与运行动作的聚合编排。
-- 会话消息流订阅与后台会话活动对账。
+- 会话消息流订阅与后台会话活动对账。主视图和内嵌历史共用 `observeTranscript`，执行控制和队列共用 `observeThreadExecution`。同一目标的不同连接分别观察。停止时由原订阅发出 `ObservationFailure` 和可用的恢复动作，编辑器通过 `threadSyncReporter` 按来源更新。业务读取只结清本来源的问题。测试首帧前失败、两视图同时重试并关闭一端、撤权，以及错过终态后历史交接。
 - 一页最多观察 16 个不同的 Thread，分屏和内联视图先复用同一观察。按每份投影 2 MiB 和乱序帧 256 KiB 估算，活动观察合计至多 36 MiB，不含已交接历史、传输和 DOM。超额增量撤销续点，重取的快照仍超限就报告该范围的错误，不循环重试。
 - 主、子 Thread 与团队目录由 `useSessionDirectory.ts` 按实际路由、Session 和查询共享可见观察与有界闲置快照。目录事件先于快照，按同代连续水位补读。`useChildThreadLoader.ts` 首次打开先展示普通目录首屏，沿续点读完才按首屏水位核实期间变更并保留快照。过期续点重新核实，刷新中保留旧列表与选择。单条报告、团队成员精确查询和归档页保持独立。
 - 会话资源列表的装载、刷新和失效。

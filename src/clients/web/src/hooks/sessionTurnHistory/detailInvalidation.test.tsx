@@ -446,6 +446,10 @@ describe("useSessionTurnHistory detail invalidation", () => {
         }
         if (path === `/api/v1/sessions/${SESSION_ID}/history`) {
           detailCalls += 1;
+          if (JSON.parse(String(args[1]?.body)).direction === "tail") {
+            detailCalls--;
+            return emptyHistoryPageResponse("initial", 1);
+          }
           if (detailCalls < 3) {
             return Response.json(
               { detail: "rollout Turn 不存在: ['job_latest']" },
@@ -482,7 +486,8 @@ describe("useSessionTurnHistory detail invalidation", () => {
     let renderer: ReactTestRenderer;
     await act(async () => {
       renderer = create(<Harness />);
-      await wait(500);
+      await wait(30);
+      await history!.loadTurnDetails(["job_latest"], "terminal-turn:job_latest", true);
     });
 
     expect(detailCalls).toBe(3);

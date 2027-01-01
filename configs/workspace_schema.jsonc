@@ -179,6 +179,40 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "network": {
+          "title": "工具网络",
+          "description": "web_search 网页搜索、fetch_webpage 网页抓取和 openBrowserPage 浏览器的默认网络出口与可选代理。Shell 继承终端环境。",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "profiles": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$",
+                "not": { "enum": ["workspace", "direct", "environment", "native"] }
+              },
+              "additionalProperties": {
+                "type": "object",
+                "x-merge": "replace",
+                "additionalProperties": false,
+                "required": ["label", "config_ref"],
+                "properties": {
+                  "label": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S" },
+                  "config_ref": { "type": "string", "minLength": 1, "not": { "pattern": "^context:provider/" } }
+                }
+              }
+            },
+            "defaults": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "web_search": { "type": "string", "minLength": 1 },
+                "fetch_webpage": { "type": "string", "minLength": 1 },
+                "openBrowserPage": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        },
         "policy_defaults": {
           "$ref": "#/$defs/toolPolicyPatch"
         },
@@ -2766,6 +2800,18 @@
     },
     {
       "pattern": "/network/**",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/tooling/network",
+      "policy": "next_job",
+      "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/tooling/network/**",
       "policy": "next_job",
       "activation_scope": "next_job",
       "identity_key": null

@@ -6,6 +6,7 @@ import ChatTurn from "./ChatTurn";
 import { TurnActivitySummary } from "./TurnActivitySummary";
 import { chatTurnProps, conversation } from "./chatTurnTestFixtures";
 import { TranscriptTestView } from "../../../tests/fixtures/transcriptView";
+import { conversationGroups, executionGroups } from "../../../state/timeline/chatResponseGroups";
 import { mergeConversation } from "../../../state/conversations/conversationMerge";
 import type { TurnResponseItem } from "../../../types/backend";
 import { readProcessPage } from "../transcriptHistoryReading";
@@ -23,6 +24,28 @@ function processButton(renderer: ReactTestRenderer) {
   })!;
 }
 async function click(button: ReactTestInstance) { await act(async () => button.props.onClick()); }
+
+test("同一轮的定位和展示共用一次成员投影，补读新成员只重建对应范围", () => {
+  let reads = 0;
+  const members = Array.from({ length: 1024 }, (_, i) => ({
+    ...reasoning(String(i), i), get text() { reads++; return "已读正文"; },
+  }));
+  const turn = { ...conversation("done"), responseItems: members };
+  const report = { parts: members };
+  const grouped = conversationGroups(turn);
+  const internal = executionGroups(report);
+  const firstReads = reads;
+  expect(firstReads).toBeGreaterThanOrEqual(members.length);
+  for (let index = 0; index < 60; index++) {
+    expect(conversationGroups(turn)).toBe(grouped);
+    expect(executionGroups(report)).toBe(internal);
+  }
+  expect(reads).toBe(firstReads);
+  const next = { ...turn, responseItems: [reasoning("new", 1024)] };
+  expect(conversationGroups(next)).not.toBe(grouped);
+  expect(executionGroups(report)).toBe(internal);
+  expect(reads).toBe(firstReads);
+});
 
 describe("ChatTurn 历史的三层过程", () => {
   test("根输入不可用时不复用旧气泡和重放动作，仍能看见原回答", () => {
@@ -219,6 +242,27 @@ describe("ChatTurn 历史的三层过程", () => {
     await act(async () => renderer.update(render()));
     expect(JSON.stringify(renderer.toJSON())).not.toContain("迟到的正文");
     renderer.unmount();
+  });
+
+  test("旧绑定断线的轮廓失败不阻止新绑定读取，同版本失败不会重试循环", async () => {
+    const requests: number[] = [];
+    const render = (revision: number) => <TranscriptTestView>
+      <TurnActivitySummary conversation={{ ...conversation("running"), activityOutline: undefined, sourceViewId: "view", sourceViewRevision: revision,
+        turnId: "turn", turnStatus: "running", activityStats: { item_count: 3, duration_ms: null, awaitingOutline: true } }}
+        groups={[]} showRawDetails={false} onLoadTurnDetails={async () => {
+          requests.push(revision);
+          if (revision === 1) throw new Error("旧绑定断线");
+        }} />
+    </TranscriptTestView>;
+    let renderer!: ReactTestRenderer;
+    await act(async () => { renderer = create(render(1)); });
+    try {
+      await act(async () => renderer.update(render(1)));
+      expect(requests).toEqual([1]);
+      await act(async () => renderer.update(render(2)));
+      expect(requests).toEqual([1, 2]);
+      expect(JSON.stringify(renderer.toJSON())).not.toContain("旧绑定断线");
+    } finally { act(() => renderer.unmount()); }
   });
 
   test("轻量历史补齐轮廓后合计思考正文和摘要，工具组保留原顺序", async () => {

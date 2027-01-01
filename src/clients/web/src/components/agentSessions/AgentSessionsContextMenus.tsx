@@ -6,6 +6,8 @@ import TooltipButton from "../overlays/TooltipButton";
 import { errorMessage, isErrorReported } from "../../utils/errorMessage";
 
 export interface SessionContextMenu {
+  sort?: () => void;
+  organize?: () => void;
   sessionId: string;
   workspaceId: string;
   title: string;
@@ -15,6 +17,7 @@ export interface SessionContextMenu {
 }
 
 export interface WorkspaceContextMenu {
+  sort?: () => void;
   workspaceId: string;
   gatewayConnectionId?: string;
   name: string;
@@ -30,6 +33,7 @@ export interface WorkspaceContextMenu {
 
 interface AgentSessionsContextMenusProps {
   sessionMenu: SessionContextMenu | null;
+  markRead?: (workspace: string, ids: string[]) => void;
   workspaceMenu: WorkspaceContextMenu | null;
   onArchiveSession?: (workspaceId: string, sessionId: string) => Promise<void>;
   onOpenArchivedSessions?: (workspaceId: string, gatewayConnectionId?: string) => void;
@@ -66,7 +70,7 @@ interface AgentSessionsContextMenusProps {
 }
 
 export default function AgentSessionsContextMenus({
-  sessionMenu,
+  sessionMenu, markRead,
   workspaceMenu,
   onCloseSessionMenu,
   onArchiveSession, onOpenArchivedSessions,
@@ -198,6 +202,18 @@ export default function AgentSessionsContextMenus({
             <span className="codicon codicon-new-folder agent-sessions-menu-item-icon" aria-hidden="true" />
             <span className="agent-sessions-menu-item-label">{t('navigation.folder.newSessionFolder')}</span>
           </button>
+          {markRead && <button type="button" role="menuitem" onClick={() => {
+            onCloseSessionMenu(); markRead(sessionMenu.workspaceId, [sessionMenu.sessionId]);
+          }}><span className="codicon codicon-check agent-sessions-menu-item-icon" aria-hidden="true" />
+            <span className="agent-sessions-menu-item-label">{t("tree.read")}</span></button>}
+          {sessionMenu.sort && <button type="button" role="menuitem" onClick={() => {
+            onCloseSessionMenu(); sessionMenu.sort?.();
+          }}><span className="codicon codicon-sort-precedence agent-sessions-menu-item-icon" aria-hidden="true" />
+            <span className="agent-sessions-menu-item-label">{t("tree.sortChildren")}</span></button>}
+          {sessionMenu.organize && <button type="button" role="menuitem" onClick={() => {
+            onCloseSessionMenu(); sessionMenu.organize?.();
+          }}><span className="codicon codicon-list-selection agent-sessions-menu-item-icon" aria-hidden="true" />
+            <span className="agent-sessions-menu-item-label">{t("tree.organize")}</span></button>}
           {copyUriItem(sessionMenu)}
           <button
             type="button"
@@ -305,6 +321,10 @@ export default function AgentSessionsContextMenus({
             <span className="codicon codicon-archive agent-sessions-menu-item-icon" aria-hidden="true" />
             <span className="agent-sessions-menu-item-label">{t('thread.archive.sessions')}</span>
           </button> : null}
+          {workspaceMenu.sort && <button type="button" role="menuitem" disabled={workspaceMenu.status !== "ready"} onClick={() => {
+            onCloseWorkspaceMenu(); workspaceMenu.sort?.();
+          }}><span className="codicon codicon-sort-precedence agent-sessions-menu-item-icon" aria-hidden="true" />
+            <span className="agent-sessions-menu-item-label">{t("tree.sortRoot")}</span></button>}
           {workspaceMenu.isDefault || (workspaceMenu.canSetDefault && onSetDefaultWorkspace) ? (
             <TooltipButton
               type="button"

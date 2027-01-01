@@ -1,3 +1,4 @@
+import { contextNetworkOptions } from "./browserNetwork.js";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -43,7 +44,7 @@ async function stopDisplay(display) {
   }
 }
 
-export async function launchPersistentWindow(profile) {
+export async function launchPersistentWindow(profile, network) {
   if (process.platform !== "linux") {
     throw Object.assign(new Error("持久浏览器完整窗口目前仅支持 Linux 目标"), {
       code: "browser_window_requires_linux",
@@ -103,9 +104,9 @@ export async function launchPersistentWindow(profile) {
     }
     const options = browserLaunchOptions();
     const context = await chromium.launchPersistentContext(profile, {
-      ...options, headless: false, viewport: null,
+      ...options, ...(network?.mode === "explicit" && contextNetworkOptions(network)), headless: false, viewport: null,
       ignoreDefaultArgs: ["--enable-automation", "--disable-extensions", "--password-store=basic", "--use-mock-keychain"],
-      args: [...options.args, "--password-store=gnome-libsecret", "--window-position=0,0", "--window-size=1280,800"],
+      args: [...options.args, ...(network?.mode === "direct" ? ["--no-proxy-server"] : []), "--password-store=gnome-libsecret", "--window-position=0,0", "--window-size=1280,800"],
       env: { ...process.env, DISPLAY: `:${number}`, XAUTHORITY: authority },
     });
     return {

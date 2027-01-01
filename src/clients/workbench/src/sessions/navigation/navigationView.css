@@ -31,9 +31,9 @@
 .archive-workspace-select:is(:focus-visible, [aria-expanded="true"]) { outline: 1px solid var(--vscode-focusBorder); }
 .archive-session-row { display: flex; align-items: center; gap: 2px; padding: 0 5px 0 8px; }
 .archive-session-row:hover, .archive-session-row:focus-within { background: var(--bkyd-hover-background); }
-.archive-session-row > button:first-child { flex: 1; min-width: 0; justify-content: flex-start; }
-.archive-session-row > button:first-child { border: 0; background: transparent; padding: 2px; min-height: 23px; }
-.archive-session-row > button:first-child > small { color: var(--bkyd-text-muted); max-width: 45%; }
+.archive-session-row > button.button-with-icon { flex: 1; min-width: 0; justify-content: flex-start; }
+.archive-session-row > button.button-with-icon { border: 0; background: transparent; padding: 2px; min-height: 23px; }
+.archive-session-row > button.button-with-icon > small { color: var(--bkyd-text-muted); max-width: 45%; }
 
 /* 保留侧栏的壁纸，只在需要连续阅读的结果区域降低背景亮度变化。 */
 .native-session-navigation .session-resource-explorer > .navigation-root > li,

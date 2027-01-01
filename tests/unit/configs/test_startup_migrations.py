@@ -137,6 +137,10 @@ def test_startup_previews_legacy_task_action_without_changing_source(tmp_path: P
 
 
 def _restore_v15_catalog_shape(source: sqlite3.Connection) -> None:
+    source.execute("DROP INDEX idx_nodes_position")
+    source.execute("ALTER TABLE nodes DROP COLUMN sibling_position")
+    source.execute("ALTER TABLE nodes DROP COLUMN manual_children")
+    source.execute("ALTER TABLE catalog_metadata DROP COLUMN manual_children")
     source.execute("DROP INDEX idx_workspace_copy_capture_owner")
     source.execute("DROP TABLE workspace_copy_entries")
     source.execute("DROP TABLE workspace_copy_operations")
@@ -305,6 +309,10 @@ def test_initialize_upgrades_session_archive_and_resumes_publication(
     assert {Path(asset["path"]): Path(asset["before"]).read_bytes() for asset in record["assets"]} == originals
     with closing(SessionCatalogStore(catalog, workspace / ".bkyd/sessions", read_only=True)) as store:
         node = store.get_node(session_id)
+        assert node.sibling_position is None
+        with store.read_transaction() as connection:
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 18
+            assert connection.execute("SELECT manual_children FROM catalog_metadata").fetchone()[0] == 0
         assert (node.display_name, node.main_thread_id, node.archived_at) == ("旧会话", thread_id, None)
     with closing(SessionControlStore(control)) as store:
         assert store.get_main_thread()["thread_id"] == thread_id

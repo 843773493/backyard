@@ -38,6 +38,7 @@ timeline/
 ## 规范
 
 - 纯函数优先，输入输出显式，非法输入必须抛出明确错误或按既定边界收敛。
+- 新增协议 Item 时在 `timelineTypes.responsePresentation` 声明展示角色和节点位置。主会话和内嵌会话用 `conversationGroups`，内部执行用 `executionGroups`，定位、分组计数与图片引用沿同一批成员派生。至少验证实时转历史、折叠再展开及搜索命中，涉及工具时再验跨页、逆序和同 ID 不同请求。用 `turnPresentation` 和 `liveActivitySummary` 判断标题及计时资格，模型单次失败不能代替整轮终态。
 - `TimelineItem` 是跨展示组件的共享契约，新增字段必须同步 `components/chat/` 的消费点与测试。
 - 展示投影与实时流投影保持单一分工，不得在两条链路内联复制对方的归一逻辑。
 - `transcriptNodes.ts` 定义稳定来源、展示部位及原阅读记录。Item 键不存父链、行索引或运行阶段；偏移只在同一节点内解释。临时流键只能在当前视图保位；能否持久保存需由聊天行投影验证，不由键格式授予。

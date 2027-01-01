@@ -13,7 +13,7 @@ import { applyMessageStreamProjection } from "../../../state/conversations";
 import type { MessageStreamState } from "../../../state/messageStream";
 import { conversationRequestUsage } from "../../../state/tokenUsage";
 import { conversationFromTurn } from "../../../state/conversations/turnProjection";
-import { buildRenderGroups, responseItemsForConversation } from "../../../state/timeline/chatResponseGroups";
+import { conversationGroups } from "../../../state/timeline/chatResponseGroups";
 import UserMessageContent from "../../chat/turn/UserMessageContent";
 import MessageSkillSnapshots from "../../chat/turn/MessageSkillSnapshots";
 import { nodeAttributes, type ReadingAnchor } from "../../../state/timeline/transcriptNodes";
@@ -58,7 +58,7 @@ const ChildTurn = memo(function ChildTurn({ turn, conversation, threadId, onFork
   conversation: ConversationView;
   loadDetails: LoadTurnDetails; media: Conversation["media"];
 }) {
-  const groups = buildRenderGroups(responseItemsForConversation(conversation), conversation);
+  const groups = conversationGroups(conversation);
   const sourceSnapshot = { sourceViewId: turn.source_view_id, sourceViewRevision: turn.source_view_revision };
   return (
     <ChatItemOwnerContext.Provider value={{ sessionId: turn.session_id, threadId }}><article className="child-thread-turn chat-turn" data-turn-id={turn.turn_id} data-conversation-id={turn.turn_id} data-root-logical-item-ordinal={turn.root_logical_item_ordinal}>
@@ -84,7 +84,7 @@ const ChildTurn = memo(function ChildTurn({ turn, conversation, threadId, onFork
 });
 
 const ChildConversationTimeline = memo(function ChildConversationTimeline({
-  page, threadId, loading, onFork, scopeKey, retainBodies, onError, loadDetails, report, media, stream,
+  page, threadId, loading, onFork, scopeKey, retainBodies, onError, loadDetails, report, media, streams,
 }: {
   page: ChildThreadHistoryPage | null;
   threadId: string;
@@ -96,13 +96,13 @@ const ChildConversationTimeline = memo(function ChildConversationTimeline({
   loadDetails: LoadTurnDetails;
   report: boolean;
   media: Conversation["media"];
-  stream?: MessageStreamState;
+  streams?: Map<string, MessageStreamState>;
 }) {
   const {transcriptView} = useTranscriptView(scopeKey);
   const history = useMemo(() => (page?.items ?? []).map(turn => conversationFromTurn(turn, threadId)), [page, threadId]);
-  const items = useMemo(() => chatTranscriptItems(stream
-    ? applyMessageStreamProjection(history, new Map([[stream.turnStreamId, stream]]), stream.sessionCacheKey)
-    : history, page?.internal_executions ?? [], true), [history, page, stream]);
+  const items = useMemo(() => chatTranscriptItems(streams?.size
+    ? applyMessageStreamProjection(history, streams, streams.values().next().value!.sessionCacheKey)
+    : history, page?.internal_executions ?? [], true), [history, page, streams]);
   const rendered = useCallback(() => {}, []);
   const { itemsRendered } = useTurnBodyWindow({ items, scopeKey,
     retain: (turnIds, items) => { void retainBodies(turnIds, items).catch(onError); }, onRendered: rendered });
@@ -186,7 +186,11 @@ export default function ChildThreadConversation({ thread, conversation, onFork }
     <section className="child-thread-conversation" aria-busy={snapshot.loading} aria-label={t("child.conversationAria", thread.title ?? thread.thread_id)} data-thread-id={thread.thread_id}>
       <div className="child-thread-conversation-header">
         <strong><TooltipText tooltip={thread.title ?? t("child.conversation")}>{thread.title ?? t("child.conversation")}</TooltipText></strong>
-        {snapshot.error && <PanelFeedback summary={failureSummary(snapshot.error)} message={snapshot.error} />}
+        {conversation.streamFailure && <PanelFeedback summary={t("thread.sync.title", t("thread.sync.transcript"))}
+          message={conversation.streamFailure.message} diagnostic={conversation.streamFailure.diagnostic}
+          retry={conversation.streamFailure.retry} retrying={conversation.streamFailure.recovering} />}
+        {snapshot.error && <PanelFeedback summary={failureSummary(snapshot.error)} message={snapshot.error}
+          retry={snapshot.view === "report" ? conversation.openReport : conversation.refresh} />}
         <button type="button" onClick={conversation.close} aria-label={t("child.closeAria")}>{t("child.close")}</button>
       </div>
       <div className="child-thread-conversation-actions">
@@ -205,7 +209,7 @@ export default function ChildThreadConversation({ thread, conversation, onFork }
       <ChatItemOwnerContext.Provider value={conversation.owner}>
         <TranscriptProcessRetentionContext.Provider value={visible ? conversation.retainProcess : null}>
           <ChildConversationTimeline page={page} threadId={thread.thread_id} loading={snapshot.loading} onFork={fork}
-            media={conversation.media} stream={conversation.stream}
+            media={conversation.media} streams={conversation.streams}
             report={snapshot.view === "report"}
             scopeKey={JSON.stringify([conversation.owner, snapshot.view])} retainBodies={conversation.retainExecutionBodies}
             loadDetails={conversation.loadProcessDetails}

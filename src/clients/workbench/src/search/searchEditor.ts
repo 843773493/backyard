@@ -88,7 +88,8 @@ export class ScopedSearchEditor extends SearchEditor {
           const current = await gateway.resolveWorkspaceTarget(target, controller.signal);
           if (current.starting) await waitForWorkspaceStartup(current, controller.signal, performance.now() + LIFECYCLE_REQUEST_TIMEOUT_MS);
           else if (current.status !== 'ready') throw new Error(t('quickAccess.editor.workspaceUnavailable', current.name, current.status));
-          return { ...target, label: current.name };
+          const folder = target.folderUri && decodeURIComponent(target.folderUri.slice(target.rootUri.length + 1));
+          return { ...target, label: folder ? `${current.name} › ${folder}` : current.name };
         }));
         if (generation !== this.scopeGeneration) return;
         resolved = { ...scope, workspaces };

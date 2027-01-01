@@ -131,6 +131,7 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "WorkspaceFileWatchRequest", "WorkspaceFileListDTO", "WorkspaceFileContentDTO", "WorkspaceDirectoryRevisionDTO",
         "WorkspaceFileUpdateRequest", "WorkspaceFileCreateRequest", "WorkspaceFilePasteRequest",
         "WorkspaceFileCopyRequest", "WorkspaceFileRelocationRequest",
+        "WorkspaceFilePlacementRequest", "WorkspaceFilePlacementPreview",
         "WorkspaceFileOperationReceiptDTO", "WorkspaceFileOperationStatusDTO",
         "WorkspaceFileRevealDTO", "FileTreeShortcutRequest", "SessionFileTreeSettingsDTO",
         "TextMutationRequest", "TextMutationTransferDTO",

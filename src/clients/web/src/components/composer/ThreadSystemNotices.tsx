@@ -1,5 +1,5 @@
 import CopyButton from '../feedback/CopyButton.js';
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { formatNumber, t } from "../../../../shared/core/i18n/index.js";
 import { failureDetails, failureSummary } from "../../../../shared/core/failurePresentation";
 import type { ThreadSystemNotice } from "../../state/threadStatus";
@@ -25,6 +25,7 @@ function contextBudget(notice: ThreadSystemNotice) {
 }
 
 export function noticeTitle(notice: ThreadSystemNotice) {
+  if (notice.title) return notice.title;
   if (notice.kind === "feedback") return notice.message;
   const budget = contextBudget(notice);
   return t(typeof budget?.input_tokens === "number" && typeof budget.input_budget_tokens === "number"
@@ -49,15 +50,15 @@ function NoticeMessage({ notice }: { notice: ThreadSystemNotice }) {
   const summary = notice.message ? failureSummary(notice.message) : t("chat.status.noDetails");
   const reason = notice.message ? failureDetails(notice.message, notice.details) : undefined;
   const jobReference = notice.jobId ? `job_id: ${notice.jobId}` : "";
-  const details = [reason, jobReference].filter(Boolean).join("\n");
-  const copyText = [reason ?? (notice.message ? summary : undefined), jobReference].filter(Boolean).join("\n");
+  const details = [reason, notice.diagnostic, jobReference].filter(Boolean).join("\n");
+  const copyText = [reason ?? (notice.message ? summary : undefined), notice.diagnostic, jobReference].filter(Boolean).join("\n");
   return <>
     <p {...menu}>{summary}</p>
     {details ? <NoticeErrorDetails key={copyText} text={details} copyText={copyText} /> : null}
   </>;
 }
 
-export function ThreadSystemNotices({ notices, onDismiss, historicalId, onLocate, onPickModel, onInspectContext, onRefreshExecution, retryExecution, sharedReadOnly }: {
+export function ThreadSystemNotices({ notices, onDismiss, historicalId, onLocate, onPickModel, onInspectContext, retryExecution, sharedReadOnly }: {
   notices: readonly ThreadSystemNotice[];
   onDismiss: (id: string) => void;
   historicalId?: string;
@@ -65,12 +66,16 @@ export function ThreadSystemNotices({ notices, onDismiss, historicalId, onLocate
   onLocate?: (location: TranscriptNodeKey) => void;
   onPickModel?: (anchor: HTMLButtonElement) => void;
   onInspectContext?: () => void;
-  onRefreshExecution?: () => void;
   retryExecution?: { noticeId: string; run: () => Promise<void> };
 }) {
   const dismissLabel = t("child.dismiss");
   const [confirmRetry, setConfirmRetry] = useState<string>();
   const retry = retryExecution?.noticeId === confirmRetry ? retryExecution : undefined;
+  const currentRetry = useRef(retry);
+  useLayoutEffect(() => {
+    currentRetry.current = retry;
+    return () => { currentRetry.current = undefined; };
+  }, [retry]);
   if (confirmRetry && (!retry || !notices.some(notice => notice.id === confirmRetry))) setConfirmRetry(undefined);
   return <><ul className="thread-system-notices">
     {notices.map(notice => {
@@ -79,7 +84,7 @@ export function ThreadSystemNotices({ notices, onDismiss, historicalId, onLocate
       const available = budget?.input_budget_tokens;
       const hasBudget = typeof input === "number" && typeof available === "number";
       const location = notice.location;
-      const refresh = notice.onRetry ?? (notice.kind === "execution-control" ? onRefreshExecution : undefined);
+      const refresh = notice.onRetry;
       const canRetry = retryExecution?.noticeId === notice.id;
       return <li key={notice.sharedId ?? notice.id} className={`thread-system-notice${notice.kind === "feedback" ? "" : " needs-attention"}`}>
         <div className="thread-system-notice-heading">
@@ -119,5 +124,8 @@ export function ThreadSystemNotices({ notices, onDismiss, historicalId, onLocate
     })}
   </ul>
   {retry ? <WarmActionDialog open title={t("chat.status.retryTurn")} description={t("chat.turn.rewindWarning")}
-    confirmText={t("chat.turn.retry")} onClose={() => setConfirmRetry(undefined)} onConfirm={retry.run} /> : null}</>;
+    confirmText={t("chat.turn.retry")} onClose={() => setConfirmRetry(undefined)} onConfirm={async () => {
+      const latest = currentRetry.current;
+      if (latest?.noticeId === retry.noticeId) await latest.run();
+    }} /> : null}</>;
 }

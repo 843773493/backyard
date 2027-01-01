@@ -212,10 +212,12 @@ def _jsonc_domain_diagnostic(
         )
         scope = graph.resolve_scope()
         workspace = cast(dict[str, ConfigValue], scope.settings["workspace"])
-        models = service.resolve_configured_models(graph, workspace)
+        models = service.prepare_workspace_connections(graph, workspace)
         ordered = list(dict.fromkeys([node.location.path for node in scope.chain] + list(graph.dependencies)))
         effective_result.update(valid=True, digest=config_revision({
             "settings": thaw(scope.settings), "model_settings": {key: thaw(node.settings) for key, node in models.items()},
+            "tool_network": {key: thaw(graph.resolve_tool_network(key).settings["network"])
+                             for key in workspace.get("tooling", {}).get("network", {}).get("profiles", {})},
         }))
     except (
         OSError,

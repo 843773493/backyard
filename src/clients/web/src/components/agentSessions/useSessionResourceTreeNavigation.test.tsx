@@ -32,7 +32,6 @@ function createHarness(options: {
   explorer: Partial<SessionResourceExplorerController>;
   handleError: (prefix: string, error: unknown) => void;
   onSetWorkspaceParent?: (workspaceId: string, parentWorkspaceId: string | null) => Promise<void>;
-  onRefreshWorkspaceSessions?: (workspaceId: string) => Promise<void>;
   onStatusChange?: (message: string) => void;
   onSelectSession?: (workspaceId: string, sessionId: string) => void | Promise<void>;
 }): { renderer: ReactTestRenderer; handle: HarnessHandle } {
@@ -40,11 +39,11 @@ function createHarness(options: {
   function Harness(): React.ReactNode {
     handle.navigation = useSessionResourceTreeNavigation({
       canStillMove: options.canStillMove ?? (() => true),
-      explorer: options.explorer as SessionResourceExplorerController,
+      selectedSources: item => [item],
+      explorer: { branches: new Map(), ...options.explorer } as SessionResourceExplorerController,
       navigationNodes: options.navigationNodes,
       handleError: options.handleError,
       onSetWorkspaceParent: options.onSetWorkspaceParent ?? (async () => undefined),
-      onRefreshWorkspaceSessions: options.onRefreshWorkspaceSessions ?? (async () => undefined),
       onStatusChange: options.onStatusChange ?? (() => undefined),
       onSelectSession: options.onSelectSession ?? (() => undefined),
     });
@@ -60,19 +59,31 @@ function createHarness(options: {
 interface FakeDragEvent {
   currentTarget: { getBoundingClientRect: () => { top: number; height: number } };
   clientY: number;
-  dataTransfer: { effectAllowed: string; dropEffect: string; setData: (k: string, v: string) => void };
+  dataTransfer: { effectAllowed: string; dropEffect: string; readonly types: string[]; getData: (k: string) => string; setData: (k: string, v: string) => void };
   stopPropagation: () => void;
   preventDefault: () => void;
 }
 
+function drop(handle: HarnessHandle, target: Parameters<HarnessHandle["navigation"]["handleDrop"]>[1]) {
+  const event = dragEvent(20);
+  handle.navigation.handleDragOver(event as never, target);
+  handle.navigation.handleDrop(event as never, target);
+}
+
+const store: Record<string, string> = {};
+const dragDocument = { defaultView: { clearTimeout }, addEventListener() {} };
 function dragEvent(clientY = 0): FakeDragEvent {
-  const store: Record<string, string> = {};
+  const element = {
+    getBoundingClientRect: () => ({ top: 0, height: 40 }), isConnected: true, contains: (hit: object) => hit === element,
+    ownerDocument: dragDocument, getRootNode: () => ({ elementFromPoint: () => element }),
+  };
   return {
-    currentTarget: { getBoundingClientRect: () => ({ top: 0, height: 40 }) },
+    currentTarget: element,
     clientY,
     dataTransfer: {
       effectAllowed: "none",
       dropEffect: "none",
+      get types() { return Object.keys(store); }, getData: key => store[key],
       setData: (key, value) => { store[key] = value; },
     },
     stopPropagation: () => undefined,
@@ -88,7 +99,7 @@ describe("导航树剪切粘贴", () => {
     const { handle, renderer } = createHarness({
       navigationNodes: [],
       canStillMove: () => current,
-      explorer: { moveCatalogNode: async (...args) => { moves.push(args); } },
+      explorer: { placeCatalogNodes: async (...args) => { moves.push(args); } },
       handleError: (_, error) => errors.push(errorMessage(error)),
     });
     const source = { kind: "session" as const, nodeId: "same", sessionId: "same", workspaceId: "A", parentNodeId: null };
@@ -117,7 +128,7 @@ describe("导航树剪切粘贴", () => {
       paste(key("v"));
       paste(key("v"));
     });
-    expect(moves).toEqual([["A", "same", "parent", null]]);
+    expect(moves).toEqual([["A", [source], "parent", undefined, undefined]]);
     expect(row("A", "same")["data-cut"]).toBeUndefined();
     act(() => renderer.unmount());
   });
@@ -176,12 +187,12 @@ describe("useSessionResourceTreeNavigation 拖拽状态机", () => {
         kind: "session",
         nodeId: "cnode_1",
         sessionId: "ses_1",
-        workspaceId: "gw_1",
+        workspaceId: JSON.stringify(["gw", "ws"]),
         parentNodeId: null,
       });
     });
     expect(handle.navigation.dragItem?.nodeId).toBe("cnode_1");
-    expect(event.dataTransfer.effectAllowed).toBe("move");
+    expect(event.dataTransfer.effectAllowed).toBe("copyMove");
     expect(event.dataTransfer.setData).toBeDefined();
     act(() => handle.navigation.clearDrag());
     expect(handle.navigation.dragItem).toBeNull();
@@ -199,12 +210,12 @@ describe("useSessionResourceTreeNavigation 拖拽状态机", () => {
         kind: "session",
         nodeId: "cnode_1",
         sessionId: "ses_1",
-        workspaceId: "gw_1",
+        workspaceId: JSON.stringify(["gw", "ws"]),
         parentNodeId: null,
       });
     });
     act(() => {
-      handle.navigation.handleDrop(dragEvent() as never, {
+      drop(handle, {
         kind: "session",
         nodeId: "cnode_2",
         sessionId: "ses_2",
@@ -255,13 +266,13 @@ describe("useSessionResourceTreeNavigation 拖放提交", () => {
       handle.navigation.startDrag(dragEvent() as never, {
         kind: "workspace",
         nodeId: "ws_node",
-        workspaceId: "gw_1",
+        workspaceId: JSON.stringify(["gw", "ws"]),
         parentWorkspaceId: "gw_parent",
         parentNodeId: "folder",
       });
     });
     await act(async () => {
-      handle.navigation.handleDrop(dragEvent() as never, { kind: "navigation_root" });
+      drop(handle, { kind: "navigation_root" });
       await flushDrop();
     });
     expect(placements).toEqual([
@@ -296,13 +307,13 @@ describe("useSessionResourceTreeNavigation 拖放提交", () => {
       handle.navigation.startDrag(dragEvent() as never, {
         kind: "workspace",
         nodeId: "ws_node",
-        workspaceId: "gw_1",
+        workspaceId: JSON.stringify(["gw", "ws"]),
         parentWorkspaceId: "gw_parent",
         parentNodeId: null,
       });
     });
     await act(async () => {
-      handle.navigation.handleDrop(dragEvent() as never, { kind: "navigation_root" });
+      drop(handle, { kind: "navigation_root" });
       await flushDrop();
     });
     expect(errors).toEqual([
@@ -329,13 +340,13 @@ describe("useSessionResourceTreeNavigation 拖放提交", () => {
       handle.navigation.startDrag(dragEvent() as never, {
         kind: "workspace",
         nodeId: "ws_node",
-        workspaceId: "gw_1",
+        workspaceId: JSON.stringify(["gw", "ws"]),
         parentWorkspaceId: "gw_parent",
         parentNodeId: "folder",
       });
     });
     await act(async () => {
-      handle.navigation.handleDrop(dragEvent() as never, { kind: "navigation_root" });
+      drop(handle, { kind: "navigation_root" });
       await flushDrop();
     });
     expect(placements).toEqual([
@@ -344,20 +355,18 @@ describe("useSessionResourceTreeNavigation 拖放提交", () => {
     ]);
   });
 
-  test("会话拖到同一工作区内的会话时提交目录移动并刷新工作区会话", async () => {
+  test("会话拖到同一工作区内的会话只提交一次目录移动", async () => {
     const moveCalls: unknown[][] = [];
-    const refreshed: string[] = [];
     const statuses: string[] = [];
     const { handle } = createHarness({
       navigationNodes: [],
       explorer: {
-        moveCatalogNode: async (...args: unknown[]) => {
+        placeCatalogNodes: async (...args: unknown[]) => {
           moveCalls.push(args);
           return undefined as never;
         },
       },
       handleError: () => undefined,
-      onRefreshWorkspaceSessions: async (workspaceId) => { refreshed.push(workspaceId); },
       onStatusChange: (message) => statuses.push(message),
     });
     act(() => {
@@ -365,21 +374,20 @@ describe("useSessionResourceTreeNavigation 拖放提交", () => {
         kind: "session",
         nodeId: "cnode_1",
         sessionId: "ses_1",
-        workspaceId: "gw_1",
+        workspaceId: JSON.stringify(["gw", "ws"]),
         parentNodeId: null,
       });
     });
     await act(async () => {
-      handle.navigation.handleDrop(dragEvent() as never, {
+      drop(handle, {
         kind: "session",
         nodeId: "cnode_2",
         sessionId: "ses_2",
-        workspaceId: "gw_1",
+        workspaceId: JSON.stringify(["gw", "ws"]),
       });
       await flushDrop();
     });
-    expect(moveCalls).toEqual([["gw_1", "cnode_1", "cnode_2", null]]);
-    expect(refreshed).toEqual(["gw_1"]);
+    expect(moveCalls).toEqual([[JSON.stringify(["gw", "ws"]), [expect.objectContaining({ nodeId: "cnode_1" })], "cnode_2", undefined, undefined]]);
     expect(statuses).toEqual(["会话移动已保存本地待同步变更，等待提交"]);
   });
 
@@ -389,7 +397,7 @@ describe("useSessionResourceTreeNavigation 拖放提交", () => {
     const { handle } = createHarness({
       navigationNodes: [],
       explorer: {
-        moveCatalogNode: async (...args: unknown[]) => {
+        placeCatalogNodes: async (...args: unknown[]) => {
           moveCalls.push(args);
           return undefined as never;
         },
@@ -403,15 +411,15 @@ describe("useSessionResourceTreeNavigation 拖放提交", () => {
         kind: "session",
         nodeId: "cnode_child",
         sessionId: "ses_child",
-        workspaceId: "gw_1",
+        workspaceId: JSON.stringify(["gw", "ws"]),
         parentNodeId: "cnode_target",
       });
     });
     await act(async () => {
-      handle.navigation.handleDrop(dragEvent() as never, {
+      drop(handle, {
         kind: "session_folder",
         nodeId: "cnode_target",
-        workspaceId: "gw_1",
+        workspaceId: JSON.stringify(["gw", "ws"]),
       });
       await flushDrop();
     });
@@ -425,7 +433,7 @@ describe("useSessionResourceTreeNavigation 拖放提交", () => {
     const { handle } = createHarness({
       navigationNodes: [],
       explorer: {
-        moveCatalogNode: async () => {
+        placeCatalogNodes: async () => {
           moveCalls += 1;
           await new Promise((resolve) => setTimeout(resolve, 5));
           return undefined as never;
@@ -439,23 +447,23 @@ describe("useSessionResourceTreeNavigation 拖放提交", () => {
         kind: "session",
         nodeId: "cnode_1",
         sessionId: "ses_1",
-        workspaceId: "gw_1",
+        workspaceId: JSON.stringify(["gw", "ws"]),
         parentNodeId: null,
       });
     });
     await act(async () => {
       // 重复 drop 事件：同步连发两次，第二次不得再发一次移动请求
-      handle.navigation.handleDrop(dragEvent() as never, {
+      drop(handle, {
         kind: "session",
         nodeId: "cnode_2",
         sessionId: "ses_2",
-        workspaceId: "gw_1",
+        workspaceId: JSON.stringify(["gw", "ws"]),
       });
-      handle.navigation.handleDrop(dragEvent() as never, {
+      drop(handle, {
         kind: "session",
         nodeId: "cnode_2",
         sessionId: "ses_2",
-        workspaceId: "gw_1",
+        workspaceId: JSON.stringify(["gw", "ws"]),
       });
       await new Promise((resolve) => setTimeout(resolve, 30));
     });
@@ -463,46 +471,40 @@ describe("useSessionResourceTreeNavigation 拖放提交", () => {
     expect(statuses).toEqual(["会话移动已保存本地待同步变更，等待提交"]);
   });
 
-  test("目录移动成功但跟随刷新失败时报告刷新失败而不是整次拖放失败", async () => {
+  test("目录移动被拒绝只报告一次原操作失败", async () => {
     const errors: Array<{ prefix: string; message: string }> = [];
     const statuses: string[] = [];
     const { handle } = createHarness({
       navigationNodes: [],
       explorer: {
-        moveCatalogNode: async () => undefined as never,
+        placeCatalogNodes: async () => { throw new Error("目录版本冲突"); },
       },
       handleError: (prefix, error) => errors.push({
         prefix,
         message: errorMessage(error),
       }),
       onStatusChange: (message) => statuses.push(message),
-      onRefreshWorkspaceSessions: async () => {
-        throw new Error("刷新会话列表失败");
-      },
     });
     act(() => {
       handle.navigation.startDrag(dragEvent() as never, {
         kind: "session",
         nodeId: "cnode_1",
         sessionId: "ses_1",
-        workspaceId: "gw_1",
+        workspaceId: JSON.stringify(["gw", "ws"]),
         parentNodeId: null,
       });
     });
     await act(async () => {
-      handle.navigation.handleDrop(dragEvent() as never, {
+      drop(handle, {
         kind: "session",
         nodeId: "cnode_2",
         sessionId: "ses_2",
-        workspaceId: "gw_1",
+        workspaceId: JSON.stringify(["gw", "ws"]),
       });
       await flushDrop();
     });
-    // 移动已成功：状态仍须报告已移动，失败只归因到跟随刷新这一步
-    expect(statuses).toEqual(["会话移动已保存本地待同步变更，等待提交"]);
-    expect(errors).toEqual([
-      { prefix: "移动后刷新工作区会话列表失败", message: "刷新会话列表失败" },
-    ]);
+    expect(statuses).toEqual([]);
+    expect(errors).toEqual([{ prefix: "拖放失败", message: "目录版本冲突" }]);
   });
 });
 
@@ -531,7 +533,7 @@ describe("useSessionResourceTreeNavigation 拖拽悬停判定", () => {
       handleError: (prefix) => errors.push(prefix),
     });
     act(() => {
-      handle.navigation.handleDrop(dragEvent() as never, { kind: "navigation_root" });
+      drop(handle, { kind: "navigation_root" });
     });
     expect(errors).toEqual([]);
     expect(handle.navigation.dragItem).toBeNull();
@@ -547,7 +549,7 @@ describe("useSessionResourceTreeNavigation 拖拽悬停判定", () => {
       handle.navigation.startDrag(dragEvent() as never, {
         kind: "workspace",
         nodeId: "ws_node",
-        workspaceId: "gw_1",
+        workspaceId: JSON.stringify(["gw", "ws"]),
         parentWorkspaceId: null,
         parentNodeId: null,
       });
@@ -574,7 +576,7 @@ describe("useSessionResourceTreeNavigation 拖拽悬停判定", () => {
       handle.navigation.startDrag(dragEvent() as never, {
         kind: "workspace",
         nodeId: "ws_node",
-        workspaceId: "gw_1",
+        workspaceId: JSON.stringify(["gw", "ws"]),
         parentWorkspaceId: null,
         parentNodeId: null,
       });
@@ -585,7 +587,7 @@ describe("useSessionResourceTreeNavigation 拖拽悬停判定", () => {
         kind: "session",
         nodeId: "cnode_1",
         sessionId: "ses_1",
-        workspaceId: "gw_1",
+        workspaceId: JSON.stringify(["gw", "ws"]),
       });
     });
     expect(event.dataTransfer.dropEffect).toBe("none");
@@ -605,7 +607,7 @@ describe("useSessionResourceTreeNavigation 打开会话", () => {
     });
     try {
       await act(async () => {
-        handle.navigation.openSessionNode("gw_1", "ses_1", "gw_1:ses_1");
+        handle.navigation.openSessionNode(JSON.stringify(["gw", "ws"]), "ses_1", "gw_1:ses_1");
       });
       expect(errors).toEqual([failure]);
       expect(handle.navigation.openingSession).toBeNull();
@@ -619,7 +621,7 @@ describe("useSessionResourceTreeNavigation 打开会话", () => {
       handleError: () => undefined,
     });
     await act(async () => {
-      handle.navigation.openSessionNode("gw_1", "ses_1", "gw_1:ses_1");
+      handle.navigation.openSessionNode(JSON.stringify(["gw", "ws"]), "ses_1", "gw_1:ses_1");
       await Promise.resolve();
       await Promise.resolve();
     });

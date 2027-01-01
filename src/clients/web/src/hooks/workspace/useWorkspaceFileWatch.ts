@@ -47,6 +47,10 @@ export function useWorkspaceFileWatch({
     if (!watchPaths.length) return;
     const controller = new AbortController();
     const unregisterObservation = registerWorkspaceObservation(workspaceId, controller);
+    // 目录提交通知可能先于同次操作的完整回执。合并短时间内的版本，
+    // 让原目录缓存先采用回执快照；连续写入也不会延后首批的核对。
+    const revisions = new Map<string, WorkspaceFileStreamBatch["directories"][number]>();
+    let flush: ReturnType<typeof setTimeout> | undefined;
     const handleBatch = (batch: WorkspaceFileStreamBatch) => {
       if (controller.signal.aborted) return;
       if (batch.overflow) {
@@ -55,6 +59,19 @@ export function useWorkspaceFileWatch({
         return;
       }
       if (batch.invalidated_roots.length) handlers.current.onOverflow(batch.invalidated_roots);
+      if (!batch.changes.length && batch.directories.length && batch.directories.every(item => item.exists)) {
+        for (const item of batch.directories) {
+          const path = item.directory_key.path;
+          if ((revisions.get(path)?.directory_revision ?? 0) < item.directory_revision) revisions.set(path, item);
+        }
+        flush ??= setTimeout(() => {
+          flush = undefined;
+          dispatchWorkspaceFileChanges(workspaceId, [], [...revisions.values()]);
+          revisions.clear();
+        }, 100);
+        return;
+      }
+      for (const item of batch.directories) revisions.delete(item.directory_key.path);
       dispatchWorkspaceFileChanges(workspaceId, batch.changes, batch.directories);
     };
 
@@ -90,6 +107,7 @@ export function useWorkspaceFileWatch({
       void connect(watchPaths.slice(start, start + 100));
     }
     return () => {
+      if (flush !== undefined) clearTimeout(flush);
       unregisterObservation();
       controller.abort();
     };

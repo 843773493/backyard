@@ -319,7 +319,8 @@ export function useTranscriptVirtualScroller({
       userScrollingRef.current = false;
       if (virtualIndexRef.current?.scopeKey !== scopeKey || anchorRef.current || previewRef.current) return;
       const position = captureViewport();
-      if (!olderRequestActiveRef.current && !newerRequestActiveRef.current) preserveViewport();
+      // 等待分页期间，已挂载正文的异步水合也可能改变锚点上方的高度。
+      preserveViewport();
       if (position) onViewStateChange?.(position, "scroll");
     };
     const handleScrollEnd = () => {

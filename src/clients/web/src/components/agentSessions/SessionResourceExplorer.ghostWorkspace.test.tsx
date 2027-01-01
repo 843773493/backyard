@@ -185,7 +185,6 @@ async function renderExplorer(options: {
         removingWorkspaceIds={new Set()}
         onActivateWorkspace={options.onActivateWorkspace ?? (async () => undefined)}
         onSetWorkspaceParent={async () => undefined}
-        onRefreshWorkspaceSessions={async () => undefined}
         onCreateCatalogSession={() => undefined}
         onSessionFolderDeleted={async () => undefined}
         catalogRefreshVersions={new Map()}

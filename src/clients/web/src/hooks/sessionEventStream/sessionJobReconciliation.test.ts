@@ -209,7 +209,7 @@ function appState(): AppState {
     currentGoalSyncVersion: 0,
     goalLoading: false,
     goalError: null,
-    sessionExecutionSyncError: null,
+    threadSyncIssues: {},
   };
 }
 

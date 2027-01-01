@@ -1348,6 +1348,13 @@ export declare type ConfigSourceDocumentDTO = Message<"backyard.workspace.v2.Con
    * @generated from field: repeated backyard.workspace.v2.ConfiguredModelDTO voice_models = 27;
    */
   voiceModels: ConfiguredModelDTO[];
+
+  /**
+   * 目标工作区当前可选的工具出口及能力，不含认证信息。
+   *
+   * @generated from field: google.protobuf.Struct tool_network = 28;
+   */
+  toolNetwork?: JsonObject | undefined;
 };
 
 /**
@@ -3171,6 +3178,11 @@ export declare type SessionCatalogNodeDTO = Message<"backyard.workspace.v2.Sessi
    * @generated from field: optional string archive_parent_path = 14;
    */
   archiveParentPath?: string | undefined;
+
+  /**
+   * @generated from field: optional int64 sibling_position = 15;
+   */
+  siblingPosition?: bigint | undefined;
 };
 
 /**
@@ -15741,6 +15753,21 @@ export declare type StaleTurnCursorErrorDTO = Message<"backyard.workspace.v2.Sta
    * @generated from field: string message = 5;
    */
   message: string;
+
+  /**
+   * @generated from field: optional string reason = 6;
+   */
+  reason?: string | undefined;
+
+  /**
+   * @generated from field: optional int64 cursor_history_view_revision = 7;
+   */
+  cursorHistoryViewRevision?: bigint | undefined;
+
+  /**
+   * @generated from field: optional int64 current_history_view_revision = 8;
+   */
+  currentHistoryViewRevision?: bigint | undefined;
 };
 
 /**
@@ -19464,6 +19491,105 @@ export declare type WorkspaceFileReferencesDTO = Message<"backyard.workspace.v2.
 export declare const WorkspaceFileReferencesDTOSchema: GenMessage<WorkspaceFileReferencesDTO>;
 
 /**
+ * @generated from message backyard.workspace.v2.WorkspaceFilePlacement
+ */
+export declare type WorkspaceFilePlacement = Message<"backyard.workspace.v2.WorkspaceFilePlacement"> & {
+  /**
+   * @generated from field: string source_path = 1;
+   */
+  sourcePath: string;
+
+  /**
+   * @generated from field: string directory_path = 2;
+   */
+  directoryPath: string;
+
+  /**
+   * @generated from field: string kind = 3;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: string name = 4;
+   */
+  name: string;
+
+  /**
+   * @generated from field: optional string expected_source_version = 5;
+   */
+  expectedSourceVersion?: string | undefined;
+};
+
+/**
+ * Describes the message backyard.workspace.v2.WorkspaceFilePlacement.
+ * Use `create(WorkspaceFilePlacementSchema)` to create a new message.
+ */
+export declare const WorkspaceFilePlacementSchema: GenMessage<WorkspaceFilePlacement>;
+
+/**
+ * @generated from message backyard.workspace.v2.WorkspaceFilePlacementRequest
+ */
+export declare type WorkspaceFilePlacementRequest = Message<"backyard.workspace.v2.WorkspaceFilePlacementRequest"> & {
+  /**
+   * @generated from field: repeated backyard.workspace.v2.WorkspaceFilePlacement items = 1;
+   */
+  items: WorkspaceFilePlacement[];
+};
+
+/**
+ * Describes the message backyard.workspace.v2.WorkspaceFilePlacementRequest.
+ * Use `create(WorkspaceFilePlacementRequestSchema)` to create a new message.
+ */
+export declare const WorkspaceFilePlacementRequestSchema: GenMessage<WorkspaceFilePlacementRequest>;
+
+/**
+ * @generated from message backyard.workspace.v2.WorkspaceFilePlacementResult
+ */
+export declare type WorkspaceFilePlacementResult = Message<"backyard.workspace.v2.WorkspaceFilePlacementResult"> & {
+  /**
+   * @generated from field: string source_path = 1;
+   */
+  sourcePath: string;
+
+  /**
+   * @generated from field: string source_version = 2;
+   */
+  sourceVersion: string;
+
+  /**
+   * @generated from field: optional string conflict = 3;
+   */
+  conflict?: string | undefined;
+
+  /**
+   * @generated from field: string available_name = 4;
+   */
+  availableName: string;
+};
+
+/**
+ * Describes the message backyard.workspace.v2.WorkspaceFilePlacementResult.
+ * Use `create(WorkspaceFilePlacementResultSchema)` to create a new message.
+ */
+export declare const WorkspaceFilePlacementResultSchema: GenMessage<WorkspaceFilePlacementResult>;
+
+/**
+ * @generated from message backyard.workspace.v2.WorkspaceFilePlacementPreview
+ */
+export declare type WorkspaceFilePlacementPreview = Message<"backyard.workspace.v2.WorkspaceFilePlacementPreview"> & {
+  /**
+   * @generated from field: repeated backyard.workspace.v2.WorkspaceFilePlacementResult items = 1;
+   */
+  items: WorkspaceFilePlacementResult[];
+};
+
+/**
+ * Describes the message backyard.workspace.v2.WorkspaceFilePlacementPreview.
+ * Use `create(WorkspaceFilePlacementPreviewSchema)` to create a new message.
+ */
+export declare const WorkspaceFilePlacementPreviewSchema: GenMessage<WorkspaceFilePlacementPreview>;
+
+/**
  * @generated from message backyard.workspace.v2.WorkspaceFileRelocationRequest
  */
 export declare type WorkspaceFileRelocationRequest = Message<"backyard.workspace.v2.WorkspaceFileRelocationRequest"> & {
@@ -19486,6 +19612,11 @@ export declare type WorkspaceFileRelocationRequest = Message<"backyard.workspace
    * @generated from field: optional string name = 4;
    */
   name?: string | undefined;
+
+  /**
+   * @generated from field: optional string expected_source_version = 5;
+   */
+  expectedSourceVersion?: string | undefined;
 };
 
 /**
@@ -19512,6 +19643,16 @@ export declare type WorkspaceFileCopyRequest = Message<"backyard.workspace.v2.Wo
    * @generated from field: backyard.workspace.v2.WorkspaceFileMutationIntentDTO intent = 3;
    */
   intent?: WorkspaceFileMutationIntentDTO | undefined;
+
+  /**
+   * @generated from field: optional string name = 4;
+   */
+  name?: string | undefined;
+
+  /**
+   * @generated from field: optional string expected_source_version = 5;
+   */
+  expectedSourceVersion?: string | undefined;
 };
 
 /**
@@ -19795,6 +19936,11 @@ export declare type WorkspaceFileOperationItemDTO = Message<"backyard.workspace.
    * @generated from field: optional string error = 4;
    */
   error?: string | undefined;
+
+  /**
+   * @generated from field: optional string published_version = 5;
+   */
+  publishedVersion?: string | undefined;
 };
 
 /**

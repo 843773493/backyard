@@ -1,3 +1,4 @@
+import { networkRevision } from "../resources/browserNetwork.js";
 import http from "node:http";
 import { open } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
@@ -91,7 +92,12 @@ function requestActor(request) {
   return actor || "user:http";
 }
 
-async function runHttpOperation(request, browser, action, callback, { visible = true, queued = true, target } = {}) {
+function runHttpOperation(request, ...args) {
+  const revision = normalizePathname(request).url.searchParams.get("network_revision");
+  return networkRevision.run(revision, executeHttpOperation, request, ...args);
+}
+
+async function executeHttpOperation(request, browser, action, callback, { visible = true, queued = true, target } = {}) {
   try {
     if (!["close", "delete"].includes(action)) {
       browser.assertPublicAccess();
@@ -222,14 +228,18 @@ export function createBrowserHttpServer({ plugin, manager, workspaceId, workspac
         return;
       }
 
-      if (request.method === "POST" && businessPath === "/api/browsers") {
+      if (request.method === "POST" && ["/api/browsers", "/api/browsers/network-v1"].includes(businessPath)) {
         const payload = await readJson(request);
+        if ((businessPath === "/api/browsers/network-v1") !== Boolean(payload.network)) {
+          throw new Error("浏览器创建入口与网络选择不符");
+        }
         const browser = await manager.create({
           workspaceId: payload.workspace_id,
           browserId: payload.browser_id,
           ownerRevision: payload.owner_revision,
           title: payload.title,
           persistent: payload.persistent === true,
+          network: payload.network,
           url: payload.url,
           viewport: payload.viewport,
           deviceProfile: payload.device_profile,
@@ -294,6 +304,7 @@ export function createBrowserHttpServer({ plugin, manager, workspaceId, workspac
         if (request.method === "POST" && action === "transport-grant") {
           const payload = await readJson(request);
           sendJson(response, 200, { data: manager.issueTransportGrant(browserId, {
+            networkRevision: url.searchParams.get("network_revision"),
             ownerRevision: payload.owner_revision,
           }) });
           return;

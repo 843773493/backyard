@@ -23,7 +23,7 @@ const workspaceId = JSON.stringify(["gw_origin", "ws", "connection"]);
 const uri = "backyard://gw_origin/workspace/ws/resources/session/";
 
 describe("会话「复制 URI → 粘贴移动」真实链路", () => {
-  test("粘贴会话 URI 时只把同工作区会话交给 assignSessionFolder", async () => {
+  test("粘贴会话 URI 时只把同工作区会话交给 moveCatalogNode", async () => {
     installClipboard();
     setClipboardText(uri + SESSION_ID);
 
@@ -36,7 +36,7 @@ describe("会话「复制 URI → 粘贴移动」真实链路", () => {
     await clickMenuButton(target.tree, "将剪贴板会话移动到此处");
 
     expect(target.errors).toEqual([]);
-    expect(target.assignSessionFolderCalls).toEqual([
+    expect(target.moveCatalogNodeCalls).toEqual([
       [workspaceId, SESSION_ID, TARGET_FOLDER_ID],
     ]);
     expect(target.statuses).toEqual([
@@ -96,7 +96,7 @@ describe("会话「复制 URI → 粘贴移动」真实链路", () => {
     const target = await renderFolderMenu({ workspaceId, folderId: TARGET_FOLDER_ID, parentNodeId: null, name: "目标" });
     errorTrees.push(target.tree);
     await clickMenuButton(target.tree, "将剪贴板会话移动到此处");
-    expect(target.assignSessionFolderCalls).toEqual([]);
+    expect(target.moveCatalogNodeCalls).toEqual([]);
     expect(target.errors[0]).toContain("同一 Gateway");
   });
 

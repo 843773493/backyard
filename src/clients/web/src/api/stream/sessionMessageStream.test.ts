@@ -276,9 +276,10 @@ describe("Thread 正文信封序号校验", () => {
   });
 });
 
-test.each(["current", "late-success", "late-failure", "disconnect"])("引用正文只按本轮实际水位交付 %s", async mode => {
-  const port = 49_890 + ["current", "late-success", "late-failure", "disconnect"].indexOf(mode);
-  if (mode === "disconnect") jest.useFakeTimers();
+const referenceModes = ["current", "late-success", "late-failure", "disconnect", "404", "410", "409", "denied", "lower", "gone"];
+test.each(referenceModes)("引用正文只按本轮实际水位交付 %s", async mode => {
+  const port = 49_890 + referenceModes.indexOf(mode);
+  if (mode === "disconnect" || mode === "gone") jest.useFakeTimers();
   let streams = 0;
   const { session_id, thread_id, turn_id, turn_stream_id } = messageEvent(1);
   const started = Promise.withResolvers<void>();
@@ -313,16 +314,32 @@ test.each(["current", "late-success", "late-failure", "disconnect"])("引用正�
   });
   await started.promise;
   if (mode === "disconnect") RealtimeTestSocket.sockets[0]!.close();
-  else if (mode !== "current") controller.abort();
+  else if (mode === "late-failure" || mode === "late-success") controller.abort();
+  if (["404", "409", "410", "denied", "gone"].includes(mode)) {
+    const status = mode === "denied" ? 403 : mode === "gone" ? 410 : Number(mode);
+    body.resolve(Response.json({ detail: mode === "gone" ? {code:"message_stream_epoch_gone",turn_stream_id} : "读取失败" }, {status}));
+    if (mode !== "gone") {
+      await expect(reading).rejects.toMatchObject({status});
+      expect(streams).toBe(1);
+      expect(received).toEqual([]);
+      return;
+    }
+  } else
   if (mode === "late-failure") body.reject(new Error("已取消的请求"));
   else body.resolve(Response.json({
     code: 0, request_id: "req_read", data: {
-      session_id, thread_id, turn_id, turn_stream_id, stream_epoch: "epoch", snapshot_seq: 5, stream_status: "open",
+      session_id, thread_id, turn_id, turn_stream_id, stream_epoch: "epoch", snapshot_seq: mode === "lower" ? 2 : 5, stream_status: "open",
       agent_loop_status: "running", current_attempt: 1, blocks: [], tool_executions: [],
       tool_calls: [], model_calls: [], activities: [], resource_refs: [], resumable: true,
     },
   }));
-  if (mode === "disconnect") {
+  if (mode === "lower") {
+    await expect(reading).rejects.toThrow("水位不一致");
+    expect(received).toEqual([]);
+    expect(streams).toBe(1);
+    return;
+  }
+  if (mode === "disconnect" || mode === "gone") {
     await flushMicrotasks(150);
     expect(received).toEqual([]);
     jest.advanceTimersByTime(1000);

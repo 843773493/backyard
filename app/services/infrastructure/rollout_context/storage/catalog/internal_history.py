@@ -55,9 +55,15 @@ _CANDIDATES_SQL = load_sql(
 _POINT_CANDIDATES_SQL = load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/point_candidates.sql",
 ).replace("{page_check}", _HISTORY_PAGE_CHECK)
+_CARRIER_FIELDS = load_sql(
+    "app.services.infrastructure.rollout_context.storage", "migrations/history/carrier_fields.sql",
+)
+_REPLACEMENTS_SQL = load_sql(
+    "app.services.infrastructure.rollout_context.storage", "migrations/history/content_carrier_replacements.sql",
+)
 _CARRIERS_SQL = load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/carriers.sql",
-).replace("{page_check}", _HISTORY_PAGE_CHECK) + load_sql("app.services.infrastructure.rollout_context.storage", "migrations/history/content_carrier_replacements.sql")
+).format(page_check=_HISTORY_PAGE_CHECK, carrier_fields=_CARRIER_FIELDS) + _REPLACEMENTS_SQL
 _INVALID_SCOPE_SQL = load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/invalid_scope.sql",
 )
@@ -69,7 +75,9 @@ _SURVIVOR_SQL = load_sql(
 
 _COORDINATES_SQL = load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/activity_coordinates.sql",
-).format(survivor=_SURVIVOR_SQL, group_stats=load_sql(
+).format(survivor=_SURVIVOR_SQL, activity_clock=load_sql(
+    "app.services.infrastructure.rollout_context.storage", "migrations/history/activity_clock.sql",
+), group_stats=load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/activity_group_stats.sql",
 ))
 
@@ -77,8 +85,9 @@ _COORDINATES_SQL = load_sql(
 def _response_coordinates(connection: sqlite3.Connection, view_id: str, execution_id: str,
     snapshot_upper: int, item_ids: tuple[str, ...], missing_ids: tuple[str, ...]) -> dict[str, dict[str, object]]:
     """只在 SQLite 派生真实段首与组首，不加载正文、不以当前页首作为身份。"""
-    candidates = f"""WITH page_candidates AS MATERIALIZED (
-        SELECT :view_id AS view_id,membership.logical_item_ordinal,item.item_id,item.projection_manifest_json
+    # 已按本页成员验证执行归属。这里覆盖该执行的整个冻结范围，无须从页内成员反查替代载体。
+    candidates = f"""WITH carriers AS MATERIALIZED (
+        {_CARRIER_FIELDS}
         FROM item_catalog item
         CROSS JOIN context_membership_items membership INDEXED BY membership_items_identity ON membership.item_sequence=item.item_sequence
         CROSS JOIN context_block_page_entries refs ON refs.block_id=membership.block_id
@@ -87,13 +96,13 @@ def _response_coordinates(connection: sqlite3.Connection, view_id: str, executio
             AND membership.source_kind='display_only' AND membership.logical_item_ordinal<=:snapshot_upper
             AND {_HISTORY_PAGE_CHECK}
     )"""
-    rows = connection.execute(candidates + _CARRIERS_SQL + _COORDINATES_SQL, {
+    rows = connection.execute(candidates + _REPLACEMENTS_SQL + _COORDINATES_SQL, {
         "view_id":view_id,"execution_id":execution_id,"snapshot_upper":snapshot_upper,
         "coordinate_items":json.dumps(item_ids), "missing_item_ids":json.dumps(missing_ids),
     })
     result: dict[str, dict[str, object]] = {}
-    for item_id, segment, group, kind, tools, thoughts, subcalls in rows:
-        coordinates: dict[str, object] = {"process_segment_item_id":segment}
+    for item_id, segment, group, kind, tools, thoughts, subcalls, covered_at, previous in rows:
+        coordinates: dict[str, object] = {"process_segment_item_id": segment, "covered_at": covered_at, "previous_at": previous}
         if kind in {"reasoning","reasoning_summary","reasoning_encrypted","tool_call","tool_result"}:
             coordinates["activity_group_item_id"] = group
             if tools is not None:
@@ -521,21 +530,6 @@ class InternalExecutionHistoryMixin:
         ) if body_ids else None
         items_by_id = {item.item_id: item for item in available.items} if available else {}
         gaps = {gap.item_id: gap for gap in available.gaps} if available else {}
-        # elapsed 的前驱是同 execution 的前一 visible/display_only 成员，
-        # 包括已被替代的载体；只为本页返回项点读，不对全历史做 LAG。
-        previous_times = {}
-        for row in selected:
-            previous = connection.execute(
-                "SELECT item.created_at FROM context_membership_items AS member INDEXED BY visible_internal_history_position "
-                "CROSS JOIN context_view_blocks AS refs ON refs.block_id=member.block_id "
-                "CROSS JOIN item_catalog AS item ON item.item_sequence=member.item_sequence "
-                "WHERE refs.set_sequence=(SELECT block_set_sequence FROM context_views WHERE view_id=?) "
-                "AND member.visible=1 AND member.source_kind='display_only' "
-                "AND item.execution_id=? AND item.turn_id IS NULL AND member.logical_item_ordinal<? "
-                "ORDER BY member.logical_item_ordinal DESC LIMIT 1",
-                (view_id, row[2], row[7]),
-            ).fetchone()
-            previous_times[row[1]] = previous[0] if previous is not None else row[8]
         activities: dict[str, dict[str, object]] = {}
         if outline:
             for row in selected:
@@ -596,7 +590,8 @@ class InternalExecutionHistoryMixin:
                 ),
                 # notice 是执行的输入锚点，可能早于准入；它自身不是计时活动。
                 elapsed_ms=0 if row[1] in non_activity else _item_elapsed_ms(
-                    metadata[row[1]][2] if outline else items_by_id[row[1]].created_at, previous_times[row[1]]),
+                    metadata[row[1]][2] if outline else items_by_id[row[1]].created_at,
+                    coordinates[row[1]].pop("previous_at") or row[8], covered_at=coordinates[row[1]].pop("covered_at")),
                 gap=gaps.get(row[1]), item=None if row[1] in activities else items_by_id.get(row[1]),
                 activity=activities.get(row[1]), coordinates=coordinates.get(row[1]),
                 tool_execution=tool_results[row[1]].tool_execution if row[1] in tool_results else None,

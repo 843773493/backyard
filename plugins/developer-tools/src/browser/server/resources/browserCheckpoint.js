@@ -3,6 +3,7 @@ import { SENSITIVE_FORM_SELECTOR } from "../operations/browserPageActions.js";
 import { PREVIEW_ORIGINS } from "./browserHtmlPreview.js";
 
 const CHECKPOINT_VERSION = 1;
+const NETWORK_CHECKPOINT_VERSION = 2;
 
 // Playwright 在文档中独立执行此函数。采集和恢复须按当时的实际控件使用同一判定。
 function checkpointPage({ sensitiveSelector, state }) {
@@ -150,7 +151,8 @@ export async function captureBrowserCheckpoint(session) {
   }
   // TODO: 改为流式写入临时文件并在序列化过程中执行20MiB上限，避免超大 storageState 先完整驻留内存。
   return {
-    version: CHECKPOINT_VERSION,
+    version: session.network ? NETWORK_CHECKPOINT_VERSION : CHECKPOINT_VERSION,
+    ...(session.network && { network_revision: session.network.revision }),
     browser_id: session.id,
     created_at: createdAt,
     active_page_id: session.activePageId,
@@ -179,8 +181,9 @@ function sessionStorageInitScript(state) {
   };
 }
 
-export function validateBrowserCheckpoint(browserId, checkpoint) {
-  if (checkpoint?.version !== CHECKPOINT_VERSION || checkpoint.browser_id !== browserId) {
+export function validateBrowserCheckpoint(browserId, checkpoint, network) {
+  if (checkpoint?.version !== (network ? NETWORK_CHECKPOINT_VERSION : CHECKPOINT_VERSION)
+      || checkpoint.network_revision !== network?.revision || checkpoint.browser_id !== browserId) {
     throw new Error(
       `浏览器检查点不兼容: browser_id=${browserId}, version=${checkpoint?.version}, checkpoint_browser_id=${checkpoint?.browser_id}`,
     );
@@ -191,7 +194,7 @@ export function validateBrowserCheckpoint(browserId, checkpoint) {
 }
 
 export async function restoreBrowserCheckpoint(session, checkpoint, { replaceActivePage = false } = {}) {
-  validateBrowserCheckpoint(session.id, checkpoint);
+  validateBrowserCheckpoint(session.id, checkpoint, session.network);
   await session.acquireRuntime({
     viewport: session.record.viewport,
     deviceScaleFactor: 1,

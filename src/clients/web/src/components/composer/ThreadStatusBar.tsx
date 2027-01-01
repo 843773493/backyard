@@ -2,7 +2,7 @@ import React, { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, 
 import { formatNumber, t } from "../../../../shared/core/i18n/index.js";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
 import { TERMINAL_TURN_STATUSES } from "../../state/conversations/conversationMerge";
-import { latestThreadExecution, queuedThreadMessages, threadStatusSyncError, type ThreadStatusAvailability, type ThreadStatusInput, type ThreadSystemNotice } from "../../state/threadStatus";
+import { latestThreadExecution, queuedThreadMessages, syncNotices, threadStatusSyncError, type ThreadStatusAvailability, type ThreadStatusInput, type ThreadSystemNotice } from "../../state/threadStatus";
 import PendingQueueDetails from "../chat/pending/PendingQueueDetails";
 import { ChatItemMenuContext, type ChatItemMenuAction, type ChatItemMenuRequest } from "../chat/itemContextMenu";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
@@ -47,7 +47,6 @@ export interface ThreadStatusBarProps extends ThreadStatusInput {
   mcpAuthorizationPending?: boolean;
   availability?: ThreadStatusAvailability;
   onFocusComposer?: () => void;
-  onRetrySync?: () => void;
   systemNotices?: Omit<React.ComponentProps<typeof ThreadSystemNotices>, "notices" | "onDismiss" | "sharedReadOnly"> & {
     notices?: readonly ThreadSystemNotice[]; selected?: ThreadSystemNotice;
     onCloseHistoricalNotice?: () => void;
@@ -102,7 +101,7 @@ function statusTitle(item: StatusItem): string {
 }
 
 /** 只组合既有 owner 的展示事实与操作，不注册轮询或保存业务状态。 */
-export default function ThreadStatusBar({ queueActions: queue, queueEditAction, revealQueueOperationId, onQuestionsRevealed, onQuoteQuestion, waitingUploads, submission, tasks, teams, threadOwner, mcpAuthorizationHref, mcpAuthorizationPending, availability, systemNotices, onFocusComposer, onRetrySync, backendBlocked = false, noticeReadBlocked = backendBlocked, ...input }: ThreadStatusBarProps) {
+export default function ThreadStatusBar({ queueActions: queue, queueEditAction, revealQueueOperationId, onQuestionsRevealed, onQuoteQuestion, waitingUploads, submission, tasks, teams, threadOwner, mcpAuthorizationHref, mcpAuthorizationPending, availability, systemNotices, onFocusComposer, backendBlocked = false, noticeReadBlocked = backendBlocked, ...input }: ThreadStatusBarProps) {
   const queueActions = backendBlocked ? undefined : queue;
   const availabilityScope = useMemo(() => ({ current: false }), [
     backendBlocked, threadOwner?.port, threadOwner?.workspaceKey, threadOwner?.sessionId, threadOwner?.threadId,
@@ -229,6 +228,13 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
   }, [backendBlocked]);
   const noticeOwner = input.active && !noticeReadBlocked ? threadOwner : undefined;
   const compaction = useThreadCompactionStatus(noticeOwner, report);
+  const syncFailures = syncNotices(input.syncIssues);
+  const reported = useRef(new Set<string>());
+  useEffect(() => {
+    for (const notice of syncFailures) if (!reported.current.has(notice.id))
+      report([notice.title, notice.message, notice.diagnostic].filter(Boolean).join(": "));
+    reported.current = new Set(syncFailures.map(item => item.id));
+  }, [report, input.syncIssues]);
   const syncError = threadStatusSyncError(input);
   useEffect(() => { if (syncError) report(`${t("thread.status.syncFailed")}: ${syncError}`); }, [report, syncError]);
   useEffect(() => { if (tasks?.error) report(`${t("composer.tasks.title")}: ${tasks.error}`); }, [report, tasks?.error]);
@@ -290,11 +296,7 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
     });
   }
   // 只提示已确认的同步失败；普通重连和摘要准备不是用户待办。
-  if (input.syncError && (!availability || availability.kind === "history-sync")
-    && input.syncError !== input.timeline?.error) {
-    sources.push({ id: `execution-sync:${input.syncError}`, kind: "execution-sync",
-      message: input.syncError, onRetry: onRetrySync });
-  }
+  sources.push(...syncFailures);
   const activityIds = new Set(activities.items.map(activity => activity.notice_id));
   const sharedActivities = useThreadNoticeState(threadOwner, [...activityIds], Boolean(noticeOwner));
   const shared = useThreadNoticeState(threadOwner, sources.flatMap(notice =>
@@ -357,7 +359,7 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
     content: <>
       <ThreadSystemNotices notices={shownNotices} historicalId={inspectedPending ? undefined : inspected?.id} onLocate={systemNotices?.onLocate}
       onPickModel={systemNotices?.onPickModel} onInspectContext={systemNotices?.onInspectContext}
-      onRefreshExecution={systemNotices?.onRefreshExecution} onDismiss={id => dismiss([id])}
+      onDismiss={id => dismiss([id])}
       sharedReadOnly={backendBlocked}
       retryExecution={backendBlocked ? undefined : systemNotices?.retryExecution} />
       {paginatedActivities && <div className="thread-system-notice-actions">

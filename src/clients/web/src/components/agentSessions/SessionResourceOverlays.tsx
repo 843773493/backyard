@@ -10,6 +10,8 @@ import type { SessionResourceExplorerController } from "../../hooks/session/useS
 export interface SessionFolderContextMenu {
   workspaceId: string;
   nodeId: string;
+  sort?: () => void;
+  organize?: () => void;
   folderId: string | null;
   parentNodeId: string | null;
   name: string;
@@ -202,6 +204,14 @@ export default function SessionResourceOverlays({
           role="menu"
           onPointerDown={(event) => event.stopPropagation()}
         >
+          {folderMenu.sort && <button type="button" role="menuitem" onClick={() => {
+            setFolderMenu(null); folderMenu.sort?.();
+          }}><span className="codicon codicon-sort-precedence agent-sessions-menu-item-icon" aria-hidden="true" />
+            <span className="agent-sessions-menu-item-label">{t("tree.sortChildren")}</span></button>}
+          {folderMenu.organize && <button type="button" role="menuitem" onClick={() => {
+            setFolderMenu(null); folderMenu.organize?.();
+          }}><span className="codicon codicon-list-selection agent-sessions-menu-item-icon" aria-hidden="true" />
+            <span className="agent-sessions-menu-item-label">{t("tree.organize")}</span></button>}
           {canonicalFolderMenu ? <button type="button" role="menuitem" disabled={!canCreateInSessionFolder} onClick={() => {
             const target = canonicalFolderMenu;
             setFolderMenu(null);
@@ -240,7 +250,7 @@ export default function SessionResourceOverlays({
             setFolderMenu(null);
             void readTextFromClipboard()
               .then(text => catalogIdFromClipboard(text, target.workspaceId, "session"))
-              .then((sessionId) => explorer.assignSessionFolder(
+              .then((sessionId) => explorer.moveCatalogNode(
                 target.workspaceId,
                 sessionId,
                 target.nodeId,
@@ -257,7 +267,7 @@ export default function SessionResourceOverlays({
             setFolderMenu(null);
             void readTextFromClipboard()
               .then(text => catalogIdFromClipboard(text, target.workspaceId, "folder"))
-              .then((targetFolderId) => explorer.moveSessionFolder(
+              .then((targetFolderId) => explorer.moveCatalogNode(
                 target.workspaceId,
                 target.folderId,
                 targetFolderId,
@@ -273,7 +283,7 @@ export default function SessionResourceOverlays({
             <button type="button" role="menuitem" onClick={() => {
               const target = canonicalFolderMenu;
               setFolderMenu(null);
-              void explorer.moveSessionFolder(
+              void explorer.moveCatalogNode(
                 target.workspaceId,
                 target.folderId,
                 null,
@@ -365,7 +375,7 @@ export default function SessionResourceOverlays({
           return;
         }
         if (resourceDialog.kind === "rename_session_folder") {
-          await explorer.renameSessionFolder(
+          await explorer.renameCatalogNode(
             resourceDialog.workspaceId,
             resourceDialog.folderId,
             value,

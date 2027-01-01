@@ -67,6 +67,6 @@ export function createSessionHookState(
     contentView: "default",
     sessionHistoryReloadNonce: 0,
     status: "",
-    sessionExecutionSyncError: null,
+    threadSyncIssues: {},
   } as unknown as AppState;
 }

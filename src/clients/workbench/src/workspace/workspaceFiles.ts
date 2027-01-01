@@ -23,7 +23,7 @@ import type { WorkspaceDirectoryRevisionDTO, WorkspaceFileContentDTO } from '@ba
 import type { ResourceNavigationResultDTO } from '@backyard/protocol/json/workspace/v2/public';
 import type { WorkspaceOwner, WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { AUDIO_PREVIEW_EDITOR_ID, IMAGE_PREVIEW_EDITOR_ID, VIDEO_PREVIEW_EDITOR_ID } from '../../upstream/src/vs/workbench/contrib/mediaPreview/common/mediaPreview.js';
-import { gatewayWorkspaceKey, workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, workspaceRequestKey, workspaceRequestTargetFromKey } from '../../../web/src/api/workspaceIdentity.js';
 import { streamWorkspaceFileEvents } from '../../../web/src/api/stream/workspaceFileEvents.js';
 import { decodeFileTreePath, getWorkspaceFileRoots, getWorkspaceFiles, resolveWorkspaceFileReferences, readWorkspaceRawFile, getWorkspaceRawFileMimeType } from '../../../web/src/api/workspaceFilesystem.js';
 import { onGatewayTokenInvalidated, type RequestJsonInit } from '../../../web/src/api/http.js';
@@ -429,7 +429,7 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
       throw new Error('创建目标目录响应缺少配对 URI、owner 与 revision');
     }
     const record = await intentStore.insert({
-      scope: intentScope,
+      scope: intentScope, gatewayConnectionId: workspaceRequestTargetFromKey(workspaceKey).gateway_connection_id,
       directoryPath, directoryKey: snapshot.directory_key, directoryRevision: snapshot.directory_revision,
       command: { kind: 'create', name: resource.path.slice(resource.path.lastIndexOf('/') + 1), entryKind: kind },
     });

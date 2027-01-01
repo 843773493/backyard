@@ -50,6 +50,7 @@ from app.core.session_catalog_store.contracts import (
     SubtreeDeleteRecord,
 )
 from app.core.session_catalog_store.queries import catalog_node_insertion_index
+from app.core.session_catalog_store.sibling_order import PreviousPlacement
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import (
@@ -134,6 +135,7 @@ class NavigationMutationExecutor:
         if not isinstance(workspace_id, str) or not workspace_id:
             raise ValueError(f"workspace_id 不能为空: {workspace_id!r}")
         self._store = store
+        self._last_placement: tuple[NavigationMutationRecord, PreviousPlacement] | None = None
         self._workspace_id = workspace_id
         self._queue = queue
         # 递归删除必须复用共享的子树删除流（含容器绑定的运行时 drain 回调），
@@ -294,6 +296,8 @@ class NavigationMutationExecutor:
             return await self._execute_delete(record)
         if record.kind == "archive_session":
             return await self._begin_archive(record)
+        if record.kind == "move_node":
+            return await self._execute_placement(record)
         return await self._execute_node_mutation(record)
 
     async def _begin_archive(self, record: NavigationMutationRecord) -> NavigationExecutionOutcome:
@@ -365,6 +369,95 @@ class NavigationMutationExecutor:
     # ------------------------------------------------------------------
     # 普通 node mutation（create/rename/move）：单事务提交
     # ------------------------------------------------------------------
+
+    def _placement_after_dependencies(
+        self, connection: sqlite3.Connection, record: NavigationMutationRecord,
+        sources: list[tuple[str, int, str | None]], base: int, revision: int,
+    ) -> list[tuple[str, int, str | None]]:
+        """只承认原父创建和已选来源的直接前驱，不能用任意依赖跳过版本校验。"""
+        updates = {key: expected for key, expected, _ in sources}
+        observed = set()
+        dependencies = set(record.depends_on)
+        if record.created_by_operation_id:
+            dependencies.add(record.created_by_operation_id)
+        for operation_id in dependencies:
+            prior = self._queue.fetch_record_in(
+                connection, gateway_id=record.gateway_id, workspace_id=record.workspace_id,
+                actor=record.actor, operation_id=operation_id,
+            )
+            if prior is None or prior.state != "committed" or prior.committed_catalog_revision is None:
+                raise RuntimeError("前序目录操作尚未结算")
+            if prior.committed_catalog_revision <= base:
+                continue
+            if operation_id == record.created_by_operation_id and prior.kind == "create_folder":
+                observed.add(prior.committed_catalog_revision)
+            elif prior.kind in ("rename_node", "move_node") and prior.result_node_id in updates:
+                key = prior.result_node_id
+                if prior.result_node_revision == updates[key] + 1:
+                    updates[key] = prior.result_node_revision
+                    observed.add(prior.committed_catalog_revision)
+        if revision <= base or len(observed) != revision - base:
+            raise RuntimeError("目录版本已变化，请刷新后重新选择位置")
+        return [(key, updates[key], parent) for key, _, parent in sources]
+
+    async def _execute_placement(self, record: NavigationMutationRecord) -> NavigationExecutionOutcome:
+        """先在原事务内结清，再把最近一次成功移动的逆向坐标留给当前 owner。"""
+        try:
+            async with self._gate.exclusive():
+                with self._store.write_transaction() as connection:
+                    claimed = self._claim(connection, record)
+                    if claimed is None:
+                        raise NavigationSkipped(record.operation_id)
+                    revision = self._committed_revision(connection)
+                    parent = self._resolve_parent(connection, claimed)
+                    placement = claimed.params.get("placement")
+                    if placement is None:
+                        # 已有单节点意图没有冻结原父，以原节点 CAS 约束转换成同一来源列表。
+                        node = self._store.get_node(claimed.target_node_id, connection=connection)
+                        sources = [(node.node_id, self._resolve_expected_revision(connection, claimed), node.parent_node_id)]
+                        position, anchor = "inside", None
+                    else:
+                        position, anchor = placement["position"], placement["anchor_node_id"]
+                        sources = [(item["node_id"], item["expected_revision"], item["parent_node_id"])
+                                   for item in placement["sources"]]
+                        base = claimed.params["base_catalog_revision"]
+                        if base != revision:
+                            sources = self._placement_after_dependencies(connection, claimed, sources, base, revision)
+                    if position == "undo":
+                        if self._last_placement is None:
+                            raise RuntimeError("撤销记录已失效，请刷新目录")
+                        original, previous = self._last_placement
+                        if (original.operation_id != placement["undo_operation_id"]
+                                or original.actor != claimed.actor or original.gateway_id != claimed.gateway_id
+                                or original.committed_catalog_revision != revision):
+                            raise RuntimeError("原操作或目录版本已变化，不能撤销")
+                        self._store.undo_placement(connection, previous, revision=revision)
+                    else:
+                        previous = self._store.place_nodes(
+                            connection, workspace_id=self._workspace_id, parent=parent, sources=sources,
+                            position=position, anchor=anchor, folder_id=claimed.reserved_node_id,
+                            name=claimed.params["name"], revision=revision,
+                        )
+                    affected = dict.fromkeys(previous.moved)
+                    for key in (previous.parent, previous.created_folder, *(old[0] for old in previous.moved.values())):
+                        if key is not None:
+                            affected[key] = None
+                    moved = [self._store.get_node(key, connection=connection) for key in previous.moved]
+                    result = moved[0] if moved else None
+                    terminal = self._finish(
+                        connection, claimed, state="committed", affected=list(affected),
+                        result_node_id=result.node_id if result else None,
+                        result_node_revision=result.revision if result else None,
+                    )
+                self._last_placement = None if position == "undo" else (terminal, previous)
+        except (NavigationSkipped, NavigationQueueOwnerError):
+            raise
+        except (KeyError, ValueError, RuntimeError) as error:
+            return self._reject(record, error)
+        for node in moved:
+            if node.kind == "session":
+                self._notify_directory(node.node_id)
+        return NavigationExecutionOutcome(record=terminal, settled=True)
 
     async def _execute_node_mutation(
         self,
@@ -490,17 +583,6 @@ class NavigationMutationExecutor:
             if updated is None:
                 return None
             return [updated.node_id], updated
-        if record.kind == "move_node":
-            updated = self._store.apply_navigation_mutation(
-                record.target_node_id,
-                expected_revision=expected_revision,
-                new_parent_node_id=parent_node_id,
-                connection=connection,
-            )
-            affected = [updated.node_id]
-            if parent_node_id is not None:
-                affected.append(parent_node_id)
-            return affected, updated
         raise RuntimeError(f"executor 不处理的 operation kind: {record.kind}")
 
     # ------------------------------------------------------------------

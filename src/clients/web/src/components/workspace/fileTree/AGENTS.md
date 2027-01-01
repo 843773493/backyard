@@ -25,8 +25,10 @@ WorkspaceFileTreeWithFavorites.tsx   # 按宿主选择工作区或会话收藏
 
 - `WorkspaceFileTree.tsx`：文件树组件外壳与交互编排（展开/选择状态、渲染行、恢复与文件变更消费）；只调用下面的 hook 与纯逻辑模块，不内联路径算法、目录缓存规则或菜单动作。
 - `WorkspaceFileTreeContextMenu.tsx`：把右键目标及文件操作交给宿主菜单，新建、重命名和删除使用主题化操作对话框。
-- `useWorkspaceFileTreeContextMenu.ts`：管理菜单目标、文件操作及失败反馈。剪贴板由同目录 fileClipboard.ts 读取，只有当前剪切标记和资源同时匹配才执行移动。四个集合写入口的持久请求与恢复委托给 `useWorkspaceFileOperations.ts`；收藏通过 `WorkspaceFileTreeWithFavorites.tsx` 绑定到具体工作区或会话。
-- `useWorkspaceFileOperations.ts`：已有新建、粘贴文本、复制及上传四入口的持久 intent 提交与目录视图协调；使用 `state/workspaceFiles/` 的 intent store 和唯一 dispatcher，不另存目录业务权威或定义文件执行规则。
+- `useWorkspaceFileTreeContextMenu.ts`：管理菜单目标、文件操作及失败反馈。剪贴板由同目录 fileClipboard.ts 读取，只有当前剪切标记和资源同时匹配才执行移动。集合写入口的持久请求与恢复委托给 `useWorkspaceFileOperations.ts`；收藏通过 `WorkspaceFileTreeWithFavorites.tsx` 绑定到具体工作区或会话。
+- 例如紧凑文件夹由 `FileTreePreferences.tsx` 消费当前 Workbench Profile，两处树共享显示偏好，各自保留选区。菜单冻结原视图与资源，异步选择后调用目标的 `check`。撤销沿 `useTreeUndo` 分派到当前树的批次，行内输入由文本控件处理。
+- `useFileBatch.tsx` 固定选中的有序来源，调用文件服务预检和原操作泵，按项核实回执，仅撤销具有目标版本凭证的已确认移动。
+- `useWorkspaceFileOperations.ts`：新建、粘贴文本、复制、上传、移动和删除的持久 intent 提交与目录视图协调；使用 `state/workspaceFiles/` 的 intent store 和唯一 dispatcher，不另存目录业务权威或定义文件执行规则。
 - `useWorkspaceFileTreeDirectories.ts`：目录缓存与懒加载的唯一所有者，负责请求去重、分页合并、失败登记和 LRU 保护。`reloadExpandedDirectories` 在普通变化时只刷新直接受影响的目录，事件丢失时才核对指定范围内的已缓存分支。刷新保留可见行，折叠目录按需重读。确认目录删除时由 `invalidateDirectoriesUnder` 移除子树并中止在途请求。展开态与活动文件夹经 ref 传入。
 - `workspaceFileTreePaths.ts`：已解析文件 URI 的父子关系、根内判断和剪贴板输入处理；根 URI 由固定目标后端提供，原生路径交目标机器解析，不在浏览器拼接真实路径。
 - `workspaceFileTreeCache.ts`：目录缓存条目结构与唯一构造入口（加载中/成功/失败/过期四种形态）、LRU 淘汰与按层恢复的并发控制。任何目录条目字面量都必须复用这里的工厂函数。

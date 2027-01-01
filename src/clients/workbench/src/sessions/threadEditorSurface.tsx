@@ -40,6 +40,8 @@ import { ChatItemMenu } from './chatItemMenu.js';
 import type { IInstantiationService } from '../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { productStyles } from '../react/productStyles.js';
 import viewStyle from './chatView.css?text';
+import { FileTreePreferenceContext, type FileTreePreferences } from '../../../web/src/components/workspace/fileTree/FileTreePreferences.js';
+import { fileTreePreferences } from '../workspace/treeActions.js';
 import type { ShowFileTreeMenu } from '../../../web/src/components/workspace/fileTree/WorkspaceFileTreeContextMenu.js';
 import type { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import { IMcpService } from '../../upstream/src/vs/workbench/contrib/mcp/common/mcpTypes.js';
@@ -61,6 +63,7 @@ export class ThreadEditorSurface {
     this.storage.store(composerSteerPreference, action === 'steer' ? true : undefined, StorageScope.PROFILE, StorageTarget.MACHINE);
   private readonly surface: ReactSurface;
   private readonly renderCodePreview: WorkspaceCodePreviewRenderer;
+  private readonly filePreferences: FileTreePreferences;
   private readonly modelPicker: ComposerModelPicker;
   private readonly itemMenu: ChatItemMenu;
   private readonly itemActions: ChatItemActions;
@@ -89,6 +92,7 @@ export class ThreadEditorSurface {
     private readonly presentation?: ReturnType<ThreadInput['getPresentation']>,
     private readonly initialDisclosures?: DisclosureOverrides,
     private readonly initialProcessAnchors?: TranscriptViewportPosition['processAnchors']) {
+    this.filePreferences = instantiation.invokeFunction(fileTreePreferences);
     this.disclosures = initialDisclosures;
     this.processAnchors = initialProcessAnchors;
     const mcp = instantiation.invokeFunction(accessor => accessor.get(IMcpService));
@@ -108,7 +112,8 @@ export class ThreadEditorSurface {
     const visibilityChanged = () => this.render();
     document.addEventListener('visibilitychange', visibilityChanged);
     this.bindings.add(toDisposable(() => document.removeEventListener('visibilitychange', visibilityChanged)));
-    this.bindings.add(registerComposerDropTarget(container, this.surface.content));
+    this.bindings.add(registerComposerDropTarget(container, this.surface.content,
+      () => this.draft, this.onError));
     this.bindings.add(bindComposerTextMenu(instantiation, this.surface.content, () => this.draft?.recallRecent));
     this.active = visible; this.render();
   }
@@ -361,7 +366,7 @@ export class ThreadEditorSurface {
     const visible = this.active && this.surface.content.ownerDocument.visibilityState === 'visible';
     const navigation: SearchNavigation | undefined = this.findMatch ? { kind: 'message', match: this.findMatch }
       : this.location?.kind === 'viewport' ? undefined : this.location;
-    this.surface.render(<ComposerUserPreferencesContext.Provider value={{
+    this.surface.render(<FileTreePreferenceContext.Provider value={this.filePreferences}><ComposerUserPreferencesContext.Provider value={{
       voice: {
         read: () => readVoicePreferences(this.storage),
         reveal: () => { void this.editors.openEditor(this.input, { pinned: true }, this.groupId).catch(this.onError); },
@@ -373,6 +378,6 @@ export class ThreadEditorSurface {
       setDefaultEnterAction: this.setDefaultEnterAction,
     }}>
       <OpenForkSourceContext.Provider value={this.openForkSource}><TranscriptVisibilityContext.Provider value={visible}><ChatHoverContext.Provider value={this.itemMenu.bindHover}><OpenModelRequestContext.Provider value={this.openModelRequest}><ChatItemMenuContext.Provider value={this.showItemMenu}><OpenChatItemContentContext.Provider value={this.openItemContent}><ComposerDiagnosticsContext.Provider value={this.reportComposerDiagnostic}><WorkspaceCodePreviewContext.Provider value={this.renderCodePreview}><ThreadEditorView input={this.input} onQuestionsRevealed={this.onQuestionsRevealed} initialDisclosures={this.initialDisclosures} initialProcessAnchors={this.initialProcessAnchors} initialSession={this.initialSession} initialWorkspaces={this.initialWorkspaces} presentation={this.presentation} editors={this.editors} groupId={this.groupId} commands={this.commands} notifications={this.notifications} mcp={this.mcp} onPickModel={this.onPickModel} active={visible} editorVisible={this.active} onUpdate={this.onUpdate} showFileTreeMenu={this.showFileTreeMenu} onError={this.onError} onChooseThread={this.onChooseThread} navigation={navigation} readViewportPosition={this.readViewportPosition} onViewportReady={this.onViewportReady} onDraftReady={this.onDraftReady} onPositionChange={this.onPositionChange} onCloseNavigation={this.onCloseNavigation} onLocateSystemNotice={this.onLocateSystemNotice} onCloseItemMenu={this.closeItemMenu} /></WorkspaceCodePreviewContext.Provider></ComposerDiagnosticsContext.Provider></OpenChatItemContentContext.Provider></ChatItemMenuContext.Provider></OpenModelRequestContext.Provider></ChatHoverContext.Provider></TranscriptVisibilityContext.Provider></OpenForkSourceContext.Provider>
-    </ComposerUserPreferencesContext.Provider>);
+    </ComposerUserPreferencesContext.Provider></FileTreePreferenceContext.Provider>);
   }
 }

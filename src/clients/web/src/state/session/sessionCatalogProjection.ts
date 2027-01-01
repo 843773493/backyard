@@ -30,6 +30,7 @@ export interface CatalogProjectedNode {
   folder_id: string | null;
   has_children: boolean;
   node_revision: number | null;
+  sibling_position?: number | null;
   state: "active" | "deleting" | null;
   created_at: string | null;
   updated_at: string | null;
@@ -77,7 +78,7 @@ function effectiveNodeId(operation: CatalogOutboxOperation): string {
   return operation.created_node_id ?? operation.client_operation_id;
 }
 
-function confirmedNodeToProjected(node: SessionCatalogNode): CatalogProjectedNode {
+export function confirmedNodeToProjected(node: SessionCatalogNode): CatalogProjectedNode {
   return {
     node_id: node.node_id,
     kind: node.kind,
@@ -87,6 +88,7 @@ function confirmedNodeToProjected(node: SessionCatalogNode): CatalogProjectedNod
     folder_id: node.folder_id ?? null,
     has_children: node.has_children,
     node_revision: node.node_revision,
+    sibling_position: node.sibling_position,
     state: node.state,
     created_at: node.created_at ?? null,
     updated_at: node.updated_at ?? null,
@@ -178,6 +180,28 @@ export function buildCatalogProjection(input: CatalogProjectionInput): CatalogPr
         deleted: false,
         createdByOperationId: operation.client_operation_id,
       });
+      continue;
+    }
+    if (operation.placement) {
+      // 不猜测未加载同级的排序。移入只投影顶层项，新分组与排序等权威回读一起发布。
+      const selected = new Set(operation.placement.sources.map(item => item.node_id));
+      for (const source of operation.placement.sources) {
+        const entry = table.get(source.node_id);
+        if (entry) {
+          if (!operation.name && operation.placement.position === "inside") {
+            let ancestor = source.parent_node_id;
+            const visited = new Set<string>();
+            while (ancestor && !selected.has(ancestor) && !visited.has(ancestor)) {
+              visited.add(ancestor);
+              ancestor = table.get(ancestor)?.node.parent_node_id ?? null;
+            }
+            if (!ancestor) entry.node.parent_node_id = operation.created_by_operation_id === null
+              ? operation.parent_node_id : resolveReference(operation);
+          }
+          entry.node.pending_state = operation.state;
+          entry.node.pending_operation_id = operation.client_operation_id;
+        }
+      }
       continue;
     }
     if (operation.target_node_id === null) continue;

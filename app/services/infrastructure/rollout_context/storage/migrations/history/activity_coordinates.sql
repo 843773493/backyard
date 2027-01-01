@@ -1,3 +1,10 @@
+, clock_members AS (
+    SELECT item.item_id,item.turn_id,item.execution_id,membership.part_scope,item.semantic_kind AS kind,
+        item.created_at,membership.logical_item_ordinal,membership.logical_item_ordinal AS stored_ordinal
+    FROM carriers membership JOIN item_catalog item USING(item_sequence)
+    WHERE membership.part_scope IS NOT NULL
+)
+{activity_clock}
 , surviving_items AS MATERIALIZED (
     SELECT item.item_id, item.turn_id, item.execution_id, item.semantic_kind, item.tool_call_id,
         CASE WHEN item.semantic_kind='tool_result' THEN
@@ -49,6 +56,15 @@
     FROM boundaries
 )
 {group_stats}
-SELECT item_id,segment_item,group_item,kind,tools,thoughts,subcalls
-FROM coordinates LEFT JOIN group_stats USING(group_item)
+SELECT item_id,segment_item,group_item,kind,tools,thoughts,subcalls,covered_at,
+    -- 内部执行的上一可见位置可包含已替换的正文。沿冻结范围的原位置索引查本页前驱。
+    (SELECT item.created_at FROM context_membership_items member INDEXED BY visible_internal_history_position
+        CROSS JOIN context_view_blocks refs ON refs.block_id=member.block_id
+        CROSS JOIN item_catalog item ON item.item_sequence=member.item_sequence
+        WHERE refs.set_sequence=(SELECT block_set_sequence FROM context_views WHERE view_id=:view_id)
+        AND member.visible=1 AND member.source_kind='display_only'
+        AND item.execution_id=:execution_id AND item.turn_id IS NULL
+        AND member.logical_item_ordinal<coordinates.logical_item_ordinal
+        ORDER BY member.logical_item_ordinal DESC LIMIT 1) AS previous_created_at
+FROM coordinates LEFT JOIN activity_clock USING(item_id) LEFT JOIN group_stats USING(group_item)
 WHERE item_id IN (SELECT value FROM json_each(:coordinate_items))

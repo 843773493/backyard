@@ -315,7 +315,7 @@ describe("useSessionEventStream 有界重连", () => {
       for (let round = 0; round < 10; round += 1) await flush();
       expect(streamSpy).toHaveBeenCalledTimes(1);
       expect(state.value.status).toContain("未确认");
-      expect(state.value.sessionExecutionSyncError).toBe(error.message);
+      expect(state.value.threadSyncIssues?.events?.message).toBe(error.message);
     } finally { act(() => renderer.unmount()); streamSpy.mockRestore(); }
   });
 
@@ -347,7 +347,7 @@ describe("useSessionEventStream 有界重连", () => {
 
     expect(streamSpy).toHaveBeenCalledTimes(1);
     expect(state.value.status).toContain("事件流已停止");
-    expect(state.value.sessionExecutionSyncError).toBe("连接被拒绝");
+    expect(state.value.threadSyncIssues?.events?.message).toBe("连接被拒绝");
     streamSpy.mockRestore();
     act(() => renderer.unmount());
   });
@@ -426,11 +426,9 @@ describe("useSessionEventStream 有界游标失效恢复", () => {
     act(() => renderer!.unmount());
   });
 
-  test("连接建立并收到活动后游标失效计数归零，恢复重新获得完整预算", async () => {
+  test("重复连接与心跳不证明游标前进，连续失效仍有上限", async () => {
     installWindow();
     let connectedCount = 0;
-    // 每轮先真正建立连接（上报活动）再以 410 断开：onActivity 归零计数，
-    // 因此只要持续有活动，就不能被误判为停止自动恢复。
     const streamSpy = spyOn(traceStream, "streamSessionEvents")
       .mockImplementation(async (_port, _sessionId, options) => {
         options?.onActivity?.();
@@ -474,8 +472,9 @@ describe("useSessionEventStream 有界游标失效恢复", () => {
     }
 
     expect(connectedCount)
-      .toBeGreaterThan(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS + 1);
-    expect(state.value.status).not.toContain("已停止自动恢复");
+      .toBe(SESSION_STREAM_MAX_RECONNECT_ATTEMPTS);
+    expect(state.value.status).toContain("已停止自动恢复");
+    expect(state.value.threadSyncIssues.events?.retry).toBeFunction();
     streamSpy.mockRestore();
     act(() => renderer!.unmount());
   });

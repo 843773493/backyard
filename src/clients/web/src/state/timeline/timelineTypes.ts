@@ -1,7 +1,21 @@
 import type { AttachmentRef, Message, TurnResponseItem } from "../../types/backend";
 
+/** 所有响应种类在此声明展示角色与默认阅读位置。新增一种必须显式选择。 */
+export const responsePresentation = {
+  text: { role: "answer", slot: "body" },
+  final_text: { role: "answer", slot: "body" },
+  content: { role: "answer", slot: "body" },
+  reasoning: { role: "thinking", slot: "body" },
+  reasoning_summary: { role: "thinking", slot: "summary" },
+  reasoning_encrypted: { role: "thinking", slot: "protected" },
+  compaction_summary: { role: "compaction", slot: "body" },
+  tool_call: { role: "tool", slot: "tool_input" },
+  tool_result: { role: "tool", slot: "tool_output" },
+  context_notice: { role: "context", slot: "body" },
+} as const satisfies Record<TurnResponseItem["kind"], { role: string; slot: string }>;
+
 export type TimelineItem = {
-  responseSources?: Array<{ id: string; kind: string; source: TurnResponseItem["source"]; projection?: TurnResponseItem["projection"]; status?: TurnResponseItem["status"]; final?: boolean; tool_call_id?: string | null; bodyEvicted?: true; carrier_type?: TurnResponseItem["carrier_type"] }>;
+  responseSources?: Array<{ id: string; kind: TurnResponseItem["kind"]; source: TurnResponseItem["source"]; projection?: TurnResponseItem["projection"]; status?: TurnResponseItem["status"]; final?: boolean; tool_call_id?: string | null; bodyEvicted?: true; carrier_type?: TurnResponseItem["carrier_type"] }>;
 } & (
   | { kind: "context_event"; id: string; notices: TurnResponseItem[]; position: TurnResponseItem }
   | {

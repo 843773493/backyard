@@ -116,6 +116,11 @@ def profile_consumers(snapshot: ConfigSnapshot, source_key: str) -> Iterator[
 ]:
     """依真实父链匹配来源和节点，不能用同名 profile 或 config_ref 字符串猜测。"""
     graph = snapshot.graph
+    for key in snapshot.read_only.get("tooling", {}).get("network", {}).get("profiles", {}):
+        node = graph.resolve_tool_network(key)
+        for ancestor in node.chain:
+            if ancestor.location.pointer.startswith("/profiles/") and graph.source_keys[ancestor.origins.origin.source_uri] == source_key:
+                yield ("tooling", "network", "profiles", key), node, ancestor
     for provider_id, provider in snapshot.read_only["llm"]["providers"].items():
         prefix = ("llm", "providers", provider_id)
         for model_id in (None, *provider["models"]):

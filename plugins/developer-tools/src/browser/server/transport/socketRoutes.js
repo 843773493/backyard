@@ -1,3 +1,4 @@
+import { networkRevision } from "../resources/browserNetwork.js";
 import { randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import { createWebSocketStream, WebSocket, WebSocketServer } from "ws";
@@ -181,9 +182,9 @@ export function registerBrowserSocket(server, { plugin, manager, workspaceId, wo
         browser.assertTransport(client);
         browser.on("state", onState);
         browser.on("participant-pointer", onParticipantPointer);
-        const output = await browser.runInteractiveOperation({
+        const output = await networkRevision.run(grant.networkRevision, () => browser.runInteractiveOperation({
           actor: `user:${client.participantId}`, action: "attach", transportGrant: grant,
-        }, () => browser.attachClient(client, url.searchParams.get("tab_id"), url.searchParams.get("runtime_generation")));
+        }, () => browser.attachClient(client, url.searchParams.get("tab_id"), url.searchParams.get("runtime_generation"))));
         browser.assertTransport(client);
         client.sendJson({ type: "attached", browserId: browser.id, state: connectionState(output) });
         browser.on("frame", onFrame);

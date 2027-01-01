@@ -14,12 +14,14 @@ export type SessionResourceDragItem =
     }
   | {
       kind: "session_folder";
+      revision?: number;
       nodeId: string;
       workspaceId: string;
       parentNodeId: string | null;
     }
   | {
       kind: "session";
+      revision?: number;
       nodeId: string;
       sessionId: string;
       workspaceId: string;
@@ -40,8 +42,8 @@ export type SessionResourceDropTarget =
       navigationParentNodeId: string | null;
       parentWorkspaceId: string | null;
     }
-  | { kind: "session_folder"; nodeId: string; workspaceId: string }
-  | { kind: "session"; nodeId: string; sessionId: string; workspaceId: string };
+  | { kind: "session_folder"; nodeId: string; workspaceId: string; parentNodeId?: string | null }
+  | { kind: "session"; nodeId: string; sessionId: string; workspaceId: string; parentNodeId?: string | null };
 
 export type SessionResourceDropAction =
   | {
@@ -55,7 +57,7 @@ export type SessionResourceDropAction =
       navigationParentNodeId: string | null;
       placement: WorkspaceNavigationPlacement;
     }
-  | { kind: "move_catalog_node"; parentNodeId: string | null };
+  | { kind: "move_catalog_node"; parentNodeId: string | null; anchor?: string; zone?: "before" | "after" };
 
 export type SessionResourceDropZone = "before" | "inside" | "after";
 
@@ -210,6 +212,10 @@ export function decideSessionResourceDrop(
   }
   if (source.workspaceId !== target.workspaceId) {
     return { allowed: false, reason: t('navigation.drag.crossWorkspaceSession') };
+  }
+  if (zone !== "inside" && target.kind !== "workspace" && target.parentNodeId !== undefined) {
+    if (source.nodeId === target.nodeId) return { allowed: false, reason: t("navigation.drag.sessionIntoSelf") };
+    return { allowed: true, action: { kind: "move_catalog_node", parentNodeId: target.parentNodeId, anchor: target.nodeId, zone } };
   }
   const parentNodeId = target.kind === "workspace" ? null : target.nodeId;
   if (source.nodeId === parentNodeId) {

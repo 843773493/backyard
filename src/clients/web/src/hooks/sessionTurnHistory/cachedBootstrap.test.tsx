@@ -237,3 +237,58 @@ test.each(['bootstrap', 'history', 'supplied-bootstrap'] as const)(
       expect(current().error).toBeNull();
     } finally { act(() => renderer.unmount()); }
   });
+
+test.each(["skipped", "lost", "accepted"] as const)("后台恢复 %s 后复读失败，旧按钮与只读重试都不再提交", async outcome => {
+  installWindow(9154);
+  let state = appState(), writes = 0, reads = 0;
+  const current = () => state.turnTimelinesByThreadScope.get(SCOPE_KEY)!;
+  globalThis.fetch = Object.assign(async (...args: Parameters<typeof fetch>) => {
+    const path = new URL(String(args[0]), "http://127.0.0.1:9154").pathname;
+    if (path.endsWith("/local-credential")) return Response.json({ data: { token: "recovery" } });
+    if (path.endsWith("/bootstrap")) {
+      reads++;
+      if (reads === 1) return Response.json({ detail: { owner: "thread_recovery", code: "thread_recovery_failed", message: "未结工作" } }, { status: 503 });
+      if (reads === 2) return Response.json({ detail: "复读失败" }, { status: 500 });
+      return Response.json({ request_id: "rechecked", code: 0, message: "ok", data: { ...bootstrap("ready", 1), latest_turn: null } });
+    }
+    if (path.endsWith("/recovery/retry")) {
+      writes++;
+      if (outcome === "lost") throw new TypeError("Failed to fetch");
+      return Response.json({ request_id: "write", code: 0, message: "ok", data: { retried: outcome === "accepted" } });
+    }
+    if (path.endsWith("/pending-requests")) return emptyPendingResponse();
+    if (path.endsWith("/history")) return emptyHistoryPageResponse("read", 1);
+    throw new Error(path);
+  }, { preconnect: originalFetch.preconnect });
+  let history!: ReturnType<typeof useSessionTurnHistory>;
+  function Harness() {
+    history = useSessionTurnHistory({ apiPort: 9154, sessionId: SESSION_ID, threadId: THREAD_ID, workspaceId: WORKSPACE_KEY,
+      sessionCacheKey: SCOPE_KEY, getCurrentTimeline: current, reloadNonce: 0,
+      setState: update => { state = typeof update === "function" ? update(state) : update; } });
+    return null;
+  }
+  let renderer!: ReactTestRenderer;
+  await act(async () => { renderer = create(<Harness />); await wait(20); });
+  try {
+    expect(current().recoveryError).toBe("未结工作");
+    const generation = current().generation;
+    const retry = history.retryRecovery;
+    await expect(retry(generation, () => { throw new Error("权限已变化"); })).rejects.toThrow("权限已变化");
+    expect(writes).toBe(0);
+    await act(async () => {
+      const first = retry(generation, () => {});
+      await retry(generation, () => {});
+      if (outcome === "lost") await expect(first).rejects.toThrow();
+      else expect(await first).toBe(outcome === "accepted");
+    });
+    await act(async () => { await wait(20); });
+    expect(current().recoveryError).toBeNull();
+    expect(current().error).toContain("复读失败");
+    await retry(generation, () => {});
+    await act(async () => { history.refreshTurnHistory(); });
+    await act(async () => { await wait(20); });
+    expect(writes).toBe(1);
+    expect(reads).toBe(3);
+    expect(current().error).toBeNull();
+  } finally { act(() => renderer.unmount()); }
+});

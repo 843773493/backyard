@@ -270,3 +270,11 @@
 .settings-user-data-actions button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .settings-user-data-diff { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 10px; margin-block-start: 8px; }
 .settings-user-data-diff > div { min-width: 0; }
+.settings-tool-network { max-width: 760px; overflow-wrap: anywhere; }
+.settings-tool-routes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 10px; }
+.settings-tool-routes small { font-weight: 400; color: var(--bkyd-text-muted); }
+.settings-tool-network details { border-top: 1px solid var(--vscode-widget-border); padding-block: 6px; }
+.settings-tool-network summary { cursor: pointer; padding-block: 6px; }
+.settings-tool-network button { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: 1px solid var(--vscode-button-border, transparent); padding: 4px 10px; }
+.settings-tool-network button:hover:enabled { background: var(--vscode-button-secondaryHoverBackground); }
+.settings-tool-network :is(button, summary):focus-visible { outline: 1px solid var(--vscode-focusBorder); }

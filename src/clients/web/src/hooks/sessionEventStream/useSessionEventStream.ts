@@ -1,4 +1,5 @@
-import { RealtimeConnectionExhaustedError } from "../../api/stream/realtime";
+import { threadSyncReporter } from "../../state/threadStatus";
+import { observationFailure, type ObservationFailure } from "../../api/stream/realtime";
 import {
   useCallback,
   useEffect,
@@ -62,7 +63,7 @@ export function useSessionEventStream({
   // 游标失效恢复的有界计数。410 恢复必须触发 Turn bootstrap 重载，而重载会把
   // 本 effect 重建：计数若只放局部变量，每次重建都会归零，上限永远不可达，
   // 「上游持续 410」就会退化成无上限的流重建风暴。计数按会话作用域保存在
-  // ref 里，只在切换会话或连接真正建立（收到任意活动，含心跳注释）时归零。
+  // ref 里，只在切换会话、手动恢复或收到有效新事件时归零。
   // 绝不能因为 bootstrap 交回了一个「新」游标就归零：若服务端持续轮换游标
   // 而每个游标都立即失效，那种归零会把上限重新变成不可达。
   const cursorGoneRecoveryRef = useRef<{ scopeKey: string; count: number }>({
@@ -118,7 +119,10 @@ export function useSessionEventStream({
     };
 
     const enqueueStreamEvent = (event: SessionStreamEvent, cursor: string) => {
+      if (controller.signal.aborted) return;
       lastEventCursorRef.current = cursor;
+      cursorGoneRecoveryRef.current.count = 0;
+      report();
       pendingStreamEvents.push(event);
       if (isJobTerminalTraceType(event.type)) {
         flushStreamEvents();
@@ -137,6 +141,18 @@ export function useSessionEventStream({
       }
     };
 
+    const report = threadSyncReporter(setState, controller.signal, "events");
+    let stopped: ObservationFailure | undefined;
+    const stop = (error: unknown, retry = () => { void connect(); }) => {
+      const issue = observationFailure(error, () => {
+        if (controller.signal.aborted || stopped !== issue) return;
+        stopped = undefined;
+        report({ ...issue, retry: undefined, recovering: true });
+        retry();
+      });
+      stopped = issue;
+      report(issue);
+    };
     const connect = async () => {
       try {
         await streamSessionEvents(apiPort, sessionId, {
@@ -146,9 +162,8 @@ export function useSessionEventStream({
           signal: controller.signal,
           onEvent: enqueueStreamEvent,
           onActivity: () => {
-            // 连接取得活动后，下一次领域游标失效可以重新走完整的有界补读。
-            // 传输重试预算由共享入口的稳定窗口独立管理，不在这里重置。
-            cursorGoneRecoveryRef.current.count = 0;
+            // 心跳只说明订阅可用，不能证明游标已经前进。
+            if (!controller.signal.aborted) report();
           },
           onDisconnected: (error) => {
             if (controller.signal.aborted) return;
@@ -177,10 +192,7 @@ export function useSessionEventStream({
         });
       } catch (error) {
         if (controller.signal.aborted) return;
-        if (error instanceof RealtimeConnectionExhaustedError) {
-          setState(previous => ({ ...previous, status: error.message }));
-          return;
-        }
+        flushStreamEvents();
         if (error instanceof TraceCursorGoneError) {
           // 410 恢复不能像普通重连那样只靠局部计数：它会触发 Turn bootstrap
           // 重载并用 refreshTurnHistory 重建本 effect，局部计数每次都会被清零。
@@ -190,10 +202,12 @@ export function useSessionEventStream({
             cursorGoneRecoveryRef.current.count
             >= SESSION_STREAM_MAX_RECONNECT_ATTEMPTS
           ) {
-            setState((prev) => ({
-              ...prev,
-              status: `事件流连续 ${SESSION_STREAM_MAX_RECONNECT_ATTEMPTS} 次游标失效，已停止自动恢复；请手动刷新或切换会话后重试`,
-            }));
+            const message = `事件流连续 ${SESSION_STREAM_MAX_RECONNECT_ATTEMPTS} 次游标失效，已停止自动恢复；请重新同步`;
+            setState(prev => ({ ...prev, status: message }));
+            stop(new Error(message), () => {
+              cursorGoneRecoveryRef.current.count = 0;
+              refreshTurnHistory();
+            });
             return;
           }
           setState((prev) => ({
@@ -204,13 +218,13 @@ export function useSessionEventStream({
           return;
         }
         const message = errorMessage(error);
+        stop(error);
         setState((previous) => ({
           ...previous,
           status: `${error instanceof SseProtocolError
             || (error instanceof HttpRequestError && error.status >= 400 && error.status < 500)
             ? "事件流未确认"
             : "事件流已停止"}: ${message}`,
-          sessionExecutionSyncError: message,
         }));
       }
     };

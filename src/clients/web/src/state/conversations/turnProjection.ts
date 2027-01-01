@@ -1,3 +1,4 @@
+import { mergeCanonicalItems } from "../timeline/responseItems";
 import type { Message, TraceEvent } from "../../types/backend";
 import type { AppState, ConversationView } from "../../types/frontend";
 import { isTurnDetail, type TurnRecord } from "../session/turnTimeline";
@@ -108,6 +109,7 @@ export function conversationFromTurn(turn: TurnRecord, threadId: string): Conver
     lastModelRequest: turn.last_model_request,
     activityStats: turn.activity_stats
       ? {
+          ...(turn.handoffItems && { awaitingOutline: true }),
           duration_ms: turn.activity_stats.duration_ms ?? null,
           ...(turn.activity_stats.counts && { counts: turn.activity_stats.counts }),
           ...(turn.activity_stats.groups && { groups: turn.activity_stats.groups }),
@@ -133,7 +135,7 @@ export function conversationFromTurn(turn: TurnRecord, threadId: string): Conver
     assistantMessages,
     thinkingBlocks,
     toolSummary,
-    responseItems: turn.response_items ?? [],
+    responseItems: turn.handoffItems ? mergeCanonicalItems(turn.handoffItems, turn.response_items ?? []) : turn.response_items ?? [],
     events: isTurnDetail(turn) ? (turn.items ?? []) as TraceEvent[] : [],
     status: turnConversationStatus(turn),
     jobId: turn.job_id,

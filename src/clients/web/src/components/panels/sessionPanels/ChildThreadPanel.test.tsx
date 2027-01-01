@@ -93,7 +93,7 @@ function panelProps(overrides: {
       selectedThread: null,
       owner: null,
       media: { apiPort: 0, workspaceId: "workspace" },
-      stream: undefined,
+      streams: undefined, streamFailure: undefined,
       selectionIntent: null,
       submissionRecovery: null,
       snapshot: { history: null, report: null, view: "history" as const, draft: "", loading: false, sending: false, error: null, accepted: null, paged: false },

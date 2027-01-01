@@ -661,13 +661,39 @@ class WorkspaceFilePasteRequest(BaseModel):
     source_paths: list[str] = Field(min_length=1, max_length=100)
 
 
+class WorkspaceFilePlacement(BaseModel):
+    source_path: WorkspaceFileURI
+    directory_path: WorkspaceFileURI
+    kind: Literal["copy", "move", "delete"]
+    name: str = Field(min_length=1, max_length=255)
+    expected_source_version: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
+class WorkspaceFilePlacementRequest(BaseModel):
+    items: list[WorkspaceFilePlacement] = Field(min_length=1, max_length=100)
+
+
+class WorkspaceFilePlacementResult(BaseModel):
+    source_path: WorkspaceFileURI
+    source_version: str
+    conflict: Literal["file", "directory", "other", "batch"] | None = None
+    available_name: str
+
+
+class WorkspaceFilePlacementPreview(BaseModel):
+    items: list[WorkspaceFilePlacementResult]
+
+
 class WorkspaceFileCopyRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    expected_source_version: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     intent: WorkspaceFileMutationIntentDTO
     source_path: str = Field(min_length=1, max_length=4096)
     source_scope: WorkspaceFileScope = "workspace"
 
 
 class WorkspaceFileRelocationRequest(BaseModel):
+    expected_source_version: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     intent: WorkspaceFileMutationIntentDTO
     kind: Literal["delete", "move"]
     source_path: WorkspaceFileURI

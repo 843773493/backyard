@@ -54,6 +54,9 @@ if TYPE_CHECKING:
 _ACTIVITY_COORDINATES_SQL = load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/turn_activity_coordinates.sql",
 ).format(
+    activity_clock=load_sql(
+        "app.services.infrastructure.rollout_context.storage", "migrations/history/activity_clock.sql",
+    ),
     group_stats=load_sql(
         "app.services.infrastructure.rollout_context.storage", "migrations/history/activity_group_stats.sql",
     ),
@@ -188,6 +191,12 @@ class TurnProjectionReadMixin:
         activity_bounds: dict[str, tuple[int | None, int | None]] = {}
         page_limit = min(activity_limit if activity_limit is not None else 256, 256)
         activity_params = {
+            # 复用同一快照已定位的本页 final。冻结段仍要求可见且在成员和提交切点内。
+            "final_items": json.dumps({
+                turn_id: item_id
+                for turn_id, _, _, _, item_id, _, _, _, visible, *_, within_cutoff in final_rows
+                if item_id is not None and (context_cutoff is None or (visible and within_cutoff))
+            }),
             "missing_item_ids": "[]",
             "view_id": view_id, "turn_ids": json.dumps(ids),
             "item_ids": json.dumps(item_ids) if item_ids is not None else None,
@@ -248,10 +257,10 @@ class TurnProjectionReadMixin:
             rows = connection.execute(_ACTIVITY_COORDINATES_SQL, activity_params).fetchall()
         group_counts: dict[str, dict[str, object]] = {}
         for index, row in enumerate(rows):
-            if row[14] is None:
+            if row[15] is None:
                 continue
             groups = group_counts.setdefault(row[5], {})
-            counts = {"tool_count": row[14], "reasoning_count": row[15], "subcall_count": row[16]}
+            counts = {"tool_count": row[15], "reasoning_count": row[16], "subcall_count": row[17]}
             if row[0] is not None:
                 if index < page_limit and row[1] in ("tool_call", "tool_result", "reasoning", "reasoning_summary"):
                     groups[row[4]] = counts
@@ -615,6 +624,7 @@ class TurnProjectionReadMixin:
                     projection["final_response_text_truncated"] |= member["truncated"]
                     continue
                 member["previous_created_at"] = coordinate[3] or projection["created_at"]
+                member["covered_at"] = coordinate[14]
                 if member["kind"] in {"reasoning", "reasoning_summary", "reasoning_encrypted", "tool_call", "tool_result"}:
                     member["activity_group_item_id"] = coordinate[4]
                 # 摘要与正文是同一 Item 的两种安全视图，不再生成第二个内容身份。

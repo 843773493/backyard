@@ -17,7 +17,7 @@ export interface ComposerStateSnapshot {
   currentGoalControlRevision: number;
   goalLoading: boolean;
   goalError: string | null;
-  sessionExecutionSyncError: string | null;
+  threadSyncIssues: AppState["threadSyncIssues"];
   compactLoading: boolean;
   currentActiveJobId: string | null;
   queuedPendingCount: number;
@@ -46,7 +46,7 @@ export function selectComposerState(
     currentGoalControlRevision: state.currentGoalControlRevision,
     goalLoading: state.goalLoading,
     goalError: state.goalError,
-    sessionExecutionSyncError: state.sessionExecutionSyncError,
+    threadSyncIssues: state.threadSyncIssues,
     compactLoading: state.compactLoading,
     currentActiveJobId: sessionCacheKey
       ? state.activeJobIdsByThreadScope.get(sessionCacheKey) ?? null

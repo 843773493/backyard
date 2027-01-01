@@ -492,7 +492,7 @@ class ConfigSourceFanoutDTO(_message.Message):
     def __init__(self, source_generation: _Optional[int] = ..., fanout_id: _Optional[str] = ..., result: _Optional[str] = ..., workspaces: _Optional[_Iterable[_Union[ConfigSourceFanoutWorkspaceDTO, _Mapping]]] = ..., coverage: _Optional[str] = ...) -> None: ...
 
 class ConfigSourceDocumentDTO(_message.Message):
-    __slots__ = ("gateway_id", "workspace_id", "source_key", "layer", "writable", "jsonc", "file_presence", "file_digest", "layer_revision", "layer_digest", "source_generation", "active_revision", "active_digest", "json_schema", "effective", "source_effective", "layers", "origins", "status", "edit", "fanout", "source_baseline", "active_origins", "source_inherited", "nodes", "source_inherited_origins", "voice_models")
+    __slots__ = ("gateway_id", "workspace_id", "source_key", "layer", "writable", "jsonc", "file_presence", "file_digest", "layer_revision", "layer_digest", "source_generation", "active_revision", "active_digest", "json_schema", "effective", "source_effective", "layers", "origins", "status", "edit", "fanout", "source_baseline", "active_origins", "source_inherited", "nodes", "source_inherited_origins", "voice_models", "tool_network")
     class SourceBaselineEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -527,6 +527,7 @@ class ConfigSourceDocumentDTO(_message.Message):
     NODES_FIELD_NUMBER: _ClassVar[int]
     SOURCE_INHERITED_ORIGINS_FIELD_NUMBER: _ClassVar[int]
     VOICE_MODELS_FIELD_NUMBER: _ClassVar[int]
+    TOOL_NETWORK_FIELD_NUMBER: _ClassVar[int]
     gateway_id: str
     workspace_id: str
     source_key: str
@@ -554,7 +555,8 @@ class ConfigSourceDocumentDTO(_message.Message):
     nodes: _containers.RepeatedCompositeFieldContainer[_config_pb2.ConfigNodeInspectionDTO]
     source_inherited_origins: _containers.RepeatedCompositeFieldContainer[ConfigSourceOriginDTO]
     voice_models: _containers.RepeatedCompositeFieldContainer[ConfiguredModelDTO]
-    def __init__(self, gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., source_key: _Optional[str] = ..., layer: _Optional[str] = ..., writable: _Optional[bool] = ..., jsonc: _Optional[str] = ..., file_presence: _Optional[str] = ..., file_digest: _Optional[_Union[_struct_pb2.Value, _Mapping]] = ..., layer_revision: _Optional[_Union[_struct_pb2.Value, _Mapping]] = ..., layer_digest: _Optional[_Union[_struct_pb2.Value, _Mapping]] = ..., source_generation: _Optional[_Union[_struct_pb2.Value, _Mapping]] = ..., active_revision: _Optional[_Union[_struct_pb2.Value, _Mapping]] = ..., active_digest: _Optional[_Union[_struct_pb2.Value, _Mapping]] = ..., json_schema: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., effective: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., source_effective: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., layers: _Optional[_Iterable[_Union[ConfigSourceLayerViewDTO, _Mapping]]] = ..., origins: _Optional[_Iterable[_Union[ConfigSourceOriginDTO, _Mapping]]] = ..., status: _Optional[_Union[ConfigReloadStatusDTO, _Mapping]] = ..., edit: _Optional[_Union[ConfigSourceEditDTO, _Mapping]] = ..., fanout: _Optional[_Union[ConfigSourceFanoutDTO, _Mapping]] = ..., source_baseline: _Optional[_Mapping[str, ConfigSourceBaselineDTO]] = ..., active_origins: _Optional[_Iterable[_Union[ConfigSourceOriginDTO, _Mapping]]] = ..., source_inherited: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., nodes: _Optional[_Iterable[_Union[_config_pb2.ConfigNodeInspectionDTO, _Mapping]]] = ..., source_inherited_origins: _Optional[_Iterable[_Union[ConfigSourceOriginDTO, _Mapping]]] = ..., voice_models: _Optional[_Iterable[_Union[ConfiguredModelDTO, _Mapping]]] = ...) -> None: ...
+    tool_network: _struct_pb2.Struct
+    def __init__(self, gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., source_key: _Optional[str] = ..., layer: _Optional[str] = ..., writable: _Optional[bool] = ..., jsonc: _Optional[str] = ..., file_presence: _Optional[str] = ..., file_digest: _Optional[_Union[_struct_pb2.Value, _Mapping]] = ..., layer_revision: _Optional[_Union[_struct_pb2.Value, _Mapping]] = ..., layer_digest: _Optional[_Union[_struct_pb2.Value, _Mapping]] = ..., source_generation: _Optional[_Union[_struct_pb2.Value, _Mapping]] = ..., active_revision: _Optional[_Union[_struct_pb2.Value, _Mapping]] = ..., active_digest: _Optional[_Union[_struct_pb2.Value, _Mapping]] = ..., json_schema: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., effective: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., source_effective: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., layers: _Optional[_Iterable[_Union[ConfigSourceLayerViewDTO, _Mapping]]] = ..., origins: _Optional[_Iterable[_Union[ConfigSourceOriginDTO, _Mapping]]] = ..., status: _Optional[_Union[ConfigReloadStatusDTO, _Mapping]] = ..., edit: _Optional[_Union[ConfigSourceEditDTO, _Mapping]] = ..., fanout: _Optional[_Union[ConfigSourceFanoutDTO, _Mapping]] = ..., source_baseline: _Optional[_Mapping[str, ConfigSourceBaselineDTO]] = ..., active_origins: _Optional[_Iterable[_Union[ConfigSourceOriginDTO, _Mapping]]] = ..., source_inherited: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., nodes: _Optional[_Iterable[_Union[_config_pb2.ConfigNodeInspectionDTO, _Mapping]]] = ..., source_inherited_origins: _Optional[_Iterable[_Union[ConfigSourceOriginDTO, _Mapping]]] = ..., voice_models: _Optional[_Iterable[_Union[ConfiguredModelDTO, _Mapping]]] = ..., tool_network: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ...) -> None: ...
 
 class LlmCredentialInput(_message.Message):
     __slots__ = ("scope", "provider_id", "model_id", "value")
@@ -1301,7 +1303,7 @@ class TeamBoardSummaryDTO(_message.Message):
     def __init__(self, team_id: _Optional[str] = ..., name: _Optional[str] = ..., session_id: _Optional[str] = ..., coordinator_thread_id: _Optional[str] = ..., version: _Optional[int] = ..., members: _Optional[_Iterable[_Union[TeamMemberSummaryDTO, _Mapping]]] = ..., tasks: _Optional[_Iterable[_Union[TeamTaskSummaryDTO, _Mapping]]] = ..., running_count: _Optional[int] = ..., queued_count: _Optional[int] = ..., paused_count: _Optional[int] = ...) -> None: ...
 
 class SessionCatalogNodeDTO(_message.Message):
-    __slots__ = ("node_id", "kind", "name", "parent_node_id", "session_id", "folder_id", "has_children", "node_revision", "state", "created_at", "updated_at", "session", "archived_at", "archive_parent_path")
+    __slots__ = ("node_id", "kind", "name", "parent_node_id", "session_id", "folder_id", "has_children", "node_revision", "state", "created_at", "updated_at", "session", "archived_at", "archive_parent_path", "sibling_position")
     NODE_ID_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
@@ -1316,6 +1318,7 @@ class SessionCatalogNodeDTO(_message.Message):
     SESSION_FIELD_NUMBER: _ClassVar[int]
     ARCHIVED_AT_FIELD_NUMBER: _ClassVar[int]
     ARCHIVE_PARENT_PATH_FIELD_NUMBER: _ClassVar[int]
+    SIBLING_POSITION_FIELD_NUMBER: _ClassVar[int]
     node_id: str
     kind: str
     name: str
@@ -1330,7 +1333,8 @@ class SessionCatalogNodeDTO(_message.Message):
     session: SessionDTO
     archived_at: _timestamp_pb2.Timestamp
     archive_parent_path: str
-    def __init__(self, node_id: _Optional[str] = ..., kind: _Optional[str] = ..., name: _Optional[str] = ..., parent_node_id: _Optional[str] = ..., session_id: _Optional[str] = ..., folder_id: _Optional[str] = ..., has_children: _Optional[bool] = ..., node_revision: _Optional[int] = ..., state: _Optional[str] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., session: _Optional[_Union[SessionDTO, _Mapping]] = ..., archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., archive_parent_path: _Optional[str] = ...) -> None: ...
+    sibling_position: int
+    def __init__(self, node_id: _Optional[str] = ..., kind: _Optional[str] = ..., name: _Optional[str] = ..., parent_node_id: _Optional[str] = ..., session_id: _Optional[str] = ..., folder_id: _Optional[str] = ..., has_children: _Optional[bool] = ..., node_revision: _Optional[int] = ..., state: _Optional[str] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., session: _Optional[_Union[SessionDTO, _Mapping]] = ..., archived_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., archive_parent_path: _Optional[str] = ..., sibling_position: _Optional[int] = ...) -> None: ...
 
 class SessionCatalogPageDTO(_message.Message):
     __slots__ = ("revision", "catalog_revision", "parent_node_id", "items", "cursor", "total", "consistency_warning", "sync")
@@ -6188,18 +6192,24 @@ class ThreadSelectionUpdateRequest(_message.Message):
     def __init__(self, expected_revision: _Optional[int] = ..., agent_id: _Optional[str] = ..., model_plan_id: _Optional[str] = ..., use_agent_default: _Optional[bool] = ..., reasoning_effort: _Optional[str] = ..., clear_reasoning_effort: _Optional[bool] = ..., use_agent_idle_timing: _Optional[bool] = ...) -> None: ...
 
 class StaleTurnCursorErrorDTO(_message.Message):
-    __slots__ = ("code", "session_id", "cursor_epoch", "current_epoch", "message")
+    __slots__ = ("code", "session_id", "cursor_epoch", "current_epoch", "message", "reason", "cursor_history_view_revision", "current_history_view_revision")
     CODE_FIELD_NUMBER: _ClassVar[int]
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     CURSOR_EPOCH_FIELD_NUMBER: _ClassVar[int]
     CURRENT_EPOCH_FIELD_NUMBER: _ClassVar[int]
     MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    CURSOR_HISTORY_VIEW_REVISION_FIELD_NUMBER: _ClassVar[int]
+    CURRENT_HISTORY_VIEW_REVISION_FIELD_NUMBER: _ClassVar[int]
     code: str
     session_id: str
     cursor_epoch: int
     current_epoch: int
     message: str
-    def __init__(self, code: _Optional[str] = ..., session_id: _Optional[str] = ..., cursor_epoch: _Optional[int] = ..., current_epoch: _Optional[int] = ..., message: _Optional[str] = ...) -> None: ...
+    reason: str
+    cursor_history_view_revision: int
+    current_history_view_revision: int
+    def __init__(self, code: _Optional[str] = ..., session_id: _Optional[str] = ..., cursor_epoch: _Optional[int] = ..., current_epoch: _Optional[int] = ..., message: _Optional[str] = ..., reason: _Optional[str] = ..., cursor_history_view_revision: _Optional[int] = ..., current_history_view_revision: _Optional[int] = ...) -> None: ...
 
 class StaleTurnReferenceErrorDTO(_message.Message):
     __slots__ = ("code", "session_id", "turn_ids", "message")
@@ -7615,27 +7625,71 @@ class WorkspaceFileReferencesDTO(_message.Message):
     uris: _containers.RepeatedScalarFieldContainer[str]
     def __init__(self, uris: _Optional[_Iterable[str]] = ...) -> None: ...
 
+class WorkspaceFilePlacement(_message.Message):
+    __slots__ = ("source_path", "directory_path", "kind", "name", "expected_source_version")
+    SOURCE_PATH_FIELD_NUMBER: _ClassVar[int]
+    DIRECTORY_PATH_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_SOURCE_VERSION_FIELD_NUMBER: _ClassVar[int]
+    source_path: str
+    directory_path: str
+    kind: str
+    name: str
+    expected_source_version: str
+    def __init__(self, source_path: _Optional[str] = ..., directory_path: _Optional[str] = ..., kind: _Optional[str] = ..., name: _Optional[str] = ..., expected_source_version: _Optional[str] = ...) -> None: ...
+
+class WorkspaceFilePlacementRequest(_message.Message):
+    __slots__ = ("items",)
+    ITEMS_FIELD_NUMBER: _ClassVar[int]
+    items: _containers.RepeatedCompositeFieldContainer[WorkspaceFilePlacement]
+    def __init__(self, items: _Optional[_Iterable[_Union[WorkspaceFilePlacement, _Mapping]]] = ...) -> None: ...
+
+class WorkspaceFilePlacementResult(_message.Message):
+    __slots__ = ("source_path", "source_version", "conflict", "available_name")
+    SOURCE_PATH_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_VERSION_FIELD_NUMBER: _ClassVar[int]
+    CONFLICT_FIELD_NUMBER: _ClassVar[int]
+    AVAILABLE_NAME_FIELD_NUMBER: _ClassVar[int]
+    source_path: str
+    source_version: str
+    conflict: str
+    available_name: str
+    def __init__(self, source_path: _Optional[str] = ..., source_version: _Optional[str] = ..., conflict: _Optional[str] = ..., available_name: _Optional[str] = ...) -> None: ...
+
+class WorkspaceFilePlacementPreview(_message.Message):
+    __slots__ = ("items",)
+    ITEMS_FIELD_NUMBER: _ClassVar[int]
+    items: _containers.RepeatedCompositeFieldContainer[WorkspaceFilePlacementResult]
+    def __init__(self, items: _Optional[_Iterable[_Union[WorkspaceFilePlacementResult, _Mapping]]] = ...) -> None: ...
+
 class WorkspaceFileRelocationRequest(_message.Message):
-    __slots__ = ("intent", "kind", "source_path", "name")
+    __slots__ = ("intent", "kind", "source_path", "name", "expected_source_version")
     INTENT_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
     SOURCE_PATH_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_SOURCE_VERSION_FIELD_NUMBER: _ClassVar[int]
     intent: WorkspaceFileMutationIntentDTO
     kind: str
     source_path: str
     name: str
-    def __init__(self, intent: _Optional[_Union[WorkspaceFileMutationIntentDTO, _Mapping]] = ..., kind: _Optional[str] = ..., source_path: _Optional[str] = ..., name: _Optional[str] = ...) -> None: ...
+    expected_source_version: str
+    def __init__(self, intent: _Optional[_Union[WorkspaceFileMutationIntentDTO, _Mapping]] = ..., kind: _Optional[str] = ..., source_path: _Optional[str] = ..., name: _Optional[str] = ..., expected_source_version: _Optional[str] = ...) -> None: ...
 
 class WorkspaceFileCopyRequest(_message.Message):
-    __slots__ = ("source_path", "source_scope", "intent")
+    __slots__ = ("source_path", "source_scope", "intent", "name", "expected_source_version")
     SOURCE_PATH_FIELD_NUMBER: _ClassVar[int]
     SOURCE_SCOPE_FIELD_NUMBER: _ClassVar[int]
     INTENT_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_SOURCE_VERSION_FIELD_NUMBER: _ClassVar[int]
     source_path: str
     source_scope: str
     intent: WorkspaceFileMutationIntentDTO
-    def __init__(self, source_path: _Optional[str] = ..., source_scope: _Optional[str] = ..., intent: _Optional[_Union[WorkspaceFileMutationIntentDTO, _Mapping]] = ...) -> None: ...
+    name: str
+    expected_source_version: str
+    def __init__(self, source_path: _Optional[str] = ..., source_scope: _Optional[str] = ..., intent: _Optional[_Union[WorkspaceFileMutationIntentDTO, _Mapping]] = ..., name: _Optional[str] = ..., expected_source_version: _Optional[str] = ...) -> None: ...
 
 class WorkspaceFileCreateRequest(_message.Message):
     __slots__ = ("name", "kind", "intent")
@@ -7736,16 +7790,18 @@ class WorkspaceFileMutationIntentDTO(_message.Message):
     def __init__(self, client_operation_id: _Optional[str] = ..., client_sequence: _Optional[int] = ..., expected_directory_revision: _Optional[int] = ..., depends_on: _Optional[_Iterable[str]] = ..., created_by_operation_id: _Optional[str] = ..., relative_child_path: _Optional[str] = ..., directory_revision_from_operation_id: _Optional[str] = ..., client_ref: _Optional[str] = ..., directory_key: _Optional[_Union[WorkspaceDirectoryKeyDTO, _Mapping]] = ...) -> None: ...
 
 class WorkspaceFileOperationItemDTO(_message.Message):
-    __slots__ = ("path", "kind", "state", "error")
+    __slots__ = ("path", "kind", "state", "error", "published_version")
     PATH_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
     STATE_FIELD_NUMBER: _ClassVar[int]
     ERROR_FIELD_NUMBER: _ClassVar[int]
+    PUBLISHED_VERSION_FIELD_NUMBER: _ClassVar[int]
     path: str
     kind: str
     state: str
     error: str
-    def __init__(self, path: _Optional[str] = ..., kind: _Optional[str] = ..., state: _Optional[str] = ..., error: _Optional[str] = ...) -> None: ...
+    published_version: str
+    def __init__(self, path: _Optional[str] = ..., kind: _Optional[str] = ..., state: _Optional[str] = ..., error: _Optional[str] = ..., published_version: _Optional[str] = ...) -> None: ...
 
 class WorkspaceFileOperationReceiptDTO(_message.Message):
     __slots__ = ("operation_id", "client_sequence", "queue_seq", "kind", "state", "receipt_revision", "effect", "items", "directories", "created_path", "error_code", "error_detail", "snapshots")

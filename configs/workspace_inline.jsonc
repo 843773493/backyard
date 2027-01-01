@@ -164,10 +164,10 @@
                 "tool_id": "search_resources"
               },
               {
-                "tool_id": "web_search"
+                "tool_id": "web_search", "skills": ["web-search-fetch"]
               },
               {
-                "tool_id": "fetch_webpage"
+                "tool_id": "fetch_webpage", "skills": ["web-search-fetch"]
               },
               {
                 "tool_id": "listBrowserPage"
@@ -468,8 +468,8 @@
             "denylist": ["all"],
             "confirmation_required": [],
             "custom": [
-              { "tool_id": "web_search" },
-              { "tool_id": "fetch_webpage" }
+              { "tool_id": "web_search", "skills": ["web-search-fetch"] },
+              { "tool_id": "fetch_webpage", "skills": ["web-search-fetch"] }
             ],
             "policy": {
               "restrictions": {

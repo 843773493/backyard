@@ -55,16 +55,16 @@ window.resumeUpload = sendWorkspaceUpload;
 window.statuses = [];
 window.errors = [];
 window.committed = [];
-const watchPaths = [];
-const ignoreOverflow = () => {};
 const reportStatus = (message) => window.statuses.push(message);
 function Harness({ label }) {
   const route = window.workspaceSelection(label);
-  const expanded = useRef(new Set());
+  const watchPaths = ["target", "other"].map(name => fixtures[label].uri + "/" + name);
+  const expanded = useRef(new Set(watchPaths));
   const shortcuts = useRef(new Set());
   const active = useRef(null);
+  const activeRef = useRef(true);
   const directories = useWorkspaceFileTreeDirectories({ port: Number(location.port), workspaceId: route,
-    expandedPathsRef: expanded, shortcutTreePathsRef: shortcuts, activeFilePathRef: active,
+    activeRef, expandedPathsRef: expanded, shortcutTreePathsRef: shortcuts, activeFilePathRef: active,
     onStatusChange: (message) => window.statuses.push(message) });
   const operations = useWorkspaceFileOperations({ port: Number(location.port), workspaceId: route,
     reconcileDirectories: directories.reconcileDirectories, acceptSnapshots: directories.acceptSnapshots,
@@ -72,7 +72,7 @@ function Harness({ label }) {
     onError: (message) => window.errors.push(message),
     onCommitted: (parent) => { expanded.current.add(parent); window.committed.push({ route: label, parent }); } });
   useWorkspaceFileWatch({ active: true, port: Number(location.port), workspaceId: route,
-    paths: watchPaths, onOverflow: ignoreOverflow, onStatusChange: reportStatus });
+    paths: watchPaths, onOverflow: directories.reloadExpandedDirectories, onStatusChange: reportStatus });
   useEffect(() => {
     const onFilesChanged = ({ detail }) => {
       if (detail.workspaceId !== route) return;
@@ -88,9 +88,7 @@ function Harness({ label }) {
       if (cancelled) return;
       window.fileRoot = result.directory_key.root;
       window.filePath = (relative) => window.fileRoot + (relative ? "/" + relative : "");
-      expanded.current = new Set([window.filePath("target"), window.filePath("other")]);
-      void directories.loadDirectory(window.filePath("target"));
-      void directories.loadDirectory(window.filePath("other"));
+      // 与实际文件树相同，初始读取由浅观察的 ready 通知触发。
     }).catch((error) => window.errors.push(String(error)));
     return () => { cancelled = true; };
   }, [route]);

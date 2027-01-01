@@ -57,6 +57,8 @@ from app.schemas.internal_v2.workspace import (
     WorkspaceFileCopyRequest,
     WorkspaceFileCreateRequest,
     WorkspaceFilePasteRequest,
+    WorkspaceFilePlacementPreview,
+    WorkspaceFilePlacementRequest,
     WorkspaceFileReferencesDTO,
     WorkspaceFileReferencesRequest,
     WorkspaceFileReferenceTargetDTO,
@@ -1115,13 +1117,29 @@ async def copy_workspace_file_entry(
             directory_path=path,
             scope=scope,
             source_path=payload.source_path,
-            source_scope=payload.source_scope,
+            source_scope=payload.source_scope, name=payload.name, expected_source_version=payload.expected_source_version,
             intent=payload.intent,
             actor=_file_operation_actor(workspace_service),
         )
     except (ForbiddenError, OSError, ValueError, WorkspaceFileOperationConflictError) as error:
         raise file_operation_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
+
+
+@router.post("/files/placements/preview", response_model=APIResponse[WorkspaceFilePlacementPreview],
+             summary="核对来源版本、目标目录和批内重名")
+@http_operation("workspace", "read")
+async def preview_file_placement(
+    payload: WorkspaceFilePlacementRequest,
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+):
+    try:
+        result = await run_sync_shielded(workspace_service.file_operations.preview_placement, payload.items)
+    except (ForbiddenError, OSError, ValueError, WorkspaceFileOperationConflictError) as error:
+        raise file_operation_http_error(error) from error
+    return APIResponse(data=WorkspaceFilePlacementPreview(items=result), request_id=request_id)
 
 
 @router.post("/files/relocations", response_model=APIResponse[WorkspaceFileOperationReceiptDTO],
@@ -1138,7 +1156,7 @@ async def relocate_workspace_file_entry(
     try:
         result = await workspace_service.file_operations.enqueue(
             kind=payload.kind, directory_path=path, scope=scope, intent=payload.intent,
-            actor=_file_operation_actor(workspace_service), data={"source_path": payload.source_path, "name": payload.name},
+            actor=_file_operation_actor(workspace_service), data=payload.model_dump(exclude={"intent", "kind"}, exclude_unset=True) | {"name": payload.name},
         )
     except (ForbiddenError, OSError, ValueError, WorkspaceFileOperationConflictError) as error:
         raise file_operation_http_error(error) from error

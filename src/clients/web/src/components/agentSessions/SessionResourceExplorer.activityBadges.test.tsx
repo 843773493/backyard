@@ -108,7 +108,6 @@ async function mountExplorer(): Promise<ReactTestRenderer> {
         removingWorkspaceIds={new Set()}
         onActivateWorkspace={async () => undefined}
         onSetWorkspaceParent={async () => undefined}
-        onRefreshWorkspaceSessions={async () => undefined}
         onCreateCatalogSession={() => undefined}
         onSessionFolderDeleted={async () => undefined}
         catalogRefreshVersions={new Map()}

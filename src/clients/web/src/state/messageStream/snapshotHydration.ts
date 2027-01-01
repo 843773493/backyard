@@ -1,5 +1,6 @@
 // 快照 hydration：把后端权威 snapshot 反序列化为完整消息流状态，并重放已缓冲的乱序事件。
 import type { MessageStreamSnapshot } from "../../api/stream/messageStreamSnapshot";
+import { messageStreamToResponseItems } from "./responseProjection";
 import { mergeToolCall, releaseToolResult } from "./toolReducer";
 import {
   MESSAGE_STREAM_BLOCK_TEXT_MAX_CHARS,
@@ -14,6 +15,7 @@ import {
   defaultedTextValue,
   failureFromValue,
   isTerminalStatus,
+  messageStreamProjectionFits,
   optionalTextValue,
   toolUiFromValue,
   sortActivities,
@@ -100,6 +102,19 @@ export function applySnapshotState(
   next.protocolError = hasPendingGap
     ? `消息流 event_seq 不连续: expected=${next.lastEventSeq + 1} actual=${firstPendingSeq}`
     : null;
+  const handoff = next.historyHandoff;
+  if (handoff && current.executionId && current.executionId === next.executionId
+    && current.turnStreamId === next.turnStreamId && current.workspaceId === next.workspaceId
+    && !isTerminalStatus(next.streamStatus) && handoff.view_revision >= (current.historyHandoff?.view_revision ?? 0)) {
+    // 快照省掉的旧片段只能留在两页展示窗口内。交接引用同样计入原页面字节预算。
+    const remaining = new Set(messageStreamToResponseItems(next).map(part => part.id));
+    const omitted = [...(current.handoffItems ?? []), ...messageStreamToResponseItems(current)]
+      .filter(part => !remaining.has(part.id)).slice(-200);
+    if (omitted.length) {
+      const visible = { ...next, handoffItems: omitted };
+      if (messageStreamProjectionFits(visible)) return visible;
+    }
+  }
   return next;
 }
 

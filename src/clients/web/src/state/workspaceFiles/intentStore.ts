@@ -17,10 +17,10 @@ export interface FileIntentScope {
 
 export type FileIntentCommand =
   | { kind: "create"; name: string; entryKind: "file" | "directory" }
-  | { kind: "copy"; sourcePath: string; sourceScope: "workspace" | "filesystem" }
+  | { kind: "copy"; name?: string; sourceVersion?: string; sourcePath: string; sourceScope: "workspace" | "filesystem" }
   | { kind: "paste"; sourcePaths: string[] }
-  | { kind: "delete"; sourcePath: string }
-  | { kind: "move"; sourcePath: string; name: string }
+  | { kind: "delete"; sourceVersion?: string; sourcePath: string }
+  | { kind: "move"; sourceVersion?: string; sourcePath: string; name: string }
   | { kind: "upload"; entries: WorkspaceUploadEntry[] };
 
 export interface StoredFileIntent {
@@ -29,6 +29,7 @@ export interface StoredFileIntent {
   directoryPath: string;
   intent: WorkspaceFileMutationIntent;
   command: FileIntentCommand;
+  gatewayConnectionId?: string;
   receipt: WorkspaceFileOperationReceipt | null;
 }
 
@@ -38,6 +39,7 @@ export interface NewFileIntent {
   directoryKey: WorkspaceDirectoryKey;
   directoryRevision: number | null;
   command: FileIntentCommand;
+  gatewayConnectionId?: string;
   createdByOperationId?: string;
   relativeChildPath?: string;
 }
@@ -229,7 +231,7 @@ export class WorkspaceFileIntentStore {
           return;
         }
         stored = {
-          scopeKey, scope: input.scope, directoryPath: input.directoryPath, command: input.command, receipt: null,
+          scopeKey, scope: input.scope, gatewayConnectionId: input.gatewayConnectionId, directoryPath: input.directoryPath, command: input.command, receipt: null,
           intent: {
             client_operation_id: `op_${browserUuid().replaceAll("-", "")}`,
             client_sequence: sequence,

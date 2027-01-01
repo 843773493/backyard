@@ -1,10 +1,46 @@
 import { t } from "../../../shared/core/i18n/index.js";
 import { conversationFromTurn } from "./conversations/turnProjection";
-import type { ConversationView } from "../types/frontend";
+import type { ObservationFailure } from "../api/stream/realtime";
+import type { AppState, ConversationView } from "../types/frontend";
 import type { SessionTurnTimeline } from "./session/turnTimeline";
 import type { TranscriptNodeKey } from "./timeline/transcriptNodes";
 
+export type ThreadSyncSource = "execution" | "queue" | "events" | "transcript" | "history" | "inputs" | "control";
+export type ThreadSyncIssues = Partial<Record<ThreadSyncSource, ObservationFailure>>;
+
+/** 每个编辑器的观察只结清自己的问题。旧观察释放时不能撤下后继观察的提示。 */
+export function threadSyncReporter(setState: (change: (state: AppState) => AppState) => void,
+  signal: AbortSignal, source: ThreadSyncSource) {
+  let current: ObservationFailure | undefined;
+  const report = (issue?: ObservationFailure) => {
+    if (current === issue || issue && signal.aborted) return;
+    const prior = current;
+    current = issue;
+    setState(state => {
+      if (issue && signal.aborted || !issue && state.threadSyncIssues?.[source] !== prior) return state;
+      const threadSyncIssues = { ...state.threadSyncIssues };
+      if (issue) threadSyncIssues[source] = issue;
+      else delete threadSyncIssues[source];
+      return { ...state, threadSyncIssues };
+    });
+  };
+  signal.addEventListener("abort", () => report(), { once: true });
+  return report;
+}
+
+export function syncNotices(issues?: ThreadSyncIssues): ThreadSystemNotice[] {
+  if (!issues) return [];
+  return (Object.keys(issues) as ThreadSyncSource[]).map(source => {
+    const issue = issues[source]!;
+    return { id: source + ":" + issue.id, kind: "execution-sync",
+      title: t("thread.sync.title", t(`thread.sync.${source}`)),
+      message: issue.message, diagnostic: issue.diagnostic, onRetry: issue.retry,
+      hint: issue.recovering ? t("thread.sync.recovering") : undefined };
+  });
+}
+
 export interface ThreadSystemNotice {
+  title?: string;
   id: string;
   sharedId?: string;
   kind: "submission" | "execution" | "execution-control" | "navigation" | "feedback" | "compaction" | "activity" | "execution-sync" | "composer-operation";
@@ -31,7 +67,7 @@ export function threadExecutionNotice(conversation: ConversationView): ThreadSys
     const payload = event.raw?.payload ?? event.payload ?? {};
     return payload.phase === "process_exit" || RECOVERY_CODES.some(code => code === payload.code);
   });
-  const recovery = !conversation.pending && (Boolean(interrupted) || RECOVERY_CODES.some(code => code === failure?.code));
+  const recovery = !conversation.pending && (Boolean(interrupted) || failed && RECOVERY_CODES.some(code => code === failure?.code));
   if (!failed && !recovery) return null;
   const payload = interrupted ? interrupted.raw?.payload ?? interrupted.payload : undefined;
   const sharedId = conversation.executionId ? `execution:${conversation.executionId}` : undefined;
@@ -57,7 +93,7 @@ export interface ThreadStatusInput {
   timeline: SessionTurnTimeline | null;
   activeJobId: string | null;
   active: boolean;
-  syncError?: string | null;
+  syncIssues?: ThreadSyncIssues;
 }
 
 export interface ThreadStatusAvailability {
@@ -66,15 +102,15 @@ export interface ThreadStatusAvailability {
   action?: { label: string; run: () => void };
 }
 
-export function threadHistoryAvailability({ cached, initializing = false, error, retry }: {
-  cached: boolean; initializing?: boolean; error?: string | null; retry: () => void;
+export function threadHistoryAvailability({ cached, initializing = false, error, retry, retryLabel }: {
+  cached: boolean; initializing?: boolean; error?: string | null; retry: () => void; retryLabel?: string;
 }): ThreadStatusAvailability | undefined {
   if (!initializing && !cached && !error) return undefined;
   return {
     kind: cached ? "cached" : initializing ? "initializing" : "history-sync",
     message: error ? t(initializing && !cached ? "thread.host.initializeFailed" : "thread.host.syncFailed", error)
       : t(cached ? "thread.status.cached" : "thread.host.restoring"),
-    action: error ? { label: t("thread.connection.retry"), run: retry } : undefined,
+    action: error ? { label: retryLabel ?? t("thread.connection.retry"), run: retry } : undefined,
   };
 }
 
@@ -87,8 +123,8 @@ export function queuedThreadMessages(conversations: readonly ConversationView[])
 }
 
 /** 原始同步错误交给输出；已完成轮次的旧连接状态不产生新错误。 */
-export function threadStatusSyncError({ conversations, timeline, activeJobId, syncError }: ThreadStatusInput): string | null {
-  const historyError = syncError || timeline?.error;
+export function threadStatusSyncError({ conversations, timeline, activeJobId }: ThreadStatusInput): string | null {
+  const historyError = timeline?.error;
   if (historyError) return historyError;
   const current = activeJobId ? conversations.find(item => item.jobId === activeJobId)
     : [...conversations].reverse().find(item => item.jobId && item.status !== "queued");

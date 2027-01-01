@@ -1,6 +1,11 @@
 import { onConnectionInvalidated, type ConnectionTarget } from "../gateway/connectionDirectory";
 import { onGatewayTokenInvalidated } from "../http";
 
+/** 原登记失效时所有关联读取一起终止，由所属视图展示一次访问状态。 */
+export class ObservationInvalidatedError extends Error {
+  constructor() { super("实时观察目标或授权已变化"); }
+}
+
 type Listener<T> = { value: T; finish(error?: unknown): void };
 type Source<T, S> = { controller: AbortController; listeners: Set<Listener<T>>; state: S };
 
@@ -46,7 +51,7 @@ export function sharedObservation<T, S>(initial: () => S, replay: (state: S, lis
       };
       // 在撤权回调中同步摘除旧源，避免同一调用栈重新订阅时拿到旧快照。
       if (scope) {
-        const revoke = () => finish(new Error("实时观察目标或授权已变化"));
+        const revoke = () => finish(new ObservationInvalidatedError());
         const releaseRoute = onConnectionInvalidated(scope.port, scope.target, revoke, { read: true });
         if (controller.signal.aborted) return done;
         const releaseToken = onGatewayTokenInvalidated(scope.port, reason => { if (reason !== "refresh") revoke(); });

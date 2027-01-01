@@ -1,7 +1,7 @@
 import { t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
 import { conversationRequestUsage } from "../../../state/tokenUsage";
-import { buildRenderGroups, responseItemsForConversation } from "../../../state/timeline/chatResponseGroups";
+import { conversationGroups } from "../../../state/timeline/chatResponseGroups";
 import type { ConversationView } from "../../../types/frontend";
 import type { AttachmentRef } from "../../../types/backend";
 import type { LoadTurnDetails } from "../../../api/session/sessionTurnHistory";
@@ -28,7 +28,7 @@ export default function ChatTurnResponseBody({
 }): React.ReactNode {
   const summaryOnly = conversation.turnItemsView === "summary";
   // 权威历史可以先于首个流式正文返回派发标记；不等流开启，也不从 Trace 凑消息。
-  const renderGroups = buildRenderGroups(responseItemsForConversation(conversation), conversation);
+  const renderGroups = conversationGroups(conversation);
   const historyTurn = conversation.displayMode === "history" && Boolean(conversation.turnId);
   const onForkItem: ForkItem | undefined = onForkConversation
     ? (selection, quickDestination, point) => {

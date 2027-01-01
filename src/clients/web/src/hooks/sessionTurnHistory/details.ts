@@ -7,6 +7,7 @@ import {
 } from "react";
 import { HttpRequestError, isTransientNetworkError } from "../../api/http";
 import {
+  historyReadSignal,
   loadSessionHistory,
   StaleTurnCursorHttpError,
   StaleTurnReferenceHttpError,
@@ -16,6 +17,7 @@ import {
 } from "../../api/session/sessionTurnHistory";
 import {
   applyTurnDetails,
+  applyTurnHistoryPage,
   applyHistoryFragment,
   applyTurnInputHistory,
   decideTurnProjectionEpoch,
@@ -35,8 +37,10 @@ import {
 const TURN_DETAIL_COMMIT_RETRY_DELAYS_MS = [100, 250, 500, 1000] as const;
 
 function isTurnProjectionCommitConflict(error: unknown): boolean {
-  return error instanceof StaleTurnCursorHttpError
-    || (error instanceof HttpRequestError && error.status === 409);
+  return error instanceof StaleTurnCursorHttpError && error.detail.reason === "history_view_revision"
+    && error.detail.cursor_epoch === error.detail.current_epoch
+    && error.detail.cursor_history_view_revision != null && error.detail.current_history_view_revision != null
+    && error.detail.cursor_history_view_revision < error.detail.current_history_view_revision;
 }
 
 function detailRequestIds(turnIds: string[]): TurnDetailBatchRequest["turn_ids"] {
@@ -101,8 +105,8 @@ export function useTurnDetailLoader({
   requestSignal,
   setState,
   onMissingTurn,
-  refreshExecution,
-}: TurnScopeLoaderProps & { refreshExecution: (executionId: string) => Promise<void> }): LoadTurnDetails {
+  onAccessDenied,
+}: TurnScopeLoaderProps & { onAccessDenied?: (error: HttpRequestError) => void }): LoadTurnDetails {
   const inFlightByTurnId = useRef(new Map<string, {
     requestIdentity: string | null;
     request: Promise<void>;
@@ -124,6 +128,7 @@ export function useTurnDetailLoader({
     requestIds: TurnDetailBatchRequest["turn_ids"],
     include?: TurnHistoryInclude[],
     toolCallIds?: string[],
+    awaitingTerminal = false,
   ) => {
     if (apiPort === null || !sessionId || !sessionCacheKey) return;
     const targetGeneration = generationRef.current;
@@ -140,6 +145,7 @@ export function useTurnDetailLoader({
       };
     });
 
+    const readSignal = historyReadSignal(requestSignal);
     try {
       let page: Awaited<ReturnType<typeof loadSessionHistory>> | null = null;
       for (
@@ -158,7 +164,7 @@ export function useTurnDetailLoader({
               ...(toolCallIds ? { tool_call_ids: toolCallIds } : {}),
             },
             workspaceId,
-            requestSignal,
+            readSignal,
             threadId,
           );
           break;
@@ -168,20 +174,16 @@ export function useTurnDetailLoader({
           if (error instanceof StaleTurnReferenceHttpError) {
             throw error;
           }
-          if (
-            (!(error instanceof HttpRequestError) || error.status !== 404)
-            && !isTurnProjectionCommitConflict(error)
-          ) {
-            throw error;
-          }
+          // 只有已接收 Job 终态、其 Turn 尚未可见时才等待提交。普通 404 没有这种证据。
+          if (!awaitingTerminal || !(error instanceof HttpRequestError) || error.status !== 404) throw error;
           if (attempt >= TURN_DETAIL_COMMIT_RETRY_DELAYS_MS.length) {
             throw error;
           }
           const shouldContinue = await waitForDelayAborted(
             TURN_DETAIL_COMMIT_RETRY_DELAYS_MS[attempt],
-            requestSignal,
+            readSignal,
           );
-          if (!shouldContinue) return;
+          if (!shouldContinue) readSignal.throwIfAborted();
         }
       }
       if (page === null) {
@@ -223,6 +225,7 @@ export function useTurnDetailLoader({
       });
     } catch (error) {
       if (requestSignal.aborted) return;
+      if (error instanceof HttpRequestError && (error.status === 401 || error.status === 403)) onAccessDenied?.(error);
       if (error instanceof StaleTurnReferenceHttpError) {
         // 旧 Turn 由 bootstrap 重新校准；必须登记为失效引用，避免
         // SSE/详情回放再次携带同一批旧 ID，持续制造 409 风暴。
@@ -271,6 +274,7 @@ export function useTurnDetailLoader({
     apiPort,
     generationRef,
     onMissingTurn,
+    onAccessDenied,
     requestSignal,
     sessionCacheKey,
     sessionId,
@@ -297,27 +301,61 @@ export function useTurnDetailLoader({
       if (previousRequest) return previousRequest;
 
       const request = (async () => {
-        let page;
-        try {
-          page = await loadSessionHistory(apiPort, sessionId, query, workspaceId, requestSignal, threadId);
-        } catch (error) {
-          if (requestSignal.aborted || generationRef.current !== targetGeneration) return;
-          if (!(error instanceof StaleTurnCursorHttpError)) throw error;
-          // 旧续点只属于旧视图。重读同一过程取得新绑定，保留主分页和 Item 展开态。
-          if (selection.executionId) await refreshExecution(selection.executionId);
-          else await requestNewDetails(detailRequestIds(turnIds));
+        let binding: Awaited<ReturnType<typeof loadSessionHistory>> | undefined;
+        const readSignal = historyReadSignal(requestSignal);
+        let next = query;
+        const obsolete = () => requestSignal.aborted || generationRef.current !== targetGeneration;
+        for (let attempt = 0; !obsolete(); attempt++) {
+          try {
+            const page = await loadSessionHistory(apiPort, sessionId, next, workspaceId, readSignal, threadId);
+            if (obsolete()) return;
+            beforeApply?.();
+            setState(previous => {
+              const current = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
+              if (obsolete() || current.generation !== targetGeneration || page.projection_epoch !== current.projectionEpoch
+                || page.thread_id !== current.threadId || (page.source_view_revision ?? -1) < (current.historyViewRevision ?? 0)) return previous;
+              // 重取绑定与其轮廓一次提交。旧请求晚到时不能覆盖用户正在读的新窗口。
+              const timeline = binding ? applyTurnHistoryPage(current, binding, "details") : current;
+              return { ...previous, turnTimelinesByThreadScope: writeTurnTimelineCache(previous.turnTimelinesByThreadScope,
+                sessionCacheKey, applyHistoryFragment(timeline, page, include?.includes("activity_outline") ? next.direction : undefined,
+                  selection.committedItem ? selection.sourceViewRevision : undefined)) };
+            });
+            return;
+          } catch (error) {
+            if (obsolete()) return;
+            if (!(error instanceof StaleTurnCursorHttpError) || error.detail.session_id !== sessionId) throw error;
+            if (error.detail.reason === "projection_epoch" && error.detail.current_epoch > error.detail.cursor_epoch) {
+              onMissingTurn([]);
+              return;
+            }
+            if (selection.committedItem || !isTurnProjectionCommitConflict(error)
+              || error.detail.cursor_history_view_revision !== next.source_view_revision
+              || attempt >= TURN_DETAIL_COMMIT_RETRY_DELAYS_MS.length) throw error;
+            if (!await waitForDelayAborted(TURN_DETAIL_COMMIT_RETRY_DELAYS_MS[attempt], readSignal)) readSignal.throwIfAborted();
+            if (obsolete()) return;
+            binding = await loadSessionHistory(apiPort, sessionId, selection.executionId
+              ? { execution_id: selection.executionId, include: ["internal", "reasoning_summary", "tool_summary", "final_response"] }
+              : { direction: "around", turn_ids: turnIds }, workspaceId, readSignal, threadId);
+            if (obsolete()) return;
+            if (binding.projection_epoch !== error.detail.current_epoch || threadId && binding.thread_id !== threadId
+              || !binding.source_view_id || binding.source_view_revision == null
+              || binding.source_view_revision < error.detail.current_history_view_revision!
+              || !(selection.executionId ? binding.internal_executions?.some(item => item.execution_id === selection.executionId)
+                : binding.items.some(item => item.turn_id === turnIds[0]))) throw error;
+            // 游标只属于旧读版本。稳定的 Item 选择和锚点沿新绑定重取。
+            next = processDetailQuery({ ...selection, beforeCursor: undefined, afterCursor: undefined,
+              sourceViewId: binding.source_view_id, sourceViewRevision: binding.source_view_revision }, turnIds, include);
+          }
+        }
+      })().catch(error => {
+        if (requestSignal.aborted || generationRef.current !== targetGeneration) return;
+        if (error instanceof StaleTurnReferenceHttpError && !selection.executionId) {
+          onMissingTurn(turnIds);
           return;
         }
-        if (requestSignal.aborted || generationRef.current !== targetGeneration) return;
-        beforeApply?.();
-        setState(previous => {
-          const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
-          if (requestSignal.aborted || timeline.generation !== targetGeneration) return previous;
-          return { ...previous, turnTimelinesByThreadScope: writeTurnTimelineCache(previous.turnTimelinesByThreadScope,
-            sessionCacheKey, applyHistoryFragment(timeline, page, include?.includes("activity_outline") ? query.direction : undefined,
-              selection.committedItem ? selection.sourceViewRevision : undefined)) };
-        });
-      })();
+        if (error instanceof HttpRequestError && (error.status === 401 || error.status === 403)) onAccessDenied?.(error);
+        throw error;
+      });
       inFlight.set(key, request);
       try { await request; }
       finally { if (inFlight.get(key) === request) inFlight.delete(key); }
@@ -349,7 +387,7 @@ export function useTurnDetailLoader({
 
             const request = requestNewDetails(
               [turnId] as TurnDetailBatchRequest["turn_ids"],
-              include,
+              include, toolCallIds, requestIdentity === `terminal-turn:${turnId}`,
             );
             inFlightByTurnId.current.set(turnId, {
               requestIdentity: null,
@@ -427,6 +465,6 @@ export function useTurnDetailLoader({
     requestSignal,
     sessionCacheKey,
     sessionId,
-    threadId, workspaceId, generationRef, setState, refreshExecution,
+    threadId, workspaceId, generationRef, setState, onMissingTurn, onAccessDenied,
   ]);
 }

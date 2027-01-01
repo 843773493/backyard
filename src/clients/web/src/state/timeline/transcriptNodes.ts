@@ -1,7 +1,7 @@
 import type { TurnResponseItem } from "../../types/backend";
 import type { ContextNoticeAnchorDTO } from "@backyard/protocol/json/workspace/v2/public";
 import type { RenderGroup } from "./chatResponseGroups";
-import type { TimelineItem } from "./timelineTypes";
+import { responsePresentation, type TimelineItem } from "./timelineTypes";
 
 /** scope 由编辑器固定；坐标不包含展示父链、折叠阶段或可变文案。 */
 export type ProcessRef = { kind: "turn" | "execution"; id: string };
@@ -39,12 +39,11 @@ export function contextAnchorReference(id: string): ContextNoticeAnchorDTO | und
     || !["before_user_message", "before_model_call"].includes(value[1])) return undefined;
   return {model_call_id:value[0],anchor:value[1]};
 }
-type ResponseSource = { id: string; source: TurnResponseItem["source"]; kind: string; tool_call_id?: string | null };
+type ResponseSource = { id: string; source: TurnResponseItem["source"]; kind: TurnResponseItem["kind"]; tool_call_id?: string | null };
 
 /** canonical 内容只以 Item 定位；安全视图与工具输入／输出属于客户端 slot。 */
 export function responseNode(part: ResponseSource, slot?: string): TranscriptNodeKey {
-  slot ??= part.kind === "reasoning_summary" ? "summary" : part.kind === "reasoning_encrypted" ? "protected"
-    : part.kind === "tool_call" ? "tool_input" : part.kind === "tool_result" ? "tool_output" : "body";
+  slot ??= responsePresentation[part.kind].slot;
   return nodeKey(part.source.item_id
     ? { kind: "item", id: part.source.item_id }
     : { kind: "stream", id: part.id, model: part.source.model_call_id,
@@ -55,8 +54,8 @@ export function responseNode(part: ResponseSource, slot?: string): TranscriptNod
 /** 折叠标题只认领实际展示部位，不因 Item 相同吞并其它 slot。 */
 export function responseNodeMembers(part: ResponseSource): TranscriptNodeKey[] {
   const body = responseNode(part);
-  if (part.kind.startsWith("reasoning") || part.kind === "compaction_summary"
-    || part.kind === "tool_call" || part.kind === "tool_result") return [body, responseNode(part, "header")];
+  const { role } = responsePresentation[part.kind];
+  if (role === "thinking" || role === "compaction" || role === "tool") return [body, responseNode(part, "header")];
   return [body];
 }
 export function itemPresentationNode(item: TimelineItem, slot?: string): TranscriptNodeKey {

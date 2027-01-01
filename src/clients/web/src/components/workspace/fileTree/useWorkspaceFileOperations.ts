@@ -8,15 +8,16 @@ import {
   resolveWorkspaceFileReferences,
   uploadWorkspaceFileEntries,
 } from "../../../api";
-import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../../api/workspaceIdentity";
+import { workspaceRequestTargetFromKey, workspaceOwnerFromKey } from "../../../api/workspaceIdentity";
 import { fileTransferClientId, newFileOperationId, startServerFileTransfer } from "../../../api/workspaceFileTransfers";
 import type { WorkspaceUploadEntry } from "../../../api/workspaceFilesystem";
 import { isWorkspaceFileOperationTerminal, waitForWorkspaceFileOperation, WorkspaceFileIntentRejectedError } from "../../../state/workspaceFiles/dispatcher";
-import type { WorkspaceDirectoryKey, WorkspaceDirectoryRevision, WorkspaceFileList } from "../../../types/backend";
+import type { WorkspaceDirectoryKey, WorkspaceDirectoryRevision, WorkspaceFileList, WorkspaceFileOperationReceipt } from "../../../types/backend";
 import {
   observeWorkspaceFileIntents,
   openWorkspaceFileIntentStore,
   type FileIntentCommand,
+  type StoredFileIntent,
   type FileIntentScope,
   type WorkspaceFileIntentStore,
 } from "../../../state/workspaceFiles/intentStore";
@@ -55,6 +56,7 @@ export function useWorkspaceFileOperations(options: FileOperationOptions) {
   const driver = useRef<Promise<Driver> | null>(null);
   const generation = useRef(0);
   const scanAgain = useRef(false);
+  const waiting = useRef(new Map<string, PromiseWithResolvers<WorkspaceFileOperationReceipt> & { record: StoredFileIntent; accepted?: () => void }>());
   const pumpController = useRef<AbortController | null>(null);
 
   const open = useCallback(async (): Promise<Driver> => {
@@ -90,15 +92,23 @@ export function useWorkspaceFileOperations(options: FileOperationOptions) {
         scanAgain.current = false;
         const owner = workspaceOwnerFromKey(workspaceId);
         const store = await openWorkspaceFileIntentStore();
+        const observers = new Map(waiting.current);
         const pending = await store.loadForWorkspace(owner);
         if (!current()) return;
-        if (pending.length === 0) { setPendingCreations([]); continue; }
+        if (pending.length === 0 && !observers.size) { setPendingCreations([]); continue; }
         const target = await open();
         if (!current()) return;
         const records = await target.store.load(target.scope);
         if (!current()) return;
         if (pending.some(record => record.scope.workspaceRoot !== target.scope.workspaceRoot)) {
           callbacks.current.onError(t("fileTree.operation.pendingOldOwner"));
+        }
+        // 另一窗口可能已经结清并移除意图。本窗口只补查原 ID，不重新发起。
+        const observedOnly = new Set<string>();
+        for (const [id, { record }] of observers) {
+          if (records.some(item => item.intent.client_operation_id === id)) continue;
+          observedOnly.add(id);
+          records.push(record);
         }
         const updatePending = () => {
           if (!current()) return;
@@ -113,8 +123,11 @@ export function useWorkspaceFileOperations(options: FileOperationOptions) {
         const blocked = new Set<string>();
         for (const record of records) {
           if (!current()) return;
+          const id = record.intent.client_operation_id;
+          const waiter = waiting.current.get(id);
           if (record.intent.depends_on.some(id => blocked.has(id))) {
-            blocked.add(record.intent.client_operation_id);
+            blocked.add(id);
+            waiter?.reject(new Error(t("tree.dependency")));
             continue;
           }
           try {
@@ -122,10 +135,11 @@ export function useWorkspaceFileOperations(options: FileOperationOptions) {
               record.receipt = value;
               updatePending();
               if (current() && !isWorkspaceFileOperationTerminal(value)) {
+                waiter?.accepted?.();
                 callbacks.current.onStatusChange(t("fileTree.operation.accepted", value.state === "queued"
                   ? t("fileTree.operation.queued") : t("fileTree.operation.running")));
               }
-            }, controller.signal, workspaceId);
+            }, controller.signal, workspaceId, observedOnly.has(id));
             if (!current()) return;
             callbacks.current.acceptSnapshots(receipt.snapshots, record.directoryPath);
             if (receipt.state === "committed") {
@@ -136,23 +150,28 @@ export function useWorkspaceFileOperations(options: FileOperationOptions) {
               await callbacks.current.reconcileDirectories([], record.directoryPath);
             }
             if (!current()) return;
-            await target.store.remove(record);
+            if (!observedOnly.has(id)) await target.store.remove(record);
+            waiter?.resolve(receipt);
             if (receipt.state === "committed") {
               callbacks.current.onCommitted(record.directoryPath);
               callbacks.current.onStatusChange(t("fileTree.operation.completed"));
-            } else {
+            } else if (!waiter) {
               callbacks.current.onError(t("fileTree.operation.failed", receipt.effect, receipt.error_detail ?? receipt.state));
             }
           } catch (error) {
-            blocked.add(record.intent.client_operation_id);
+            waiter?.reject(error);
+            blocked.add(id);
             if (error instanceof WorkspaceFileIntentRejectedError && current()) {
               await callbacks.current.reconcileDirectories([], record.directoryPath);
               if (current()) await target.store.remove(record);
             }
-            if (current()) callbacks.current.onError(errorMessage(error));
+            if (current() && !waiter) callbacks.current.onError(errorMessage(error));
           }
         }
       }
+    } catch (error) {
+      if (current()) for (const waiter of waiting.current.values()) waiter.reject(error);
+      throw error;
     } finally {
       // 同步释放读循环的所有权，保证结清之后到达的通知能登记下一轮。
       if (pumpController.current === controller) pumpController.current = null;
@@ -174,12 +193,19 @@ export function useWorkspaceFileOperations(options: FileOperationOptions) {
     };
     const release = observeWorkspaceFileIntents(workspaceOwnerFromKey(workspaceId), wake);
     wake();
-    return () => { release(); generation.current += 1; pumpController.current?.abort(); };
+    return () => {
+      release();
+      generation.current += 1;
+      pumpController.current?.abort();
+      for (const waiter of waiting.current.values()) waiter.reject(new Error(t("tree.changed")));
+      waiting.current.clear();
+    };
   }, [run, workspaceId]);
 
   const submit = useCallback(async (directoryPath: string, command: FileIntentCommand
     | { kind: "upload"; entries: WorkspaceUploadEntry[] } | { kind: "serverTransfer"; source: string },
-    createdByOperationId?: string): Promise<void> => {
+    createdByOperationId?: string, accepted?: () => void, saved?: (id: string) => void): Promise<WorkspaceFileOperationReceipt | undefined> => {
+    if (!workspaceId) throw new Error(t("fileTree.operation.requiresWorkspace"));
     const epoch = generation.current;
     const target = await open();
     if (epoch !== generation.current) return;
@@ -191,7 +217,7 @@ export function useWorkspaceFileOperations(options: FileOperationOptions) {
       if (!original || original.command.kind !== "create" || original.command.entryKind !== "directory") {
         throw new Error(t("fileTree.operation.pendingParentMissing"));
       }
-      const accepted = original.receipt ?? (await getWorkspaceFileOperations(port, [createdByOperationId], gatewayWorkspaceKey(target.scope), target.scope.workspaceId)).operations[0];
+      const accepted = original.receipt ?? (await getWorkspaceFileOperations(port, [createdByOperationId], workspaceId, target.scope.workspaceId)).operations[0];
       if (!accepted || accepted.operation_id !== createdByOperationId || !accepted.created_path) {
         throw new Error(t("fileTree.operation.pendingParentNotAccepted"));
       }
@@ -200,17 +226,17 @@ export function useWorkspaceFileOperations(options: FileOperationOptions) {
       const cached = callbacks.current.directoryVersion(directoryPath);
       if (cached) { directoryKey = cached.key; revision = cached.revision; }
       else {
-        const snapshot = await getWorkspaceFiles(port, directoryPath, gatewayWorkspaceKey(target.scope));
+        const snapshot = await getWorkspaceFiles(port, directoryPath, workspaceId);
         directoryKey = snapshot.directory_key;
         revision = snapshot.directory_revision;
       }
     }
     if (epoch !== generation.current) return;
-    if (command.kind === "copy") {
-      const [sourcePath] = await resolveWorkspaceFileReferences(port, [command.sourcePath], gatewayWorkspaceKey(target.scope));
+    if (command.kind === "copy" && !command.sourceVersion) {
+      const [sourcePath] = await resolveWorkspaceFileReferences(port, [command.sourcePath], workspaceId);
       command = { ...command, sourcePath };
     } else if (command.kind === "paste") {
-      command = { ...command, sourcePaths: await resolveWorkspaceFileReferences(port, command.sourcePaths, gatewayWorkspaceKey(target.scope)) };
+      command = { ...command, sourcePaths: await resolveWorkspaceFileReferences(port, command.sourcePaths, workspaceId) };
     }
     if (epoch !== generation.current) return;
     if (command.kind === "upload" || command.kind === "serverTransfer") {
@@ -224,7 +250,7 @@ export function useWorkspaceFileOperations(options: FileOperationOptions) {
         depends_on: createdByOperationId ? [createdByOperationId] : [],
         relative_child_path: "",
       };
-      const workspace = gatewayWorkspaceKey(target.scope);
+      const workspace = workspaceId;
       const receipt = command.kind === "upload"
         ? await uploadWorkspaceFileEntries(port, directoryKey.path, command.entries, intent, workspace)
         : await startServerFileTransfer(port, workspace, command.source, fileTransferClientId(), intent);
@@ -234,11 +260,20 @@ export function useWorkspaceFileOperations(options: FileOperationOptions) {
       }
       return;
     }
-    await target.store.insert({ scope: target.scope, directoryPath: directoryKey.path, directoryKey,
-      directoryRevision: revision, command, createdByOperationId });
+    const stored = await target.store.insert({ scope: target.scope, directoryPath: directoryKey.path, directoryKey,
+      directoryRevision: revision, command, createdByOperationId, gatewayConnectionId: workspaceRequestTargetFromKey(workspaceId).gateway_connection_id });
     if (epoch !== generation.current) return;
     callbacks.current.onStatusChange(t("fileTree.operation.savedWaitingAcceptance"));
-  }, [open, port]);
+    if ("sourceVersion" in command && command.sourceVersion) {
+      // insert 的通知只唤醒原派发循环，在它异步加载 IndexedDB 前登记本窗口的观察。
+      const id = stored.intent.client_operation_id;
+      const waiter = Promise.withResolvers<WorkspaceFileOperationReceipt>();
+      waiting.current.set(id, { ...waiter, record: stored, accepted });
+      saved?.(id);
+      try { return await waiter.promise; }
+      finally { waiting.current.delete(id); }
+    }
+  }, [open, port, workspaceId]);
 
   return { submit, pendingCreations };
 }

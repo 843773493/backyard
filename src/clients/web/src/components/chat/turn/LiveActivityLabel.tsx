@@ -1,8 +1,8 @@
 import React from "react";
-import { actionLabel } from "../../../state/display/toolActivity";
-import { ProgramActivityContext, liveProgramRows } from "../ProgramCalls";
+import { actionLabel, liveProgramRows } from "../../../state/display/toolActivity";
+import { ProgramActivityContext } from "../ProgramCalls";
 import { t } from "../../../../../shared/core/i18n/index.js";
-import type { LiveActivityItem } from "../../../state/timeline/liveActivitySummary";
+import { activityStatus, type LiveActivityItem } from "../../../state/timeline/liveActivitySummary";
 import { TranscriptVisibilityContext } from "../TranscriptViewContext";
 import { useChatHover } from "../itemContextMenu";
 
@@ -67,7 +67,7 @@ function useItemElapsed(item: LiveActivityItem | undefined, running: boolean,
 export function ToolDuration({ attempt }: { attempt: string }) {
   const item = React.useContext(RunningToolsContext)?.get(attempt);
   const visible = React.useContext(TranscriptVisibilityContext);
-  const elapsed = useItemElapsed(item, visible && !!item);
+  const elapsed = useItemElapsed(item, visible && !!item && !activityStatus(item));
   return elapsed === undefined ? null : <span className="chat-live-activity-duration">{formatItemDuration(elapsed)}</span>;
 }
 
@@ -77,9 +77,7 @@ export default function LiveActivityLabel({item, running, status, baseline}: {
   baseline?: React.MutableRefObject<ItemElapsedBaseline | undefined>;
 }): React.ReactNode {
   const visible = React.useContext(TranscriptVisibilityContext);
-  const itemStatus = item?.status === "waiting" ? t("chat.activity.waiting")
-    : item?.status === "stopping" ? t("chat.activity.stopping")
-      : ["paused", "unknown"].includes(item?.status ?? "") ? t("chat.activity.connectionUnconfirmed") : undefined;
+  const itemStatus = activityStatus(item);
   const elapsed = useItemElapsed(item, running && visible && !itemStatus, baseline);
   const activities = React.useContext(ProgramActivityContext);
   const children = item?.ui?.activity?.category === "program"

@@ -1,6 +1,6 @@
 import type { InternalExecutionHistory, TurnResponseItem } from "../../types/backend";
 import type { MessageStreamState } from "../messageStream/types";
-import type { TimelineItem } from "./timelineTypes";
+import { responsePresentation, type TimelineItem } from "./timelineTypes";
 import { isRecord } from "../../utils/jsonDisplay";
 import { contextNode, encodeNode } from "./transcriptNodes";
 
@@ -97,7 +97,7 @@ function toolState(part: TurnResponseItem, result: TurnResponseItem | undefined,
   const unresolvedTerminal = options.terminalFailure === true && !hasResult && !terminalExecution;
   const incomplete = execution?.outcome === "cancelled" || (result ?? part).status === "cancelled"
     || (!hasResult && !terminalExecution && (part.partial === true
-      || (options.terminalCancellation === true && part.outcome_unknown === true)));
+      || options.terminalCancellation === true));
   const outcomeUnknown = (hasResult && (result ?? part).outcome_unknown === true) || !incomplete && ((!hasResult && !terminalExecution && part.outcome_unknown === true)
     || execution?.outcome === "outcome_unknown" || execution?.outcome === "execution_lost"
     || (terminalExecution && execution.outcome == null && !hasResult) || unresolvedTerminal);
@@ -154,7 +154,8 @@ export function responseItemsToTimelineItems(
 
   for (const part of parts) {
     const text = part.text ?? "";
-    if (part.kind === "text" || part.kind === "final_text" || part.kind === "content") {
+    const { role, slot } = responsePresentation[part.kind];
+    if (role === "answer") {
       const bodyEvicted = part.bodyEvicted || (part.projection === "summary" && part.truncated && !text) || undefined;
       if (!text && part.kind !== "content" && !bodyEvicted && !(part.projection === "summary" && (part.final || part.kind === "final_text"))) continue;
       items.push({
@@ -172,23 +173,19 @@ export function responseItemsToTimelineItems(
       });
       continue;
     }
-    if (
-      part.kind === "reasoning"
-      || part.kind === "reasoning_summary"
-      || part.kind === "reasoning_encrypted"
-      || part.kind === "compaction_summary"
-    ) {
+    if (role === "thinking" || role === "compaction") {
       // redacted/encrypted reasoning 可能只有存在性和元数据，没有可读正文；
       // 不能因 text 为空丢掉该时间线项，否则前端无法显示隐藏提示。
-      if (!text && part.projection !== "summary" && part.kind !== "reasoning_encrypted" && part.status !== "running") continue;
-      const encrypted = part.kind === "reasoning_encrypted";
+      const encrypted = slot === "protected" || part.carrier_type?.includes("redacted_thinking") === true;
+      if (!text && part.projection !== "summary" && !encrypted && part.status !== "running") continue;
       items.push({
         kind: "aggregated_text",
         id: part.id,
-        text,
-        partKind: part.kind === "compaction_summary" ? "compaction" : "reasoning",
-        ...(part.kind !== "compaction_summary" ? { reasoningKind: part.kind } : {}),
-        redacted: encrypted || part.carrier_type?.includes("redacted_thinking") === true,
+        text: encrypted ? "" : text,
+        partKind: role === "compaction" ? "compaction" : "reasoning",
+        ...(part.kind === "reasoning" || part.kind === "reasoning_summary" || part.kind === "reasoning_encrypted"
+          ? { reasoningKind: part.kind } : {}),
+        redacted: encrypted,
         active: part.projection === "streaming" && part.status !== "completed",
         timestamp: null,
         eventCount: 1,

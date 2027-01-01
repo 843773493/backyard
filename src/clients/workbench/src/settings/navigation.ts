@@ -25,6 +25,8 @@ import { createManagementTargetLifecycle, managementGateway, managementWorkspace
 import { ManagementTargetSelect } from '../workspace/managementTargetSelect.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { SearchDropdown, type SearchDropdownChoice } from '../controls/searchDropdown.js';
+import { IStorageService } from '../../upstream/src/vs/platform/storage/common/storage.js';
+import { preferredScope, preferredSettingsTarget, rememberScope } from './scopePreference.js';
 import './navigation.css';
 
 type ScopeChoice = SearchDropdownChoice & { scope: SettingsScope; workspaceId?: string };
@@ -58,7 +60,6 @@ export class SettingsCategoryNavigation extends Disposable {
   private chosenTarget: ManagementTarget | undefined;
   private scope: SettingsScope;
   private workspaceId: string | undefined;
-  private readonly rememberedWorkspaces = new Map<string, string>();
   constructor(element: HTMLElement, categoryHost: HTMLElement,
     private readonly beforeChange: () => Promise<void>, private readonly changed: (section?: string | null) => void,
     private readonly bindSource: (location: TargetSettingsLocation | undefined, document: SourceDocument | undefined, token: CancellationToken, category: SettingsCategory, section?: string | null) => Promise<void>,
@@ -69,7 +70,8 @@ export class SettingsCategoryNavigation extends Disposable {
     @INotificationService private readonly notifications: INotificationService,
     @IQuickInputService private readonly quick: IQuickInputService,
     @IHoverService hover: IHoverService,
-    @IEditorProgressService private readonly progress: IEditorProgressService) {
+    @IEditorProgressService private readonly progress: IEditorProgressService,
+    @IStorageService private readonly storage: IStorageService) {
     super();
     this.category = context.target ? 'runtime' : 'client';
     this.scope = 'backend';
@@ -128,6 +130,12 @@ export class SettingsCategoryNavigation extends Disposable {
     this.ready = workspaceContext.ensureReady().then(() => {
       if (this._store.isDisposed) throw new CancellationError();
       const lifetime = this._register(createManagementTargetLifecycle(t('workbench.settings.reopenSource')));
+      if (!this.lastLocation && !this.context.target) {
+        this.chosenTarget = preferredSettingsTarget(this.storage);
+        const preference = preferredScope(this.storage, this.chosenTarget);
+        this.scope = preference?.scope ?? 'backend';
+        this.workspaceId = preference?.workspaceId;
+      }
       this.targetSelector.start(targets => {
         this.targets = targets;
         this.update();
@@ -188,7 +196,6 @@ export class SettingsCategoryNavigation extends Disposable {
     const uri = 'source_baseline' in source.document ? source.document.source_baseline[source.location.source_key]?.uri : undefined;
     this.scope = settingsSourceScope(source.location, { layer: source.document.layer, uri });
     this.workspaceId = this.scope === 'workspace' ? source.location.workspace_id : undefined;
-    if (this.workspaceId) this.rememberedWorkspaces.set(gatewayRequestKey(this.currentTarget()), this.workspaceId);
     this.update();
   }
   get supportsSource(): boolean { return isLocalSettingsCategory(this.category) || this.accepts(this.category, this.scope); }
@@ -196,12 +203,10 @@ export class SettingsCategoryNavigation extends Disposable {
     return settingsCategories.some(item => item.id === category && (item.scopes as readonly SettingsScope[]).includes(scope));
   }
   private currentTarget(): ManagementTarget {
-    if (this.chosenTarget) return this.chosenTarget;
     const location = this.lastLocation;
-    const target = this.targets.find(item => item.gateway_id === (location?.gateway_id ?? workspaceContext.getSnapshot().gatewayId)
-      && (!location?.gateway_connection_id || item.gateway_connection_id === location.gateway_connection_id))
-      ?? managementGateway('settings', location?.gateway_id);
-    return location ? { ...target, gateway_connection_id: location.gateway_connection_id } : target;
+    const target = location ? { ...managementGateway('settings', location.gateway_id), gateway_connection_id: location.gateway_connection_id }
+      : this.chosenTarget ?? preferredSettingsTarget(this.storage);
+    return this.targets.find(item => gatewayRequestKey(item) === gatewayRequestKey(target)) ?? target;
   }
   setCategory(category: SettingsCategory, group?: AgentSharedGroup, section?: string): void {
     this.category = category; this.group = group; this.updateCategory(section ?? group);
@@ -325,6 +330,8 @@ export class SettingsCategoryNavigation extends Disposable {
   async openCategory(category: SettingsCategory, section?: string): Promise<void> {
     if (section === compactCategories.find(item => item.category === category)?.section) section = undefined;
     this.opening.value?.cancel();
+    await this.ready;
+    if (this._store.isDisposed) return;
     const activeSource = Boolean(this.context.target);
     const needsSource = this.accepts(category, this.scope) && (this.scope !== 'workspace' || Boolean(this.workspaceId));
     if (needsSource !== activeSource) {
@@ -335,10 +342,10 @@ export class SettingsCategoryNavigation extends Disposable {
     this.changed(section ?? null);
   }
   private selectTarget(target: ManagementTarget): Promise<void> {
-    const workspaceId = this.scope === 'workspace' ? this.rememberedWorkspaces.get(gatewayRequestKey(target)) : undefined;
-    return this.open(this.category, target, this.scope, workspaceId);
+    const selection = preferredScope(this.storage, target);
+    return this.open(this.category, target, selection?.scope ?? 'backend', selection?.workspaceId, true, undefined, !selection);
   }
-  private async open(category: SettingsCategory, target: ManagementTarget | undefined, scope: SettingsScope, workspaceId?: string, select = true, section?: string): Promise<void> {
+  private async open(category: SettingsCategory, target: ManagementTarget | undefined, scope: SettingsScope, workspaceId?: string, select = true, section?: string, firstVisit = false): Promise<void> {
     this.opening.value?.cancel();
     const request = new CancellationTokenSource();
     this.opening.value = request;
@@ -352,7 +359,7 @@ export class SettingsCategoryNavigation extends Disposable {
       const group = this.category === category ? this.group : undefined;
       const previous = this.lastLocation;
       const sameTarget = previous?.gateway_id === target.gateway_id && previous.gateway_connection_id === target.gateway_connection_id;
-      const initialDefault = !select && !previous && !this.chosenTarget && scope === 'backend';
+      const initialDefault = firstVisit || (!select && !previous && scope === 'backend' && !preferredScope(this.storage, target));
       const workspace = scope === 'gateway' || (scope === 'workspace' && !workspaceId) ? undefined : workspaceId
         ?? (sameTarget ? previous.workspace_id : undefined)
         ?? (this.workspaces(target).length ? managementWorkspace('settings', target).workspace_id : undefined);
@@ -376,8 +383,9 @@ export class SettingsCategoryNavigation extends Disposable {
         this.scope = scope;
         this.workspaceId = workspaceId;
         this.lastLocation = captured?.location;
-        if (scope === 'workspace' && workspaceId) this.rememberedWorkspaces.set(gatewayRequestKey(target), workspaceId);
+        if (initialDefault && captured) this.rememberSource();
         selectManagementTarget('settings', target, workspace);
+        rememberScope(this.storage, target, this.scope, this.workspaceId);
         this.update();
       } else if (initialDefault && captured) this.rememberSource();
       else if (captured) this.lastLocation = captured.location;

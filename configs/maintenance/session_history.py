@@ -52,6 +52,10 @@ from app.core.session_catalog_store.migrations.v15_sqlite_to_v17_sqlite import (
     # backyard.source:_WORKSPACE_COPY_SOURCE
     upgrade_catalog_v15,
 )
+from app.core.session_catalog_store.migrations.v17_sqlite_to_v18_sqlite import (
+    # backyard.migrations:session.catalog.sqlite:17:18
+    upgrade_catalog_v17,
+)
 from app.core.session_catalog_store.schema_validation import require_catalog_schema
 from app.core.session_catalog_store.subtree_delete import (
     read_completed_subtree_deletes,
@@ -408,6 +412,11 @@ def preview_thread_collaboration(workspace: Path) -> SessionHistoryPlan | None:
     return SessionHistoryPlan(workspace, tuple(databases), (), _THREAD_COLLABORATION_SOURCE) if databases else None
 
 
+def _upgrade_catalog_after_archive(connection: sqlite3.Connection, *, path: Path) -> None:
+    upgrade_catalog_v15(connection, path=path)
+    upgrade_catalog_v17(connection, path=path)
+
+
 def preview_workspace_copy(workspace: Path) -> SessionHistoryPlan | None:
     """根据 v15 权威目录定位控制库；不扫描磁盘找会话或重建历史。"""
     box = workspace / ".bkyd"
@@ -456,7 +465,7 @@ def preview_workspace_copy(workspace: Path) -> SessionHistoryPlan | None:
                 if read_fence_row(source, database_path=control)["state"] != "deleting":
                     raise ValueError(f"隔离控制库的 fence 与冻结删除记录不符，保留原件: {control}")
             databases.append((control, upgrade_control_v26))
-    databases.append((catalog, partial(upgrade_catalog_v15, path=catalog)))
+    databases.append((catalog, partial(_upgrade_catalog_after_archive, path=catalog)))
     return SessionHistoryPlan(workspace, tuple(databases), (), _WORKSPACE_COPY_SOURCE)
 
 

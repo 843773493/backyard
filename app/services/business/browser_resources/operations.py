@@ -30,6 +30,17 @@ class BrowserOperations(ResourceOperations):
     _owner: BrowserResourceOwner
     activity_source: dict[str, str] | None = None
 
+    network: ResourceSnapshot | None = None
+    _network_selected = False
+
+    def select_network(self, profile: str | None) -> None:
+        self._assert_open()
+        try:
+            self.network = self._owner._transport.browser_network(profile)
+        except ValueError as error:
+            raise ResourceRequestNotDispatched(str(error)) from error
+        self._network_selected = True
+
     async def create_browser(
         self, *, retention_scope: RetentionScope = "thread", title: str = "Agent browser",
         url: str, viewport: dict[str, int] | None = None,
@@ -38,6 +49,8 @@ class BrowserOperations(ResourceOperations):
         self._assert_open()
         if retention_scope not in {"thread", "workspace"}:
             raise ValueError(f"Browser 保留范围无效: {retention_scope}")
+        if not self._network_selected:
+            self.select_network(None)
         return await self._owner._create(
             operation=self, retention_scope=retention_scope, title=title, url=url,
             viewport=viewport, device_profile=device_profile, device_orientation=device_orientation, persistent=persistent,
@@ -58,12 +71,15 @@ class BrowserOperations(ResourceOperations):
         )
 
     async def reusable_browser(self) -> ResourceSnapshot | None:
+        if not self._network_selected:
+            self.select_network(None)
+        expected = {key: self.network[key] for key in ("version", "profile", "revision")} if self.network else None
         candidates = (
             item for item in await self.list_resources()
             if item["creator_kind"] == "agent" and item["persistent"] is False
             and item["status"] == "running" and item["reconciliation_status"] == "verified"
             and not item.get("agent_access_locked") and item.get("active_page_id")
-            and item.get("resource_state") != "discarded"
+            and item.get("resource_state") != "discarded" and item.get("network_binding") == expected
         )
         return max(candidates, key=lambda item: (item["updated_at"], item["browser_id"]), default=None)
 

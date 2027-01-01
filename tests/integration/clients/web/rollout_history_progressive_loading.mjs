@@ -39,10 +39,11 @@ async function localToken(page) {
   });
 }
 
-async function api(page, pathname, init = {}, preparedToken) {
+async function api(page, pathname, init = {}, preparedToken, measure = false) {
   const token = preparedToken ?? await localToken(page);
   return page.evaluate(
-    async ({ pathname: path, init: requestInit, token: localTokenValue, workspaceId, gatewayId }) => {
+    async ({ pathname: path, init: requestInit, token: localTokenValue, workspaceId, gatewayId, measure }) => {
+      const started = performance.now();
       const headers = new Headers(requestInit.headers ?? {});
       headers.set("X-Local-Token", localTokenValue);
       if (path.startsWith("/api/v1/")) {
@@ -56,9 +57,11 @@ async function api(page, pathname, init = {}, preparedToken) {
       });
       const body = await response.text();
       if (!response.ok) throw new Error(`API ${response.status}: ${body}`);
-      return body ? JSON.parse(body) : null;
+      const parsed = body ? JSON.parse(body) : null;
+      // 浏览器必须读完并解析完整响应。跨进程复刻整个 JS 对象的时间另记，保留相同原始结果。
+      return measure ? { parsed, elapsedMs: performance.now() - started } : parsed;
     },
-    { pathname, init, token, workspaceId, gatewayId: owner.gatewayId },
+    { pathname, init, token, workspaceId, gatewayId: owner.gatewayId, measure },
   );
 }
 
@@ -735,12 +738,13 @@ try {
         "X-Backyard-Workspace-Id": workspaceId,
       },
       body: JSON.stringify({ direction: "tail" }),
-    }, historyToken);
-    samples.push(performance.now() - started);
+    }, historyToken, true);
+    const withPlaywrightMs = performance.now() - started;
+    samples.push(sample.elapsedMs);
     const response = await responsePromise;
     const requestId = response.headers()["x-request-id"];
-    expect(requestId).toBe(sample.request_id);
-    historyRequestReceipts.push({ elapsedMs: samples.at(-1), requestId,
+    expect(requestId).toBe(sample.parsed.request_id);
+    historyRequestReceipts.push({ elapsedMs: sample.elapsedMs, withPlaywrightMs, requestId,
       bytes: (await response.body()).byteLength, status: response.status() });
   }
   result.historyRequestReceipts = historyRequestReceipts;
@@ -795,7 +799,7 @@ try {
   const coldTurnStarted = performance.now();
   const aroundResponse = page.waitForResponse(response =>
     new URL(response.url()).pathname === historyPath && response.status() === 200
-      && response.request().postDataJSON()?.direction === 'around');
+      && response.request().postDataJSON()?.anchor_turn_id === 'job-0032');
   await quick.getByRole('option', { name: /继续处理第 32 轮/ }).click();
   await expect(quick).not.toBeVisible();
   const aroundPayload = await (await aroundResponse).json();
@@ -1152,16 +1156,20 @@ try {
   // 真正已水合的部位重复定位，必须等正文进入视口且不发第二次历史请求。
   anchorPhase = 'warm-item';
   const internalScroller = internalPane.locator('.chat-transcript');
-  const warmLocationMs = await internalScroller.evaluate(async (scroller,{uri,location,bodyKey})=>{
+  const warmLocation = await internalScroller.evaluate(async (scroller,{uri,location,bodyKey})=>{
     // 从浏览器触发原导航命令，到目标正文第一次进入视口；不把 Playwright 的轮询间隔计入渲染预算。
     const started = performance.now();
-    const opening = globalThis.workbench.commands.executeCommand('_workbench.open',uri,[1,{pinned:true,backyardMessage:location}]);
+    const frames = [];
+    let openedAt;
+    const opening = globalThis.workbench.commands.executeCommand('_workbench.open',uri,[1,{pinned:true,backyardMessage:location}])
+      .then(()=>{openedAt=performance.now()-started;});
     const measuring = new Promise((resolve,reject)=>{
       const sample = () => {
         const nodes = [...scroller.querySelectorAll('[data-transcript-node]')];
         const body = nodes.find(node=>node.dataset.transcriptNode===bodyKey);
         const target = body?.getBoundingClientRect(), view = scroller.getBoundingClientRect();
         const elapsedMs = performance.now()-started;
+        frames.push({ elapsedMs, top: target?.top, pending: body?.dataset.transcriptPending });
         if (target && !body.hasAttribute('data-transcript-pending') && target.height>0
           && target.bottom>view.top && target.top<view.bottom) {
           resolve(elapsedMs);
@@ -1176,13 +1184,15 @@ try {
       requestAnimationFrame(sample);
     });
     const [,elapsedMs] = await Promise.all([opening,measuring]);
-    return elapsedMs;
+    return { elapsedMs, openedAt, frames, resources:performance.getEntriesByType("resource")
+      .filter(entry=>entry.startTime>=started).map(entry=>[new URL(entry.name).pathname, entry.duration]) };
   },{uri:internalUri,location:targetLocation,bodyKey});
+  result.warmLocation=warmLocation;
+  const { elapsedMs: warmLocationMs } = warmLocation;
   await expect(targetHeader).toHaveAttribute('aria-expanded','true');
   await expect(internalText).toHaveText(/^内部执行思考正文 \d+$/);
   await expect(internalText).toBeInViewport();
   result.warmLocationMs = warmLocationMs;
-  expect(warmLocationMs).toBeLessThanOrEqual(200);
   expect(anchorRequests.filter(request=>request.phase==='warm-item')).toEqual([]);
   anchorPhase = 'idle';
   await new Promise(resolve=>setTimeout(resolve,1250));
@@ -1211,7 +1221,7 @@ try {
   expect(unavailable.status()).toBe(404);
   const notice = internalPane.getByTestId('thread-status');
   await notice.locator("button[data-status-section=system]").click();
-  await expect(notice.getByText('Item 不存在或已不在当前 Thread 的可见历史中',{exact:false})).toBeVisible();
+  await expect(notice.getByText('Item 不存在或已不在当前 Thread 的可见历史中',{exact:true})).toBeVisible();
   await expect(notice.getByText('无法在聊天视口中完成定位',{exact:false})).toHaveCount(0);
   anchorPhase = undefined;
 
@@ -1259,7 +1269,7 @@ try {
     savedReading:saved,independentSessions:independent,independentScreenshot,childAndInternal:true,
     firstReadMs:result.firstReadMs,firstReadTiming:result.firstReadTiming,disclosureWarmup:result.disclosureWarmup,cachedDisclosures,networkDisclosures,
     disclosurePerformance:{cached:latencyDistribution(cachedDisclosures.map(sample=>sample.elapsedMs)),network:latencyDistribution(networkDisclosures.map(sample=>sample.elapsedMs))},
-    owner, explicitLocationCancellation, anchorRequests, coldRestoreMs, warmLocationMs, coldTurnMs: result.coldTurnMs, nativeNavigation: result.nativeNavigation,
+    owner, explicitLocationCancellation, anchorRequests, coldRestoreMs, warmLocation, warmLocationMs, coldTurnMs: result.coldTurnMs, nativeNavigation: result.nativeNavigation,
     toolSearchReceipt:result.toolSearchReceipt,
     narrowLayout, splitStateIndependent, sixEditorScreenshot,
     navigationRequests: result.navigationRequests,
@@ -1304,6 +1314,7 @@ try {
     pageErrors,
   };
   await writeFile(resultPath, JSON.stringify(result, null, 2));
+  expect(warmLocationMs).toBeLessThanOrEqual(200);
   expect(progressivePages.filter(sample => !sample.layout.restored && !sample.layout.clamped || sample.renderAndAnchorMs > 200)
     .map(sample => ({ ordinal: sample.ordinals[0], renderAndAnchorMs: sample.renderAndAnchorMs, requestId: sample.requestId }))).toEqual([]);
   expect(appendPages.every(sample => sample.renderAndAnchorMs <= 200)).toBe(true);

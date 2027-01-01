@@ -28,6 +28,11 @@ class BrowserTransportFake:
         self.deleted: list[str] = []
         self.failure: BaseException | None = None
 
+    def browser_network(self, profile: str | None) -> dict[str, object] | None:
+        if profile not in (None, "native"):
+            raise ValueError("测试传输没有此网络出口")
+        return None
+
     async def create_browser(self, *, browser_id: str, owner_revision: int, **options: object) -> dict[str, object]:
         if browser_id in self.records:
             raise ValueError("Browser身份已登记，不能再次创建")

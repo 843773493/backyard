@@ -25,6 +25,7 @@ class SessionCatalogNodeDTO(BaseModel):
     has_children: bool = False
     archived_at: datetime | None = None
     archive_parent_path: str | None = None
+    sibling_position: int | None = None
     node_revision: int
     # catalog 权威 state：active=已提交可见；deleting=逻辑删除中（pending）。
     # 前端据此区分 confirmed 与 pending，不把 deleting 子树当正常节点渲染。

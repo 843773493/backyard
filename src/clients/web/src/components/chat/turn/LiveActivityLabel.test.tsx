@@ -37,6 +37,11 @@ test("标题计时仅持有当前 Item，隐藏／断线／卸载释放 timer �
     documentStub.visibilityState = "visible";
     await act(async () => { for (const listener of listeners) if (typeof listener === "function") listener(new Event("visibilitychange")); });
     expect(timers.size).toBe(1);
+    for (const status of ["waiting", "stopping", "paused", "unknown"]) {
+      await act(async () => { renderer!.update(<LiveActivityLabel item={{...item,status}} running />); });
+      expect(timers.size).toBe(0);
+      expect(JSON.stringify(renderer!.toJSON())).not.toContain("1分01秒");
+    }
     await act(async () => { renderer!.update(<LiveActivityLabel item={{...item,id:"B",sampleCurrent:false}} running />); });
     expect(timers.size).toBe(0);
     expect(JSON.stringify(renderer!.toJSON())).not.toContain("1分01秒");

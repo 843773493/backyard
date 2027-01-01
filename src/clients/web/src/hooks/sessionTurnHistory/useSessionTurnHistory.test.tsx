@@ -51,7 +51,8 @@ test("并发展开普通 Turn 的同一旧快照只发一次补读，保留主�
     reads.push(request);
     if (request.source_view_revision && request.source_view_revision !== revision) {
       return Response.json({detail: {code: "stale_turn_cursor", session_id: SESSION_ID,
-        cursor_epoch: 1, current_epoch: 1, message: "视图已改变"}}, {status: 409});
+        cursor_epoch: 1, current_epoch: 1, reason: "history_view_revision", cursor_history_view_revision: request.source_view_revision,
+        current_history_view_revision: revision, message: "视图已改变"}}, {status: 409});
     }
     const binding = {source_view_id: `view-${revision}`, source_view_revision: revision};
     return Response.json({code: 0, message: "ok", request_id: "turn-binding-history",
@@ -80,12 +81,73 @@ test("并发展开普通 Turn 的同一旧快照只发一次补读，保留主�
       {direction: "before", turn_ids: ["job_latest"], cursor: "outline-older",
         source_view_id: "view-1", source_view_revision: 1, include: ["activity_outline"]},
       {direction: "around", turn_ids: ["job_latest"]},
+      {direction: "tail", turn_ids: ["job_latest"], source_view_id: "view-2", source_view_revision: 2, include: ["activity_outline"]},
     ]);
     expect(timeline()?.turnsById.job_latest.source_view_revision).toBe(2);
     expect(timeline()?.beforeCursor).toBe("main-older");
     expect(timeline()?.error).toBeNull();
   } finally { act(() => renderer?.unmount()); }
 });
+
+test("冻结轮廓只对同代版本冲突有界重取，撤权、删除中和真实错误立即报告", async () => {
+  installWindow(0);
+  let current = appState();
+  let history!: ReturnType<typeof useSessionTurnHistory>;
+  let revision = 1;
+  let status = 409;
+  let conflict = false;
+  let denied = 0;
+  const attempts: number[] = [];
+  const timeline = () => current.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null;
+  globalThis.fetch = Object.assign(async (...args: Parameters<typeof fetch>) => {
+    const path = new URL(String(args[0]), "http://127.0.0.1").pathname;
+    if (path.endsWith("/local-credential")) return Response.json({data: {token: "turn-binding"}});
+    if (path.endsWith("/pending-requests")) return emptyPendingResponse();
+    if (path.endsWith("/bootstrap")) return Response.json({ request_id: "test-binding-bootstrap", code: 0, message: "ok", data: bootstrap("ready", 1) });
+    if (!path.endsWith("/history")) throw new Error(path);
+    const query = JSON.parse(String(args[1]?.body));
+    if (query.source_view_revision) {
+      attempts.push(query.source_view_revision);
+      if (conflict) {
+        const detail = { code: "stale_turn_cursor", session_id: SESSION_ID, cursor_epoch: 1, current_epoch: 1,
+          reason: "history_view_revision", cursor_history_view_revision: query.source_view_revision,
+          current_history_view_revision: ++revision, message: "版本冲突" };
+        return Response.json({ detail }, { status: 409, headers: { "X-Request-ID": "conflict-" + revision } });
+      }
+      if (status !== 200) return Response.json({ detail: { code: "session_deletion_pending" } }, { status });
+    }
+    const binding = { source_view_id: "view-" + revision, source_view_revision: revision };
+    return Response.json({ request_id: "test-history", code: 0, message: "ok", data: { thread_id: THREAD_ID, ...binding, projection_epoch: 1,
+      items: [{ ...turnDetail(revision), ...binding, revision }] } });
+  }, { preconnect: originalFetch.preconnect });
+  function Harness() {
+    const [state, setState] = React.useState(appState);
+    current = state;
+    history = useSessionTurnHistory({ apiPort: 0, sessionId: SESSION_ID, threadId: THREAD_ID, workspaceId: WORKSPACE_KEY,
+      sessionCacheKey: SCOPE_KEY, getCurrentTimeline: timeline, reloadNonce: 0, setState, onAccessDenied: () => { denied++; } });
+    return null;
+  }
+  let renderer!: ReactTestRenderer;
+  try {
+    await act(async () => { renderer = create(<Harness />); await wait(60); });
+    const read = () => history.loadTurnDetails(["job_latest"], null, false, ["activity_outline"], undefined,
+      { sourceViewId: "view-1", sourceViewRevision: 1 });
+    for (status of [409, 403, 500]) {
+      await expect(read()).rejects.toThrow();
+    }
+    expect(attempts.splice(0)).toEqual([1, 1, 1]);
+    expect(denied).toBe(1);
+    conflict = true;
+    await expect(read()).rejects.toThrow(/conflict-6/);
+    expect(attempts).toEqual([1, 2, 3, 4, 5]);
+    expect(timeline()?.historyViewRevision).toBe(1);
+    conflict = false;
+    status = 200;
+    await act(async () => { await read(); });
+    expect(attempts.length).toBe(6);
+  } finally { act(() => renderer?.unmount()); }
+});
+
 
 test("execution 正文按最多四项补读，旧绑定从同一 execution 恢复", async () => {
   installWindow(0);
@@ -121,7 +183,8 @@ test("execution 正文按最多四项补读，旧绑定从同一 execution 恢�
       if (bodyUnavailable) return Response.json({ detail: "execution 正文暂时不可读" }, { status: 500 });
       if (request.source_view_revision !== pageRevision) {
         return Response.json({ detail: { code: "stale_turn_cursor", session_id: SESSION_ID,
-          cursor_epoch: 1, current_epoch: 1, message: "视图已改变" } }, {status: 409});
+          cursor_epoch: 1, current_epoch: 1, reason: "history_view_revision", cursor_history_view_revision: request.source_view_revision,
+          current_history_view_revision: pageRevision, message: "视图已改变" } }, {status: 409});
       }
     } else if (request.execution_id) {
       refreshes.push(request.execution_id);
@@ -171,6 +234,55 @@ test("execution 正文按最多四项补读，旧绑定从同一 execution 恢�
     expect(getTimeline()?.phase).toBe("ready");
     expect(getTimeline()?.beforeCursor).toBe("frozen-older");
   } finally { act(() => renderer?.unmount()); }
+});
+
+test("滚动到新窗口后旧窗口不能接着发第二批正文回补", async () => {
+  installWindow(0);
+  let current = appState();
+  let history!: ReturnType<typeof useSessionTurnHistory>;
+  const timeline = () => current.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null;
+  const reads: string[][] = [];
+  const first = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  globalThis.fetch = Object.assign(async (...args: Parameters<typeof fetch>) => {
+    const path = new URL(String(args[0]), "http://127.0.0.1").pathname;
+    if (path.endsWith("/local-credential")) return Response.json({ data: { token: "window" } });
+    if (path.endsWith("/pending-requests")) return emptyPendingResponse();
+    if (path.endsWith("/bootstrap")) return Response.json({ code: 0, request_id: "bootstrap-window", data: bootstrap("ready", 1) });
+    if (!path.endsWith("/history")) throw new Error(`未声明的请求: ${path}`);
+    const ids = JSON.parse(String(args[1]?.body)).turn_ids;
+    if (ids) {
+      reads.push(ids);
+      first.resolve();
+      await release.promise;
+    }
+    return emptyHistoryPageResponse("window");
+  }, { preconnect: originalFetch.preconnect });
+  function Harness() {
+    history = useSessionTurnHistory({ apiPort: 0, sessionId: SESSION_ID, threadId: THREAD_ID,
+      workspaceId: WORKSPACE_KEY, sessionCacheKey: SCOPE_KEY, reloadNonce: 0, getCurrentTimeline: timeline,
+      setState: update => { current = typeof update === "function" ? update(current) : update; } });
+    return null;
+  }
+  let renderer!: ReactTestRenderer;
+  try {
+    await act(async () => { renderer = create(<Harness />); await wait(60); });
+    const ids = ["a", "b", "c", "d", "e", "f"];
+    const state = timeline()!;
+    for (const [ordinal, id] of ids.entries()) {
+      state.turnsById[id] = { ...turnDetail(1), ordinal, turn_id: id, bodyEvicted: true };
+    }
+    state.orderedTurnIds = ids;
+    const previous = history.retainTurnBodies(ids);
+    await first.promise;
+    await history.retainTurnBodies([]);
+    release.resolve();
+    await previous;
+    expect(reads).toEqual([ids.slice(0, 4)]);
+  } finally {
+    release.resolve();
+    act(() => renderer.unmount());
+  }
 });
 
 describe("useSessionTurnHistory partial bootstrap", () => {

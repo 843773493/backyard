@@ -75,9 +75,14 @@ class ProxyRoutes:
                 value = proxies.get(scheme)
                 if value:
                     url = value if "://" in value else "http://" + value
-                    if httpx.URL(url).scheme not in {"http", "https"}:
-                        raise ValueError("环境代理类型未支持；需要 HTTP／HTTPS 代理")
-                    routes[f"{scheme}://"] = httpx.Proxy(url)
+                    try:
+                        parsed = httpx.URL(url)
+                        if parsed.scheme not in {"http", "https"}:
+                            raise ValueError("环境代理类型未支持；需要 HTTP／HTTPS 代理")
+                        ExplicitProxy(url=str(parsed.copy_with(username=None, password=None)))
+                        routes[f"{scheme}://"] = httpx.Proxy(parsed)
+                    except (ValueError, httpx.InvalidURL):
+                        raise ValueError("环境代理无效；需要 HTTP／HTTPS 代理地址") from None
             bypass = tuple(host.strip() for host in proxies.get("no", "").split(","))
         else:
             authentication = configuration.auth
@@ -88,7 +93,10 @@ class ProxyRoutes:
                 auth = (authentication.username, password)
             routes["all://"] = httpx.Proxy(configuration.url, auth=auth)
             bypass = configuration.bypass
-        patterns = proxy_bypass_patterns(bypass)
+        try:
+            patterns = proxy_bypass_patterns(bypass)
+        except (ValueError, httpx.InvalidURL):
+            raise ValueError("代理绕过规则无效") from None
         if patterns == ("all://",):
             return cls(())
         routes.update((pattern, None) for pattern in patterns)
@@ -108,3 +116,40 @@ class ProxyRoutes:
     def sync_mounts(self, *, verify: SSLContext) -> dict[str, httpx.BaseTransport | None]:
         return {pattern: None if proxy is None else httpx.HTTPTransport(proxy=proxy, verify=verify, trust_env=False)
                 for pattern, proxy in self.routes}
+
+
+def _browser_bypass(pattern: str) -> list[str]:
+    """HTTPX 的 *domain 包含根域，但不匹配 suffixdomain；Chromium 需拆成两条。"""
+    url = httpx.URL(pattern)
+    host = url.raw_host.decode()
+    suffix = host.removeprefix("*").removeprefix(".")
+    if (url.scheme not in {"http", "https", "all"} or url.userinfo or url.path not in {"", "/"}
+            or url.query or url.fragment or not suffix or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789-.:_" for c in suffix)):
+        raise ValueError("浏览器无法等价应用此绕过规则")
+    prefix = "" if url.scheme == "all" else f"{url.scheme}://"
+    port = "" if url.port is None else f":{url.port}"
+    if ":" in suffix:
+        suffix = f"[{suffix}]"
+    rules = [] if host.startswith("*.") else [f"{prefix}{suffix}{port}"]
+    if host.startswith("*"):
+        rules.append(f"{prefix}*.{suffix}{port}")
+    return rules
+
+
+def browser_network_binding(profile: str, routes: ProxyRoutes) -> dict[str, object]:
+    """仅传给本工作区浏览器宿主。恢复与复用以选择和实际 Chromium 选项共同识别。"""
+    proxies = {pattern: proxy for pattern, proxy in routes.routes if proxy is not None}
+    if any(proxy.raw_auth is not None for proxy in proxies.values()):
+        raise ValueError("浏览器不支持带认证的代理")
+    http = proxies.get("http://", proxies.get("all://"))
+    https = proxies.get("https://", proxies.get("all://"))
+    binding: dict[str, object] = {"version": 1, "profile": profile, "mode": "direct"}
+    if http is not None or https is not None:
+        if http is None or https is None or http.url != https.url:
+            raise ValueError("浏览器不支持按协议使用不同的代理")
+        server = ExplicitProxy(url=str(http.url)).url
+        bypass = sorted({rule for pattern, proxy in routes.routes if proxy is None for rule in _browser_bypass(pattern)})
+        binding.update(mode="explicit", server=server, bypass=bypass)
+    values = [1, profile, binding["mode"], binding.get("server"), binding.get("bypass")]
+    binding["revision"] = hashlib.sha256(json.dumps(values, separators=(",", ":")).encode()).hexdigest()
+    return binding

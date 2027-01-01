@@ -15,13 +15,14 @@ from app.core.session_catalog_store._schema import (
     _NODES_TABLE_DDL,
     _REQUIRED_NAVIGATION_REVISION_TRIGGERS,
     _REQUIRED_TABLES,
+    _SIBLING_ORDER_DDL,
     _WORKSPACE_COPY_DDLS,
     _WORKSPACE_COPY_OBJECTS,
     _WORKSPACE_COPY_TABLES,
 )
 from app.core.session_catalog_store.contracts import CatalogMaintenanceRequiredError
 from app.core.session_catalog_store.diagnostics import catalog_failure
-from app.core.sqlite_state import load_sql
+from app.core.sqlite_state import _execute_migration_sql, load_sql
 
 
 def require_catalog_schema(
@@ -73,6 +74,7 @@ def require_catalog_schema(
     old_selection = {"current_agent_id", model_column} if current <= 13 else set()
     if (
         node_columns & old_selection_columns != old_selection
+        or (current >= 18 and not {"sibling_position", "manual_children"} <= node_columns)
         or (current >= 15 and "archived_at" not in node_columns)
         or (current >= 16 and "model_cache_affinity_id" not in creation_columns)
         or not {"title_source", "session_kind", "context_source_session_id", "updated_at"}
@@ -100,6 +102,8 @@ def require_catalog_schema(
         "generation",
         "navigation_revision",
     } - metadata_columns
+    if current >= 18 and "manual_children" not in metadata_columns:
+        missing_columns.add("manual_children")
     if missing_columns:
         error = CatalogMaintenanceRequiredError(
             f"{database_label} metadata 缺少必需列，拒绝自动修复: "
@@ -155,6 +159,9 @@ def require_catalog_schema(
             for copy_ddl in _WORKSPACE_COPY_DDLS:
                 canonical.execute(copy_ddl)
             journal_objects += ("session_creation_records", "fork_source_captures", *_WORKSPACE_COPY_OBJECTS)
+        if current >= 18:
+            _execute_migration_sql(canonical, _SIBLING_ORDER_DDL)
+            journal_objects += ("idx_nodes_position",)
         canonical_queue_sql = {
             str(row[0]): str(row[1]) for row in canonical.execute(
                 "SELECT name, sql FROM sqlite_master WHERE type IN ('table', 'index')"

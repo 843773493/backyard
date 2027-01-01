@@ -62,6 +62,8 @@ class BrowserPluginClient:
         self._explicit_binding = binding
         self._binding: PluginBinding | None = None
         self._revision: str | None = None
+        # 从原 owner 最近一次核实的资源事实获取选择，冷启动的 recover 也经此入口。
+        self._network_profiles: dict[str, str] = {}
 
     def use_runtime(self) -> AbstractAsyncContextManager[None]:
         binding = self._current_binding()
@@ -85,15 +87,31 @@ class BrowserPluginClient:
             raise BrowserPluginDisabled("当前工作区 Browser 插件未绑定或已关闭")
         return binding
 
+    def browser_network(self, profile: str | None) -> dict[str, object] | None:
+        return self._config_service.get_active_snapshot().browser_network(profile)
+
+    def _network_query(self, browser_id: str) -> dict[str, str]:
+        profile = self._network_profiles.get(browser_id)
+        if profile is None:
+            return {}
+        try:
+            current = self.browser_network(profile)
+        except ValueError:
+            # 活动实例继续使用原绑定。只有插件实际冷恢复时才要求匹配。
+            return {}
+        return {"network_revision": str(current["revision"])} if current else {}
+
     async def create_browser(
         self, *, browser_id: str, owner_revision: int, title: str, url: str,
         viewport: dict[str, int] | None = None, device_profile: str | None = None,
-        device_orientation: str | None = None, persistent: bool = False,
+        device_orientation: str | None = None, persistent: bool = False, network: dict[str, object] | None = None,
     ) -> dict[str, object]:
         browser_record = await self._request_data(
             GatewayCall.POST,
-            "/api/browsers",
+            # 旧宿主不认识独立路径，不能忽略选路参数后直接访问页面。
+            "/api/browsers/network-v1" if network else "/api/browsers",
             {
+                **({"network": network} if network else {}),
                 "workspace_id": self._workspace_id, "browser_id": browser_id,
                 "owner_revision": owner_revision, "title": title, "url": url,
                 "viewport": viewport, "device_profile": device_profile,
@@ -138,8 +156,8 @@ class BrowserPluginClient:
         result = await self._request_data(
             _ACTION_CALLS[action], f"/api/browsers/{browser_id}/{action}",
             None if action == "read" else payload, actor=actor,
-            query={key: str(payload[key]) for key in ("tab_id", "runtime_generation") if key in payload}
-            if action == "read" and payload else None,
+            query={**self._network_query(browser_id), **{key: str(payload[key])
+                   for key in ("tab_id", "runtime_generation") if action == "read" and key in payload}},
             activity_source=source,
         )
         return self._normalize_browser_record_envelope(result)
@@ -211,7 +229,7 @@ class BrowserPluginClient:
         try:
             return await self._request_data(
                 GatewayCall.POST, path, {"owner_revision": owner_revision},
-                include_transport_services=True,
+                include_transport_services=True, query=self._network_query(browser_id),
             )
         except BrowserRequestError as error:
             payload = error.payload
@@ -243,7 +261,21 @@ class BrowserPluginClient:
 
     def _normalize_browser_record(self, data: dict[str, object]) -> dict[str, object]:
         try:
-            return browser_page_to_json(browser_page_to_proto(data))
+            record = browser_page_to_json(browser_page_to_proto(data))
+            binding = record.get("network_binding")
+            browser_id = str(record["browser_id"])
+            if binding is not None and (
+                not isinstance(binding, dict) or binding.get("version") != 1
+                or not isinstance(binding.get("profile"), str) or not isinstance(binding.get("revision"), str)
+            ):
+                raise ValueError("浏览器网络绑定无效")
+            if binding is None or record["status"] == "deleted" or (
+                record["status"] in {"closed", "failed"} and not record.get("persistent")
+            ):
+                self._network_profiles.pop(browser_id, None)
+            else:
+                self._network_profiles[browser_id] = binding["profile"]
+            return record
         except (TypeError, ValueError, OverflowError) as exc:
             raise self._protocol_error("browser", data, cause=exc) from exc
 

@@ -81,7 +81,6 @@ async function renderWithBranchItem(
         removingWorkspaceIds={new Set()}
         onActivateWorkspace={async () => undefined}
         onSetWorkspaceParent={async () => undefined}
-        onRefreshWorkspaceSessions={async () => undefined}
         onCreateCatalogSession={() => undefined}
         onSessionFolderDeleted={async () => undefined}
         catalogRefreshVersions={new Map()}
@@ -129,6 +128,11 @@ test("树选择与已读取会话独立，后端迟到更新不抢回高亮", as
   try {
     const selected = (id: string) => catalogNodeRow(tree, id).parent?.props["aria-selected"];
     expect(selected("ses_a")).toBe(false);
+    expect(selected("ses_b")).toBe(false);
+    const click = (id: string) => act(() => catalogNodeRow(tree, id).props.onClickCapture({
+      ctrlKey: true, target: { closest: () => null }, preventDefault() {}, stopPropagation() {},
+    }));
+    click("ses_b");
     expect(selected("ses_b")).toBe(true);
     expect(catalogNodeRow(tree, "ses_b").props.className).toContain("current-session");
     const props = tree.root.findByType(SessionResourceExplorer).props as React.ComponentProps<typeof SessionResourceExplorer>;
@@ -136,10 +140,10 @@ test("树选择与已读取会话独立，后端迟到更新不抢回高亮", as
     act(() => tree.update(<SessionResourceExplorer {...props} currentSessionWorkspaceId={WORKSPACE_KEY} currentSessionId="ses_a" />));
     expect(catalogNodeRow(tree, "ses_a").props["aria-current"]).toBe("true");
     expect(selected("ses_b")).toBe(true);
-    // 同名 Session 在其它工作区不能获得当前树的选择。
+    // 活动编辑器切换不改变当前显式选集。
     act(() => tree.update(<SessionResourceExplorer {...props} selectedSessionKey={sessionScopeKey("other-workspace", "ses_b")} />));
-    expect(selected("ses_b")).toBe(false);
-    // 切换文件编辑器清除选择，无需等待 Session 补读。
+    expect(selected("ses_b")).toBe(true);
+    click("ses_b");
     act(() => tree.update(<SessionResourceExplorer {...props} selectedSessionKey={null} />));
     expect(selected("ses_a")).toBe(false);
     expect(selected("ses_b")).toBe(false);

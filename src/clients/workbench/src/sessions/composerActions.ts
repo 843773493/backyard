@@ -10,7 +10,7 @@ import { EditorResourceAccessor, SideBySideEditor } from '../../upstream/src/vs/
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import type { IAnythingQuickAccessProviderRunOptions } from '../../upstream/src/vs/workbench/contrib/search/common/search.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import { ATTACH_RESOURCE_URI, ATTACH_SOURCE_URIS, PASTE_SELECTED_CONTENT, resourceReference, supportsResourceReference, type ResourceReferenceOwner } from '../resources/resourceActions.js';
+import { ATTACH_RESOURCE_URI, ATTACH_SOURCE_URIS, PASTE_SELECTED_CONTENT, resourceReference, resourceReferences, supportsResourceReference, type ResourceReferenceOwner } from '../resources/resourceActions.js';
 import { gitComparisonScheme } from '../resources/gitComparisonDocuments.js';
 import { ThreadPane } from './threadPane.js';
 import { ThreadInput } from './threadInput.js';
@@ -95,7 +95,14 @@ registerAction2(class AttachResourceReference extends Action2 {
       menu: [{ id: MenuId.EditorTitleContext, group: '2_copy', when: referenceContext },
         { id: MenuId.EditorContext, group: '9_cutcopypaste', when: referenceContext }] });
   }
-  async run(accessor: ServicesAccessor, supplied?: URI, sourceOwner?: ResourceReferenceOwner, recipient?: ComposerResourceTarget | null): Promise<void> {
+  async run(accessor: ServicesAccessor, supplied?: URI | URI[], sourceOwner?: ResourceReferenceOwner, recipient?: ComposerResourceTarget | null,
+    checkSource?: () => void): Promise<void> {
+    if (Array.isArray(supplied)) return appendToThread(accessor, async () => {
+      checkSource?.();
+      const references = await resourceReferences(supplied);
+      checkSource?.();
+      return references;
+    }, recipient);
     if (supplied !== undefined && !URI.isUri(supplied)) throw new Error(t('workbench.composer.resourceUriRequired'));
     const editors = accessor.get(IEditorService), quick = accessor.get(IQuickInputService);
     const active = editors.activeEditor;

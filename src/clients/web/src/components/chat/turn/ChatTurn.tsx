@@ -186,6 +186,7 @@ export function areChatTurnPropsEqual(
     && left.threadId === right.threadId
     && left.sourceViewId === right.sourceViewId
     && left.sourceViewRevision === right.sourceViewRevision
+    && left.activityStats?.awaitingOutline === right.activityStats?.awaitingOutline
     && left.activityStats?.item_count === right.activityStats?.item_count
     && left.activityStats?.duration_ms === right.activityStats?.duration_ms
     && left.activityStats?.counts === right.activityStats?.counts
@@ -202,6 +203,7 @@ export function areChatTurnPropsEqual(
     && left.jobId === right.jobId
     // Job 终态与消息流独立交付；同 Turn revision 仍须显示后到的失败与诊断。
     && left.messageStream?.connectionStatus === right.messageStream?.connectionStatus
+    && left.messageStream?.agentLoopStatus === right.messageStream?.agentLoopStatus
     && left.messageStream?.streamStatus === right.messageStream?.streamStatus
     && left.messageStream?.terminalOutcome === right.messageStream?.terminalOutcome
     && left.messageStream?.lastEventSeq === right.messageStream?.lastEventSeq

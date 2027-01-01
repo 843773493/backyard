@@ -110,6 +110,7 @@ export interface ConversationView {
   firstModelRequest?: TurnSummary["first_model_request"];
   lastModelRequest?: TurnSummary["last_model_request"];
   activityStats?: Pick<import("./backend").TurnActivityStats, "counts" | "groups"> & {
+    awaitingOutline?: boolean;
     duration_ms: number | null;
     item_count: number;
     first_item_sequence?: number | null;
@@ -142,6 +143,7 @@ export interface ConversationView {
   messageStream?: {
     turnStreamId?: MessageStreamState["turnStreamId"];
     waitingToolCount?: number;
+    agentLoopStatus?: MessageStreamState["agentLoopStatus"];
     connectionStatus: MessageStreamState["connectionStatus"];
     streamStatus: MessageStreamState["streamStatus"];
     terminalOutcome?: MessageStreamState["terminalOutcome"];
@@ -264,7 +266,7 @@ export interface AppState {
   currentGoalSessionId: string | null;
   currentGoalControlRevision: number;
   currentGoalSyncVersion: number;
-  sessionExecutionSyncError: string | null;
+  threadSyncIssues: import("../state/threadStatus").ThreadSyncIssues;
   goalLoading: boolean;
   goalError: string | null;
 }

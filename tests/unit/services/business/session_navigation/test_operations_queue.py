@@ -1451,3 +1451,145 @@ async def test_delete_receipt_uses_revision_after_all_node_updates(
     finally:
         release_drain.set()
         await stack.service.stop()
+
+
+def _place(stack: _Stack, seed: str, keys: list[str], *, parent: str | None = None, name: str | None = None,
+           position: str = "inside", anchor: str | None = None, undo: str | None = None) -> NavigationMutationIntentDTO:
+    nodes = [stack.store.get_node(key) for key in keys]
+    return NavigationMutationIntentDTO.model_validate({
+        "client_operation_id": operation_id(seed), "client_sequence": 1, "kind": "move_node",
+        "base_catalog_revision": stack.resolver.revision,
+        "target_node_id": keys[0] if keys else None, "expected_revision": nodes[0].revision if keys else None,
+        "parent_node_id": parent, "name": name,
+        "placement": {"sources": [
+            {"node_id": node.node_id, "expected_revision": node.revision, "parent_node_id": node.parent_node_id}
+            for node in nodes
+        ], "position": position, "anchor_node_id": anchor, "undo_operation_id": undo},
+    })
+
+
+async def _submit_move(stack: _Stack, intent: NavigationMutationIntentDTO, state: str = "committed"):
+    await stack.enqueue(NavigationMutationEnqueueRequest(intents=[intent]), stack.scope)
+    record, = await stack.settle(intent.client_operation_id)
+    assert record.state == state, record
+    return record
+
+
+@pytest.mark.asyncio
+async def test_atomic_placement_and_conditional_undo(navigation_workspace: Path) -> None:
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
+    store = stack.store
+    parent, child, target, other = map(canonical, ("parent", "child", "target", "other"))
+    for key, owner, name in [(parent, None, "一"), (child, parent, "子"), (target, None, "二"), (other, target, "三")]:
+        store.create_folder(key, stack.workspace_id, owner, name)
+    revision = stack.resolver.revision
+    try:
+        await _submit_move(stack, _place(stack, "cycle", [parent, other], parent=child, name="不能留下"), "rejected")
+        await _submit_move(stack, _place(stack, "occupied", [parent, other], name="二"), "rejected")
+        assert stack.resolver.revision == revision
+        intent = _place(stack, "group", [parent, child, other], name="一起")
+        result = await _submit_move(stack, intent)
+        group = result.reserved_node_id
+        assert group and result.committed_catalog_revision == revision + 1
+        assert store.get_node(parent).parent_node_id == store.get_node(other).parent_node_id == group
+        assert store.get_node(child).parent_node_id == parent and store.get_node(child).revision == 1
+        assert (await _submit_move(stack, intent)).committed_catalog_revision == revision + 1
+        with pytest.raises(NavigationMutationConflictError):
+            await _submit_move(stack, intent.model_copy(update={"name": "异参"}))
+        await _submit_move(stack, _place(stack, "reverse", [], position="undo", undo=result.operation_id))
+        assert stack.resolver.revision == revision + 2
+        with pytest.raises(KeyError):
+            store.get_node(group)
+        assert store.get_node(parent).parent_node_id is None and store.get_node(other).parent_node_id == target
+        again = await _submit_move(stack, _place(stack, "move", [parent, other], parent=target))
+        assert store.get_node(other).revision == 3
+        store.rename_node(parent, "其它客户端")
+        await _submit_move(stack, _place(stack, "late", [], position="undo", undo=again.operation_id), "rejected")
+        assert store.get_node(parent).parent_node_id == target
+    finally:
+        await stack.service.stop()
+
+
+@pytest.mark.asyncio
+async def test_placement_covers_only_its_own_dependencies(navigation_workspace: Path) -> None:
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
+    store = stack.store
+    first, second = canonical("first"), canonical("second")
+    for key in (first, second):
+        store.create_folder(key, stack.workspace_id, None, key)
+    try:
+        pending = stack.create_folder_intent(seed="pending", sequence=1, name="待建")
+        rename = NavigationMutationIntentDTO(
+            kind="rename_node", client_sequence=2, client_operation_id=operation_id("second_rename"),
+            target_node_id=second, expected_revision=1, base_catalog_revision=stack.resolver.revision, name="第二项",
+        )
+        move = _place(stack, "batch", [first, second]).model_copy(update={
+            "client_sequence": 3, "created_by_operation_id": pending.client_operation_id,
+            "depends_on": [rename.client_operation_id, pending.client_operation_id],
+        })
+        await stack.enqueue(NavigationMutationEnqueueRequest(intents=[pending, rename, move]), stack.scope)
+        folder, _, receipt = await stack.settle(*(item.client_operation_id for item in (pending, rename, move)))
+        assert receipt.state == "committed", receipt
+        assert store.get_node(first).parent_node_id == store.get_node(second).parent_node_id == folder.result_node_id
+        unrelated = stack.create_folder_intent(seed="new_branch", sequence=4, name="其它分组")
+        stale = _place(stack, "stale", [first, second]).model_copy(update={
+            "client_sequence": 5, "depends_on": [unrelated.client_operation_id],
+        })
+        await stack.enqueue(NavigationMutationEnqueueRequest(intents=[unrelated, stale]), stack.scope)
+        _, refused = await stack.settle(unrelated.client_operation_id, stale.client_operation_id)
+        assert refused.state == "rejected" and "目录版本" in refused.error_detail
+        assert store.get_node(first).parent_node_id == store.get_node(second).parent_node_id == folder.result_node_id
+    finally:
+        await stack.service.stop()
+
+
+@pytest.mark.asyncio
+async def test_order_survives_paging_restart_rename_and_restore(navigation_workspace: Path) -> None:
+    from app.core.session_catalog_store.queries import catalog_node_insertion_index
+
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
+    store = stack.store
+    keys = [canonical(str(i)) for i in range(140)]
+    with store.write_transaction() as db:
+        for i, key in enumerate(keys):
+            store.create_folder(key, stack.workspace_id, None, f"{i:03}", connection=db)
+
+    def page(catalog, offset=0, limit=None):
+        return [node.node_id for node in catalog.read_catalog_children(
+            None, limit=limit, page_offset=lambda *_: offset, minimum_catalog_revision=0,
+        ).nodes]
+
+    try:
+        moving = [keys[1], keys[32], keys[127]]
+        initial = stack.resolver.revision
+        await _submit_move(stack, _place(stack, "already", keys[:3], position="before", anchor=keys[3]), "rejected")
+        assert stack.resolver.revision == initial
+        await _submit_move(stack, _place(stack, "sort", moving, position="before", anchor=keys[112]))
+        await _submit_move(stack, _place(stack, "same", moving, position="before", anchor=keys[112]), "rejected")
+        assert stack.resolver.revision == initial + 1
+        expected = [key for key in keys if key not in moving]
+        index = expected.index(keys[112])
+        expected[index:index] = moving
+        assert page(store) == expected
+        with store.read_transaction() as db:
+            assert catalog_node_insertion_index(db, store.get_node(keys[32], connection=db)) == index + 1
+        store.rename_node(keys[32], "ZZ")
+        added = canonical("added")
+        store.create_folder(added, stack.workspace_id, None, "000a")
+        expected.append(added)
+        reopened = SessionCatalogStore(store.database_path, store.sessions_root, read_only=True)
+        try:
+            assert page(reopened, 100, 20) == expected[100:120]
+            assert page(reopened) == expected
+        finally:
+            reopened.close()
+        again = await _submit_move(stack, _place(stack, "sort2", moving, position="after", anchor=keys[2]))
+        assert page(store)[2:5] == moving
+        await _submit_move(stack, _place(stack, "unsort2", [], position="undo", undo=again.operation_id))
+        assert page(store) == expected
+        reset = await _submit_move(stack, _place(stack, "automatic", [], position="automatic"))
+        assert page(store)[:3] == [keys[0], added, keys[1]]
+        await _submit_move(stack, _place(stack, "unreset", [], position="undo", undo=reset.operation_id))
+        assert page(store) == expected
+    finally:
+        await stack.service.stop()

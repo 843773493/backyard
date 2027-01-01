@@ -70,7 +70,15 @@ export function isNavigationMutationTerminalState(
 }
 
 /** 批量入队信封中的一个 typed intent（字段名与后端 DTO 逐字一致）。 */
+export interface CatalogPlacement {
+  sources: readonly { node_id: string; parent_node_id: string | null; expected_revision: number }[];
+  position: "inside" | "before" | "after" | "automatic" | "undo";
+  anchor_node_id?: string;
+  undo_operation_id?: string;
+}
+
 export interface SessionCatalogOperationIntent {
+  placement?: CatalogPlacement;
   client_operation_id: string;
   client_sequence: number;
   kind: NavigationMutationKind;

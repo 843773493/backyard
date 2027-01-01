@@ -245,6 +245,25 @@ describe("ChatTurn response 展示", () => {
     expect(html).not.toContain("尚未开始");
   });
 
+  test("重试仅展示已确认的当前尝试，不以失败码推断整轮，也不把重试当作切换模型", () => {
+    const value = conversation("running");
+    value.displayMode = "live";
+    value.turnStatus = "running";
+    value.messageStream = {
+      connectionStatus: "connected", streamStatus: "open", agentLoopStatus: "retrying",
+      lastEventSeq: 3, failure: { code: "job_timeout", message: "旧请求" }, resumable: true,
+    };
+    const render = () => renderToStaticMarkup(<ChatTurn {...chatTurnProps(value)} />);
+    expect(render()).toContain("正在重试模型请求");
+    expect(render()).not.toMatch(/已切换|turn-timed-out|旧请求/);
+    value.messageStream.connectionStatus = "disconnected";
+    expect(render()).not.toContain("正在重试模型请求");
+    value.turnStatus = "failed";
+    value.messageStream.streamStatus = "failed";
+    expect(render()).toContain("turn-timed-out");
+    expect(render()).not.toContain("正在重试模型请求");
+  });
+
   test("有最终回答的消息流等权威正文到达再显示成功", () => {
     const value = conversation("done");
     value.displayMode = "live";

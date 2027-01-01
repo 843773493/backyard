@@ -1,15 +1,46 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
-import { createSnapshotReadCoordinator, SnapshotReadSupersededError } from "../../../../shared/core/syncState";
+import { useEffect, useMemo, useRef } from "react";
 import { observeThreadExecution } from "../../api/jobs";
 import type { AppState } from "../../types/frontend";
 import { listThreadPendingRequests } from "../../pendingRequestsApi";
 import { writePendingSnapshot } from "../../state/conversations";
 import { localTurnInput } from "../../state/messageSubmissions/projection";
 import { cloneMaps } from "../../state/appStateMaps";
-import { errorMessage } from "../../utils/errorMessage";
+import { observationFailure } from "../../api/stream/realtime";
+import { threadSyncReporter } from "../../state/threadStatus";
 import type { SetAppState } from "../contentViewLoaderTypes";
 
-/** 执行队列的确认独立于 Goal；只在初始化、可见性恢复和原事件流恢复时读取。 */
+/** bootstrap 的一次性读取与持续观察分开确认；重读只影响本次队列查询。 */
+export function pendingSnapshotReader(apiPort: number, workspaceId: string | null, sessionId: string,
+  threadId: string | undefined, scope: string, signal: AbortSignal, setState: SetAppState) {
+  const report = threadSyncReporter(setState, signal, "queue");
+  let version = 0;
+  return async function read() {
+    if (signal.aborted) return;
+    const request = ++version;
+    try {
+      const snapshot = await listThreadPendingRequests(apiPort, sessionId, workspaceId, signal, threadId);
+      if (signal.aborted || request !== version) return;
+      report();
+      setState(previous => {
+        if (signal.aborted || request !== version || previous.currentSession?.session_id !== sessionId
+          || workspaceId && previous.currentSessionWorkspaceId !== workspaceId) return previous;
+        const next = cloneMaps(previous);
+        writePendingSnapshot(next.pendingConversations, next.activeJobIdsByThreadScope, snapshot, scope, next.pendingQueueVersions);
+        return next;
+      });
+    } catch (error) {
+      if (signal.aborted || request !== version) return;
+      const issue = observationFailure(error, () => {
+        if (!signal.aborted && request === version) {
+          report({ ...issue, retry: undefined, recovering: true });
+          void read();
+        }
+      });
+      report(issue);
+    }
+  };
+}
+
 export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId, currentThreadId,
   currentThreadScopeKey, currentWorkspaceId, setState, readState, refreshTurnInputs }: {
   active: boolean; apiPort: number; currentSessionId: string | null; currentThreadId: string | null;
@@ -17,44 +48,8 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
   readState: () => AppState;
   refreshTurnInputs: (turnId: string) => Promise<void>;
 }) {
-  const reads = useRef(createSnapshotReadCoordinator());
-  const owner = useMemo(() => ({}), [apiPort, currentSessionId, currentThreadId, currentWorkspaceId, currentThreadScopeKey]);
+  const owner = useMemo(() => ({}), [apiPort, currentSessionId, currentThreadId, currentWorkspaceId, currentThreadScopeKey, active]);
   const ownerRef = useRef(owner); ownerRef.current = owner;
-  const activeRef = useRef(active); activeRef.current = active;
-  const currentThreadIdRef = useRef(currentThreadId); currentThreadIdRef.current = currentThreadId;
-  const currentThreadScopeKeyRef = useRef(currentThreadScopeKey); currentThreadScopeKeyRef.current = currentThreadScopeKey;
-  const confirmExecutionSnapshot = useCallback(async () => {
-    if (!activeRef.current || ownerRef.current !== owner || !currentSessionId || !currentThreadId || !currentWorkspaceId || !currentThreadScopeKey) return;
-    const target = { sessionId: currentSessionId, threadId: currentThreadId, workspaceId: currentWorkspaceId,
-      cacheKey: currentThreadScopeKey };
-    const executionKey = `${apiPort}:${target.workspaceId}:${target.sessionId}:${target.threadId}`;
-    try {
-      const { snapshot, signal } = await reads.current.read(executionKey, async (signal) => ({
-        snapshot: await listThreadPendingRequests(apiPort, target.sessionId, target.workspaceId, signal, target.threadId), signal,
-      }));
-      setState((previous) => {
-        if (signal.aborted || ownerRef.current !== owner || !activeRef.current || previous.currentSession?.session_id !== target.sessionId
-          || previous.currentSessionWorkspaceId !== target.workspaceId
-          || currentThreadIdRef.current !== target.threadId
-          || currentThreadScopeKeyRef.current !== target.cacheKey) return previous;
-        const next = cloneMaps(previous);
-        writePendingSnapshot(
-          next.pendingConversations, next.activeJobIdsByThreadScope, snapshot,
-          target.cacheKey, next.pendingQueueVersions,
-        );
-        next.sessionExecutionSyncError = null;
-        return next;
-      });
-    } catch (error) {
-      if (error instanceof SnapshotReadSupersededError) return;
-      setState((previous) => ownerRef.current !== owner || !activeRef.current || previous.currentSession?.session_id !== target.sessionId
-        || previous.currentSessionWorkspaceId !== target.workspaceId
-        || currentThreadIdRef.current !== target.threadId
-        || currentThreadScopeKeyRef.current !== target.cacheKey
-        ? previous : { ...previous, sessionExecutionSyncError: errorMessage(error) });
-    }
-  }, [apiPort, currentThreadScopeKey, currentSessionId, currentThreadId, currentWorkspaceId, owner, setState]);
-
   useEffect(() => {
     if (!active || !currentSessionId || !currentThreadId || !currentWorkspaceId || !currentThreadScopeKey) return;
     const controller = new AbortController();
@@ -63,15 +58,19 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
     let activeTurnId: string | undefined;
     let pendingRevision = -1;
     let steeringIds = new Set<string>();
-    const reportError = (error: unknown) => {
-      if (!controller.signal.aborted && ownerRef.current === owner)
-        setState(previous => ({ ...previous, sessionExecutionSyncError: errorMessage(error) }));
-    };
+    const report = threadSyncReporter(setState, controller.signal, "execution");
+    const inputs = threadSyncReporter(setState, controller.signal, "inputs");
     const refreshInputs = (turnId: string) => {
       const turn = readState().turnTimelinesByThreadScope?.get(currentThreadScopeKey)?.turnsById[turnId];
-      if (!turn?.bodyEvicted) void refreshTurnInputs(turnId).catch(reportError);
+      if (!turn?.bodyEvicted && !controller.signal.aborted) void refreshTurnInputs(turnId).then(() => inputs(), error => {
+        const issue = observationFailure(error, () => {
+          if (readState().threadSyncIssues.inputs === issue) refreshInputs(turnId);
+        });
+        inputs(issue);
+      });
     };
     void observeThreadExecution(apiPort, currentWorkspaceId, currentSessionId, currentThreadId, {
+      failure: report,
       control: snapshot => {
         if (controller.signal.aborted || ownerRef.current !== owner) return;
         const nextTurnId = snapshot.turn_id, nextExecutionId = snapshot.execution_id;
@@ -117,23 +116,16 @@ export function useSessionExecutionSnapshot({ active, apiPort, currentSessionId,
         }
         steeringIds = nextSteeringIds;
         pendingRevision = revision;
-        reads.current.dispose();
         setState(previous => {
-          if (controller.signal.aborted || ownerRef.current !== owner || !activeRef.current) return previous;
+          if (controller.signal.aborted || ownerRef.current !== owner) return previous;
           const next = cloneMaps(previous);
           writePendingSnapshot(next.pendingConversations, next.activeJobIdsByThreadScope, snapshot, currentThreadScopeKey, next.pendingQueueVersions);
-          next.sessionExecutionSyncError = null;
           return next;
         });
       },
     }, controller.signal).catch(error => {
-      if (!controller.signal.aborted && ownerRef.current === owner)
-        setState(previous => ({ ...previous, sessionExecutionSyncError: errorMessage(error) }));
+      report(observationFailure(error));
     });
-    return () => {
-      controller.abort();
-      reads.current.dispose();
-    };
+    return () => controller.abort();
   }, [active, apiPort, currentSessionId, currentThreadId, currentWorkspaceId, currentThreadScopeKey, owner, setState, readState, refreshTurnInputs]);
-  return { confirmExecutionSnapshot };
 }

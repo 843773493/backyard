@@ -215,7 +215,7 @@ class NavigationMutationQueueStore(
             queue_seq = self._next_queue_seq(connection, workspace_id)
             reserved_node_id = (
                 create_prefixed_id("ses")
-                if intent.kind == "create_folder"
+                if intent.kind == "create_folder" or (intent.kind == "move_node" and intent.name is not None)
                 else None
             )
             connection.execute(

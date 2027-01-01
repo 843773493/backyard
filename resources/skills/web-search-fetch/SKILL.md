@@ -25,6 +25,8 @@ allowed-tools: web_search, fetch_webpage
 
 ## 参数契约
 
+搜索和抓取的 `network_profile` 只影响当次调用。省略时各自使用目标工作区的工具默认值。需要调整时用 `read_settings` 查询工具网络，可选 `workspace`、`direct`、`environment` 或登记的出口 ID。不要传入地址或凭据。回执的出口 ID 表示选择，具体网址仍按绕过规则路由。Shell 继承终端启动环境，没有此参数。需要时按实际平台在单条命令的子进程中设置或移除代理变量，也可使用对应 CLI 自己的选项。
+
 ### web_search
 
 ```json
@@ -34,6 +36,7 @@ allowed-tools: web_search, fetch_webpage
     "type": "object",
     "required": ["query"],
     "properties": {
+      "network_profile": {"anyOf": [{"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"}, {"type": "null"}], "default": null},
       "query": {"type": "string", "minLength": 1},
       "max_results": {"type": "integer", "default": 5, "minimum": 1, "maximum": 10},
       "search_type": {"type": "string", "enum": ["text", "news"], "default": "text"},
@@ -57,6 +60,7 @@ allowed-tools: web_search, fetch_webpage
     "additionalProperties": false,
     "required": ["urls"],
     "properties": {
+      "network_profile": {"anyOf": [{"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"}, {"type": "null"}], "default": null},
       "urls": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 5},
       "max_chars_per_page": {"type": "integer", "default": 6000, "minimum": 1000, "maximum": 20000}
     }

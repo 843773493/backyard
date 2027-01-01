@@ -8,7 +8,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from app.runtime.network_proxy import ProxyRoutes
+from app.runtime.network_proxy import ProxyRoutes, browser_network_binding
 from configs.network import (
     DirectProxy,
     EnvironmentProxy,
@@ -107,3 +107,21 @@ def test_routes_choose_bypass_before_catchall_without_environment_leak():
     with httpx.Client(trust_env=False, mounts=routes.sync_mounts(verify=httpx.create_ssl_context(trust_env=False))) as client:
         assert client._transport_for_url(httpx.URL("http://localhost")) is client._transport
         assert client._transport_for_url(httpx.URL("http://external.invalid")) is not client._transport
+
+
+def test_browser_network_binding_matches_httpx_and_rejects_lossy_rules():
+    routes = ProxyRoutes.from_configuration(ExplicitProxy(
+        url="http://proxy.invalid:8080", bypass=("127.0.0.1", "example.org:9090", ".sub.example.org", "::1"),
+    ))
+    binding = browser_network_binding("office", routes)
+    assert binding["bypass"] == sorted(["127.0.0.1", "example.org:9090", "*.example.org:9090", "*.sub.example.org", "[::1]"])
+    assert binding["revision"] == browser_network_binding("office", routes)["revision"]
+    assert binding["revision"] != browser_network_binding("other", routes)["revision"]
+    assert binding["revision"] != browser_network_binding("office", ProxyRoutes(()))["revision"]
+    for env in ({"HTTP_PROXY": "http://proxy.invalid"}, {"ALL_PROXY": "http://user:test-only@proxy.invalid"},
+                {"ALL_PROXY": "http://proxy.invalid", "NO_PROXY": "test.invalid,bad/extra"}):
+        with pytest.raises(ValueError):
+            browser_network_binding("environment", ProxyRoutes.from_configuration(EnvironmentProxy(), environment=env))
+    with pytest.raises(ValueError) as error:
+        ProxyRoutes.from_configuration(EnvironmentProxy(), environment={"HTTP_PROXY": "http://proxy.invalid:private-token"})
+    assert "private-token" not in str(error.value)

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { RealtimeDisconnectedError } from "../../../../../shared/realtime.js";
+import { threadSyncReporter } from "../../state/threadStatus";
+import { observationFailure, type ObservationFailure } from "../../api/stream/realtime";
+import { RealtimeDisconnectedError, RealtimeProtocolError } from "../../../../../shared/realtime.js";
 import {
   streamThreadTranscript,
   type TranscriptHistoryVersion,
@@ -27,7 +29,7 @@ import { errorMessage } from "../../utils/errorMessage";
 type TranscriptListener = {
   update?: (state: MessageStreamState, jobId: string | undefined) => void;
   position?: (position: TranscriptHistoryVersion, initial: boolean) => void;
-  failure?: (message: string) => void;
+  failure?: (issue?: ObservationFailure) => void;
   prediction?: (eventId?: string) => void;
 };
 
@@ -43,7 +45,6 @@ const transcriptKey = (port: number, owner: TranscriptOwner) =>
 const MAX_PAGE_TRANSCRIPTS = 16;
 const observations = new Map<string, {
   add: (listener: TranscriptListener) => () => void;
-  restart: () => void;
   handoff: (turn: TurnRecord) => void;
 }>();
 
@@ -52,17 +53,26 @@ export function handoffTranscriptHistory(port: number, owner: TranscriptOwner, t
 }
 
 export function observeTranscript(
-  port: number, owner: TranscriptOwner, listener: TranscriptListener, reload = false,
+  port: number, owner: TranscriptOwner, listener: TranscriptListener,
 ): () => void {
   const key = transcriptKey(port, owner);
   const existing = observations.get(key);
-  if (existing) {
-    if (reload) existing.restart();
-    return existing.add(listener);
-  }
+  if (existing) return existing.add(listener);
   if (observations.size >= MAX_PAGE_TRANSCRIPTS) {
-    listener.failure?.("当前页面已达到正文观察上限，请关闭其他会话视图后重新同步");
-    return () => {};
+    let release: (() => void) | undefined;
+    let closed = false;
+    const issue = observationFailure(new Error("当前页面已达到正文观察上限，请关闭其他会话视图后重新同步"), () => {
+      if (closed || release || !observations.has(key) && observations.size >= MAX_PAGE_TRANSCRIPTS) return;
+      release = observeTranscript(port, owner, { ...listener, failure: listener.failure, position: (version, initial) => {
+        listener.position?.(version, initial);
+        if (!version.active_turn_stream_id) listener.failure?.();
+      }, update: (state, jobId) => {
+        listener.update?.(state, jobId);
+        if (state.connectionStatus === "connected") listener.failure?.();
+      } });
+    });
+    listener.failure?.({ ...issue, category: "capacity" });
+    return () => { closed = true; release?.(); };
   }
 
   let connection: AbortController | undefined;
@@ -70,12 +80,25 @@ export function observeTranscript(
   let current: MessageStreamState | null = null;
   let jobId: string | undefined;
   let position: TranscriptHistoryVersion | null = null;
-  let failure: string | null = null;
+  let failure: ObservationFailure | undefined;
+  let settledStream: string | undefined;
+  function report(issue?: ObservationFailure) {
+    if (failure === issue) return;
+    failure = issue;
+    for (const subscriber of listeners) subscriber.failure?.(issue);
+  }
 
   const publish = (state: MessageStreamState) => {
     current = state;
     for (const subscriber of listeners) subscriber.update?.(state, jobId);
   };
+  function disconnect(state: MessageStreamState, protocolError: string, exhausted = false) {
+    // 旧样本仅供展示。重新收到当前活动的采样前，不能用断线时间插值。
+    publish({ ...state, connectionStatus: exhausted ? "retry_exhausted" : "disconnected", protocolError,
+      lastEventReceivedAt: undefined,
+      toolExecutions: state.toolExecutions.map(tool => tool.sampleReceivedAt == null
+        ? tool : { ...tool, sampleReceivedAt: undefined }) });
+  }
   const add = (subscriber: TranscriptListener) => {
     listeners.add(subscriber);
     if (current) subscriber.update?.(current, jobId);
@@ -93,10 +116,7 @@ export function observeTranscript(
   const restart = () => {
     connection?.abort();
     const controller = connection = new AbortController();
-    current = null;
-    jobId = undefined;
-    position = failure = null;
-    for (const subscriber of listeners) subscriber.prediction?.();
+    if (failure) report({ ...failure, retry: undefined, recovering: true });
     queueMicrotask(() => start(controller));
   };
 
@@ -117,29 +137,29 @@ export function observeTranscript(
         baselineFor = null;
         for (const subscriber of listeners) subscriber.prediction?.();
         if (current && !isTerminalStatus(current.streamStatus)) {
-          publish({ ...current, connectionStatus: "disconnected", protocolError: errorMessage(error) });
+          disconnect(current, errorMessage(error));
         }
       },
       onHistoryVersion: next => {
         if (controller.signal.aborted) return;
-        const replaced = position?.active_turn_stream_id === next.active_turn_stream_id
-          && position.stream_epoch !== next.stream_epoch;
-        const initial = firstPosition || replaced;
+        const replaced = position && (position.projection_epoch !== next.projection_epoch
+          || position.active_turn_stream_id === next.active_turn_stream_id && position.stream_epoch !== next.stream_epoch);
+        const initial = firstPosition || !!replaced;
         firstPosition = false;
         position = next;
         if (initial) {
           baselineFor = next.active_turn_stream_id;
           baselineRevision = next.history_view_revision;
-          if (current && (current.turnStreamId !== baselineFor || current.streamEpoch !== next.stream_epoch)) {
+          if (current && (current.turnStreamId !== baselineFor || current.streamEpoch !== next.stream_epoch
+            || current.projectionEpoch !== next.projection_epoch)) {
             current = null;
             jobId = undefined;
           }
         }
+        if (!next.active_turn_stream_id) report();
         if (current && !isTerminalStatus(current.streamStatus)) {
-          if (next.active_turn_stream_id === current.turnStreamId) {
-            publish({ ...current, connectionStatus: "connected", protocolError: null });
-          } else {
-            publish({ ...current, connectionStatus: "disconnected", protocolError: "原消息流未继续交付，正在核对已提交历史" });
+          if (next.active_turn_stream_id !== current.turnStreamId) {
+            disconnect(current, "原消息流未继续交付，正在核对已提交历史");
           }
         }
         for (const subscriber of listeners) {
@@ -153,6 +173,8 @@ export function observeTranscript(
       },
       onEvent: (event, notices) => {
         if (controller.signal.aborted) return;
+        if (event.turn_stream_id === settledStream || position && position.active_turn_stream_id !== event.turn_stream_id
+          && current?.turnStreamId !== event.turn_stream_id) return;
         let source = current;
         const baseline = event.turn_stream_id === baselineFor && event.type === "stream.snapshot";
         if (source?.turnStreamId !== event.turn_stream_id || baseline) {
@@ -161,7 +183,7 @@ export function observeTranscript(
           if (position && position.active_turn_stream_id !== event.turn_stream_id) return;
           if (baseline && source && (source.turnId !== event.turn_id
             || source.workspaceId && event.workspace_id && source.workspaceId !== event.workspace_id)) {
-            throw new Error("Thread 正文恢复快照归属不一致");
+            throw new RealtimeProtocolError("Thread 正文恢复快照归属不一致");
           }
           if (!source || source.turnStreamId !== event.turn_stream_id || source.streamEpoch !== position?.stream_epoch) {
             source = createMessageStreamState(owner.sessionId, event.turn_id, event.turn_stream_id,
@@ -186,13 +208,18 @@ export function observeTranscript(
         const contextNotices = missingNotices?.length
           ? [...(priorNotices ?? []), ...missingNotices] : priorNotices;
         if (next === source && contextNotices === source.contextNotices) return;
-        const projection = {
+        if (!next.requiresSnapshot && !next.pendingEvents.length) report();
+        let projection = {
           ...next,
+          projectionEpoch: position?.projection_epoch,
           streamEpoch: position?.stream_epoch ?? undefined,
           contextNotices,
           lastEventReceivedAt: event.type === "block.started"
             ? performance.now() : undefined,
         };
+        if (projection.handoffItems && !messageStreamProjectionFits(projection)) {
+          projection = { ...projection, handoffItems: undefined };
+        }
         if (!messageStreamProjectionFits(projection)) {
           if (event.type === "stream.snapshot") throw new Error("Thread 正文快照超过页面展示上限，请从已提交历史查看");
           current = { ...source, pendingEvents: [], requiresSnapshot: true };
@@ -212,16 +239,19 @@ export function observeTranscript(
     }).catch(error => {
       if (controller.signal.aborted) return;
       for (const subscriber of listeners) subscriber.prediction?.();
-      failure = errorMessage(error);
+      const issue = observationFailure(error, () => {
+        if (failure === issue && !controller.signal.aborted && listeners.size) restart();
+      });
       if (current && !isTerminalStatus(current.streamStatus)) {
-        publish({ ...current, connectionStatus: "retry_exhausted", protocolError: failure });
+        disconnect(current, issue.message, issue.category === "exhausted");
       }
-      for (const subscriber of listeners) subscriber.failure?.(failure);
+      report(issue);
     });
   }
-  observations.set(key, { add, restart, handoff(turn) {
+  observations.set(key, { add, handoff(turn) {
     if (!current?.executionId || !turn.source_view_id || current.turnId !== turn.turn_id || current.executionId !== turn.execution_id) return;
     if (TERMINAL_TURN_STATUSES.has(turn.status)) {
+      settledStream = current.turnStreamId;
       current = null;
     } else {
       const next = releaseHistoricalBlocks(current, turn);
@@ -234,7 +264,7 @@ export function observeTranscript(
 
 export function useSessionMessageStream({
   apiPort, sessionId, threadId, workspaceId, observationWorkspaceId = workspaceId, sessionCacheKey, setState, reconcileHistory,
-  historyReady = true, historyTimeline, streams, reloadNonce = 0,
+  historyReady = true, historyTimeline, streams,
 }: {
   apiPort: number | null;
   sessionId: string | null;
@@ -247,7 +277,6 @@ export function useSessionMessageStream({
   historyReady?: boolean;
   historyTimeline?: SessionTurnTimeline | null;
   streams?: ReadonlyMap<string, MessageStreamState>;
-  reloadNonce?: number;
 }) {
   const observationState = useWorkspaceObservationState(observationWorkspaceId);
   const reconcileHistoryRef = useRef(reconcileHistory);
@@ -257,7 +286,6 @@ export function useSessionMessageStream({
   useEffect(() => {
     if (historyReady) flushHistoryRef.current?.();
   }, [historyReady]);
-  const lastReload = useRef(reloadNonce);
   const [prediction, setPrediction] = useState<{ scope: string; eventId: string }>();
   reconcileHistoryRef.current = reconcileHistory;
   useEffect(() => {
@@ -285,14 +313,17 @@ export function useSessionMessageStream({
     const controller = new AbortController();
     const unregister = registerWorkspaceObservation(observationWorkspaceId, controller);
     const owner = { sessionId, threadId, workspaceRequestKey: workspaceId };
-    const reload = lastReload.current !== reloadNonce;
-    lastReload.current = reloadNonce;
-    let pendingPosition: { version: TranscriptHistoryVersion; initial: boolean } | null = null;
+    const report = threadSyncReporter(setState, controller.signal, "transcript");
+    const history = threadSyncReporter(setState, controller.signal, "history");
+    type Position = { version: TranscriptHistoryVersion; initial: boolean };
+    let failedPosition: Position | undefined;
+    let pendingPosition: Position | null = null;
     let reconciling = false;
 
-    function displayFailure(message: string) {
-      setState(previous => controller.signal.aborted || !hasSessionOwner(previous, owner.sessionId, workspaceId)
-        ? previous : { ...previous, status: "Thread 正文未确认：" + message });
+    function displayFailure(issue?: ObservationFailure) {
+      report(issue);
+      if (issue) setState(previous => controller.signal.aborted || !hasSessionOwner(previous, owner.sessionId, workspaceId)
+        ? previous : { ...previous, status: "Thread 正文未确认：" + issue.message });
     }
     async function reconcile() {
       if (reconciling || !historyReadyRef.current) return;
@@ -303,8 +334,19 @@ export function useSessionMessageStream({
           pendingPosition = null;
           try {
             await reconcileHistoryRef.current(position.version, position.initial);
+            if (!position.version.internal_execution_id && (position.initial || !position.version.active_turn_stream_id)
+              || failedPosition?.version.internal_execution_id && failedPosition.version.internal_execution_id === position.version.internal_execution_id) {
+              failedPosition = undefined;
+              history();
+            }
           } catch (error) {
-            displayFailure(errorMessage(error));
+            failedPosition = position;
+            history(observationFailure(error, () => {
+              if (failedPosition !== position || controller.signal.aborted) return;
+              failedPosition = undefined;
+              pendingPosition = { version: position.version, initial: true };
+              void reconcile();
+            }));
           }
         }
       } finally {
@@ -317,13 +359,15 @@ export function useSessionMessageStream({
       failure: displayFailure,
       prediction: eventId => setPrediction(eventId ? { scope: sessionCacheKey, eventId } : undefined),
       position: (version, initial) => {
-        // 本轮首帧已不含原活动流时，撤下未结算的临时尾文，即使历史版本未变。
+        // 仅同一流换代时撤下失效尾文。错过终态的上一轮留到匹配的历史正式接管。
         if (initial) setState(previous => {
           if (controller.signal.aborted || !previous.messageStreamsByTurnStream) return previous;
           let remaining: Map<string, MessageStreamState> | undefined;
           for (const [key, stream] of previous.messageStreamsByTurnStream) {
             if (stream.sessionCacheKey !== sessionCacheKey || stream.threadId !== threadId
-              || (stream.turnStreamId === version.active_turn_stream_id && stream.streamEpoch === version.stream_epoch)
+              || stream.turnStreamId !== version.active_turn_stream_id && !!stream.executionId
+              || (stream.turnStreamId === version.active_turn_stream_id && stream.streamEpoch === version.stream_epoch
+                && stream.projectionEpoch === version.projection_epoch)
               || isTerminalStatus(stream.streamStatus)) continue;
             remaining ??= new Map(previous.messageStreamsByTurnStream);
             remaining.delete(key);
@@ -367,13 +411,13 @@ export function useSessionMessageStream({
           return next;
         });
       },
-    }, reload);
+    });
     controller.signal.addEventListener("abort", release, { once: true });
     return () => {
       flushHistoryRef.current = undefined;
       unregister();
       controller.abort();
     };
-  }, [apiPort, sessionId, threadId, sessionCacheKey, workspaceId, observationWorkspaceId, observationState, setState, reloadNonce]);
+  }, [apiPort, sessionId, threadId, sessionCacheKey, workspaceId, observationWorkspaceId, observationState, setState]);
   return prediction?.scope === sessionCacheKey ? prediction?.eventId : undefined;
 }

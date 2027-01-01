@@ -51,6 +51,7 @@ from app.core.session_catalog_store._schema import (
     _NAVIGATION_REVISION_TRIGGER_DDLS,
     _NODES_ARCHIVE_COLUMN_DDL,
     _NODES_TABLE_DDL,
+    _SIBLING_ORDER_DDL,
     _SUBTREE_DELETE_RECORDS_TABLE_DDL,
     _WORKSPACE_COPY_DDLS,
 )
@@ -93,6 +94,7 @@ from app.core.session_catalog_store.validators import (
 from app.core.session_catalog_store.workspace_copy import WorkspaceCopyMixin
 from app.core.sqlite_state import (
     SQLITE_BUSY_TIMEOUT_MS,
+    _execute_migration_sql,
     sqlite_file_uri,
     sqlite_transaction,
     validate_resolved_sqlite_path_budget,
@@ -164,7 +166,7 @@ class SessionCatalogStore(
         "backyard.version:session.catalog.sqlite",
         "backyard.contract-files:_schema.py",
         "backyard.contract-files:migrations/*.sql",
-    ] = 17
+    ] = 18
 
     def __init__(self, database_path: Path, sessions_root: Path, *, read_only: bool = False) -> None:
         self.database_path = database_path.expanduser().resolve()
@@ -343,6 +345,7 @@ class SessionCatalogStore(
             self._connection.execute(_CATALOG_METADATA_TABLE_DDL)
             if current == 0:
                 self._connection.execute(_CATALOG_METADATA_SEED)
+                _execute_migration_sql(self._connection, _SIBLING_ORDER_DDL)
             for trigger_ddl in _NAVIGATION_REVISION_TRIGGER_DDLS:
                 self._connection.execute(trigger_ddl)
             for queue_ddl in _NAVIGATION_QUEUE_DDLS:

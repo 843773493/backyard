@@ -71,7 +71,8 @@ import { ServiceCollection } from '../../../../platform/instantiation/common/ser
 import { SaveReason, type ISaveOptions } from '../../../common/editor.js';
 import { parseSettingsLocation, prepareSettingsPane, settingsEditorIdentity, type SourceSettings } from ${editor};
 import { ITargetSettingsContext, type TargetSettingsLocation } from ${scope};
-import { configSourceEditorUri } from ${sourceEditor};
+import { IFileService } from '../../../../platform/files/common/files.js';
+import { configSourceEditorUri, configSourceFiles } from ${sourceEditor};
 import type { SourceDocument } from ${JSON.stringify(resolve(root, 'src/settings/sources/sourceOwner.js'))};
 import { t } from ${i18n};
 ` + contents;
@@ -130,9 +131,15 @@ import { t } from ${i18n};
         preparation.add(source.onDidChange(() => this.notifySettingsDirty()));
         lifetime.add(preparation);
       } catch (error) { preparation.dispose(); throw error; }
+    } else if (location && document && !token.isCancellationRequested) {
+      // 复用已打开的来源也要接收本次回读，文件服务统一判断可用的基线。
+      const files = services.invokeFunction(accessor => accessor.get(IFileService));
+      configSourceFiles(files).prepareEditor(location, location.source_key, document);
     }
-    context.target?.setVisible(false);
-    context.target = binding?.source;
+    if (context.target !== binding?.source) {
+      context.target?.setVisible(false);
+      context.target = binding?.source;
+    }
     context.target?.setVisible(true);
     if (!binding) this.settingsModel ??= this.preferencesService.createSettings2EditorModel();
     this.notifySettingsDirty();
